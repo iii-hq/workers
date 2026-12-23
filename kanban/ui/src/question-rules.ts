@@ -3,6 +3,8 @@ export type AskQuestion = {
   question: string
   multi_select: boolean
   options: { label: string; description?: string; recommended?: boolean }[]
+  /** `false` on a harness worker's question that takes only its options. */
+  free_text?: boolean
 }
 
 export type Question = {
@@ -20,13 +22,13 @@ export type QuestionAnswer = {
 }
 
 /** The closed harness entry returned by a successful kanban::question::answer. */
-export type QuestionAnswerResult = Question & QuestionAnswer & {
-  state: 'answered' | 'dismissed'
-  settled_at: number
-}
+export type QuestionAnswerResult = Question &
+  QuestionAnswer & {
+    state: 'answered' | 'dismissed'
+    settled_at: number
+  }
 
-export type StructuredAnswer = { header: string } &
-  ({ choice: string } | { choices: string[] } | { other: string })
+export type StructuredAnswer = { header: string } & ({ choice: string } | { choices: string[] } | { other: string })
 
 export type Selection = { picked: string[]; other: string }
 
@@ -40,7 +42,9 @@ export function textSelection(question: AskQuestion, other = ''): Selection {
 export function pickOption(question: AskQuestion, selection: Selection, label: string): Selection {
   return {
     picked: question.multi_select
-      ? selection.picked.includes(label) ? selection.picked.filter((picked) => picked !== label) : [...selection.picked, label]
+      ? selection.picked.includes(label)
+        ? selection.picked.filter((picked) => picked !== label)
+        : [...selection.picked, label]
       : [label],
     other: '',
   }

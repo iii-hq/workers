@@ -41,7 +41,8 @@ mod tests {
 
     #[test]
     fn pseudo_elements_and_scopes_use_xpath_semantics() {
-        let doc = dom::parse("<main><section><a href='/a'>A<b>B</b>C</a></section></main>");
+        let doc =
+            dom::parse("<main><section><a href='/a'>A<b>B</b>C</a></section></main>").unwrap();
         assert_eq!(
             values(&css_query(&doc, None, "a::text").unwrap()),
             ["A", "C"]

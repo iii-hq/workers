@@ -1,12 +1,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use serde_json::{Number, Value};
+use serde_json::{Number, Value, json};
 
 use crate::ids::{iter_uid, node_uid, split_uid};
 use crate::types::{
-    LoopCondition, NodeCheckpoint, NodeDef, NodeState, OnError, OutputFrom, RunStatus, StallSpec,
-    WorkflowDef, WorkflowRunRecord,
+    Acceptance, AcceptanceState, LoopCondition, LoopEnd, LoopEndReason, LoopSpec, NodeCheckpoint,
+    NodeDef, NodeState, OnError, OutputFrom, Reviewed, RunStatus, StallSpec, WorkflowDef,
+    WorkflowRunRecord,
 };
 
 // ponytail: generous cap so a runaway `over` array can't materialize unbounded
@@ -54,7 +55,7 @@ pub(crate) fn loop_groups(def: &WorkflowDef) -> BTreeMap<&str, &str> {
 
 /// The last materialized loop pass of `node_id`: probes `<id>#it1`, `<id>#it2`, …
 /// until one is missing; 0 for a node that never repeated.
-fn last_pass(record: &WorkflowRunRecord, node_id: &str) -> u32 {
+pub(crate) fn last_pass(record: &WorkflowRunRecord, node_id: &str) -> u32 {
     let mut k = 0;
     while record.nodes.contains_key(&iter_uid(node_id, k + 1)) {
         k += 1;
@@ -222,13 +223,31 @@ fn stalled(stall: &StallSpec, id: &str, k: u32, results: &BTreeMap<String, Value
     k >= stall.passes && !(k + 1 - stall.passes..=k).any(down)
 }
 
-/// Start the next pass of every loop whose last pass `k` finished: when every node
-/// of the loop is Done at pass `k` (a fanout node: expanded, every copy Done, none
-/// for an empty array), `while` holds on the loop node's pass-`k` result and
-/// `k < max_repeats`, insert a default Pending checkpoint `<node>#it<k+1>` for
-/// every non-fanout node of the loop, all or none; a fanout node expands that pass
-/// later, as any fanout. A failed, cancelled or skipped node or copy (even a
-/// tolerated one), a false condition, the repeat limit, the stall stop or the
+/// Loop node `id` is quiet after its pass `k`: `while` was false in each of the
+/// last `quiet_passes` passes (1 when unset). Pure.
+fn quiet(spec: &LoopSpec, id: &str, k: u32, results: &BTreeMap<String, Value>) -> bool {
+    let n = spec.quiet_passes.unwrap_or(1);
+    k + 1 >= n
+        && (k + 1 - n..=k).all(|j| !condition_holds(&spec.cond, results.get(&iter_uid(id, j))))
+}
+
+/// The stall stop fires after pass `k` only when `while` held in every pass it
+/// compares: a pass where it is false counts toward `quiet_passes` instead, and
+/// starts the stall count again. Without `quiet_passes` every earlier pass held,
+/// so this is today's rule. Pure.
+fn stall_stops(spec: &LoopSpec, id: &str, k: u32, results: &BTreeMap<String, Value>) -> bool {
+    spec.stall.as_ref().is_some_and(|s| {
+        stalled(s, id, k, results)
+            && (k - s.passes..=k)
+                .all(|j| condition_holds(&spec.cond, results.get(&iter_uid(id, j))))
+    })
+}
+
+/// Start the next pass of every loop whose last pass `k` finished: when the pass
+/// is done (`pass_done`), the loop is not `quiet` and `k < max_repeats`, insert a
+/// default Pending checkpoint `<node>#it<k+1>` for every non-fanout node of the
+/// loop, all or none; a fanout node expands that pass later, as any fanout. A
+/// pass that is not done, a quiet loop, the repeat limit, the stall stop or the
 /// run-wide node cap ends the loop quietly. A second call adds nothing. Returns the loop node ids that got a pass;
 /// the caller persists the record. Call it before `expand_ready_fanouts` and
 /// `ready_frontier`, so readers of a loop node see its new pass.
@@ -243,31 +262,11 @@ pub fn expand_ready_loops(
             continue;
         };
         let k = last_pass(record, id);
-        let done = |uid: &str| {
-            record
-                .nodes
-                .get(uid)
-                .is_some_and(|cp| cp.state == NodeState::Done)
-        };
-        let (fanouts, members): (Vec<&str>, Vec<&str>) = std::iter::once(id.as_str())
-            .chain(spec.body.iter().map(String::as_str))
-            .partition(|m| def.nodes.get(*m).is_some_and(|n| n.fanout.is_some()));
-        // A checkpoint at a fanout's group uid is a skipped or failed expansion.
-        let fanout_done = |m: &&str| {
-            let group = iter_uid(m, k);
-            record.fanout_src.contains_key(&group)
-                && !record.nodes.contains_key(&group)
-                && fanned_uids(record, &group).iter().all(|uid| done(uid))
-        };
-        let pass_done =
-            members.iter().all(|m| done(&iter_uid(m, k))) && fanouts.iter().all(fanout_done);
-        if !pass_done
+        let (_, members) = loop_members(def, id, &spec.body);
+        if !pass_done(def, record, id, spec, k)
             || k >= spec.max_repeats
-            || !condition_holds(&spec.cond, results.get(&iter_uid(id, k)))
-            || spec
-                .stall
-                .as_ref()
-                .is_some_and(|s| stalled(s, id, k, results))
+            || quiet(spec, id, k, results)
+            || stall_stops(spec, id, k, results)
             || record.nodes.len() + members.len() > MAX_TOTAL_NODES
         {
             continue;
@@ -278,6 +277,227 @@ pub fn expand_ready_loops(
         expanded.push(id.clone());
     }
     expanded
+}
+
+/// The nodes of the loop carried by `id`, split into its fanout nodes and the rest.
+fn loop_members<'a>(
+    def: &WorkflowDef,
+    id: &'a str,
+    body: &'a [String],
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    std::iter::once(id)
+        .chain(body.iter().map(String::as_str))
+        .partition(|m| def.nodes.get(*m).is_some_and(|n| n.fanout.is_some()))
+}
+
+fn uid_done(record: &WorkflowRunRecord, uid: &str) -> bool {
+    record
+        .nodes
+        .get(uid)
+        .is_some_and(|cp| cp.state == NodeState::Done)
+}
+
+/// Every node of loop `id`'s pass `k` is Done: a fanout node expanded, every copy
+/// Done (none for an empty array). With `quiet_passes` set, a copy that failed
+/// under its node's `on_error: continue` also counts while another copy is Done:
+/// its readers got `null`, and the condition decides. The one test of a finished pass, for the next pass and
+/// for `loop_ends`. Pure.
+fn pass_done(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    id: &str,
+    spec: &LoopSpec,
+    k: u32,
+) -> bool {
+    let (fanouts, members) = loop_members(def, id, &spec.body);
+    // A checkpoint at a fanout's group uid is a skipped or failed expansion.
+    let fanout_done = |m: &&str| {
+        let group = iter_uid(m, k);
+        let failed_ok = spec.quiet_passes.is_some() && tolerant(def, m);
+        let copy_done = |uid: &String| {
+            uid_done(record, uid)
+                || failed_ok
+                    && record
+                        .nodes
+                        .get(uid)
+                        .is_some_and(|cp| cp.state == NodeState::Failed)
+        };
+        let copies = fanned_uids(record, &group);
+        record.fanout_src.contains_key(&group)
+            && !record.nodes.contains_key(&group)
+            && copies.iter().all(copy_done)
+            && (copies.is_empty() || copies.iter().any(|uid| uid_done(record, uid)))
+    };
+    members.iter().all(|m| uid_done(record, &iter_uid(m, k))) && fanouts.iter().all(fanout_done)
+}
+
+/// The serde name of a unit variant, e.g. `max_repeats`.
+fn variant_name(v: impl serde::Serialize) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Why each loop of `def` ended, read on its last materialized pass `k` (W3 of
+/// the design): a loop with no checkpoint at all is `run_ended` with 0 passes;
+/// a pass `k` not done is `pass_failed` in a completed run and
+/// `run_ended` otherwise; then `condition` (quiet), `max_repeats`, `stall`, and
+/// else the node cap (`run_ended` in a run that did not complete: it stopped
+/// between two passes). Call it once `status` is final. Pure.
+pub fn loop_ends(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+    status: RunStatus,
+) -> Vec<LoopEnd> {
+    def.nodes
+        .iter()
+        .filter_map(|(id, node)| Some((id, node.loop_spec.as_ref()?)))
+        .map(|(id, spec)| {
+            let k = last_pass(record, id);
+            // A fanout keeps its first pass in `fanout_src`, with no checkpoint.
+            let started = std::iter::once(id)
+                .chain(&spec.body)
+                .any(|m| record.nodes.contains_key(m) || record.fanout_src.contains_key(m));
+            // What a run that did not complete says where one that did says `reason`.
+            let completed = |reason| match status {
+                RunStatus::Completed => reason,
+                _ => LoopEndReason::RunEnded,
+            };
+            let reason = if !started {
+                LoopEndReason::RunEnded
+            } else if !pass_done(def, record, id, spec, k) {
+                completed(LoopEndReason::PassFailed)
+            } else if quiet(spec, id, k, results) {
+                LoopEndReason::Condition
+            } else if k >= spec.max_repeats {
+                LoopEndReason::MaxRepeats
+            } else if stall_stops(spec, id, k, results) {
+                LoopEndReason::Stall
+            } else {
+                completed(LoopEndReason::NodeCap)
+            };
+            LoopEnd {
+                node: id.clone(),
+                passes: if started { k + 1 } else { 0 },
+                reason,
+                last_done: (0..=k)
+                    .rev()
+                    .map(|j| iter_uid(id, j))
+                    .find(|uid| uid_done(record, uid)),
+            }
+        })
+        .collect()
+}
+
+/// Each `unmet` line is at most this many characters.
+const MAX_UNMET_CHARS: usize = 200;
+
+/// The verdict on `def.accept` (W4 of the design, as amended), `None` without one.
+/// Each rule that fails adds its `unmet` line: the run did not complete; a
+/// condition does not hold on the last pass of its node (with the value found); a
+/// declared subject or reviewer whose last pass is not Done (with its error); a
+/// loop of `loop_ends` in the closure of `output` whose reason is not
+/// `condition`. With none, the state is
+/// `accepted` when a reviewer was declared and `conditions_met` when not. Call it
+/// once `status` is final. Pure.
+pub fn acceptance(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+    status: RunStatus,
+    loop_ends: &[LoopEnd],
+) -> Option<Acceptance> {
+    let accept = def.accept.as_ref()?;
+    let mut unmet = Vec::new();
+    if status != RunStatus::Completed {
+        unmet.push(format!("run {}", variant_name(status)));
+    }
+    for cond in &accept.when {
+        let (node, path) = cond.field.split_once('.').unwrap_or((&cond.field, ""));
+        let result = results.get(&last_uid(record, node));
+        let leaf = field_at(result, path);
+        if !leaf_holds(cond, leaf) {
+            let found = match (result, leaf) {
+                (None, _) => "no result".to_string(),
+                (_, None) => "missing".to_string(),
+                (_, Some(v)) => format!("is {v}"),
+            };
+            unmet.push(format!("{} {}: {found}", cond.field, operator(cond)));
+        }
+    }
+    let mut reviewed = None;
+    if let (Some(subject), Some(reviewer)) = (&accept.subject, &accept.reviewer) {
+        let (s, r) = (last_uid(record, subject), last_uid(record, reviewer));
+        for (role, uid) in [("subject", &s), ("reviewer", &r)] {
+            if uid_done(record, uid) {
+                continue;
+            }
+            let cp = record.nodes.get(uid);
+            let state = variant_name(cp.map_or(NodeState::Pending, |cp| cp.state));
+            unmet.push(match cp.and_then(|cp| cp.result_error.as_deref()) {
+                Some(error) => format!("{role} {uid} {state}: {error}"),
+                None => format!("{role} {uid} {state}"),
+            });
+        }
+        let session = |uid: &str| record.nodes.get(uid).and_then(|cp| cp.session_id.clone());
+        if uid_done(record, &s) && uid_done(record, &r) {
+            let text = results.get(&s).unwrap_or(&Value::Null).to_string();
+            reviewed = Some(Reviewed {
+                subject_session: session(&s),
+                reviewer_session: session(&r),
+                subject_digest: crate::ids::digest(&text),
+                subject: s,
+                reviewer: r,
+            });
+        }
+    }
+    // A loop whose result the delivery does not use cannot block it.
+    let required = required_set(def);
+    for end in loop_ends
+        .iter()
+        .filter(|e| e.reason != LoopEndReason::Condition && required.contains(&e.node))
+    {
+        unmet.push(format!(
+            "loop {} ended at {}",
+            end.node,
+            variant_name(end.reason)
+        ));
+    }
+    let state = match (unmet.is_empty(), accept.reviewer.is_some()) {
+        (false, _) => AcceptanceState::NotAccepted,
+        (true, true) => AcceptanceState::Accepted,
+        (true, false) => AcceptanceState::ConditionsMet,
+    };
+    for line in &mut unmet {
+        if line.chars().count() > MAX_UNMET_CHARS {
+            *line = line.chars().take(MAX_UNMET_CHARS - 1).collect::<String>() + "…";
+        }
+    }
+    Some(Acceptance {
+        state,
+        unmet,
+        reviewed,
+    })
+}
+
+/// A condition's operator and operand as written, e.g. `equals "pass"`.
+fn operator(c: &LoopCondition) -> String {
+    let ops = [
+        ("equals", c.equals.as_ref().map(|v| json!(v))),
+        ("not_equals", c.not_equals.as_ref().map(|v| json!(v))),
+        ("in", c.one_of.as_ref().map(|v| json!(v))),
+        ("lt", c.lt.as_ref().map(|v| json!(v))),
+        ("lte", c.lte.as_ref().map(|v| json!(v))),
+        ("gt", c.gt.as_ref().map(|v| json!(v))),
+        ("gte", c.gte.as_ref().map(|v| json!(v))),
+        ("is", c.is.map(|v| json!(v))),
+    ];
+    ops.into_iter()
+        .filter_map(|(op, v)| Some(format!("{op} {}", v?)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What a node of a loop reads at the pass of `uid`: `loop_previous`, the loop
@@ -1173,6 +1393,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1197,6 +1418,9 @@ mod tests {
             from_run: None,
             idem_key: None,
             usage: Default::default(),
+            loop_ends: Vec::new(),
+            acceptance: None,
+            profile_digests: BTreeMap::new(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1508,6 +1732,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         };
         let r = record();
         let mut results = BTreeMap::new();
@@ -2386,6 +2611,86 @@ mod tests {
     }
 
     #[test]
+    fn quiet_passes_ends_the_loop_only_after_that_many_false_passes_in_a_row() {
+        let mut d = loop_def(9);
+        let spec = d.nodes.get_mut("v").unwrap().loop_spec.as_mut().unwrap();
+        spec.quiet_passes = Some(2);
+        // `open` stays equal across quiet passes: that is no stall.
+        spec.stall = Some(StallSpec {
+            field: "open".into(),
+            passes: 1,
+        });
+        let passes = [
+            ("reject", 3),
+            ("pass", 3),
+            ("reject", 2),
+            ("pass", 2),
+            ("pass", 2),
+        ];
+        let (mut r, mut results) = (record(), BTreeMap::new());
+        for (k, (verdict, open)) in (0..).zip(passes) {
+            set_done(&mut r, &mut results, &iter_uid("w", k), json!("work"));
+            let v = json!({"verdict": verdict, "open": open});
+            set_done(&mut r, &mut results, &iter_uid("v", k), v);
+            let next = expand_ready_loops(&d, &mut r, &results);
+            assert_eq!(next.is_empty(), k == 4, "after pass {k}");
+        }
+        let ends = loop_ends(&d, &r, &results, RunStatus::Completed);
+        assert_eq!(
+            (ends[0].reason, ends[0].passes),
+            (LoopEndReason::Condition, 5)
+        );
+        // Unset, the first false pass ends it, as before.
+        let spec = d.nodes.get_mut("v").unwrap().loop_spec.as_mut().unwrap();
+        spec.quiet_passes = None;
+        let (mut r, results) = first_pass_done("pass");
+        assert!(expand_ready_loops(&d, &mut r, &results).is_empty());
+        assert_eq!(
+            loop_ends(&d, &r, &results, RunStatus::Completed)[0].reason,
+            LoopEndReason::Condition
+        );
+    }
+
+    #[test]
+    fn a_stall_never_compares_a_pass_with_a_quiet_one() {
+        let mut d = loop_def(9);
+        let spec = d.nodes.get_mut("v").unwrap().loop_spec.as_mut().unwrap();
+        spec.quiet_passes = Some(2);
+        spec.stall = Some(StallSpec {
+            field: "open".into(),
+            passes: 1,
+        });
+        // (verdict, open) per pass; the pass after which the loop ends and why.
+        let run = |passes: &[(&str, u32)]| {
+            let (mut r, mut results) = (record(), BTreeMap::new());
+            for (k, (verdict, open)) in (0..).zip(passes) {
+                set_done(&mut r, &mut results, &iter_uid("w", k), json!("work"));
+                let v = json!({"verdict": verdict, "open": open});
+                set_done(&mut r, &mut results, &iter_uid("v", k), v);
+                if expand_ready_loops(&d, &mut r, &results).is_empty() {
+                    let ends = loop_ends(&d, &r, &results, RunStatus::Completed);
+                    return (k, ends[0].reason);
+                }
+            }
+            panic!("the loop did not end");
+        };
+        // 2 open after a quiet pass with 0 is no stall: the quiet pass starts the
+        // stall count again, and the loop goes on until it is quiet twice.
+        let busy_again = [
+            ("reject", 3),
+            ("pass", 0),
+            ("reject", 2),
+            ("reject", 1),
+            ("pass", 0),
+            ("pass", 0),
+        ];
+        assert_eq!(run(&busy_again), (5, LoopEndReason::Condition));
+        // Two busy passes in a row that do not go down still stall.
+        let stuck = [("reject", 3), ("pass", 0), ("reject", 2), ("reject", 2)];
+        assert_eq!(run(&stuck), (3, LoopEndReason::Stall));
+    }
+
+    #[test]
     fn loop_stall_stop_ends_the_loop_while_the_condition_still_holds() {
         let mut d = loop_def(5);
         d.nodes
@@ -3053,6 +3358,14 @@ mod tests {
             "while holds, yet the loop ended"
         );
         assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+        // A skipped node is not done: its pass counts, and did not pass.
+        let [end] = &loop_ends(&d, &r, &results, RunStatus::Completed)[..] else {
+            panic!("one loop");
+        };
+        assert_eq!(
+            (end.passes, end.reason, end.last_done.as_deref()),
+            (1, LoopEndReason::PassFailed, Some("v"))
+        );
     }
 
     /// A function node of a loop is not skipped (a pass is all or none), fanout or

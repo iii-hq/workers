@@ -43,7 +43,7 @@ vi.mock('./ChatView', () => ({
   ),
 }))
 
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   chatPaneKey,
   resetChatPanesForTest,

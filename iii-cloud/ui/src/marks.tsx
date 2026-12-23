@@ -7,7 +7,7 @@ import {
   Info,
   Loader2,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 
 /** What a stage, a row or a finding is at: done, a problem, going, next, a warning, or only a note. */
 export type Mark = 'ok' | 'bad' | 'work' | 'wait' | 'warn' | 'note'

@@ -78,7 +78,7 @@ describe('ProfileOptionsMenu', () => {
 
   it('is a gear with the count set, named for the profile', () => {
     const { html } = menu({ approve: 'on' })
-    expect(html).toContain('lucide-settings')
+    expect(html).toContain('data-iii-icon="settings"')
     expect(html).toContain('<span class="dir-ui-po-count">1</span>')
     expect(html).toContain('aria-label="Run settings for Workflow, 1 set"')
     expect(html).not.toContain('>Workflow<')

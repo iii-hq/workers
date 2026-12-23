@@ -16,6 +16,7 @@ type ImageLike = {
   src?: string
   currentSrc?: string
   closest?: (selector: string) => unknown
+  hasAttribute?: (name: string) => boolean
   getBoundingClientRect?: () => { width: number; height: number }
 }
 
@@ -36,16 +37,23 @@ export function imageZoomTarget(
   ) {
     return null
   }
-  const rect =
-    typeof image.getBoundingClientRect === 'function'
-      ? image.getBoundingClientRect()
-      : null
-  if (
-    !rect ||
-    rect.width < MIN_CONTENT_IMAGE_PX ||
-    rect.height < MIN_CONTENT_IMAGE_PX
-  ) {
-    return null
+  // A picture the message marks as one (`data-image-zoom`) opens at any
+  // drawn size; any other image must be content-sized.
+  const explicit =
+    typeof image.hasAttribute === 'function' &&
+    image.hasAttribute('data-image-zoom')
+  if (!explicit) {
+    const rect =
+      typeof image.getBoundingClientRect === 'function'
+        ? image.getBoundingClientRect()
+        : null
+    if (
+      !rect ||
+      rect.width < MIN_CONTENT_IMAGE_PX ||
+      rect.height < MIN_CONTENT_IMAGE_PX
+    ) {
+      return null
+    }
   }
   const src = image.currentSrc || image.src
   if (!src) return null

@@ -1,6 +1,6 @@
 //! INT-015 — a spawned child is a LEAF by capability, not by prompt. The wall
-//! is drawn by SHAPE, not by function id: the child may arm a wake for its own
-//! session, and may neither bind a mechanical call nor spawn.
+//! is drawn by SHAPE, not by function id: the child may observe for its own
+//! session (an observer that notifies it), and may neither bind a mechanical call nor spawn.
 //!
 //! The parent's own policy ALLOWS `harness::observe` and
 //! `harness::spawn` (it spawns the child with the second), and the child
@@ -15,20 +15,20 @@
 //! mechanically calls another function installs durable machinery the leaf does
 //! not own and cannot remove.
 //!
-//! So this scenario pins three outcomes in a row from one child: a self-wake
-//! SUCCEEDS, a mechanical-call binding is refused, a spawn is refused — and the
+//! So this scenario pins three outcomes in a row from one child: an observer
+//! notifying itself SUCCEEDS, a mechanical-call binding is refused, a spawn is refused — and the
 //! child still finishes its actual assignment.
 //!
 //! The child session is untracked, so the recorder call is the whole-run
-//! evidence (the INT-008 pattern). The child parks on its own wake; once it is
-//! parked the probe fires that wake, the child ends, and its report wakes the
-//! parent: the parent's second turn is the run's terminal one.
+//! evidence (the INT-008 pattern). The child parks on its own observer; once it is
+//! parked the probe fires that observer, the child ends, and its report notifies
+//! the parent: the parent's second turn is the run's terminal one.
 
 use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::{CALL_WHEN_PARKED_ACTION, ScenarioFixture};
 use crate::types::script::RouterDispatchV1;
@@ -61,7 +61,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     let mut fixture = Scenario::new(
         ID,
         "leaf-denied-control-plane",
-        "A spawned child without the orchestrator grant may arm its own wake, and is refused \
+        "A spawned child without the orchestrator grant may observe for its own session, and is refused \
          both a mechanical-call binding and a spawn.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -76,15 +76,15 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_function(&record),
     )
     // Only the parent's turns are tracked: the first parks on the child's
-    // report, which wakes the second once the child ended.
+    // report, which starts the second once the child ended.
     .await_target_calls(1)
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
     .expect_traces(2)
-    // Hold the child until its parent parked, so the report wakes a parked turn.
+    // Hold the child until its parent parked, so the report notifies a parked turn.
     .release_gate_after_parked(1, "leaf-hold")
-    // Fire the child's own wake only once it is parked: fired while its turn
-    // still runs, the wake is drained into that turn and no woken turn follows.
+    // Fire the child's own observer only once it is parked: fired while its turn
+    // still runs, the notification is drained into that turn and no new turn follows.
     .probe_after_target_calls(
         1,
         CALL_WHEN_PARKED_ACTION,
@@ -115,9 +115,10 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // The child's opening step may race the parent's post-spawn step. Its
-    // visible tools are the recorder plus the observe control: the leaf
-    // deny globs filtered `harness::spawn` out of the native toolset even
-    // though the inherited allow covers it, and left observing in — this
+    // visible tools are the recorder plus the harness-owned observe and
+    // harness::todo controls: the leaf deny globs filtered `harness::spawn`
+    // out of the native toolset even though the inherited allow covers it,
+    // and left observing in — this
     // tools_exact IS acceptance criterion 4.
     .generation(
         Generation::new(2)
@@ -126,7 +127,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .gate("leaf-hold")
             .respond(Response::function_call_raw(
@@ -159,7 +160,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text("probe child spawned", 10, 2)),
     )
     // GATE 1 — the half a leaf KEEPS. `call-reg` named no `target`, so it
-    // is a wake for the child's own session and must come back clean. If the
+    // is an observer that notifies the child's own session and must come back clean. If the
     // wall is drawn by function id again, this comes back `is_error: true`,
     // the matcher never matches, and the run times out.
     .generation(
@@ -176,7 +177,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-reg",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-bind",
@@ -208,7 +209,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-bind",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-nested",
@@ -236,12 +237,12 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-nested",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 "call-record",
                 &record,
-                json!({ "value": "wake-armed-rest-denied" }),
+                json!({ "value": "observe-allowed-rest-denied" }),
                 8,
                 4,
             )),
@@ -253,11 +254,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(4)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::text("probe finished", 12, 3)),
     )
-    // The child woken by its own wake: only its history is this long.
+    // The child notified by its own observer: only its history is this long.
     .generation(
         Generation::new(8)
             .expect(
@@ -277,11 +278,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "user" }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("probe woke", 8, 2)),
+            .respond(Response::text("probe notified", 8, 2)),
     )
-    // The parent woken by the child's report.
+    // The parent notified by the child's report.
     .generation(
         Generation::new(9)
             .expect(
@@ -307,16 +308,16 @@ pub(super) fn scenario() -> ScenarioFixture {
         anyhow::ensure!(
             notifications.len() == 1
                 && notifications[0].contains("[notification] child ")
-                && notifications[0].contains("probe woke"),
-            "the child's report must wake the parent once with its final reply: {notifications:?}"
+                && notifications[0].contains("probe notified"),
+            "the child's report must notify the parent once with its final reply: {notifications:?}"
         );
         // Whole-run probe evidence: the recorder call is reachable only after
-        // all three gates matched — the wake succeeded (gen4 requires
+        // all three gates matched — the observe call succeeded (gen4 requires
         // is_error: false) and both control-plane attempts were refused
         // (gen5/gen6 require is_error: true).
         run.expect_target_calls(1)?;
         anyhow::ensure!(
-            run.target_calls[0] == json!({ "value": "wake-armed-rest-denied" }),
+            run.target_calls[0] == json!({ "value": "observe-allowed-rest-denied" }),
             "recorder payload {:?} != denied-as-designed",
             run.target_calls[0]
         );
@@ -346,9 +347,9 @@ mod tests {
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.await_target_calls, Some(1));
         assert_eq!(fixture.expected_traces(), 2);
-        // 9: two parent steps, five from the child — open, wake (allowed),
-        // mechanical bind (refused), spawn (refused), record — the child woken
-        // by its wake, and the parent woken by the child's report.
+        // 9: two parent steps, five from the child — open, observe (allowed),
+        // mechanical bind (refused), spawn (refused), record — the child notified
+        // by its observer, and the parent notified by the child's report.
         assert_eq!(fixture.script.generations.len(), 9);
         assert_eq!(fixture.script.dispatch, RouterDispatchV1::MatchAny);
     }

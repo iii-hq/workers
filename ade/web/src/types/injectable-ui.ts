@@ -177,6 +177,8 @@ export interface DecisionChatHandle {
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
   panelSide: PanelSide
+  /** Whether the workspace shows this page. Always true in the standalone shell. */
+  visible: boolean
   /**
    * Stable id of the workspace tab whose pane hosts this render — the key
    * for per-tab UI state (workspace tabs persist across reloads). Empty
@@ -349,7 +351,7 @@ export interface FunctionCallRowSummary {
 
 /**
  * A function-call renderer — the runtime version of the first-party
- * ToolView families. Dispatch order: injected renderers first (registration
+ * FunctionView families. Dispatch order: injected renderers first (registration
  * order), then the first-party families, then the JSON fallback; first
  * non-null wins, `null` always means "fall through". Host semantics stay
  * host-owned: errors parse before success, the approval bar is never
@@ -507,6 +509,12 @@ export interface ConfigFormProps {
    * responsibility. Absent when the editor was not opened via a field link.
    */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close with the usual unsaved changes prompt.
+   * This does not wait for a pane to open. Standalone pages, embedded
+   * forms and older hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */
@@ -1079,8 +1087,11 @@ declare global {
       ReactDOM: unknown
       ReactDOMClient: unknown
       JsxRuntime: unknown
-      /** The `lucide-react` namespace, served as /vendor/lucide-react.js. */
+      /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
+       *  built outside this repo. Nothing in this repo imports it. */
       Lucide: unknown
+      /** `@iii-workers/icons`, served as /vendor/icons.js. */
+      Icons: unknown
       api: ConsoleApi | null
     }
   }

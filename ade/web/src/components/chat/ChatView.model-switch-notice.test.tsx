@@ -2,7 +2,7 @@
 
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { realBackend } from '@/lib/backend/real'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
@@ -74,7 +74,7 @@ function render() {
  */
 function placement(html: string, text: string) {
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  const column = doc.querySelector('footer > div[class~="max-w-[760px]"]')
+  const column = doc.querySelector('footer > div[class~="max-w-190"]')
   const panel = [
     ...doc.querySelectorAll('[role="status"], [role="alert"]'),
   ].find((element) => element.textContent?.includes(text))
@@ -86,7 +86,7 @@ function placement(html: string, text: string) {
 
 it('reads a panel after the composer column as outside it', () => {
   const panel = '<div role="status">Switching models</div>'
-  const column = '<div class="mx-auto max-w-[760px]"><textarea></textarea>'
+  const column = '<div class="mx-auto max-w-190"><textarea></textarea>'
 
   expect(
     placement(`<footer>${column}${panel}</div></footer>`, 'Switching models'),

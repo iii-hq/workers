@@ -1,0 +1,223 @@
+{
+ "Star": {
+  "file": "star",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Star",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Sun": {
+  "file": "sun",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Table2": {
+  "file": "table-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Tag": {
+  "file": "tag",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Tag"
+ },
+ "Tags": {
+  "file": "tags",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Tag"
+ },
+ "Target": {
+  "file": "target",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Target"
+ },
+ "Tent": {
+  "file": "tent",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "camp 1"
+ },
+ "Terminal": {
+  "file": "terminal",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Terminal",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "TextSearch": {
+  "alias": "Search"
+ },
+ "Ticket": {
+  "file": "ticket",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Ticket",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Timer": {
+  "file": "timer",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Timer"
+ },
+ "Trash2": {
+  "file": "trash-2",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Delete",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Trees": {
+  "file": "trees",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "tree"
+ },
+ "Triangle": {
+  "file": "triangle",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "TriangleAlert": {
+  "file": "triangle-alert",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Danger",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Undo2": {
+  "file": "undo-2",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Unlink": {
+  "file": "unlink",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Unplug": {
+  "file": "unplug",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Power outlet"
+ },
+ "Upload": {
+  "file": "upload",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Upload",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "User": {
+  "file": "user",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Profile",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "UserRound": {
+  "file": "user-round",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Profile",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "UserX": {
+  "file": "user-x",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Remove user"
+ },
+ "Users": {
+  "file": "users",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "3 User",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Volume2": {
+  "file": "volume-2",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Volume Up",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Wallet": {
+  "file": "wallet",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Wallet"
+ },
+ "WandSparkles": {
+  "file": "wand-sparkles",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "star magic"
+ },
+ "Waves": {
+  "file": "waves",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "WavesHorizontal": {
+  "alias": "Waves"
+ },
+ "Waypoints": {
+  "alias": "Workflow"
+ },
+ "Webhook": {
+  "file": "webhook",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "WholeWord": {
+  "file": "whole-word",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "WifiOff": {
+  "file": "wifi-off",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Workflow": {
+  "file": "workflow",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "WrapText": {
+  "file": "wrap-text",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Wrench": {
+  "file": "wrench",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Wrench"
+ },
+ "X": {
+  "file": "x",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Zap": {
+  "file": "zap",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Flash"
+ },
+ "ZoomIn": {
+  "file": "zoom-in",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ZoomOut": {
+  "file": "zoom-out",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ }
+}

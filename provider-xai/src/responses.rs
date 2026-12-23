@@ -29,13 +29,17 @@ use tokio::sync::mpsc;
 /// that origin and swap the trailing path segment to `responses` rather than
 /// silently jumping to the public xAI endpoint.
 pub fn responses_url(api_url: &str) -> String {
-    if let Some(base) = api_url.strip_suffix("/chat/completions") {
-        return format!("{base}/responses");
-    }
-    match api_url.rsplit_once('/') {
-        Some((base, _last)) if !base.is_empty() => format!("{base}/responses"),
-        _ => "https://api.x.ai/v1/responses".to_string(),
-    }
+    let Ok(mut url) = reqwest::Url::parse(api_url) else {
+        return api_url.to_string();
+    };
+    let path = url.path().trim_end_matches('/');
+    let base = path
+        .strip_suffix("/chat/completions")
+        .or_else(|| path.rsplit_once('/').map(|(base, _last)| base))
+        .unwrap_or_default();
+    let path = format!("{base}/responses");
+    url.set_path(&path);
+    url.into()
 }
 
 /// Build the `/v1/responses` request body. `tools` are xAI server-side tool
@@ -475,6 +479,24 @@ mod tests {
         assert_eq!(
             responses_url("https://proxy.internal/v1/foo"),
             "https://proxy.internal/v1/responses"
+        );
+        // Splitting a bare origin at its last slash gave `https://responses`:
+        // another host, with the key on the request.
+        for api_url in ["https://proxy.internal", "https://proxy.internal/"] {
+            assert_eq!(responses_url(api_url), "https://proxy.internal/responses");
+        }
+        // The route goes on the path; a query stays after it.
+        assert_eq!(
+            responses_url("https://proxy.internal?tenant=a/b"),
+            "https://proxy.internal/responses?tenant=a/b"
+        );
+        assert_eq!(
+            responses_url("https://proxy.internal/v1/chat/completions/?x=1"),
+            "https://proxy.internal/v1/responses?x=1"
+        );
+        assert_eq!(
+            responses_url("https://chat/completions/?tenant=a"),
+            "https://chat/responses?tenant=a"
         );
     }
 

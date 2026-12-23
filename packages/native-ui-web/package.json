@@ -33,8 +33,8 @@
   },
   "dependencies": {
     "@iii-dev/native-ui": "workspace:*",
-    "highlight.js": "^11.11.1",
-    "lucide-react": "catalog:"
+    "@iii-workers/icons": "workspace:*",
+    "highlight.js": "^11.11.1"
   },
   "devDependencies": {
     "@types/node": "^25.8.0",

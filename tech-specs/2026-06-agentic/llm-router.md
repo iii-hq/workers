@@ -562,8 +562,10 @@ strings, each mapping to a field on `Model`:
 - `cache` -> `supports_cache` — the provider supports prompt caching; the provider may insert cache
   markers to cut cost/latency on repeated prefixes.
 - `structured_output` -> `supports_structured_output` — the provider can constrain decoding to JSON
-  (optionally schema-guided) via a native `response_format`-style knob. If false, callers needing
-  typed output use a function-calling fallback instead (the harness injects `submit_result` — see
+  (optionally schema-guided) via a native `response_format`-style knob. A provider may require the
+  schema (Anthropic has no schema-less JSON mode and refuses `response_format` without one), so the
+  harness goes native only when its contract has a schema. If false, callers needing typed output
+  use a function-calling fallback instead (the harness injects `submit_result` — see
   [harness.md § Output contract](harness.md#output-contract)).
 - `thinking` -> `supports_thinking` — the model exposes a reasoning/thinking budget at all (a
   `thinking_level` of `"minimal"` likewise needs only this flag).

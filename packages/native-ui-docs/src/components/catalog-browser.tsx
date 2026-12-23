@@ -1,6 +1,6 @@
 'use client'
 
-import { Search, X } from 'lucide-react'
+import { Search, X } from '@iii-workers/icons'
 import { type ReactNode, useDeferredValue, useState } from 'react'
 
 export interface CatalogItem {

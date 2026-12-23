@@ -1,0 +1,42 @@
+//! The Chat harness `claude-code`: the interactive Claude Code CLI itself,
+//! in its own background sessions (`claude --bg`), mirrored both ways. See
+//! `worker.rs`. It shares this worker with the llm-router provider: the
+//! models it lists and the replies it writes are the provider's
+//! (`claude-code`), and a conversation runs on its Claude Code account
+//! (`accounts.rs`), signed in as it (`folder.rs`).
+
+pub mod accounts;
+pub mod ask;
+pub mod attachments;
+pub mod background;
+pub mod behind;
+pub mod bg;
+pub mod bgproc;
+pub mod cards;
+pub mod catalog;
+pub mod chat;
+pub mod config;
+pub mod delegated;
+pub mod folder;
+pub mod hooks;
+pub mod in_use;
+mod js;
+pub mod labels;
+pub mod mirror;
+pub mod needs;
+pub mod owner;
+pub mod pane;
+pub mod permission;
+pub mod permit;
+pub mod proxy;
+pub mod rules;
+pub mod sess;
+pub mod skip;
+pub mod steer;
+pub mod stream;
+pub mod subagents;
+pub mod surface;
+pub mod switch;
+pub mod turns;
+pub mod util;
+pub mod worker;

@@ -6,7 +6,7 @@ import { cloudDeploy } from '../fixtures/manage'
 import { ACME, billing, startCloud, startStatus } from '../fixtures/start'
 import type { Status } from '../types'
 import type { Call } from './host'
-import { btn, click, cloudAnswers, ctx, flush, homeGroup, homeRow, mount, text, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, flush, homeGroup, homeOpen, homeRow, mount, text, usePage } from './util'
 
 usePage()
 
@@ -55,7 +55,7 @@ describe("Home: a team added after sign-in is not 'Not in team'", () => {
 })
 
 describe('SC-02: a held deployment only iii cloud knows', () => {
-  it("its row opens the deployment's page in iii cloud", async () => {
+  it("its row opens Review plan in the worker, not the deployment's page in iii cloud", async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const held = { ...cloudDeploy(41, 'f'.repeat(40), 'Held', 'needs_action', 1, 'u1'), environment_id: ENV.id }
     const cloud = {
@@ -63,10 +63,10 @@ describe('SC-02: a held deployment only iii cloud knows', () => {
       [`/teams/${TEAM.id}/environments/${ENV.id}/deployments`]: { deployments: [held] },
     }
     await showStart({ ...startStatus, deploys: [], running_deploys: [] }, cloudAnswers(cloud))
-    expect(text()).toContain('iii cloud holds #41: open it in iii cloud')
-    await click(document.querySelector('button[aria-label^="Open registry · production"]'))
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(String(open.mock.calls[0][0])).toMatch(/\/deployments\/41$/)
+    expect(text()).toContain('iii cloud holds #41: review its plan')
+    await click(homeOpen('registry', 'production'))
+    expect(open).not.toHaveBeenCalled()
+    expect(text()).toContain('Review plan for #41')
     open.mockRestore()
   })
 })
@@ -79,9 +79,9 @@ describe('UX-10: the agent question on Home is not cut', () => {
       secrets: [],
       agent: { ...agent('waiting_for_you'), question: q, question_source: 'agent' as const },
     })
-    // No clamp that hides the end of the question in a nowrap cell: the sentence is whole, and its title says it all.
+    // No clamp that hides the end of the question: Needs you has the sentence whole.
     expect(document.querySelector('.iii-cloud-clamp2')).toBeNull()
-    expect(document.querySelector('.iii-cloud-home-last[title]')?.getAttribute('title')).toContain(q.trim())
+    expect(document.querySelector('.cl-panel[data-tone=warn]')?.textContent).toContain(q.trim())
   })
 })
 void btn

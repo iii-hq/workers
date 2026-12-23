@@ -16,9 +16,11 @@ import {
   JsonHighlight,
   type MessageBlockProps,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@iii-dev/console-ui'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { Workflow } from 'lucide-react'
+import { Workflow } from '@iii-workers/icons'
 import { Fragment, memo, useMemo } from 'react'
 
 /** Feature-detected: a console without the message-block slot shows the raw tag. */
@@ -133,7 +135,14 @@ export const WorkflowInputBlock = memo(function WorkflowInputBlock({ attributes,
       <Card>
         <CardHeader className="wf-input-head">
           <Workflow aria-hidden className={`${uiClasses.icon} wf-accent`} />
-          {note ? <Tooltip label={note}>{title}</Tooltip> : title}
+          {note ? (
+            <Tooltip>
+              <TooltipTrigger render={title} />
+              <TooltipContent>{note}</TooltipContent>
+            </Tooltip>
+          ) : (
+            title
+          )}
         </CardHeader>
         <CardBody className="wf-input-body">
           {/* A long input scrolls inside the card instead of flooding the

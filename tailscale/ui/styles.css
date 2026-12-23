@@ -53,7 +53,7 @@
   gap: 0.5rem;
   min-width: 0;
   font-family: var(--font-sans);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 
@@ -106,7 +106,7 @@
 
 [data-iii-ui='tailscale'] .ts-strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui='tailscale'] .ts-sub {
@@ -180,7 +180,7 @@
   display: block;
   width: min(15rem, 100%);
   height: auto;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='tailscale'] .ts-url {

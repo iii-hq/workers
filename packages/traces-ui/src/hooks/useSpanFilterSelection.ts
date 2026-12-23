@@ -161,10 +161,26 @@ export function useSpanFilterSelection(): SpanFilterControls {
     [prefs, producerHidden],
   )
 
+  const defaults = useMemo(
+    () => ({
+      hiddenGroups: producerHidden ?? EMPTY_HIDDEN_IDS,
+      hiddenWorkers: EMPTY_HIDDEN_IDS,
+      shownInternal: EMPTY_HIDDEN_IDS,
+    }),
+    [producerHidden],
+  )
+
   // Stable identity so consumers can hang memos off the controls object —
   // it only changes when the selection itself does.
   return useMemo(
-    () => ({ ...selection, toggleGroup, toggleWorker, toggleInternal, clear }),
-    [selection, toggleGroup, toggleWorker, toggleInternal, clear],
+    () => ({
+      ...selection,
+      defaults,
+      toggleGroup,
+      toggleWorker,
+      toggleInternal,
+      clear,
+    }),
+    [selection, defaults, toggleGroup, toggleWorker, toggleInternal, clear],
   )
 }

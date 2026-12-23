@@ -7,11 +7,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::ctx::{Ctx, new_id};
+use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
-use crate::handoff::{
-    blocks, call_label, deliver, env_values, first_text, function_missing, is_call,
-};
+use crate::handoff::{blocks, call_label, env_values, first_text, function_missing, is_call};
 use crate::redact::redact;
 use crate::types::*;
 
@@ -20,21 +18,36 @@ const LINES: usize = 4;
 /// A chat line's most characters.
 const LINE_MAX: usize = 400;
 
-/// The selected environment's agent chat: its session and its worktree.
-fn agent_session(ctx: &Ctx) -> Option<(String, String)> {
-    ctx.store.read(|s| {
+/// The selected environment's journey: its hand-off, when it has a chat. `page` is the hand-off the
+/// page shows: another one (the selection moved since it drew) is `WRONG_CHAT`, so the person's
+/// words never reach another environment's agent.
+fn journey(ctx: &Ctx, page: Option<&str>) -> Res<Option<Handoff>> {
+    let h = ctx.store.read(|s| {
         let env = s.environment_id()?;
-        let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
-        Some((h.agent.session_id.clone()?, h.workspace_path.clone()))
-    })
+        s.handoffs.iter().find(|h| h.environment_id == env).cloned()
+    });
+    if let Some(id) = page
+        && !h.as_ref().is_some_and(|h| h.is(id))
+    {
+        return Err(CloudError::new(
+            "WRONG_CHAT",
+            "This chat is not the selected environment's any more. Look again before you send.",
+        ));
+    }
+    Ok(h.filter(|h| h.agent.session_id.is_some()))
 }
 
-/// A message the page put at the top of a chat (the marker, the pointer to the brief) is not the person's words.
+/// The worker's own lines at the top of a message (the marker, the mode, where the person is, the
+/// pointer to the brief) are not the person's words.
 fn person_text(message: &Value) -> String {
     first_text(message)
         .lines()
         .filter(|l| {
             !l.starts_with("iii-cloud hand-off ")
+                && !l.starts_with("iii-cloud mode: ")
+                && !l.starts_with("iii-cloud context: ")
+                && !l.starts_with("Log lines the person selected ")
+                && !l.starts_with("> ")
                 && !l.starts_with("Details: iii-cloud::handoff::brief")
         })
         .collect::<Vec<_>>()
@@ -52,7 +65,7 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         ) else {
             continue;
         };
-        // A notification the harness put in the chat (a wake, an observer firing) is not the person's words.
+        // A notification the harness put in the chat (an observer firing) is not the person's words.
         if item
             .pointer("/origin/notification")
             .and_then(Value::as_bool)
@@ -99,6 +112,58 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
     out
 }
 
+/// Only an explicit instruction starts a fix. A plain continuation keeps the current mode.
+/// Everything else is a question, including an ambiguous follow-up to an earlier fix.
+pub fn intent_of(text: &str, current: Intent) -> Intent {
+    let t = text.trim().to_lowercase();
+    let first = t.lines().next().unwrap_or_default().trim();
+    let whole = t.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
+    let starts = |words: &[&str]| {
+        words.iter().any(|w| {
+            first.strip_prefix(w).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric())
+            })
+        })
+    };
+    const FIX: &[&str] = &[
+        "fix",
+        "apply",
+        "corrija",
+        "corrige",
+        "conserte",
+        "arrume",
+        "aplique",
+        "pode corrigir",
+        "pode aplicar",
+        "faça a correção",
+    ];
+    const LOOK: &[&str] = &[
+        "investigate",
+        "look into",
+        "dig into",
+        "find out",
+        "check the logs",
+        "read the",
+        "investigue",
+        "verifique",
+        "descubra",
+        "olhe",
+    ];
+    if t.contains('?') {
+        Intent::Ask
+    } else if starts(FIX) || matches!(whole, "go ahead" | "do it" | "proceed") {
+        Intent::Fix
+    } else if starts(LOOK) {
+        Intent::Investigate
+    } else if matches!(whole, "continue" | "continue the fix" | "siga" | "prossiga")
+        || (current == Intent::Investigate && starts(&["continue", "siga"]))
+    {
+        current
+    } else {
+        Intent::Ask
+    }
+}
+
 fn choices_of(q: &Value) -> Vec<FeedChoice> {
     q["options"]
         .as_array()
@@ -113,8 +178,10 @@ fn choices_of(q: &Value) -> Vec<FeedChoice> {
 }
 
 /// `iii-cloud::agent::feed`.
-pub async fn feed(ctx: &Arc<Ctx>, _request: AgentFeedRequest) -> Res<AgentFeed> {
-    let Some((session, _)) = agent_session(ctx) else {
+pub async fn feed(ctx: &Arc<Ctx>, request: AgentFeedRequest) -> Res<AgentFeed> {
+    let Some(session) =
+        journey(ctx, request.handoff_id.as_deref())?.and_then(|h| h.agent.session_id)
+    else {
         return Ok(AgentFeed::default());
     };
     let secrets = env_values(ctx);
@@ -145,14 +212,17 @@ pub async fn feed(ctx: &Arc<Ctx>, _request: AgentFeedRequest) -> Res<AgentFeed> 
             .filter(|(_, qs)| !qs.is_empty())
             .map(|(id, qs)| FeedAsk {
                 question_id: id.clone(),
+                header: qs[0]["header"].as_str().unwrap_or_default().to_string(),
                 question: text(&qs[0]),
                 choices: choices_of(&qs[0]),
-                answerable: qs.len() == 1 && qs[0]["multi_select"] != json!(true),
+                multi_select: qs[0]["multi_select"] == json!(true),
                 more: qs[1..]
                     .iter()
                     .map(|q| FeedQuestion {
+                        header: q["header"].as_str().unwrap_or_default().to_string(),
                         question: text(q),
                         choices: choices_of(q),
+                        multi_select: q["multi_select"] == json!(true),
                     })
                     .collect(),
             })
@@ -162,7 +232,7 @@ pub async fn feed(ctx: &Arc<Ctx>, _request: AgentFeedRequest) -> Res<AgentFeed> 
     })
 }
 
-/// The session's open questions as (question id, its questions). Only a one-question ask can be answered from the page.
+/// The session's open questions as (question id, its questions).
 async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
     let list = ctx
         .plat
@@ -201,14 +271,29 @@ fn no_agent() -> CloudError {
     CloudError::new("NO_AGENT", "No agent has a chat for this environment.")
 }
 
-/// `iii-cloud::agent::send`: the person's text into the agent's chat, the way the console's composer sends it.
+/// `iii-cloud::agent::send`: the person's text into the journey's chat, as one turn of an intent: the
+/// button's, else what the words say (`intent_of`), never wider by doubt. A fix authorizes the item
+/// the person is on; a question pauses the worker's checks and continues until they say to go on.
 pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     let text = request.text.trim();
     if text.is_empty() {
         return Err(CloudError::invalid("Write something to send."));
     }
-    let (session, folder) = agent_session(ctx).ok_or_else(no_agent)?;
-    if !deliver(ctx, &session, text, &new_id(), &folder).await {
+    let h = journey(ctx, request.handoff_id.as_deref())?.ok_or_else(no_agent)?;
+    let intent = request
+        .intent
+        .unwrap_or_else(|| intent_of(text, h.agent.intent));
+    let h = match intent {
+        Intent::Fix => crate::handoff::authorize_fix(
+            ctx,
+            &h,
+            request.context.as_ref(),
+            intent_of(text, Intent::Ask) == Intent::Fix,
+        )?,
+        _ => h,
+    };
+    let session = h.agent.session_id.clone().ok_or_else(no_agent)?;
+    if !crate::handoff::say(ctx, &h, text, intent, request.context.as_ref()).await {
         return Err(CloudError::new(
             "NOT_SENT",
             "The agent's chat did not take the message. Try again, or open the full chat.",
@@ -216,27 +301,16 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     }
     Ok(AgentSent {
         session_id: session,
+        intent: Some(intent),
     })
 }
 
 /// `iii-cloud::agent::answer`: the person's pick, or own words, for an open question of the agent's. The harness
 /// delivers the answer to the agent the way its own chat card does.
 pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSent> {
-    let (session, _) = agent_session(ctx).ok_or_else(no_agent)?;
-    let own = request
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    let pick = match (&request.choice, own) {
-        (Some(c), None) => json!({ "choice": c }),
-        (None, Some(t)) => json!({ "other": t }),
-        _ => {
-            return Err(CloudError::invalid(
-                "Answer with one choice, or in your own words.",
-            ));
-        }
-    };
+    let session = journey(ctx, request.handoff_id.as_deref())?
+        .and_then(|h| h.agent.session_id)
+        .ok_or_else(no_agent)?;
     let asks = open_asks(ctx, &session).await?;
     let (_, questions) = asks
         .iter()
@@ -247,29 +321,98 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
                 "The agent is not waiting for that answer any more.",
             )
         })?;
-    let [ask] = questions.as_slice() else {
-        return Err(CloudError::new(
-            "NOT_ANSWERABLE",
-            "That question has several parts. Answer it in your agent's full chat.",
-        ));
-    };
-    let mut answer = json!({ "header": ask["header"] });
-    answer
-        .as_object_mut()
-        .unwrap()
-        .extend(pick.as_object().unwrap().clone());
+    let answers = answers_for(questions, &request)?;
     ctx.plat
         .call(
             "harness::ask::answer",
             json!({
                 "session_id": session,
                 "question_id": request.question_id,
-                "answers": [answer],
+                "answers": answers,
                 "by": { "channel": "chat" },
             }),
         )
         .await?;
     Ok(AgentSent {
         session_id: session,
+        intent: None,
     })
+}
+
+/// The answers `harness::ask::answer` takes, one per question in its order, checked against the
+/// questions so the harness never gets one it refuses: a pick that is not an option, several picks
+/// of a one-pick question. A one-question ask also takes `choice` or `text` alone.
+fn answers_for(questions: &[Value], request: &AgentAnswerRequest) -> Res<Vec<AskAnswer>> {
+    let own = request
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let given = match (&request.answers, &request.choice, own, questions) {
+        (Some(a), None, None, _) => a.clone(),
+        (None, Some(c), None, [q]) => vec![AskAnswer {
+            header: q["header"].as_str().unwrap_or_default().into(),
+            choice: Some(c.clone()),
+            ..Default::default()
+        }],
+        (None, None, Some(t), [q]) => vec![AskAnswer {
+            header: q["header"].as_str().unwrap_or_default().into(),
+            other: Some(t.into()),
+            ..Default::default()
+        }],
+        _ => {
+            return Err(CloudError::invalid(
+                "Answer each question: a choice, several choices where it takes several, or your own words.",
+            ));
+        }
+    };
+    if given.len() != questions.len() {
+        return Err(CloudError::invalid("Answer every question, or skip it."));
+    }
+    let wrong = |q: &Value| {
+        CloudError::invalid(format!(
+            "That is not an answer \"{}\" takes.",
+            q["header"].as_str().unwrap_or_default()
+        ))
+    };
+    given
+        .into_iter()
+        .zip(questions)
+        .map(|(mut a, q)| {
+            let labels: Vec<&str> = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o["label"].as_str())
+                .collect();
+            let many = q["multi_select"] == json!(true);
+            a.header = q["header"].as_str().unwrap_or_default().into();
+            a.other = a
+                .other
+                .map(|o| o.trim().to_string())
+                .filter(|o| !o.is_empty());
+            let mut seen = vec![];
+            a.choices.retain(|c| {
+                !seen.contains(c) && {
+                    seen.push(c.clone());
+                    true
+                }
+            });
+            let picks_known = a
+                .choice
+                .iter()
+                .chain(&a.choices)
+                .all(|c| labels.contains(&c.as_str()));
+            let shape = match (a.skipped, many) {
+                (true, _) => a.choice.is_none() && a.choices.is_empty() && a.other.is_none(),
+                (false, false) => a.choices.is_empty() && (a.choice.is_some() != a.other.is_some()),
+                (false, true) => a.choice.is_none() && (!a.choices.is_empty() || a.other.is_some()),
+            };
+            if picks_known && shape {
+                Ok(a)
+            } else {
+                Err(wrong(q))
+            }
+        })
+        .collect()
 }

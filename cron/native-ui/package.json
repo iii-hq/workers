@@ -1,0 +1,22 @@
+{
+  "name": "@iii-workers/cron-native-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The cron worker's native app for the iii app (what runs next, every schedule on one time axis, the week by hour, a schedule and its runs, a new one as a sentence, and the widgets), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "watch": "node build.mjs --watch",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@iii-dev/native-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^25.8.0",
+    "solid-js": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

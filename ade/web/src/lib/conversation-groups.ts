@@ -23,16 +23,26 @@
  */
 
 import type { ChatProject } from './backend/projects'
-import type { ConvNode } from './conversation-tree'
+import {
+  applySavedOrder,
+  type ChatListArrangement,
+  EMPTY_ARRANGEMENT,
+} from './chat-list-arrangement'
+import type { ConvNode, TreeRow } from './conversation-tree'
 
-export type ConversationGrouping = 'none' | 'recent' | 'project'
+export type ConversationGrouping = 'none' | 'recent' | 'project' | 'harness'
 
 export const DEFAULT_CONVERSATION_GROUPING: ConversationGrouping = 'recent'
 
 export function isConversationGrouping(
   value: unknown,
 ): value is ConversationGrouping {
-  return value === 'none' || value === 'recent' || value === 'project'
+  return (
+    value === 'none' ||
+    value === 'recent' ||
+    value === 'project' ||
+    value === 'harness'
+  )
 }
 
 /** The groupings the filter menu offers, in menu order. */
@@ -43,6 +53,7 @@ export const CONVERSATION_GROUPING_OPTIONS: readonly {
   { value: 'none', label: 'None' },
   { value: 'recent', label: 'Date' },
   { value: 'project', label: 'Project' },
+  { value: 'harness', label: 'Harness' },
 ]
 
 export interface ConversationGroup {
@@ -58,6 +69,10 @@ export interface ConversationGroup {
   chatProject?: ChatProject
   /** The chat projects' "No project" section. */
   noProject?: boolean
+  /** Filed under Archived: the Archived section itself, or a project in it. */
+  archived?: boolean
+  /** A harness's section (Group by Harness): the harness that runs its chats. */
+  harnessId?: string
 }
 
 /** How many roots a project shows before "N more" (§1.3.1). */
@@ -84,6 +99,33 @@ const RECENCY_BUCKETS = [
 export const NO_PROJECT_GROUP_KEY = 'project:none'
 /** Chats the reader pinned sit above every grouping, in pin order. */
 export const PINNED_GROUP_KEY = 'pinned'
+
+/** Archived chats and projects, last in the list and folded by default. */
+export const ARCHIVED_GROUP_KEY = 'archived'
+
+/** A project's section (by chat project or by folder), as opposed to a date. */
+export function isProjectGroupKey(key: string): boolean {
+  return (
+    (key.startsWith(CHAT_PROJECT_KEY_PREFIX) &&
+      key !== CHAT_NO_PROJECT_GROUP_KEY) ||
+    (key.startsWith('project:') && key !== NO_PROJECT_GROUP_KEY)
+  )
+}
+
+/** The project section a root belongs to, or null for "No project". */
+export function projectGroupKeyOf(
+  node: ConvNode,
+  chatProjects?: readonly ChatProject[],
+): string | null {
+  if (chatProjects) {
+    const id = node.conversation.projectId
+    return id && chatProjects.some((p) => p.id === id)
+      ? CHAT_PROJECT_KEY_PREFIX + id
+      : null
+  }
+  const path = normalizeProjectPath(node.conversation.workingDir)
+  return path ? `project:${path}` : null
+}
 
 /** The single section of the flat list; never drawn as a header. */
 export const UNGROUPED_KEY = 'none:all'
@@ -200,6 +242,30 @@ function groupByProject(roots: ConvNode[]): ConversationGroup[] {
   return groups
 }
 
+export const HARNESS_GROUP_PREFIX = 'harness:'
+
+/**
+ * Sections by the harness that runs each chat (`Conversation.harness`,
+ * absent = iii): one per harness, ordered by its newest chat, so the agent
+ * you used last sits on top.
+ */
+export function groupByHarness(roots: ConvNode[]): ConversationGroup[] {
+  const byHarness = new Map<string, ConvNode[]>()
+  for (const node of roots) {
+    const id = node.conversation.harness || 'iii'
+    const bucket = byHarness.get(id)
+    if (bucket) bucket.push(node)
+    else byHarness.set(id, [node])
+  }
+  // Map insertion order is the roots' order, newest first.
+  return [...byHarness].map(([id, nodes]) => ({
+    key: HARNESS_GROUP_PREFIX + id,
+    label: id,
+    roots: nodes,
+    harnessId: id,
+  }))
+}
+
 /**
  * Sections by chat project: a project's roots are the ones whose
  * `projectId` names it. `none`, an unknown id and no id at all land in
@@ -250,6 +316,25 @@ export function groupByChatProject(
 }
 
 /**
+ * The folder a chat row shows above its title: a root under "No project"
+ * that has a folder of its own, so a chat with a folder but no project still
+ * says where it lives. The stack's launch folder (`defaultFolder`), where a
+ * chat started without a folder runs, does not count; nor does a chat in a
+ * project (its header names the folder) or a sub-agent.
+ */
+export function noProjectRowFolder(
+  group: Pick<ConversationGroup, 'noProject'>,
+  row: TreeRow,
+  defaultFolder?: string | null,
+): string | null {
+  if (!group.noProject || !('conversation' in row) || row.depth !== 0)
+    return null
+  const folder = normalizeProjectPath(row.conversation.workingDir)
+  if (!folder || folder === normalizeProjectPath(defaultFolder)) return null
+  return folder
+}
+
+/**
  * The roots a project shows: the first 3, then "N more" until it is
  * expanded. The open conversation always shows, so the list never hides
  * where the reader is.
@@ -286,11 +371,26 @@ export function groupConversationRoots(
   pinned: ReadonlySet<string> = new Set(),
   /** The engine's chat projects; `project` then groups by them, not by folder. */
   chatProjects?: readonly ChatProject[],
+  /** What the reader archived and the order they put projects and chats in. */
+  arrangement: ChatListArrangement = EMPTY_ARRANGEMENT,
 ): ConversationGroup[] {
+  const archivedChats = new Set(arrangement.archivedChats)
+  const archivedGroups = new Set(arrangement.archivedGroups)
+  const byProject = grouping === 'project'
   const pinnedRoots: ConvNode[] = []
+  const archivedRoots: ConvNode[] = []
   const rest: ConvNode[] = []
   for (const node of roots) {
-    ;(pinned.has(node.conversation.id) ? pinnedRoots : rest).push(node)
+    const projectKey = projectGroupKeyOf(node, chatProjects)
+    const inArchivedProject =
+      projectKey !== null && archivedGroups.has(projectKey)
+    if (archivedChats.has(node.conversation.id)) archivedRoots.push(node)
+    // By project, an archived project's chats stay with it under Archived;
+    // by date they are filed loose there.
+    else if (inArchivedProject && !byProject) archivedRoots.push(node)
+    else if (pinned.has(node.conversation.id) && !inArchivedProject)
+      pinnedRoots.push(node)
+    else rest.push(node)
   }
   // The set iterates in pin order, which the reader arranges by dragging.
   const pinOrder = new Map([...pinned].map((id, index) => [id, index]))
@@ -303,22 +403,61 @@ export function groupConversationRoots(
     pinnedRoots.length > 0
       ? [{ key: PINNED_GROUP_KEY, label: 'Pinned', roots: pinnedRoots }]
       : []
+
+  let body: ConversationGroup[]
   if (grouping === 'none') {
-    return rest.length > 0
-      ? [
-          ...head,
-          { key: UNGROUPED_KEY, label: 'All conversations', roots: rest },
-        ]
-      : head
+    body =
+      rest.length > 0
+        ? [{ key: UNGROUPED_KEY, label: 'All conversations', roots: rest }]
+        : []
+  } else if (grouping === 'harness') {
+    body = groupByHarness(rest)
+  } else if (byProject) {
+    body = chatProjects
+      ? groupByChatProject(rest, chatProjects)
+      : groupByProject(rest)
+  } else {
+    body = groupByRecency(rest, now)
   }
-  return [
-    ...head,
-    ...(grouping === 'project'
-      ? chatProjects
-        ? groupByChatProject(rest, chatProjects)
-        : groupByProject(rest)
-      : groupByRecency(rest, now)),
-  ]
+
+  // A project's chats in the order the reader dragged them into.
+  body = body.map((group) =>
+    isProjectGroupKey(group.key) && arrangement.rowOrder[group.key]
+      ? {
+          ...group,
+          roots: applySavedOrder(
+            group.roots,
+            (n) => n.conversation.id,
+            arrangement.rowOrder[group.key],
+          ),
+        }
+      : group,
+  )
+  const archivedProjects = body.filter((g) => archivedGroups.has(g.key))
+  body = body.filter((g) => !archivedGroups.has(g.key))
+  // Projects in the reader's order; "No project" keeps its place last.
+  if (arrangement.groupOrder.length > 0) {
+    const projects = body.filter((g) => isProjectGroupKey(g.key))
+    const others = body.filter((g) => !isProjectGroupKey(g.key))
+    body = [
+      ...applySavedOrder(projects, (g) => g.key, arrangement.groupOrder),
+      ...others,
+    ]
+  }
+
+  const tail: ConversationGroup[] =
+    archivedRoots.length > 0 || archivedProjects.length > 0
+      ? [
+          {
+            key: ARCHIVED_GROUP_KEY,
+            label: 'Archived',
+            roots: archivedRoots,
+            archived: true,
+          },
+          ...archivedProjects.map((g) => ({ ...g, archived: true })),
+        ]
+      : []
+  return [...head, ...body, ...tail]
 }
 
 /** Every session a section holds, sub-agents included. */

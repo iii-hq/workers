@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { Blocks } from 'lucide-react'
+import { Blocks } from '@iii-workers/icons'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

@@ -56,7 +56,12 @@ const cloudList = (current: typeof serving5 | null = serving5, more: Record<stri
     },
   })
 const PASSED = /^9c04e7f passed at \d\d:\d\d, here, the way iii cloud will run it$/
-const title = () => el.querySelector('.iii-cloud-cs-verdict > span, h2.iii-cloud-h')?.textContent
+const title = () =>
+  (
+    el.querySelector('.iii-cloud-cs-verdict > span') ??
+    el.querySelector('.cl-pagehead h2') ??
+    el.querySelector('h2.iii-cloud-h')
+  )?.textContent
 const path = where
 const radio = (label: string) =>
   [...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith(label)) as HTMLElement | undefined
@@ -81,7 +86,12 @@ describe('one screen, no step rail', () => {
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
       id: 'iii-cloud::check',
-      payload: { run: true, from_page: true, manifest: 'api/worker-compose-prod.yaml' },
+      payload: {
+        expected_environment_id: DEV.id,
+        run: true,
+        from_page: true,
+        manifest: 'api/worker-compose-prod.yaml',
+      },
     })
   })
 
@@ -210,6 +220,7 @@ describe('Change', () => {
       from: 'checkout',
     })
     expect(calls[1].payload).toEqual({
+      expected_environment_id: DEV.id,
       run: true,
       from_page: true,
       manifest: 'api/worker-compose.staging.yaml',
@@ -587,7 +598,7 @@ describe('the deployment', () => {
     await board('deploy-follow-failed', {}, cloudList())
     expect(title()).toBe('The search worker ran out of memory while starting')
     // The record's path names it; what serves comes from iii cloud's list.
-    expect(path()).toBe('Home / registry · dev / Deployment #6')
+    expect(path()).toBe('Home / registry · dev / #6')
     expect(text()).toContain('dev still serves #5. Nothing changed for your users.')
     const cause = region('Workers, open')
     expect(cause?.textContent).toContain('Machines in the jobs group on dev have 512 MB')
@@ -853,9 +864,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     // The class the phone's wrap rules target.
     expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-acts')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-cs-stop')).toBeTruthy()
-    expect(el.querySelector('.iii-cloud-ovhead .iii-cloud-ovtitle')?.textContent).toBe(
-      "Deployment #6 can't start as it is",
-    )
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
     const t = text()
     expect(t).toContain(`iii cloud's plan blocks ${sha(blocked)}`)
     expect(t).toContain('Lock missing; Invalid compose file.')
@@ -970,7 +979,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(text()).not.toContain('Nothing is live')
   })
 
-  it('3. held with no passed check of that commit: check it first, no Confirm, approve or cancel in the links', async () => {
+  it('3. held with no passed check of that commit: check it first, no Confirm, Review plan or cancel in the links', async () => {
     const other = {
       ...heldBase,
       check_id: null,
@@ -983,11 +992,12 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-decide')).toBeTruthy()
     expect(title()).toBe('Deployment #6 waits for your approval')
     expect(text()).toContain(
-      'It was not started from this page, so nothing here has checked aaaaaaa. Check dev first: when a check of aaaaaaa passes, you confirm here.',
+      'It was not started from this page, so nothing here has checked aaaaaaa. Check dev first: when a check of aaaaaaa passes, you confirm here. Or review its plan to approve it without a check.',
     )
     expect(btn('Confirm deploy')).toBeNull()
     expect(primaries()).toEqual(['Check dev here'])
-    expect(links()).toContainEqual(['Approve it in iii cloud', other.console_url])
+    expect(btn('Review plan')).toBeTruthy()
+    expect(links()).toContainEqual(['Open it in iii cloud', other.console_url])
     expect(btn('Cancel deployment #6')).toBeTruthy()
     await click(btn('Check dev here'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
@@ -1153,7 +1163,8 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).not.toContain('needs your action')
     expect(text()).toContain('not started from this page; deploying from the check replaces it')
     expect(text()).toContain('Deployment #6 was not started from this page')
-    expect(text()).toContain('Deploying from the check replaces it.')
+    expect(text()).toContain('or deploy from the check to replace it.')
+    expect(btn('Review plan')).toBeTruthy()
     await click(btn('Go to the check'))
     expect(path()).toBe('Home / registry · dev / Check')
     expect(title()).toMatch(PASSED)

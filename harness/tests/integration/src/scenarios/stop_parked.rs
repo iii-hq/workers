@@ -1,20 +1,20 @@
-//! INT-041 and INT-042 — `harness::stop` on a session parked on a wake.
+//! INT-041 and INT-042 — `harness::stop` on a session parked on an observer.
 //!
 //! A parked session's turn already ended, so a stop has nothing to cancel, and the
-//! wake's deadline is still ahead. Every one-shot wake has one, so this decides what
+//! observer's deadline is still ahead. Every one-shot observer that notifies has one, so this decides what
 //! a stop means for a parked session:
 //!
 //! * INT-041, a person's Stop (`quiet_deadlines`): the deadline starts no turn, and
 //!   the session ends cancelled with `terminal: true` for whoever waits on it. That
 //!   run finishing at all proves the event, since the waiter only counts terminal ones.
-//! * INT-042, an agent's stop: the session still ends on its next wake, the deadline
+//! * INT-042, an agent's stop: the session still ends on its next notification, the deadline
 //!   notice included. Agents rely on that to run their own fallback.
 
 use serde_json::{Value, json};
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::ScenarioFixture;
@@ -23,7 +23,7 @@ const OBSERVE: &str = "harness::observe";
 const STOP: &str = "harness::stop";
 const SCOPE: &str = "e2e-041";
 const KEY: &str = "never";
-const MESSAGE: &str = "Arm a wake and park.";
+const MESSAGE: &str = "Observe and park.";
 /// Comfortably after the stop, which lands right after the park.
 const EXPIRES_IN_MS: u64 = 8_000;
 
@@ -31,7 +31,7 @@ pub(super) fn quiet_deadlines() -> ScenarioFixture {
     parked_then_stopped(
         "INT-041",
         "stop-parked-quiet-deadline",
-        "A person's Stop on a parked session: its wake's deadline starts no turn and the \
+        "A person's Stop on a parked session: its observer's deadline starts no turn and the \
          exchange ends terminal.",
         json!({ "session_id": "{{session_id}}", "quiet_deadlines": true }),
     )
@@ -40,13 +40,13 @@ pub(super) fn quiet_deadlines() -> ScenarioFixture {
     .terminal_outside_traces("cancelled")
     .expect_traces(1)
     .verify(|run| {
-        run.expect_assistant_texts(["armed and parked"])?;
+        run.expect_assistant_texts(["observing and parked"])?;
         anyhow::ensure!(
             run.notifications().is_empty(),
-            "a stopped session must not hear about its wake's deadline: {:?}",
+            "a stopped session must not hear about its observer's deadline: {:?}",
             run.notifications()
         );
-        expect_no_wake_left(run)?;
+        expect_no_observer_left(run)?;
         // The turn's output was only its wiring, so it must not read as the result.
         anyhow::ensure!(
             run.status.get("status").and_then(Value::as_str) == Some("cancelled"),
@@ -61,8 +61,8 @@ pub(super) fn quiet_deadlines() -> ScenarioFixture {
 pub(super) fn agent_stop() -> ScenarioFixture {
     parked_then_stopped(
         "INT-042",
-        "stop-parked-next-wake",
-        "An agent's stop on a parked session leaves it to end on its next wake, the deadline \
+        "stop-parked-next-notification",
+        "An agent's stop on a parked session leaves it to end on its next notification, the deadline \
          notice included.",
         json!({ "session_id": "{{session_id}}" }),
     )
@@ -82,18 +82,18 @@ pub(super) fn agent_stop() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "user" }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record().tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record().tool()]),
             )
             .respond(Response::text("deadline noted", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed and parked", "deadline noted"])?;
+        run.expect_assistant_texts(["observing and parked", "deadline noted"])?;
         let notices = run.notifications();
         anyhow::ensure!(
-            notices.len() == 1 && notices[0].contains("wake expired unfired"),
+            notices.len() == 1 && notices[0].contains("observer expired without firing"),
             "the deadline must still reach a session an agent stopped: {notices:?}"
         );
-        expect_no_wake_left(run)?;
+        expect_no_observer_left(run)?;
         run.expect_no_duplicate_messages()
     })
     .build()
@@ -111,7 +111,7 @@ fn record() -> ControlledFunction {
         .returns_text("recorded")
 }
 
-/// A turn that arms a wake on a key nothing writes and parks, then the stop.
+/// A turn that observes a key nothing writes and parks, then the stop.
 fn parked_then_stopped(id: &str, slug: &str, description: &str, stop: Value) -> Scenario {
     let model = Model::scripted("fixture-model");
     let record = record();
@@ -133,10 +133,10 @@ fn parked_then_stopped(id: &str, slug: &str, description: &str, stop: Value) -> 
                         .turn_request_step(0)
                         .system_prompt_sha256("{{system_prompt_sha256}}")
                         .messages_exact([Message::user(MESSAGE)])
-                        .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                        .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
                 )
                 .respond(Response::function_call_raw(
-                    "call-arm",
+                    "call-observe",
                     OBSERVE,
                     json!({
                         "function_id": "state::on-changed",
@@ -158,21 +158,21 @@ fn parked_then_stopped(id: &str, slug: &str, description: &str, stop: Value) -> 
                         .messages_subset([
                             json!({ "role": "user" }),
                             json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                            json!({ "role": "function_result", "function_call_id": "call-arm",
+                            json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                         ])
-                        .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                        .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
                 )
-                .respond(Response::text("armed and parked", 10, 2)),
+                .respond(Response::text("observing and parked", 10, 2)),
         )
 }
 
-fn expect_no_wake_left(run: &RunEvidence) -> anyhow::Result<()> {
+fn expect_no_observer_left(run: &RunEvidence) -> anyhow::Result<()> {
     anyhow::ensure!(
-        run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-        "the deadline must leave no wake expected: {}",
+        run.status.get("observing").and_then(Value::as_bool) == Some(false),
+        "the deadline must leave the session no longer observing: {}",
         run.status
     );
     Ok(())

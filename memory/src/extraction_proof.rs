@@ -357,7 +357,7 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
         if let Some(c) = &cursor {
             payload["cursor"] = json!(c);
         }
-        let reply = deps
+        let mut reply = deps
             .iii
             .call(
                 iii_sdk::CallRequest::new("session::messages", payload)
@@ -366,20 +366,27 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
             )
             .await
             .map_err(|_| "history path unavailable")?;
-        let entries = reply["messages"]
-            .as_array()
-            .filter(|e| e.len() <= 100)
-            .ok_or("history path schema")?;
         source_page(&reply)?;
+        let entries = reply["messages"]
+            .as_array_mut()
+            .ok_or("history path schema")?;
         for item in entries {
+            if item["message"]["role"] == "assistant" {
+                // Validate the full reply before dropping its body and metadata.
+                // Recovery needs only the entry ID and role to locate a reply.
+                source_bytes(item)?;
+                *item = json!({
+                    "entry_id": item["entry_id"].take(),
+                    "message": {"role": "assistant"}
+                });
+            }
             charge(&mut path_bytes, source_bytes(item)?, PATH_BYTES)?;
-            join_text(item.pointer("/message/content"))?;
             let id = item["entry_id"]
                 .as_str()
                 .filter(|s| bounded(s))
                 .ok_or("history path id")?;
             order.push(id.to_owned());
-            if path.insert(id.to_owned(), item.clone()).is_some() {
+            if path.insert(id.to_owned(), item.take()).is_some() {
                 return Err("history path duplicate".into());
             }
         }
@@ -481,7 +488,7 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
     }
     // Queue messages carry correlation only, never history or a trusted flag.
     // Re-delivery is safe: extraction receipts bind effects to the original source.
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if cfg.extraction_enabled {
         let stored = crate::store::run_blocking(|| store.authenticated_history(&input.session_id))
             .await

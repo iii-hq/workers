@@ -1,4 +1,4 @@
-import { Brain } from 'lucide-react'
+import { Brain } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'

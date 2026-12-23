@@ -18,7 +18,7 @@ import {
   type PageRenderProps,
   PageShell,
   PageSidebar,
-  StatusDot,
+  LiveBadge,
   StatusPanel,
   Tabs,
   TabsContent,
@@ -26,7 +26,7 @@ import {
   TabsTrigger,
 } from '@iii-dev/console-ui'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { Box, Play, Plus, RefreshCw } from 'lucide-react'
+import { Box, Play, Plus, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { onSandboxSelected, takeSelectedSandbox } from '../lib/selection'
 import { ConsoleTab } from './ConsoleTab'
@@ -245,17 +245,15 @@ export function SandboxPage({
         description="MicroVM fleet · exec console · files"
         actions={
           <>
-            <span
-              className="cr-page-live"
+            <LiveBadge
+              live={live}
+              label={live ? undefined : 'Static'}
               title={
                 live
                   ? 'push only: fleet snapshots arrive through the observer of sandbox-code-runner::on-event'
                   : 'observer unavailable — use refresh'
               }
-            >
-              <StatusDot tone={live ? 'accent' : 'ink'} pulse={live} />
-              {live ? 'live' : 'static'}
-            </span>
+            />
             <Button
               variant="ghost"
               size="sm"

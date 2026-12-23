@@ -1,5 +1,5 @@
 {
-  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
+  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
   "function_id": "iii-cloud::values",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -386,7 +386,7 @@
                 "$ref": "#/definitions/ValueKind"
               }
             ],
-            "description": "Secret unless iii cloud stores it as a variable or it is the environment's address."
+            "description": "Secret unless iii cloud stores it as a variable or it is the environment's address (a name read only through the `secrets` worker stays a secret)."
           },
           "updated_at": {
             "type": [
@@ -396,6 +396,13 @@
           },
           "value": {
             "description": "Only a set variable's value in iii cloud; never a secret's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vault": {
+            "description": "`secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker: iii cloud gives the value to that worker's vault, with the containers as its readers.",
             "type": [
               "string",
               "null"

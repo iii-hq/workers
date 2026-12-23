@@ -1,13 +1,67 @@
 {
-  "description": "The page's own: the person's pick (`choice`, an option's label) or own words (`text`) for one open question of the selected environment's agent, through harness::ask::answer. Agents never call it.",
+  "description": "The page's own: the person's answer to an open question of the selected environment's agent, through harness::ask::answer: `answers` (one per question: choice, choices, other or skipped), or for a one-question ask `choice` (an option's label) or `text` (own words). Agents never call it.",
   "function_id": "iii-cloud::agent::answer",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
-    "description": "`iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).",
+    "definitions": {
+      "AskAnswer": {
+        "additionalProperties": false,
+        "description": "One question's answer: `choice` (single pick), `choices` (several picks, with `other` too), `other` alone (own words), or `skipped`.",
+        "properties": {
+          "choice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "header": {
+            "type": "string"
+          },
+          "other": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "header"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::agent::answer` input: `answers` (one per question, as `harness::ask::answer` takes them), or for a one-question ask one of `choice` (an option's label) or `text` (own words).",
     "properties": {
+      "answers": {
+        "default": null,
+        "items": {
+          "$ref": "#/definitions/AskAnswer"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "choice": {
         "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "handoff_id": {
+        "default": null,
+        "description": "The hand-off the page shows: another one is refused with `WRONG_CHAT`.",
         "type": [
           "string",
           "null"
@@ -32,8 +86,47 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "description": "`iii-cloud::agent::send` and `::answer` output.",
     "properties": {
+      "intent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`send`: what the turn may do, as the worker decided it."
+      },
       "session_id": {
         "type": "string"
       }

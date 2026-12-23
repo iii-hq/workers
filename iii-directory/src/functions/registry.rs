@@ -1,7 +1,7 @@
 //! `directory::registry::*` — HTTP proxy over
 //! `https://api.workers.iii.dev`.
 //!
-//! Two functions, mirroring the engine's `engine::workers::*` surface
+//! Kit discovery lives in `catalog`. The worker functions mirror the engine's `engine::workers::*` surface
 //! so callers learn one shape:
 //!
 //!   * `directory::registry::workers::list`  — list workers in the
@@ -36,6 +36,8 @@
 //!     (`1.2.3`). The legacy `?tag=` query param is not used.
 //!   * `GET {base}/w/{slug}/skills?version=…` →
 //!     `{ name, version, skills: [{path, content}] }`.
+
+mod catalog;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -300,11 +302,14 @@ impl RegistryCache {
             return;
         };
         let mut map = self.inner.write().await;
+        let now = Instant::now();
+        let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
+        map.retain(|_, entry| now.duration_since(entry.inserted_at) <= ttl);
         map.insert(
             key,
             CacheEntry {
                 value: v,
-                inserted_at: Instant::now(),
+                inserted_at: now,
             },
         );
     }
@@ -325,6 +330,7 @@ pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
 /// Register the registry proxy functions against a shared cache so a
 /// `configuration:updated` reload can clear it (and repoint `registry_url`).
 pub fn register_with_cache(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: RegistryCache) {
+    catalog::register(iii, cfg, cache.clone());
     register_worker_list(iii, cfg, cache.clone());
     register_worker_info(iii, cfg, cache);
 }
@@ -1063,6 +1069,25 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         let v: Option<serde_json::Value> = cache.get("k").await;
         assert!(v.is_none());
+    }
+
+    #[tokio::test]
+    async fn registry_cache_put_reclaims_only_expired_entries() {
+        let cache = RegistryCache::new(Duration::from_secs(60));
+        cache.put("old".into(), &1).await;
+        cache.put("fresh".into(), &2).await;
+        cache
+            .inner
+            .write()
+            .await
+            .get_mut("old")
+            .unwrap()
+            .inserted_at -= Duration::from_secs(61);
+
+        cache.put("new".into(), &3).await;
+        assert!(!cache.inner.read().await.contains_key("old"));
+        assert_eq!(cache.get::<u32>("fresh").await, Some(2));
+        assert_eq!(cache.get::<u32>("new").await, Some(3));
     }
 
     #[tokio::test]

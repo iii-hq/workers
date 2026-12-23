@@ -1,6 +1,6 @@
 import { Button, List, ListItem, Skeleton, StatusDot, StatusPanel } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Download, Plus } from 'lucide-react'
+import { Download, Plus } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'

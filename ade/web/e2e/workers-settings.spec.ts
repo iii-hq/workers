@@ -167,6 +167,33 @@ async function assertFieldUnobscured(page: Page) {
   expect(field.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1)
 }
 
+/**
+ * Buttons keep their desktop size at every width. On a touch screen an
+ * invisible `::after` grows the tap area to `--spacing-control-touch` (44px),
+ * so a target is measured as the larger of the two boxes.
+ */
+async function tapArea(locator: Locator) {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const after = getComputedStyle(element, '::after')
+    const grows = after.position === 'absolute'
+    return {
+      coarse: matchMedia('(pointer: coarse)').matches,
+      width: Math.max(
+        box.width,
+        grows ? Number.parseFloat(after.width) || 0 : 0,
+      ),
+      height: Math.max(
+        box.height,
+        grows ? Number.parseFloat(after.height) || 0 : 0,
+      ),
+    }
+  })
+}
+
+/** 44px on a touch screen; otherwise the smallest desktop control (28px). */
+const tapMin = (area: { coarse: boolean }) => (area.coarse ? 44 : 28)
+
 async function textPresentation(locator: Locator) {
   return locator.evaluate(async (element) => {
     const parent = (node: Element): Element | null => {
@@ -485,12 +512,15 @@ test('uses full-width drill-in settings in a fresh 720px pane while preserving n
           ).toBeLessThanOrEqual(commandRowBox.x + commandRowBox.width)
         }
       }
-      expect(commandBox.height).toBeGreaterThanOrEqual(48)
-      const commandCopy = await commandRow
-        .getByRole('button', { name: 'Copy run command', exact: true })
-        .boundingBox()
-      expect(commandCopy?.width).toBeGreaterThanOrEqual(48)
-      expect(commandCopy?.height).toBeGreaterThanOrEqual(48)
+      expect(commandBox.height).toBeGreaterThanOrEqual(36)
+      const commandCopy = await tapArea(
+        commandRow.getByRole('button', {
+          name: 'Copy run command',
+          exact: true,
+        }),
+      )
+      expect(commandCopy.width).toBeGreaterThanOrEqual(tapMin(commandCopy))
+      expect(commandCopy.height).toBeGreaterThanOrEqual(tapMin(commandCopy))
       const entrance = await page.evaluate(() => ({
         documentOverflow: document.documentElement.scrollWidth - innerWidth,
         scrollY,
@@ -855,7 +885,8 @@ test('undoes a discarded invalid worker draft without writing it', async ({
   ).toHaveCount(0)
   const undo = page.getByRole('button', { name: 'Undo discard', exact: true })
   await expect(undo).toBeVisible()
-  expect((await textPresentation(undo)).height).toBeGreaterThanOrEqual(48)
+  const undoArea = await tapArea(undo)
+  expect(undoArea.height).toBeGreaterThanOrEqual(tapMin(undoArea))
   expect(
     await page.evaluate(
       () =>
@@ -1270,12 +1301,13 @@ test.describe('touch worker controls', () => {
       for (const name of ['state', 'storage']) {
         const pill = pills.filter({ hasText: new RegExp(`^${name}`) })
         const presentation = await textPresentation(pill)
+        const area = await tapArea(pill)
         expect
-          .soft(presentation.height, `${width}px ${name} relationship height`)
-          .toBeGreaterThanOrEqual(width < 640 ? 48 : 28)
+          .soft(area.height, `${width}px ${name} relationship tap height`)
+          .toBeGreaterThanOrEqual(tapMin(area))
         expect
-          .soft(presentation.width, `${width}px ${name} relationship width`)
-          .toBeGreaterThanOrEqual(48)
+          .soft(area.width, `${width}px ${name} relationship tap width`)
+          .toBeGreaterThanOrEqual(tapMin(area))
         if (width >= 640) expect(presentation.height).toBeLessThanOrEqual(30)
         boxes.push(presentation)
       }
@@ -1582,7 +1614,8 @@ test('reports native filtered log clipboard success and failure while preserving
   page,
   browser,
 }) => {
-  test.setTimeout(120_000)
+  // 45 s alone, 84 to 126 s beside three others on a four-core runner.
+  test.setTimeout(240_000)
   await page.addInitScript(() => {
     const clipboard = {
       mode: 'success' as 'success' | 'failure',
@@ -1638,9 +1671,10 @@ test('reports native filtered log clipboard success and failure while preserving
         name: /^(Copy log|Log copied)$/,
       })
       const copyBox = await copy.boundingBox()
-      const followBox = await logTab
-        .getByRole('button', { name: 'Follow the log', exact: true })
-        .boundingBox()
+      const copyArea = await tapArea(copy)
+      const followArea = await tapArea(
+        logTab.getByRole('button', { name: 'Follow the log', exact: true }),
+      )
       const filterMetrics = await filter.evaluate((element) => {
         const style = getComputedStyle(element)
         const box = element.getBoundingClientRect()
@@ -1661,17 +1695,21 @@ test('reports native filtered log clipboard success and failure while preserving
       const toolbarOverflow = await logTab
         .getByRole('toolbar', { name: 'ade log', exact: true })
         .evaluate((element) => element.scrollWidth - element.clientWidth)
-      if (!copyBox || !followBox)
+      if (!copyBox)
         throw new Error('The native Copy and Follow controls must be painted')
-      expect.soft(copyBox.width).toBeGreaterThanOrEqual(width < 640 ? 48 : 30)
-      expect.soft(copyBox.height).toBeGreaterThanOrEqual(width < 640 ? 48 : 30)
+      expect.soft(copyArea.width).toBeGreaterThanOrEqual(tapMin(copyArea))
+      expect.soft(copyArea.height).toBeGreaterThanOrEqual(tapMin(copyArea))
       if (width === 1656) {
-        expect(copyBox.width).toBe(30)
-        expect(copyBox.height).toBe(30)
+        // The icon button's desktop size: `--spacing-control-md` (32px).
+        expect(copyBox.width).toBe(32)
+        expect(copyBox.height).toBe(32)
       } else {
-        expect.soft(followBox.width).toBeGreaterThanOrEqual(48)
-        expect.soft(followBox.height).toBeGreaterThanOrEqual(48)
-        expect.soft(filterMetrics.height).toBeGreaterThanOrEqual(48)
+        expect.soft(followArea.width).toBeGreaterThanOrEqual(tapMin(followArea))
+        expect
+          .soft(followArea.height)
+          .toBeGreaterThanOrEqual(tapMin(followArea))
+        // Inputs keep the desktop field height (`--spacing-control-lg`).
+        expect.soft(filterMetrics.height).toBeGreaterThanOrEqual(36)
       }
       expect(filterMetrics.textWidth).toBeLessThanOrEqual(
         filterMetrics.contentWidth,
@@ -1732,7 +1770,7 @@ test('reports native filtered log clipboard success and failure while preserving
               filterMetrics,
               toolbarOverflow,
               copyBox,
-              followBox,
+              followArea,
             },
             null,
             2,
@@ -2464,6 +2502,7 @@ for (const scenario of [
       )
       const retry = panel.getByRole('button', { name: 'Retry', exact: true })
       const retryBox = await retry.boundingBox()
+      const retryArea = await tapArea(retry)
       const detailBox = await panel
         .getByText('Mock registered schema is temporarily unavailable', {
           exact: false,
@@ -2486,11 +2525,8 @@ for (const scenario of [
           'The schema read error and its native Retry must be visible',
         )
       expect
-        .soft(
-          retryBox.height,
-          'reference Retry must retain the narrow48px target',
-        )
-        .toBeGreaterThanOrEqual(48)
+        .soft(retryArea.height, 'reference Retry keeps a full tap target')
+        .toBeGreaterThanOrEqual(tapMin(retryArea))
       expect
         .soft(retryBox.width, 'reference Retry must span the full recovery row')
         .toBeGreaterThanOrEqual(alertMetrics.width - 1)
@@ -5039,7 +5075,7 @@ test('keeps phone settings actions and searches at readable touch sizes without 
   }))
   expect
     .soft(searchMetrics.height, 'phone worker search height')
-    .toBeGreaterThanOrEqual(48)
+    .toBeGreaterThanOrEqual(36)
   expect
     .soft(searchMetrics.fontSize, 'phone worker search text size')
     .toBeGreaterThanOrEqual(16)
@@ -5051,14 +5087,15 @@ test('keeps phone settings actions and searches at readable touch sizes without 
   for (const width of [390, 450]) {
     await page.setViewportSize({ width, height: 900 })
     for (const name of ['Workers', 'Restart', 'Stop', 'Add worker']) {
-      const action = page.getByRole('button', { name, exact: true })
-      const box = await action.boundingBox()
+      const area = await tapArea(
+        page.getByRole('button', { name, exact: true }),
+      )
       expect
-        .soft(box?.width, `${name} ${width}px target width`)
-        .toBeGreaterThanOrEqual(48)
+        .soft(area.width, `${name} ${width}px target width`)
+        .toBeGreaterThanOrEqual(tapMin(area))
       expect
-        .soft(box?.height, `${name} ${width}px target height`)
-        .toBeGreaterThanOrEqual(48)
+        .soft(area.height, `${name} ${width}px target height`)
+        .toBeGreaterThanOrEqual(tapMin(area))
     }
     const header = page.getByRole('banner')
     const headerBox = await header.boundingBox()
@@ -5097,17 +5134,18 @@ test('keeps phone settings actions and searches at readable touch sizes without 
     ]) {
       const action = page.getByRole('button', { name, exact: true })
       await action.scrollIntoViewIfNeeded()
-      const metrics = await action.evaluate((element) => ({
-        width: element.getBoundingClientRect().width,
-        height: element.getBoundingClientRect().height,
-        shrink: getComputedStyle(element).flexShrink,
-      }))
+      const metrics = {
+        ...(await tapArea(action)),
+        shrink: await action.evaluate(
+          (element) => getComputedStyle(element).flexShrink,
+        ),
+      }
       expect
         .soft(metrics.width, `${name} ${width}px icon width`)
-        .toBeGreaterThanOrEqual(width === 390 ? 48 : 30)
+        .toBeGreaterThanOrEqual(tapMin(metrics))
       expect
         .soft(metrics.height, `${name} ${width}px icon height`)
-        .toBeGreaterThanOrEqual(width === 390 ? 48 : 30)
+        .toBeGreaterThanOrEqual(tapMin(metrics))
       expect
         .soft(metrics.shrink, `${name} must retain its allocated icon width`)
         .toBe('0')
@@ -5115,9 +5153,10 @@ test('keeps phone settings actions and searches at readable touch sizes without 
   }
   const build = page.getByRole('button', { name: /^Use build command/ })
   await build.scrollIntoViewIfNeeded()
+  const buildArea = await tapArea(build)
   expect
-    .soft((await build.boundingBox())?.height, 'phone build-on-start height')
-    .toBeGreaterThanOrEqual(48)
+    .soft(buildArea.height, 'phone build-on-start height')
+    .toBeGreaterThanOrEqual(tapMin(buildArea))
   await page
     .getByRole('button', { name: 'Add dependency', exact: true })
     .click()
@@ -6253,9 +6292,10 @@ test('recovers a failed declaration read through Retry without submitting a muta
   const detailBox = await detail.boundingBox()
   if (!retryBox || !detailBox)
     throw new Error('Retry and its error detail must be visible')
+  const retryArea = await tapArea(retry)
   expect
-    .soft(retryBox.height, 'Phone Retry must provide a 48px target')
-    .toBeGreaterThanOrEqual(48)
+    .soft(retryArea.height, 'Phone Retry keeps a full tap target')
+    .toBeGreaterThanOrEqual(tapMin(retryArea))
   expect
     .soft(retryBox.width, 'Phone Retry must fill the detail width')
     .toBeGreaterThanOrEqual(detailBox.width - 1)
@@ -6325,7 +6365,8 @@ test('retains the saved draft after a reload failure and disables fields while r
   if (!detailBox || !retryBox)
     throw new Error('The recovery detail and action must both be visible')
   expect(retryBox.y).toBeGreaterThanOrEqual(detailBox.y + detailBox.height)
-  expect(retryBox.height).toBeGreaterThanOrEqual(48)
+  const retryArea = await tapArea(retry)
+  expect(retryArea.height).toBeGreaterThanOrEqual(tapMin(retryArea))
   expect(retryBox.width).toBeGreaterThanOrEqual(detailBox.width - 1)
   await expect(command).toHaveValue(editedCommand)
   await expect(

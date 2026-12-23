@@ -42,7 +42,7 @@ fn text(entries: &[LoadedEntry], before: &str, answers: &HashMap<String, String>
 }
 
 // Prevents: the next agent getting thinking, images, progress copies or
-// bookkeeping entries, a wake or a teammate shown as the person, a card
+// bookkeeping entries, a notification or a teammate shown as the person, a card
 // without its answer, or a reordered history.
 #[test]
 fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
@@ -117,7 +117,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
         custom(
             "e13",
             "harness_switch",
-            json!({"from": "acp-codex", "to": "acp-claude"}),
+            json!({"from": "acp-codex", "to": "acp-opencode"}),
         ),
         with_origin(
             "e14",
@@ -127,7 +127,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
         with_origin("e15", "Check the parser too.", json!({"turn_id": "t2"})),
         assistant(
             "e16",
-            "acp-claude",
+            "acp-opencode",
             json!([
             {"type": "text", "text": "Still on it."},
             {"type": "function_call", "id": "c2", "function_id": "agent::read",
@@ -135,7 +135,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
         ),
         assistant(
             "e17",
-            "acp-claude",
+            "acp-opencode",
             json!([{"type": "function_call", "id": "c3",
             "function_id": "agent::subagent", "arguments": {"title": "Explore",
             "description": "map the code", "session_id": "s_child"}}]),
@@ -145,7 +145,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
         result("e19", "c3", "agent::subagent", "done: 4 files", false),
         assistant(
             "e20",
-            "acp-claude",
+            "acp-opencode",
             json!([{"type": "text", "text": "after"}]),
         ),
     ];
@@ -163,12 +163,12 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
 [call acp-codex] e6\nfunction: agent::plan\ntitle: Plan\nresult:\n[x] Read the code\n[ ] Fix the bug\n\n\
 [notice] e10: stopped by user.\n\n\
 [error] e11: agent crashed\n\n\
-[switch] e13: acp-codex -> acp-claude\n\n\
+[switch] e13: acp-codex -> acp-opencode\n\n\
 [notification] e14\n[notification] timer fired\n\n\
 [teammate message] e15\nCheck the parser too.\n\n\
-[assistant acp-claude] e16\nStill on it.\n\n\
-[call acp-claude] e16\nfunction: agent::read\ntitle: Read a.rs\ninput: {{\"path\":\"a.rs\"}}\nresult: none recorded\n\n\
-[call acp-claude] e17\nfunction: agent::subagent\ntitle: Explore\ninput: {{\"description\":\"map the code\",\"session_id\":\"s_child\"}}\nresult:\ndone: 4 files\n\
+[assistant acp-opencode] e16\nStill on it.\n\n\
+[call acp-opencode] e16\nfunction: agent::read\ntitle: Read a.rs\ninput: {{\"path\":\"a.rs\"}}\nresult: none recorded\n\n\
+[call acp-opencode] e17\nfunction: agent::subagent\ntitle: Explore\ninput: {{\"description\":\"map the code\",\"session_id\":\"s_child\"}}\nresult:\ndone: 4 files\n\
 </earlier_conversation>"
         )
     );
@@ -204,7 +204,7 @@ fn notices_about_the_agent_session_itself_are_left_out() {
         custom(
             "e6",
             "harness_switch",
-            json!({"from": "acp-codex", "to": "acp-claude"}),
+            json!({"from": "acp-codex", "to": "acp-opencode"}),
         ),
         person("e7", "now"),
     ];
@@ -212,7 +212,7 @@ fn notices_about_the_agent_session_itself_are_left_out() {
     assert!(!t.contains("e2") && !t.contains("e3"), "{t}");
     assert!(
         t.contains(
-            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-claude\n"
+            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-opencode\n"
         ),
         "{t}"
     );
@@ -406,9 +406,9 @@ fn long_texts_and_long_results_are_cut_head_and_tail() {
         "{t}"
     );
 
-    let wake = with_origin("e2", &long, json!({"notification": true, "binding": "b1"}));
+    let notice = with_origin("e2", &long, json!({"notification": true, "binding": "b1"}));
     let t = render_entries(
-        &[person("e1", "go"), wake, person("e3", "now")],
+        &[person("e1", "go"), notice, person("e3", "now")],
         "e3",
         &HashMap::new(),
         400,
@@ -571,7 +571,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     let x = "x".repeat(30);
     let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
     let entries = [
-        with_origin("n1", "wake", json!({"notification": true, "binding": "b1"})),
+        with_origin("n1", "ping", json!({"notification": true, "binding": "b1"})),
         with_origin("t1", "hey", json!({"turn_id": "t0"})),
         person("e2", "first"),
         reply("e3"),
@@ -591,7 +591,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     assert_eq!(
         rendered.text,
         format!(
-            "{FRAMING}\n{OPEN_TAG}\n[notification] n1\nwake\n\n[teammate message] t1\nhey\n\n[person] e2\nfirst\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e3 to e4)."
+            "{FRAMING}\n{OPEN_TAG}\n[notification] n1\nping\n\n[teammate message] t1\nhey\n\n[person] e2\nfirst\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e3 to e4)."
         )
     );
 }

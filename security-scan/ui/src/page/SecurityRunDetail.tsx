@@ -13,7 +13,7 @@ import {
   RefreshCw,
   TriangleAlert,
   WandSparkles,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type RefObject, useMemo, useState } from 'react'
 import {
   canRequestPatchSuggestions,

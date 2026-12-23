@@ -65,9 +65,7 @@ const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // parentheses; `;` stays, it only ends an entity and `&` is escaped). A backtick becomes an entity: a bare
 // one would pair with the code spans around it.
 const inert = (text: string) =>
-  text
-    .replace(/\s+/g, ' ')
-    .replace(/[!-\/:<-@\[-`{-~]/g, (char) => (char === '`' ? '&#96;' : `\\${char}`))
+  text.replace(/\s+/g, ' ').replace(/[!-/:<-@[-`{-~]/g, (char) => (char === '`' ? '&#96;' : `\\${char}`))
 
 /**
  * Replace every case-insensitive key of `tickets` with
@@ -93,7 +91,10 @@ export function linkTicketKeys(markdown: string, tickets: readonly LinkedTicket[
   )
   if (byKey.size === 0 || BARE_CR.test(markdown) || DEFINITION.test(markdown)) return markdown
   const tails = new Map(
-    [...byKey].map(([key, ticket]) => [key, `](${TICKET_HREF}${ticket.key} "${inert(`${ticket.title} · ${ticket.status}`)}")`]),
+    [...byKey].map(([key, ticket]) => [
+      key,
+      `](${TICKET_HREF}${ticket.key} "${inert(`${ticket.title} · ${ticket.status}`)}")`,
+    ]),
   )
   const keys = [...byKey.keys()].map(escapeRe).join('|')
   // No lookbehind (older Safari): the characters around a key are tested by offset. The `iu` flags also

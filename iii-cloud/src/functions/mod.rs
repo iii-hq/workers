@@ -42,6 +42,7 @@ pub const DISCONNECT_ID: &str = "iii-cloud::disconnect";
 pub const CHECK_CANCEL_ID: &str = "iii-cloud::check::cancel";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
+pub const HANDOFF_BIND_ID: &str = "iii-cloud::handoff::bind";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
 pub const HANDOFF_WORKTREE_ID: &str = "iii-cloud::handoff::worktree";
@@ -86,16 +87,17 @@ pub const AUTO_DEPLOY_DESC: &str = "Deploy the automatic hand-off's newest ready
 pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
-pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be woken when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
-pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.";
+pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
+pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.";
+pub const HANDOFF_BIND_DESC: &str = "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
 pub const HANDOFF_BRIEF_DESC: &str = "Your brief, and only it: where to work, the base, the compose file, the problems (id, code, owner, severity, title, detail, file, line, fix) split into yours and the person's, the deploy failure when there is one, the next step, and run_failure ({stage, code, message, log_tail}) when your hand-off's latest local run failed. handoff_id is the id or the 8 characters of the marker line.";
 pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, branch, base, created, merged_from, conflict}. Work only there, never in the person's folder. A hand-off that points at the person's folder gets one now (from the environment's branch, the person's branch merged in) and works there from then on; the page's selection does not change. handoff_id defaults to the selected environment's open hand-off.";
 pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
-pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat. Agents never call it.";
-pub const AGENT_ANSWER_DESC: &str = "The page's own: the person's pick (`choice`, an option's label) or own words (`text`) for one open question of the selected environment's agent, through harness::ask::answer. Agents never call it.";
-pub const VALUES_DESC: &str = "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.";
+pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`). handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.";
+pub const AGENT_ANSWER_DESC: &str = "The page's own: the person's answer to an open question of the selected environment's agent, through harness::ask::answer: `answers` (one per question: choice, choices, other or skipped), or for a one-question ask `choice` (an option's label) or `text` (own words). Agents never call it.";
+pub const VALUES_DESC: &str = "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.";
 pub const VALUES_SAVE_DESC: &str = "The page's own: write the values the person chose to iii cloud, one by one, and the run's .env where the compose file reads `${NAME}`. Agents never call it.";
 pub const VALUES_SKIP_DESC: &str = "The page's own: skip names for now in the selected environment (`skip: false` undoes it). A skipped name gets an empty value in the run here and no LOCAL_VARIABLE_UNSET; EMPTY_DEFAULT_VARIABLE turns to info; SECRET_MISSING stays a block. Agents never call it.";
 pub const PROBLEM_SKIP_DESC: &str = "The page's own: skip a cloud warning for now in the selected environment (`skip: false` undoes it); only LOCAL_CONFIG_NOT_SET. The next check shows it skipped, as info. Agents never call it.";
@@ -171,6 +173,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
         spec::<HandoffRequest, HandoffResponse>(HANDOFF_ID, HANDOFF_DESC),
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
+        spec::<HandoffBindRequest, AgentSent>(HANDOFF_BIND_ID, HANDOFF_BIND_DESC),
         spec::<HandoffProgressRequest, HandoffProgressResponse>(
             HANDOFF_PROGRESS_ID,
             HANDOFF_PROGRESS_DESC,
@@ -503,6 +506,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_STOP_DESC,
         false,
         |c, r: HandoffStopRequest| async move { crate::handoff::stop(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        HANDOFF_BIND_ID,
+        HANDOFF_BIND_DESC,
+        false,
+        |c, r: HandoffBindRequest| async move { crate::handoff::bind(&c, r).await },
     );
     register(
         iii,

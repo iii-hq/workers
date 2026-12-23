@@ -1,6 +1,6 @@
 {
   "function_id": "browser::sessions::start",
-  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good.",
+  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "StartInput",
@@ -27,6 +27,22 @@
         "default": null,
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "proxy": {
+        "description": "Incognito only: send this tab's traffic through a proxy, `scheme://host:port` with scheme http, https, socks4 or socks5 (no credentials: a proxy login is refused, and call inputs are traced). Other tabs keep their own network path. Chromium sends WebRTC UDP direct, and with socks4 resolves hostnames locally; use socks5 or http(s) when DNS must go through the proxy. The operator lists the proxies a tab may use in `allowed_proxies`; with that list empty (the default) every proxy is refused. Use it to browse from another network or region in one tab, or to keep one identity's traffic apart from the rest.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "proxy_bypass": {
+        "description": "With `proxy` only: hosts that skip the proxy, in Chromium's bypass list syntax (hosts and patterns separated by `;` or `,`, e.g. `*.internal.example;10.0.0.0/8`). Chromium sends loopback and link-local addresses direct unless the list has `<-loopback>`.",
+        "default": null,
+        "type": [
+          "string",
           "null"
         ]
       },

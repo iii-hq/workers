@@ -1,6 +1,6 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Check, ChevronDown, LoaderCircle, Search } from 'lucide-react'
+import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -339,7 +339,7 @@ export function Selector<T extends string>({
               aria-invalid={invalidState}
               aria-describedby={describedBy || undefined}
               className={cn(
-                'iii-ui-motion-control inline-flex h-12 w-full min-w-0 items-center justify-between gap-2 rounded-sm border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-hover focus:border-ring focus:outline-none disabled:pointer-events-none disabled:opacity-40 sm:h-9 sm:text-sm',
+                'iii-ui-motion-control inline-flex h-12 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-active focus:border-ring focus:outline-none disabled:pointer-events-none disabled:opacity-40 sm:h-9 sm:text-sm',
                 open && 'border-ring',
                 invalidVisual && 'bg-alert-muted',
               )}
@@ -407,7 +407,7 @@ export function Selector<T extends string>({
                         : `${listboxId}-option-${activeIndex}`
                     }
                     aria-describedby={statusId}
-                    className="iii-ui-selector-search w-full rounded-sm border border-transparent bg-surface py-2 pr-3 pl-10 text-ink outline-none placeholder:text-ink focus:border-ring"
+                    className="iii-ui-selector-search w-full rounded-md border border-transparent bg-surface py-2 pr-3 pl-10 text-ink outline-none placeholder:text-ink focus:border-ring"
                   />
                 </div>
 

@@ -6,7 +6,7 @@
    one. Escape or ← steps back a level. */
 
 import { IconButton, List, Separator, uiClasses } from '@iii-dev/console-ui'
-import { ArrowLeft, ChevronRight } from 'lucide-react'
+import { ArrowLeft, ChevronRight } from '@iii-workers/icons'
 import { Fragment, type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import {
   type BranchActionId,

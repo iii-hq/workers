@@ -1,6 +1,6 @@
 /** `sandbox::fs::mv` — src → dst. */
 
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight } from '@iii-workers/icons'
 import { fsMvRequestSchema, fsMvResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'
 

@@ -1005,9 +1005,10 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.7.1"
+version = "1.7.4"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "futures",
  "iii-console-ui",
@@ -1310,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "provider-opencode-go"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "clap",
  "futures",

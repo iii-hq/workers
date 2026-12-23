@@ -1,4 +1,11 @@
-import { ArrowLeft, Check, GripVertical, Plus, Search, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  GripVertical,
+  Plus,
+  Search,
+  X,
+} from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   type CSSProperties,
@@ -8,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogContent,
@@ -15,8 +23,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
-import { Button } from '@/components/ui/Button'
 import { eyebrowClassName } from '@/components/ui/Eyebrow'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
+import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -28,17 +38,20 @@ import {
   pinModel,
   unpinModel,
 } from '@/lib/pinned-models'
+import { accountOf } from '@/lib/provider-accounts'
+import { connectionKindOf } from '@/lib/provider-connection'
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
+import { AccountTag, ConnectionIcon, ModelIdentityMeta } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import {
   formatEffortLabel,
   formatModelLabel,
-  formatProviderLabel,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 import { ProviderIcon } from './ProviderIcon'
@@ -97,7 +110,7 @@ function providerColumns(
         provider !== undefined && provider.credential_env_var === undefined
       return {
         id,
-        label: provider?.display_name ?? formatProviderLabel(id) ?? id,
+        label: providerName(id, provider?.display_name) ?? id,
         provider,
         options: models,
         usable: models.length > 0 && (configured || ownsAuthentication),
@@ -177,6 +190,7 @@ export function ModelLibraryDialog({
   }, [open])
   const optionsById = new Map(options.map((option) => [option.id, option]))
   const providerById = new Map(providers.map((p) => [p.id, p]))
+  const accounts = useModelAccounts(providers)
   // Search: every word must appear in the model's name, its id or its
   // provider's name, so "opus 4" or "copilot gpt" narrows across providers.
   // A provider with nothing matching drops out of the columns.
@@ -192,6 +206,66 @@ export function ModelLibraryDialog({
     )
     return found.length > 0 ? [{ ...column, options: found }] : []
   })
+
+  /** A library row: the model, pinned or not; in a search (`identity`) it
+   *  also names its provider, how it is paid for and the account, since the
+   *  results sit under no provider heading. */
+  const renderLibraryRow = (
+    option: ModelOption,
+    column: ProviderColumn,
+    identity: boolean,
+  ) => {
+    const pinnedHere = isPinned(pinned, option.id)
+    const label = formatModelLabel(option.label)
+    const canPin = !disabled && !column.unavailable
+    return (
+      <li
+        key={option.id}
+        draggable={canPin}
+        onDragStart={(event) => onDragStart(event, option.id)}
+        onDragEnd={onDragEnd}
+        className={cn(
+          'flex h-11 items-center gap-2 rounded-md bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
+          canPin && 'cursor-grab active:cursor-grabbing',
+          dragId === option.id && 'opacity-50',
+          column.unavailable && 'opacity-50',
+        )}
+      >
+        <Pressable
+          data-model-option={option.id}
+          disabled={!canPin}
+          aria-pressed={pinnedHere}
+          title={
+            pinnedHere
+              ? `Unpin ${label}`
+              : full
+                ? `Pin ${label} in place of the last pin`
+                : `Pin ${label}`
+          }
+          onClick={() => togglePin(option.id)}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink disabled:cursor-default"
+        >
+          <span className="min-w-0 truncate">{label}</span>
+          {identity ? (
+            <ModelIdentityMeta
+              providerId={column.id}
+              providerLabel={column.label}
+              provider={column.provider}
+              account={accountOf(accounts, column.id)}
+              className="mr-auto"
+            />
+          ) : null}
+          {pinnedHere ? (
+            <Check className="size-4 shrink-0 text-ink" aria-hidden />
+          ) : null}
+        </Pressable>
+        <GripVertical
+          className="size-4 shrink-0 text-ink-ghost @max-md:hidden"
+          aria-hidden
+        />
+      </li>
+    )
+  }
 
   const effortFor = (id: ModelId): ThinkingLevel =>
     pinned.find((entry) => entry.id === id)?.effort ??
@@ -274,17 +348,23 @@ export function ModelLibraryDialog({
             {/* Title leads, the dialog's two controls trail on the same row
  (pr-14 clears the close button); in a narrow dialog they
  wrap under the description instead of squeezing it. */}
-            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2">
+            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2 @max-md:px-4 @max-md:pr-14">
               <DialogHeader className="min-w-[min(100%,24rem)] flex-1">
                 <DialogTitle>Models</DialogTitle>
                 <DialogDescription>
-                  Pin up to five models for the quick menu. Drag to arrange
-                  them. A new chat starts on your last chat&apos;s model, or the
-                  first one here.
+                  Pin up to five models for the quick menu.{' '}
+                  {/* Touch has no drag: a narrow dialog says what a tap does. */}
+                  <span className="@max-md:hidden">
+                    Drag to arrange them. A new chat starts on your last
+                    chat&apos;s model, or the first one here.
+                  </span>
+                  <span className="@md:hidden">
+                    Tap a model to pin or unpin it.
+                  </span>
                 </DialogDescription>
               </DialogHeader>
-              <div className="flex max-w-full shrink-0 items-center gap-2">
-                <div className="flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
+              <div className="flex max-w-full shrink-0 items-center gap-2 @max-md:w-full">
+                <div className="flex h-control-md w-56 min-w-0 items-center @max-md:w-auto @max-md:flex-1 gap-2 rounded-md border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
                   <Search
                     className="size-4 shrink-0 text-ink-faint"
                     aria-hidden
@@ -313,18 +393,17 @@ export function ModelLibraryDialog({
                     className="h-full min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
                   />
                   {query ? (
-                    <button
-                      type="button"
-                      aria-label="Clear search"
+                    <IconButton
+                      label="Clear search"
+                      size="xs"
                       disabled={addBusy}
                       onClick={() => {
                         setQuery('')
                         searchRef.current?.focus()
                       }}
-                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
                       <X className="size-4" aria-hidden />
-                    </button>
+                    </IconButton>
                   ) : null}
                 </div>
                 <Button
@@ -341,7 +420,7 @@ export function ModelLibraryDialog({
               </div>
             </div>
             <div
-              className="min-h-0 flex-1 overflow-y-auto px-6 pb-6"
+              className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 @max-md:px-4"
               onScroll={onCatalogScroll}
             >
               {/* The slots stay put while the catalog scrolls under them:
@@ -355,12 +434,17 @@ export function ModelLibraryDialog({
                 data-scrolled={scrolled || undefined}
                 className={cn(
                   'sticky top-0 z-10 -mx-6 bg-dialog-surface px-6 pt-4 pb-4',
-                  scrolled && 'shadow-[0_1px_0_var(--color-edge)]',
+                  /* Narrow: five tall cards would fill the screen and leave
+                     the catalog a sliver, and touch cannot drag anyway, so
+                     the pins are a short list that scrolls away. */
+                  '@max-md:static @max-md:-mx-4 @max-md:px-4',
+                  scrolled &&
+                    'shadow-[0_1px_0_var(--color-edge)] @max-md:shadow-none',
                 )}
               >
                 <ul
                   aria-label="pinned models"
-                  className="grid grid-cols-2 gap-3 @md:grid-cols-3 @3xl:grid-cols-5"
+                  className="grid grid-cols-1 gap-2 @md:grid-cols-3 @md:gap-3 @3xl:grid-cols-5"
                 >
                   {slots.map((slot, index) => {
                     const option = slot ? optionsById.get(slot.id) : undefined
@@ -369,9 +453,7 @@ export function ModelLibraryDialog({
                       ? providerById.get(providerId)
                       : undefined
                     const providerLabel =
-                      provider?.display_name ??
-                      formatProviderLabel(providerId) ??
-                      ''
+                      providerName(providerId, provider?.display_name) ?? ''
                     const over = overSlot === index
                     return (
                       <li
@@ -396,7 +478,10 @@ export function ModelLibraryDialog({
                           if (overSlot === index) setOverSlot(null)
                         }}
                         onDrop={(event) => dropOnSlot(event, index)}
-                        className="relative h-28"
+                        className={cn(
+                          'relative h-32 @max-md:h-12',
+                          !slot && '@max-md:hidden',
+                        )}
                       >
                         {/* The card is what moves: a pin that changes slot
  slides to its new place. */}
@@ -413,6 +498,8 @@ export function ModelLibraryDialog({
                           }}
                           className={cn(
                             'group absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl p-3 text-center transition-colors',
+                            // Narrow: one row (mark, name, effort, Default, unpin).
+                            '@max-md:flex-row @max-md:justify-start @max-md:gap-3 @max-md:rounded-lg @max-md:py-0 @max-md:pr-1.5 @max-md:pl-3 @max-md:text-left',
                             slot
                               ? 'cursor-grab bg-panel-raised border border-border active:cursor-grabbing dark:border-edge'
                               : 'border border-dashed border-border dark:border-edge',
@@ -425,6 +512,7 @@ export function ModelLibraryDialog({
                               className={cn(
                                 eyebrowClassName,
                                 'absolute top-2 left-2 rounded-sm bg-surface px-1.5 py-0.5 text-ink-faint',
+                                '@max-md:static @max-md:order-3 @max-md:shrink-0',
                               )}
                             >
                               Default
@@ -438,33 +526,46 @@ export function ModelLibraryDialog({
                                 providerIconSvg={provider?.icon_svg}
                                 providerLabel={providerLabel}
                                 providerId={providerId}
-                                className="size-7 text-ink"
+                                className="size-7 shrink-0 text-ink @max-md:size-6"
                               />
-                              <span className="max-w-full truncate text-sm text-ink">
+                              <span className="max-w-full shrink-0 truncate text-sm text-ink @max-md:min-w-0 @max-md:flex-1 @max-md:shrink">
                                 {formatModelLabel(option.label)}
                               </span>
                               <span
                                 className={cn(
                                   eyebrowClassName,
-                                  'text-ink-faint',
+                                  'text-ink-faint @max-md:order-2 @max-md:shrink-0',
+                                  // A narrow row names only a chosen effort.
+                                  slot.effort === 'default' && '@max-md:hidden',
                                 )}
                               >
                                 {slot.effort === 'default'
                                   ? 'Model default'
                                   : formatEffortLabel(slot.effort)}
                               </span>
-                              <span className="sr-only">{providerLabel}</span>
+                              <ModelIdentityMeta
+                                providerId={providerId}
+                                providerLabel={providerLabel}
+                                provider={provider}
+                                account={accountOf(accounts, providerId)}
+                                className="max-w-full text-xs @max-md:hidden"
+                              />
                               {!disabled ? (
-                                <button
-                                  type="button"
-                                  aria-label={`Unpin ${formatModelLabel(option.label)}`}
-                                  onClick={() =>
-                                    onPinnedChange(unpinModel(pinned, slot.id))
-                                  }
-                                  className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md text-ink-faint opacity-0 transition-opacity hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 group-hover:opacity-100"
-                                >
-                                  <X className="size-4" aria-hidden />
-                                </button>
+                                // Unpin shows on the slot's hover or when the
+                                // keyboard lands on it.
+                                <span className="absolute top-1.5 right-1.5 flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100 @max-md:static @max-md:order-4 @max-md:opacity-100">
+                                  <IconButton
+                                    label={`Unpin ${formatModelLabel(option.label)}`}
+                                    size="sm"
+                                    onClick={() =>
+                                      onPinnedChange(
+                                        unpinModel(pinned, slot.id),
+                                      )
+                                    }
+                                  >
+                                    <X className="size-4" aria-hidden />
+                                  </IconButton>
+                                </span>
                               ) : null}
                             </>
                           ) : (
@@ -487,7 +588,52 @@ export function ModelLibraryDialog({
                 onDrop={dropOnLibrary}
                 className="mt-4 grid gap-x-6 gap-y-8 [grid-template-columns:repeat(auto-fill,minmax(14rem,1fr))]"
               >
-                {columns.map((column) => (
+                {searching && columns.length > 0 ? (
+                  // A search is one list, no provider headings: each row
+                  // names its provider; one needing setup is one row.
+                  <section
+                    aria-label="matching models"
+                    data-library-search
+                    className="col-span-full min-w-0"
+                  >
+                    <ul className="flex flex-col gap-2">
+                      {columns.flatMap((column) =>
+                        column.usable
+                          ? column.options.map((option) =>
+                              renderLibraryRow(option, column, true),
+                            )
+                          : [
+                              <li key={`configure:${column.id}`}>
+                                <Pressable
+                                  disabled={disabled}
+                                  data-configure-provider={column.id}
+                                  onClick={() =>
+                                    setView({ kind: 'provider', id: column.id })
+                                  }
+                                  className="flex h-11 w-full items-center gap-2 rounded-md border border-dashed border-border px-3 text-left text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
+                                >
+                                  <ProviderIcon
+                                    iconSvg={
+                                      column.provider?.icon_svg ??
+                                      bundledProviderMark(column.id)
+                                    }
+                                    label={column.label}
+                                    providerId={column.id}
+                                    className="text-ink-faint"
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    {column.unavailable
+                                      ? `${column.label} not loaded`
+                                      : `Configure ${column.label}`}
+                                  </span>
+                                </Pressable>
+                              </li>,
+                            ],
+                      )}
+                    </ul>
+                  </section>
+                ) : null}
+                {(searching ? [] : columns).map((column) => (
                   <section
                     key={column.id}
                     aria-label={column.label}
@@ -505,83 +651,49 @@ export function ModelLibraryDialog({
                         className="text-ink-faint"
                       />
                       <span className="min-w-0 truncate">{column.label}</span>
+                      <ConnectionIcon
+                        kind={connectionKindOf(
+                          column.id,
+                          column.provider,
+                          accountOf(accounts, column.id),
+                        )}
+                      />
+                      <AccountTag
+                        account={accountOf(accounts, column.id)}
+                        className="max-w-24"
+                      />
                       {column.usable ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="quiet"
+                          size="xs"
                           onClick={() =>
                             setView({ kind: 'provider', id: column.id })
                           }
-                          className="ml-auto shrink-0 rounded-sm text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                          className="-mr-2 ml-auto"
                         >
                           Configure
-                        </button>
+                        </Button>
                       ) : null}
                     </h3>
                     {column.usable ? (
                       <ul className="flex flex-col gap-2">
-                        {column.options.map((option) => {
-                          const pinnedHere = isPinned(pinned, option.id)
-                          const label = formatModelLabel(option.label)
-                          const canPin = !disabled && !column.unavailable
-                          return (
-                            <li
-                              key={option.id}
-                              draggable={canPin}
-                              onDragStart={(event) =>
-                                onDragStart(event, option.id)
-                              }
-                              onDragEnd={onDragEnd}
-                              className={cn(
-                                'flex h-11 items-center gap-2 rounded-lg bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
-                                canPin && 'cursor-grab active:cursor-grabbing',
-                                dragId === option.id && 'opacity-50',
-                                column.unavailable && 'opacity-50',
-                              )}
-                            >
-                              <button
-                                type="button"
-                                data-model-option={option.id}
-                                disabled={!canPin}
-                                aria-pressed={pinnedHere}
-                                title={
-                                  pinnedHere
-                                    ? `Unpin ${label}`
-                                    : full
-                                      ? `Pin ${label} in place of the last pin`
-                                      : `Pin ${label}`
-                                }
-                                onClick={() => togglePin(option.id)}
-                                className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink focus-visible:outline-none disabled:cursor-default"
-                              >
-                                <span className="truncate">{label}</span>
-                                {pinnedHere ? (
-                                  <Check
-                                    className="size-4 shrink-0 text-ink"
-                                    aria-hidden
-                                  />
-                                ) : null}
-                              </button>
-                              <GripVertical
-                                className="size-4 shrink-0 text-ink-ghost"
-                                aria-hidden
-                              />
-                            </li>
-                          )
-                        })}
+                        {column.options.map((option) =>
+                          renderLibraryRow(option, column, false),
+                        )}
                       </ul>
                     ) : (
-                      <button
-                        type="button"
+                      <Pressable
                         disabled={disabled}
                         onClick={() =>
                           setView({ kind: 'provider', id: column.id })
                         }
-                        className="flex h-11 w-full items-center justify-center rounded-lg px-3 text-sm text-ink-faint border border-dashed border-border dark:border-edge hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+                        className="flex h-control-touch w-full items-center justify-center rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
                       >
                         {column.unavailable
                           ? `${column.label} not loaded`
                           : `Configure ${column.label}`}
-                      </button>
+                      </Pressable>
                     )}
                   </section>
                 ))}
@@ -608,35 +720,37 @@ export function ModelLibraryDialog({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col font-inter">
             <div className="flex shrink-0 items-center gap-3 px-5 pt-4 pb-3 pr-14">
-              <button
-                type="button"
-                aria-label="back to models"
+              <IconButton
+                label="back to models"
+                tooltip="Back to models"
+                size="lg"
                 disabled={addBusy}
                 onClick={() =>
                   guard.tryNavigate(() => setView({ kind: 'library' }))
                 }
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <ArrowLeft className="size-4" aria-hidden />
-              </button>
+              </IconButton>
               {view.kind === 'provider' ? (
                 <ProviderIcon
                   iconSvg={providerById.get(view.id)?.icon_svg}
                   label={
-                    providerById.get(view.id)?.display_name ??
-                    formatProviderLabel(view.id) ??
-                    view.id
+                    providerName(
+                      view.id,
+                      providerById.get(view.id)?.display_name,
+                    ) ?? view.id
                   }
                   providerId={view.id}
                   className="size-6 text-ink"
                 />
               ) : null}
               <div className="min-w-0 flex-1">
-                <DialogTitle className="text-[17px] font-semibold">
+                <DialogTitle className="text-lg font-semibold">
                   {view.kind === 'provider'
-                    ? (providerById.get(view.id)?.display_name ??
-                      formatProviderLabel(view.id) ??
-                      view.id)
+                    ? (providerName(
+                        view.id,
+                        providerById.get(view.id)?.display_name,
+                      ) ?? view.id)
                     : 'Add a provider'}
                 </DialogTitle>
                 <DialogDescription className="text-body text-ink-faint">

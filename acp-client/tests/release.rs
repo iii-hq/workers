@@ -6,11 +6,11 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use acp_client::background::{ListRequest, STEER_METHOD, StopRequest};
 use acp_client::config::check_agent;
+use acp_client::options::SCOPE as OPTIONS_SCOPE;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::{Started, ask_open_echo, boot, eventually, fast_run};
@@ -445,87 +445,166 @@ async fn stop_and_card_answers_reach_the_other_agents_turn() {
     assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
 }
 
-const SHELL: &str = "b00000001";
-
-/// A turn whose Bash call leaves a shell in the background, as Claude Code
-/// reports it. No `.output` file is ever written: it runs until its process goes.
-fn leaves_a_shell() -> Value {
-    let meta = json!({"claudeCode": {"toolName": "Bash"}});
-    let input = json!({"command": "sleep 600", "run_in_background": true});
-    let response = json!({"stdout": "", "backgroundTaskId": SHELL});
-    let hook = json!({"claudeCode": {"toolName": "Bash", "toolResponse": response}});
-    json!({"prompts": [{"updates": [
-        {"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "status": "pending", "title": "Terminal", "kind": "execute", "rawInput": {}, "_meta": meta},
-        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "rawInput": input, "_meta": meta},
-        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "_meta": hook},
-        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed", "rawOutput": "", "_meta": meta},
-    ]}]})
-}
-
-/// The agent's `TMPDIR` in a temp folder, so no file of this machine is read.
-fn tmpdir_env(tmp: &tempfile::TempDir) -> Value {
-    json!({"env": {"TMPDIR": tmp.path().to_str().unwrap()}})
-}
-
-/// The state of `id` in `acp-client::background::list {all: true}` of s1
-/// (registered on the iii client, not the fake host: the handler is this call).
-async fn background_state(s: &Started, id: &str) -> Option<String> {
-    let req = ListRequest {
-        session_id: "s1".into(),
-        all: true,
-    };
-    let answer = s.manager.background_list(req).await.unwrap();
-    let items = answer["items"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"] == id)?;
-    item["state"].as_str().map(str::to_string)
-}
-
-async fn shell_running(s: &Started) {
+#[tokio::test]
+async fn a_release_that_is_late_or_cannot_tell_leaves_the_chat_as_it_is() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
     s.turn("s1", "t1", json!({})).await.unwrap();
     s.completed("s1", "t1").await;
-    turn_over(s, "s1").await;
-    assert_eq!(background_state(s, SHELL).await.as_deref(), Some("running"));
-}
-
-#[tokio::test]
-async fn a_release_ends_the_background_items_as_lost() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = boot(leaves_a_shell(), tmpdir_env(&tmp), fast_run()).await;
-    shell_running(&s).await;
-
-    // A running background item does not hold the release up.
-    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
-    assert_eq!(live_sessions(&s).await, 0);
-    eventually("the shell is lost", || async {
-        background_state(&s, SHELL).await.as_deref() == Some("lost")
-    })
-    .await;
+    turn_over(&s, "s1").await;
+    let picked = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
-    assert_eq!(row["agent"], "fake");
-    assert!(row.get("acp_session_id").is_none(), "{row}");
+
+    type Harness = fn(&Value) -> Result<Value, String>;
+    // The other agent's release, asked before the chat moved here, arrives
+    // now. Then one that cannot read which harness the chat runs in.
+    let late: Harness = |_| Ok(json!({"meta": {"harness": "acp-fake"}}));
+    let away: Harness = |_| Err("session-manager is away".into());
+    for (harness, through, why) in [
+        (late, "acp-other::harness::release", "another harness"),
+        (away, RELEASE, "session-manager is away"),
+    ] {
+        s.host.answer_with("session::get", harness);
+        let asked = s.host.invoke(through, json!({"session_id": "s1"}));
+        let refused = asked.await.unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(live_sessions(&s).await, 1);
+        assert_eq!(s.host.state_value(SESSION_SCOPE, "s1").unwrap(), row);
+        assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s1").unwrap(), picked);
+    }
 }
 
 #[tokio::test]
-async fn another_agents_turn_ends_the_earlier_agents_background_items() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = boot(leaves_a_shell(), tmpdir_env(&tmp), fast_run()).await;
-    s.add_agent("other").await;
-    shell_running(&s).await;
-    s.agent.rewrite(says("ok"));
+async fn a_release_keeps_what_the_chat_picked_after_it_began() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let pick = |value: &str| {
+        let set = json!({"session_id": "s1", "id": "mode", "value": value});
+        s.host.invoke("acp-fake::harness::options::set", set)
+    };
+    pick("auto").await.unwrap();
 
-    // The release was skipped: the row still names the earlier agent.
-    s.turn_for("other", "s1", "t2", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
-    eventually("the earlier agent's shell is lost", || async {
-        background_state(&s, SHELL).await.as_deref() == Some("lost")
+    // One that outlived its caller gets to the options after the chat, back
+    // with this agent, picked again.
+    let slow = Duration::from_millis(600);
+    s.host.delay_state("state::get", SESSION_SCOPE, slow, 1);
+    let release = s.host.invoke(RELEASE, json!({"session_id": "s1"}));
+    let (released, _) = tokio::join!(release, async {
+        tokio::time::sleep(slow / 3).await;
+        pick("default").await.unwrap()
+    });
+    assert_eq!(released.unwrap(), json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(stored["values"], json!({"mode": "default"}), "{stored}");
+}
+
+#[tokio::test]
+async fn a_release_that_stalled_leaves_what_the_chat_picked_in_its_next_harness() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+
+    // It was let in while the chat ran here, and reads the chat's options
+    // only after the chat moved to the other agent and picked there.
+    let slow = Duration::from_millis(600);
+    (s.host).delay_state("acp-client::state::get", OPTIONS_SCOPE, slow, 1);
+    let release = s.host.invoke(RELEASE, json!({"session_id": "s1"}));
+    let (released, _) = tokio::join!(release, async {
+        tokio::time::sleep(slow / 3).await;
+        let there = json!({"meta": {"harness": "acp-other"}});
+        s.host.answer("session::get", there);
+        let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+        let picked = s.host.invoke("acp-other::harness::options::set", set);
+        picked.await.unwrap()
+    });
+    assert_eq!(released.unwrap(), json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(stored["values"], json!({"mode": "auto"}), "{stored}");
+}
+
+#[tokio::test]
+async fn a_release_that_cannot_read_the_harness_again_empties_only_its_own_agents_options() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.add_agent("other").await;
+    // Another agent's record may be what the chat picked in its next
+    // harness; this agent's own cannot be.
+    for (agent, left) in [("fake", json!({})), ("other", json!({"mode": "auto"}))] {
+        s.host.answer_with("session::get", |_| Ok(json!({})));
+        let set = json!({"session_id": agent, "id": "mode", "value": "auto"});
+        let id = format!("acp-{agent}::harness::options::set");
+        s.host.invoke(&id, set).await.unwrap();
+
+        // Read once to let the release in; the agent session has ended by
+        // the second read, so the release is not refused there.
+        let reads = AtomicU32::new(0);
+        s.host.answer_with("session::get", move |_| {
+            match reads.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(json!({})),
+                _ => Err("session-manager is away".into()),
+            }
+        });
+        assert_eq!(release(&s, agent).await, json!({"status": "released"}));
+        let stored = s.host.state_value(OPTIONS_SCOPE, agent).unwrap();
+        assert_eq!(stored["values"], left, "{stored}");
+    }
+}
+
+#[tokio::test]
+async fn release_empties_the_chats_options() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    s.host
+        .invoke("acp-fake::harness::options::set", set)
+        .await
+        .unwrap();
+
+    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
+    assert_eq!(
+        stored,
+        json!({"session_id": "s1", "agent": "fake", "rev": 2, "values": {}, "waiting": [], "picks": []})
+    );
+    let get = json!({"session_id": "s1"});
+    let view = s
+        .host
+        .invoke("acp-fake::harness::options::get", get)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&view["chosen"], &view["asks"], &view["rev"]),
+        (&json!(false), &json!(false), &json!(2))
+    );
+    assert_eq!(view["options"][0]["value"], "default");
+    let told = || {
+        let calls = s.host.calls().into_iter();
+        let told = calls.filter(|(id, _)| id == "acp-fake::harness::options::on-changed");
+        told.map(|(_, view)| view).collect::<Vec<Value>>()
+    };
+    eventually("on-changed told the release", || async {
+        told()
+            .iter()
+            .any(|v| v["rev"] == 2 && v["session_id"] == "s1")
     })
     .await;
-    let stop = StopRequest {
-        session_id: "s1".into(),
-        id: SHELL.into(),
-    };
-    let refused = s.manager.background_stop(stop).await;
-    assert!(refused.is_err(), "{refused:?}");
-    assert!(logged(&s, STEER_METHOD).is_empty());
-    assert_eq!(turn_harnesses(&s), ["acp-fake", "acp-other"]);
+
+    // Back on the same agent, the chat starts from the settings.
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(logged(&s, "session/set_config_option").is_empty());
+
+    // An agent no longer configured is not told; a chat with none gets none.
+    let gone = json!({"session_id": "s2", "agent": "gone", "rev": 3, "values": {"mode": "plan"},
+        "waiting": [], "picks": ["mode"]});
+    s.host.set_state_value(OPTIONS_SCOPE, "s2", gone);
+    assert_eq!(release(&s, "s2").await, json!({"status": "released"}));
+    let stored = s.host.state_value(OPTIONS_SCOPE, "s2").unwrap();
+    assert_eq!((&stored["rev"], &stored["values"]), (&json!(4), &json!({})));
+    assert_eq!(release(&s, "s3").await, json!({"status": "released"}));
+    assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s3"), None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let calls = s.host.calls();
+    assert!(!calls.iter().any(|(id, _)| id.starts_with("acp-gone::")));
 }

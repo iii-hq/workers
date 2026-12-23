@@ -6,7 +6,7 @@ import {
   FunctionSquare,
   RadioTower,
   ShieldCheck,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { registrationFromCall } from '@/components/observer-activity/model'
 import {
   ObserverEyebrow,
@@ -306,8 +306,8 @@ export function ObserverAddedDisplay({
             className={cn(
               'size-6 h-lh shrink-0 sm:size-5',
               active
-                ? 'animate-pulse stroke-ok motion-reduce:animate-none'
-                : 'stroke-ink-ghost',
+                ? 'animate-pulse text-ok motion-reduce:animate-none'
+                : 'text-ink-ghost',
             )}
           />
         </div>
@@ -321,7 +321,7 @@ export function ObserverAddedDisplay({
           >
             {label}
           </div>
-          <div className="truncate font-mono text-base text-ink-ghost sm:text-[0.6875rem]">
+          <div className="truncate font-mono text-base text-ink-ghost sm:text-meta">
             {req.function_id}
             {once === true ? ' · one-shot' : ' · persistent'}
           </div>

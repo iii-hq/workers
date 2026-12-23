@@ -215,6 +215,12 @@ pub struct PendingApprovalRecord {
     /// Present only when `kind == "filesystem_access"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_request: Option<AccessRequest>,
+    /// Set by `approval::resolve` on an allowed `function` record while the
+    /// harness resumes the call, so a later `approval::gate` binding lets
+    /// the same function id and namespace pass. Absent (false) otherwise,
+    /// a record stored before the mark existed included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
 /// Event of `approval::on-pending-created` — the inbox record just written,
@@ -682,6 +688,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            approved: false,
         };
         let v = serde_json::to_value(&record).unwrap();
         assert!(v.get("session_title").is_none());
@@ -724,6 +731,7 @@ mod tests {
                 attempted_path: "/a/b/x".into(),
                 error_code: "S215".into(),
             }),
+            approved: false,
         };
         let v = serde_json::to_value(&record).unwrap();
         assert_eq!(v["kind"], json!("filesystem_access"));

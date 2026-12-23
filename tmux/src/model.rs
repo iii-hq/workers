@@ -370,13 +370,25 @@ pub enum Follow {
     Manual,
 }
 
+/// Who pinned a pane to its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedBy {
+    /// Someone chose the account for this window.
+    Window,
+    /// The project its folder is in was pinned to the account when the
+    /// window was opened.
+    Project,
+}
+
 /// The Claude Code account of one pane (agent-accounts D4, D5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneClaude {
     /// Id of the account the running Claude Code uses: the global account
     /// on the slot (`~/.claude`), else the account whose folder its
     /// `CLAUDE_CONFIG_DIR` names. Null when that folder is no registered
-    /// account (see `config_dir`) or Claude Code is not running.
+    /// account (see `config_dir`). While Claude Code is not running: the
+    /// account the pane is pinned to, null when it isn't.
     #[serde(default)]
     pub account: Option<String>,
     /// The config folder the running Claude Code uses, `~` for the home
@@ -385,6 +397,12 @@ pub struct PaneClaude {
     pub config_dir: Option<String>,
     /// `global`, `pinned` or `manual`.
     pub follow: Follow,
+    /// With `follow: pinned`: who pinned it, `window` (someone chose the account for this window) or `project` (the project its folder is in was pinned to the account when the window was opened). Changing the project's pin later doesn't move the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<PinnedBy>,
+    /// With `pinned_by: project`: the project's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// The account the pane moves to when its turn ends (`global`: the slot).
     #[serde(default)]
     pub pending: Option<String>,
@@ -503,6 +521,11 @@ pub struct ClaudeAccount {
     /// Its access token expired. Claude Code renews it when it runs there,
     /// and so does the worker when `tmux::accounts::credential` asks for it.
     pub token_expired: bool,
+    /// Anthropic refused to renew its sign-in: it works until its token
+    /// expires, then someone has to sign in again. False again with the new
+    /// sign-in, and until the refusal is met again after the worker starts.
+    #[serde(default)]
+    pub sign_in_refused: bool,
     /// The groups its folder shares with `~/.claude`: `settings`,
     /// `extensions`, `plugins`, `conversations`.
     pub shared: Vec<String>,
@@ -621,6 +644,12 @@ pub struct AccountSwitch {
     /// switches back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_at_ms: Option<u64>,
+    /// The switch waited for Claude Code to list the sessions on `to`'s
+    /// folder outside tmux (background sessions, Claude Code in a terminal)
+    /// and went on after minutes of listings that failed: the last one's
+    /// error. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
 }
 
 /// One change of the global account, as `global_history` keeps it.
@@ -757,6 +786,15 @@ pub struct ClaudeLogin {
     /// The account signing in.
     pub account: String,
     pub state: LoginState,
+    /// With `done`: the account that has the sign-in, `account` or, on
+    /// `~/.claude`, another one the person signed in to (it is the global
+    /// one now). A switch made since doesn't change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_on: Option<String>,
+    /// With `failed`: someone did sign in, and nothing tells yet as which
+    /// account (see `error`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
     /// The sign-in page to open on any device: it shows the code to paste.
     pub url: String,
     /// When the link stops working and Claude Code is stopped.
@@ -780,8 +818,51 @@ pub struct PendingGlobal {
     pub by: String,
     /// The Claude Code panes on its folder still working or waiting.
     pub waiting_for: Vec<String>,
+    /// The Claude Code sessions on its folder outside tmux (`claude --bg`:
+    /// the Chat's conversations, or one started by hand; Claude Code in a
+    /// terminal, `id` `pid-<pid>`) still working or waiting on the person
+    /// for a permission or a dialog, as last listed.
+    #[serde(default)]
+    pub waiting_for_sessions: Vec<WaitingSession>,
+    /// Why the background sessions on its folder could not be listed: the
+    /// switch waits until they can be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
     /// When it was asked for.
     pub at_ms: u64,
+}
+
+/// What a background session a switch waits for is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingSessionState {
+    /// In a turn (its sub-agents included).
+    Working,
+    /// Waiting on the person: a permission or a dialog.
+    Waiting,
+}
+
+/// A Claude Code session outside tmux (a background session, `claude --bg`:
+/// a Chat conversation or one started by hand; or Claude Code in a
+/// terminal) on the folder of the account a switch makes global, which the
+/// switch waits for (agent-accounts G4): its sign-in can't leave that
+/// folder while the session works there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingSession {
+    /// Claude Code's short id for a background session (`claude attach
+    /// <id>`); `pid-<pid>` for Claude Code in a terminal.
+    pub id: String,
+    /// Its name as Claude Code lists it (a Chat conversation's is its
+    /// first message, or the title Claude Code gave it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The folder it works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Its conversation's id (Claude Code's session UUID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub state: WaitingSessionState,
 }
 
 /// Codex's credits.

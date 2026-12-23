@@ -11,13 +11,13 @@ import {
 } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-const MODELS = [{ value: 'clef-flash', label: 'clef-flash', description: 'Clef-Flash · 9B backbone + joint schema head · Cloudflare’s joint decision model' }]
+const MODELS = [{ value: 'clef-flash', label: 'clef-flash', description: 'Clef-Flash · 9B · Cloudflare' }]
 const numberFields = [
-  { field: 'threads', section: 'model', label: 'CPU threads', placeholder: '8', description: 'Threads for llama.cpp’s CPU work (all of it when GPU layers is 0), applied at the next start. Hybrid CPUs are fastest around their performance-core count; the built-in default is min(8, logical cores).' },
-  { field: 'gpu_layers', section: 'model', label: 'GPU layers', placeholder: 'all', allowZero: true, description: 'Layers offloaded to the GPU in Vulkan or Metal builds, applied at the next start. Clear to run the whole model, joint schema head included, on the GPU when one is present; 0 runs it all on the CPU.' },
-  { field: 'context_tokens', section: 'model', label: 'Context window (tokens)', placeholder: '16384', description: 'Longest prompt (state and every question with its options) one evaluation fills, 512 to 16384, applied at the next start. A longer state is truncated, keeping its beginning; a schema longer than the window answers payload_too_large. Each evaluation is one pass whose memory grows with its prompt: on a GPU the model holds 5.5 GiB of VRAM, and a 16384-token pass 10.1 GiB.' },
-  { field: 'max_request_bytes', section: 'limits', label: 'Maximum request bytes', placeholder: '8388608', description: 'Maximum encoded JSON bytes per evaluation. Clear to use 8388608 (8 MiB).' },
-  { field: 'max_timeout_ms', section: 'limits', label: 'Maximum timeout (ms)', placeholder: '300000', description: 'Maximum caller timeout. Clear to use 300000 (5 minutes). On the CPU, which reads about 50 to 70 prompt tokens per second, a prompt near 16384 tokens needs more.' },
+  { field: 'threads', section: 'model', label: 'CPU threads', placeholder: '8', description: 'Best near your performance-core count. Restart needed.' },
+  { field: 'gpu_layers', section: 'model', label: 'GPU layers', placeholder: 'all', allowZero: true, description: 'Empty runs every layer on the GPU, 0 runs none. Restart needed.' },
+  { field: 'context_tokens', section: 'model', label: 'Context window (tokens)', placeholder: '16384', description: '512 to 16384. Larger uses more memory, up to 10.1 GiB of VRAM. Restart needed.' },
+  { field: 'max_request_bytes', section: 'limits', label: 'Maximum request bytes', placeholder: '8388608', description: 'Largest request in bytes. Empty means 8 MiB.' },
+  { field: 'max_timeout_ms', section: 'limits', label: 'Maximum timeout (ms)', placeholder: '300000', description: 'Longest a call may wait. Empty means 5 minutes. Long prompts on a CPU need more.' },
 ]
 const knownFields = ['model', ...numberFields.map(({ field }) => field)]
 
@@ -74,8 +74,8 @@ export function ClefConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
     return (
       <StatusPanel
         variant="info"
-        headline="Judge clef configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -102,7 +102,7 @@ export function ClefConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
   const selectedModel = typeof value.model === 'string' ? value.model : 'clef-flash'
   const status =
     loaded === null && !probeError ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : probeError ? (
       <Chip tone="warning">Worker not answering · {probeError}</Chip>
     ) : loaded && loaded.name !== selectedModel ? (
@@ -139,14 +139,14 @@ export function ClefConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
     <div className="clef-ui-form" ref={rootRef}>
       <SettingsSection
         title="Model"
-        description="Clef-Flash runs inside this worker, with no API key and no external service: llama.cpp runs the backbone and its joint schema head in one forward pass, deciding every question of an evaluation together. The GGUF and the tokenizer are downloaded from the Hugging Face Hub on first load and cached."
+        description="Runs on this machine with no API key. Downloads on first use."
       >
         <SettingsList>
           <SettingsField
             id="clef-cfg-model"
             field="model"
             label="Model"
-            description="Applied at the next worker start."
+            description="Restart needed."
             error={props.errors?.get('/model')}
             meta={status}
             renderControl={(controlProps) => (
@@ -166,7 +166,7 @@ export function ClefConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
           {numberFields.filter(({ section }) => section === 'model').map(numberField)}
         </SettingsList>
       </SettingsSection>
-      <SettingsSection title="Execution limits" description="Positive integers only. These hot-reload for new calls.">
+      <SettingsSection title="Execution limits" description="Apply to new calls right away.">
         <SettingsList>{numberFields.filter(({ section }) => section === 'limits').map(numberField)}</SettingsList>
       </SettingsSection>
       {unassociatedErrors.length > 0 ? (

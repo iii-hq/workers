@@ -1,5 +1,12 @@
-import { LoaderCircle, Plus, RefreshCw, Scale } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { LoaderCircle, Plus, RefreshCw, Scale } from '@iii-workers/icons'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Empty,
@@ -8,6 +15,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/shadcn/empty'
+import { Input } from '@/components/shadcn/input'
 import {
   Popover,
   PopoverContent,
@@ -26,6 +34,7 @@ import { JUDGE_OPTIONS, type JudgeOption } from '@/lib/onboarding/catalog'
 import {
   judgePlan,
   judgeViaReady,
+  type KeyInput,
   type PlanStep,
   type ProviderState,
 } from '@/lib/onboarding/plan'
@@ -48,6 +57,38 @@ const listeners = new Set<() => void>()
 let inFlight = false
 /** How long an added judge gets to show its picker before the pill offers again. */
 const PICKER_WAIT_MS = 20_000
+/** How long focus waits for the judge's picker to take the pill's place. */
+const HANDOFF_WAIT_MS = 5_000
+/** The judge worker's picker button, once its UI has taken the pill's place. */
+const JUDGE_PICKER_TRIGGER = '[data-iii-ui="judge"] [aria-haspopup]'
+
+/**
+ * The pill gave way to the judge's own picker while it held focus (the add
+ * it ran just finished): focus moves on to that picker's button in the same
+ * composer, never to the top of the page. Base UI may first return focus
+ * from the closing popover to whatever was focused before it; that is
+ * overridden too, but nothing the person moved to since.
+ */
+function handFocusToPicker(composer: Element) {
+  const started = performance.now()
+  let settled: Element | null | undefined
+  const step = () => {
+    if (!composer.isConnected) return
+    const active = document.activeElement
+    // The first frame records where the closing popover put focus.
+    if (settled === undefined) settled = active
+    else if (active !== settled && active !== document.body && active !== null)
+      return
+    const picker = composer.querySelector<HTMLElement>(JUDGE_PICKER_TRIGGER)
+    if (picker) {
+      picker.focus({ preventScroll: true })
+      return
+    }
+    if (performance.now() - started < HANDOFF_WAIT_MS)
+      requestAnimationFrame(step)
+  }
+  requestAnimationFrame(step)
+}
 
 function setState(next: AddState) {
   state = next
@@ -80,17 +121,21 @@ export function addJudgeSteps(
   option: JudgeOption,
   via: boolean,
   installed: ReadonlySet<string>,
+  key?: KeyInput,
 ): PlanStep[] {
   return (
-    judgePlan([{ option, ...(via ? { via: true } : {}) }], installed)
+    judgePlan(
+      [{ option, ...(via ? { via: true } : key ? { key } : {}) }],
+      installed,
+    )
       // The answer check waits for a local judge's model download; the hub's
       // picker shows that wait itself, so the add does not block on it.
       .filter((step) => step.kind !== 'check-judge')
   )
 }
 
-/** Add the hub with the decision model the person chose. */
-async function addJudge(option: JudgeOption, via: boolean) {
+/** Add the hub with the decision model the person chose (and its key, for a hosted one). */
+async function addJudge(option: JudgeOption, via: boolean, key?: KeyInput) {
   if (state.kind === 'adding') return
   inFlight = true
   setState({ kind: 'adding', judge: option.id })
@@ -102,7 +147,7 @@ async function addJudge(option: JudgeOption, via: boolean) {
     const report = ({ note }: { note?: string }) => {
       if (state.kind === 'adding') setState({ ...state, note })
     }
-    for (const step of addJudgeSteps(option, via, installed)) {
+    for (const step of addJudgeSteps(option, via, installed, key)) {
       await runStep(step, {
         consoleConfig,
         report,
@@ -142,6 +187,31 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
   const current = useSyncExternalStore(subscribe, () => state)
   const [open, setOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderState[] | null>(null)
+  // The hosted decision model whose key is being typed, before it is added:
+  // its settings are the step after the add, so they come first, here.
+  const [keying, setKeying] = useState<string | null>(null)
+  const [keyValue, setKeyValue] = useState('')
+  const keyFieldRef = useRef<HTMLInputElement>(null)
+  const keyId = useId()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  // The judge's picker takes this pill's place once an add lands. Holding
+  // focus then (the popover's Add, or the pill itself), the pill passes it
+  // on to that picker. Read before React removes the pill's nodes.
+  useLayoutEffect(
+    () => () => {
+      const trigger = triggerRef.current
+      const active = document.activeElement
+      if (!trigger || !active) return
+      if (active !== trigger && !popupRef.current?.contains(active)) return
+      const composer = trigger.closest('.composer-shell')
+      if (composer) handFocusToPicker(composer)
+    },
+    [],
+  )
+  useEffect(() => {
+    if (keying) keyFieldRef.current?.focus()
+  }, [keying])
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -166,6 +236,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
+        ref={triggerRef}
         disabled={disabled}
         aria-label={
           adding
@@ -200,7 +271,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
           {adding ? 'Adding decision model' : 'Add a decision model'}
         </span>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-96">
+      <PopoverContent ref={popupRef} side="top" align="start" className="w-96">
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -219,10 +290,32 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
             const busy = adding && current.judge === option.id
             const lost = failed && current.judge === option.id
             const viaCodex = through(option)
+            // A hosted decision model answers only with its key: Add asks
+            // for it first, and the add brings it in.
+            const needsKey = option.envVar !== undefined && !viaCodex
+            const asking = needsKey && keying === option.id
+            const key = keyValue.trim()
+            const add = () => {
+              if (adding) return
+              if (needsKey && !asking) {
+                setKeyValue('')
+                setKeying(option.id)
+                return
+              }
+              if (asking && !key) {
+                keyFieldRef.current?.focus()
+                return
+              }
+              void addJudge(
+                option,
+                viaCodex,
+                asking ? { mode: 'paste', value: key } : undefined,
+              )
+            }
             return (
               <li
                 key={option.id}
-                className="flex items-start gap-3 rounded-lg px-2 py-2"
+                className="flex flex-wrap items-start gap-3 rounded-lg px-2 py-2"
               >
                 <ProviderIcon
                   iconSvg={judgeMark(option.id)}
@@ -255,9 +348,14 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                 <Button
                   size="sm"
                   variant={viaCodex ? 'default' : 'secondary'}
-                  disabled={disabled || adding}
+                  // The add running keeps its button focusable (a disabled
+                  // one would drop focus to the page): it only ignores clicks.
+                  disabled={disabled || (adding && !busy)}
+                  aria-disabled={busy || undefined}
+                  aria-expanded={needsKey ? asking : undefined}
+                  aria-controls={asking ? `${keyId}-${option.id}` : undefined}
                   aria-label={`${lost ? 'Retry adding' : 'Add'} ${option.title}`}
-                  onClick={() => void addJudge(option, viaCodex)}
+                  onClick={add}
                 >
                   {busy ? (
                     <LoaderCircle
@@ -271,6 +369,48 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                   )}
                   {busy ? 'Adding' : lost ? 'Retry' : 'Add'}
                 </Button>
+                {asking ? (
+                  <form
+                    id={`${keyId}-${option.id}`}
+                    noValidate
+                    className="flex basis-full flex-col gap-1.5 pl-9"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      add()
+                    }}
+                  >
+                    <label
+                      htmlFor={`${keyId}-${option.id}-field`}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {option.keyOwner ?? option.title} API key
+                    </label>
+                    <Input
+                      ref={keyFieldRef}
+                      id={`${keyId}-${option.id}-field`}
+                      type="password"
+                      name={option.envVar}
+                      value={keyValue}
+                      // Read-only, never disabled, while it adds: focus stays.
+                      readOnly={busy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        setKeyValue(event.currentTarget.value)
+                      }
+                    />
+                    {option.keysUrl ? (
+                      <a
+                        href={option.keysUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="self-start text-xs text-muted-foreground underline underline-offset-2 hover:text-ink"
+                      >
+                        Get a {option.keyOwner ?? option.title} key
+                      </a>
+                    ) : null}
+                  </form>
+                ) : null}
               </li>
             )
           })}

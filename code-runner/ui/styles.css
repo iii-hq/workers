@@ -140,7 +140,7 @@
   padding: 0;
   font-family: inherit;
   font-size: 11px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   cursor: pointer;
   text-decoration: underline;
 }
@@ -156,7 +156,7 @@
    neither may push the conversation off screen. */
 [data-iii-ui="code-runner"] .cr-register-function-id {
   font-size: 15px;
-  color: var(--color-accent);
+  color: var(--color-accent-ink);
   overflow-wrap: anywhere;
   max-height: 84px;
   overflow: auto;

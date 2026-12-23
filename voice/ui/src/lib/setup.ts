@@ -2,12 +2,23 @@ import { DEFAULTS, type JsonObject, setPath } from './config'
 import { isTranscriptionModel, supportsLanguage, useModelConfig } from './models'
 import type { ModelInfo, SetupLanguageResponse } from './types'
 
+/**
+ * Setup offers a Piper voice only over the default read-aloud (the system
+ * voice) or another Piper voice. A provider or a local engine someone chose
+ * stays: running Setup again used to swap it for Piper without saying so.
+ */
+export function setupReplacesReadAloud(backend: unknown): boolean {
+  return backend === undefined || backend === null || backend === 'host' || backend === 'piper'
+}
+
 export interface VoiceSetupPlan {
   language: string
   transcription: ModelInfo
   live: ModelInfo
   piper?: ModelInfo
   piperAvailable: boolean
+  /** The read-aloud engine already chosen stays; no Piper voice is offered. */
+  keepsReadAloud?: boolean
 }
 
 const WHISPER_OPTIONS = [
@@ -34,6 +45,8 @@ export function voiceSetupPlan(
   models: readonly ModelInfo[],
   liveModel: string,
   locales: readonly string[],
+  /** The read-aloud backend configured now (`voice::doctor`'s `tts.backend`). */
+  readAloudBackend?: string,
 ): VoiceSetupPlan {
   const language = detection.language.toLowerCase()
   const transcription = voiceSetupTranscriptionOptions(models, language)[0]?.model
@@ -50,12 +63,14 @@ export function voiceSetupPlan(
   voices.sort((a, b) => Number(matchesRegion(b)) - Number(matchesRegion(a)) ||
     Number(b.installed) - Number(a.installed) || a.size_bytes - b.size_bytes || a.id.localeCompare(b.id))
 
+  const keepsReadAloud = !setupReplacesReadAloud(readAloudBackend)
   return {
     language,
     transcription,
     live,
-    piper: detection.piper_available ? voices[0] : undefined,
+    piper: detection.piper_available && !keepsReadAloud ? voices[0] : undefined,
     piperAvailable: detection.piper_available,
+    ...(keepsReadAloud ? { keepsReadAloud } : {}),
   }
 }
 
@@ -65,5 +80,7 @@ export function voiceSetupConfig(current: JsonObject, plan: VoiceSetupPlan): Jso
     next = setPath(next, ['stt', 'whisper_cpp', 'language'], 'auto')
     next = setPath(next, ['stt', 'whisper_cpp', 'command'], '')
   }
-  return { ...(plan.piper ? useModelConfig(next, plan.piper) : next), setup_completed: true }
+  const tts = (current.tts ?? {}) as JsonObject
+  const piper = plan.piper && setupReplacesReadAloud(tts.backend) ? plan.piper : undefined
+  return { ...(piper ? useModelConfig(next, piper) : next), setup_completed: true }
 }

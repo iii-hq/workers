@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
@@ -61,7 +61,7 @@ export function FactCard({
     <div
       data-slot="fact-card"
       className={cn(
-        'flex min-w-0 flex-col gap-2 rounded-xl bg-popover px-3 py-2.5 font-inter text-sm text-ink shadow-md ring-1 ring-card-edge',
+        'flex min-w-0 flex-col gap-2 rounded-lg bg-popover px-3 py-2.5 font-inter text-sm text-ink shadow-md ring-1 ring-card-edge',
         className,
       )}
       style={{ ...accentStyle(accent), ...style }}
@@ -135,7 +135,7 @@ const TONE_DOT: Record<FactTone, string> = {
   ok: 'bg-ok',
   alert: 'bg-alert',
   warn: 'bg-warn',
-  pending: 'bg-sky-500 pulse-dot',
+  pending: 'bg-accent pulse-dot',
   unset: 'bg-ink-faint',
 }
 
@@ -143,7 +143,7 @@ const TONE_TEXT: Record<FactTone, string> = {
   ok: 'text-ok',
   alert: 'text-alert-strong',
   warn: 'text-warn-strong',
-  pending: 'text-sky-600 dark:text-sky-400',
+  pending: 'text-pick',
   unset: 'text-ink-faint',
 }
 

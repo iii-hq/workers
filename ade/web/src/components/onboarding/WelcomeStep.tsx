@@ -1,5 +1,5 @@
-import type { LucideIcon } from 'lucide-react'
-import { ArrowRight, Blocks, Bot, Rocket } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
+import { ArrowRight, Blocks, Bot, Rocket } from '@iii-workers/icons'
 import { Button } from './controls'
 import { StepLayout } from './parts'
 
@@ -34,7 +34,7 @@ export function WelcomeStep({
       centered
       footer={
         <>
-          <Button variant="ghost" className="-ml-3" onClick={onSkip}>
+          <Button variant="ghost" onClick={onSkip}>
             Skip setup
           </Button>
           <Button onClick={onStart}>
@@ -43,11 +43,10 @@ export function WelcomeStep({
         </>
       }
     >
-      <div className="flex max-w-[56ch] flex-col gap-8">
-        <header className="flex flex-col gap-2">
-          <p className="text-xs font-medium leading-4 text-ink-faint">
-            Agentic Development Environment
-          </p>
+      {/* One centred column: the heading centred over the points, which
+ stay a left-aligned list so their icons line up. */}
+      <div className="mx-auto flex w-full max-w-[56ch] flex-col items-center gap-8">
+        <header className="flex flex-col items-center gap-2 text-center">
           <h2 className="text-balance text-xl font-semibold leading-7 tracking-[-0.01em] text-ink">
             Welcome to{' '}
             <abbr
@@ -63,7 +62,7 @@ export function WelcomeStep({
           </p>
         </header>
 
-        <ul className="flex flex-col gap-5">
+        <ul className="flex w-fit max-w-full flex-col gap-5">
           {POINTS.map(({ icon: Icon, title, line }) => (
             <li key={title} className="flex items-start gap-3">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-ink">

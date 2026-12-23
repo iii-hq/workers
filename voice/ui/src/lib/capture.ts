@@ -44,15 +44,67 @@ export function resampleTo16kMonoInt16(input: Float32Array, inputSampleRate: num
   return out
 }
 
+/**
+ * Adaptive gain for quiet speakers: the streaming recognizer hears little in
+ * speech that peaks 30 dB down, so a soft voice, or a laptop mic across the
+ * desk, came out as no words at all. Each ~100 ms batch is lifted toward a
+ * speech level of about -20 dBFS, at most 8x (+18 dB). Gain drops at once
+ * when the voice gets louder, so nothing clips, and rises slowly, so a pause
+ * does not pump the room noise up. Batches at the noise floor never raise
+ * it. The step from the last batch's gain to this one is ramped across the
+ * batch, so the change never clicks. `state.gain` carries between calls.
+ *
+ * Exported for unit tests and reused verbatim inside the AudioWorklet via
+ * `.toString()`: it must stay self-contained (no outer variables).
+ */
+export function applyAutoGain(input: Float32Array, state: { gain: number }): Float32Array {
+  const TARGET_RMS = 0.1
+  const MAX_GAIN = 8
+  const NOISE_FLOOR_RMS = 0.004
+  const RISE = 0.25
+  const n = input.length
+  if (n === 0) return input
+  let sum = 0
+  let peak = 0
+  for (let i = 0; i < n; i++) {
+    const v = input[i]
+    sum += v * v
+    const a = v < 0 ? -v : v
+    if (a > peak) peak = a
+  }
+  const rms = Math.sqrt(sum / n)
+  const from = state.gain > 0 ? state.gain : 1
+  let want = from
+  if (rms > NOISE_FLOOR_RMS) {
+    // Never push the batch's own peak past 0.95.
+    const ceiling = peak > 0 ? 0.95 / peak : MAX_GAIN
+    want = Math.max(1, Math.min(MAX_GAIN, TARGET_RMS / rms, ceiling))
+  }
+  const to = want < from ? want : from + (want - from) * RISE
+  state.gain = to
+  if (from === 1 && to === 1) return input
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const g = from + ((to - from) * i) / n
+    const y = input[i] * g
+    // Soft knee above 0.9: a peak the ramp lets through bends, not clips.
+    const a = y < 0 ? -y : y
+    out[i] = a <= 0.9 ? y : (y < 0 ? -1 : 1) * (0.9 + 0.1 * Math.tanh((a - 0.9) / 0.1))
+  }
+  return out
+}
+
 function buildWorkletModuleSource(): string {
   return [
     `const resampleTo16kMonoInt16 = ${resampleTo16kMonoInt16.toString()}`,
+    `const applyAutoGain = ${applyAutoGain.toString()}`,
     '',
     'class VoiceCaptureProcessor extends AudioWorkletProcessor {',
     '  constructor() {',
     '    super()',
     '    this._chunks = []',
     '    this._bufferedSamples = 0',
+    '    this._gain = { gain: 1 }',
     `    this._batchSamples = Math.ceil((sampleRate * ${BATCH_MS}) / 1000)`,
     '    this.port.onmessage = (event) => {',
     '      if (event.data && event.data.flush) {',
@@ -71,7 +123,7 @@ function buildWorkletModuleSource(): string {
     '    }',
     '    this._chunks = []',
     '    this._bufferedSamples = 0',
-    '    const pcm16 = resampleTo16kMonoInt16(merged, sampleRate)',
+    '    const pcm16 = resampleTo16kMonoInt16(applyAutoGain(merged, this._gain), sampleRate)',
     '    this.port.postMessage({ pcm16: pcm16.buffer }, [pcm16.buffer])',
     '  }',
     '  process(inputs) {',
@@ -109,10 +161,23 @@ function createContextAt16k(Ctor: typeof AudioContext): AudioContext {
   }
 }
 
+/** The page is not a secure context, so the browser offers no microphone at
+    all (no prompt either): Safari on a LAN `http://` address, for one. */
+export const MIC_INSECURE = 'the microphone needs a secure (https) page'
+/** The person, or a saved site setting, refused the microphone. */
+export const MIC_DENIED = 'microphone access was denied'
+
+/** `MIC_INSECURE` when this page can never reach the microphone, else null. */
+export function micUnavailableReason(): typeof MIC_INSECURE | null {
+  if (typeof window === 'undefined') return null
+  const secure = window.isSecureContext !== false
+  return secure && typeof navigator.mediaDevices?.getUserMedia === 'function' ? null : MIC_INSECURE
+}
+
 function permissionErrorMessage(err: unknown): string {
   if (err instanceof DOMException) {
     if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-      return 'microphone access was denied'
+      return MIC_DENIED
     }
     if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
       return 'no microphone was found'
@@ -139,27 +204,28 @@ export interface CaptureHandle {
 }
 
 export async function startCapture(options: StartCaptureOptions): Promise<CaptureHandle> {
+  const unavailable = micUnavailableReason()
+  if (unavailable) throw new Error(unavailable)
+  // The context is made before the first await, while the tap's gesture
+  // still counts: iOS Safari leaves a context made later suspended, and a
+  // suspended context delivers no audio, so dictation heard nothing.
+  const audioContext = createContextAt16k(resolveAudioContextCtor())
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      // The browser's own gain control first (it acts on the analog input
+      // level where it can); `applyAutoGain` lifts what is still quiet.
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
   } catch (err) {
+    audioContext.close().catch(() => {})
     throw new Error(permissionErrorMessage(err))
   }
   try {
-    return await wireGraph(stream, options)
-  } catch (err) {
-    for (const track of stream.getTracks()) track.stop()
-    throw err
-  }
-}
-
-async function wireGraph(stream: MediaStream, options: StartCaptureOptions): Promise<CaptureHandle> {
-  const audioContext = createContextAt16k(resolveAudioContextCtor())
-  try {
+    if (audioContext.state === 'suspended') await audioContext.resume().catch(() => {})
     return await wireNodes(audioContext, stream, options)
   } catch (err) {
+    for (const track of stream.getTracks()) track.stop()
     audioContext.close().catch(() => {})
     throw err
   }
@@ -214,6 +280,7 @@ async function wireNodes(
     const processor = audioContext.createScriptProcessor(bufferSize, 1, 1)
     let chunks: Float32Array[] = []
     let bufferedSamples = 0
+    const gain = { gain: 1 }
     const batchSamples = Math.ceil((audioContext.sampleRate * BATCH_MS) / 1000)
     const emit = () => {
       if (bufferedSamples === 0) return
@@ -225,7 +292,7 @@ async function wireNodes(
       }
       chunks = []
       bufferedSamples = 0
-      options.onChunk({ pcm16: resampleTo16kMonoInt16(merged, audioContext.sampleRate) })
+      options.onChunk({ pcm16: resampleTo16kMonoInt16(applyAutoGain(merged, gain), audioContext.sampleRate) })
     }
     processor.onaudioprocess = (event: AudioProcessingEvent) => {
       const channel = event.inputBuffer.getChannelData(0)

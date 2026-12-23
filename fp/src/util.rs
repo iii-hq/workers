@@ -56,6 +56,14 @@ pub const DIFFERENCE_BY_DESC: &str = "Keep the elements of the first array whose
      the other arrays (lodash _.differenceBy): `value` is [array, ...arrays to exclude]; path \
      \"\" compares the elements themselves. A path that misses an element errors naming it.";
 
+pub const COVERAGE_ID: &str = "fp::coverage";
+pub const COVERAGE_DESC: &str = "Reconcile a received list with an expected one by the key at a JSON pointer: \
+     `value` is [expected, got]; path \"\" keys the element itself. Returns the counts, the \
+     missing, unknown and duplicate keys, how many got elements are null or have no key, with \
+     `ordered` the keys of got at another index than in expected (`misplaced`), and `complete` \
+     and `exact`. Keys compare as strings, like fp::groupBy. An expected element with no key or \
+     a repeated one errors naming its index.";
+
 pub const SIZE_ID: &str = "fp::size";
 pub const SIZE_DESC: &str = "Count a collection (lodash _.size): array length, string chars, or object key count. \
      Non-collections error instead of returning 0.";
@@ -220,14 +228,43 @@ pub struct GetOrRequest {
     pub default: Value,
 }
 
-/// Shared request for the keyed array ops (sortBy/uniqBy/differenceBy).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SortByRequest {
     /// Input value (a pipe lands the previous step's value here).
     pub value: Value,
-    /// JSON pointer plucked from each element as its sort or dedupe key (e.g.
-    /// `/score`; `""` = the element itself).
+    /// JSON pointer plucked from each element as its sort key (e.g. `/score`;
+    /// `""` = the element itself).
     pub path: String,
+}
+
+/// Shared request for the keyed dedupe ops (uniqBy/differenceBy).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeyedRequest {
+    /// Input value (a pipe lands the previous step's value here).
+    pub value: Value,
+    /// JSON pointer plucked from each element as its key (e.g. `/id`; `""` = the
+    /// element itself).
+    pub path: String,
+    /// Compare a string key trimmed, lowercased and with each run of whitespace
+    /// made one space; the element itself is kept as it is.
+    #[serde(default)]
+    pub fold: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CoverageRequest {
+    /// `[expected, got]`: the list that should have arrived and the one that did.
+    pub value: Value,
+    /// JSON pointer plucked from each element as its key (e.g. `/id`; `""` = the
+    /// element itself).
+    pub path: String,
+    /// Also list the keys of `got` at another index than in `expected` (`misplaced`).
+    #[serde(default)]
+    pub ordered: bool,
+    /// Compare a string key trimmed, lowercased and with each run of whitespace
+    /// made one space; keys are still reported as written.
+    #[serde(default)]
+    pub fold: bool,
 }
 
 /// Shared request for the keyed groupings (groupBy/countBy).
@@ -526,7 +563,7 @@ pub fn uniq(value: Value) -> Result<Value, String> {
 
 // Same serialized-form keys as `uniq`; a miss errors like `sort_by`, since a
 // missing key would silently keep or drop the element.
-pub fn uniq_by(value: Value, path: &str) -> Result<Value, String> {
+pub fn uniq_by(value: Value, path: &str, fold: bool) -> Result<Value, String> {
     let Value::Array(items) = value else {
         return Err(needs("uniqBy", "an array value", &value));
     };
@@ -539,7 +576,7 @@ pub fn uniq_by(value: Value, path: &str) -> Result<Value, String> {
                  compared (the JSON pointer for the element itself is \"\")"
             ));
         };
-        if seen.insert(key.to_string()) {
+        if seen.insert(compare_key(key, fold)) {
             out.push(el);
         }
     }
@@ -547,7 +584,7 @@ pub fn uniq_by(value: Value, path: &str) -> Result<Value, String> {
 }
 
 // Same serialized-form keys and miss rule as `uniq_by`.
-pub fn difference_by(value: Value, path: &str) -> Result<Value, String> {
+pub fn difference_by(value: Value, path: &str, fold: bool) -> Result<Value, String> {
     let Value::Array(arrays) = value else {
         return Err(needs("differenceBy", "an array of arrays value", &value));
     };
@@ -564,7 +601,7 @@ pub fn difference_by(value: Value, path: &str) -> Result<Value, String> {
         }
     }
     let key = |i: usize, j: usize, el: &Value| {
-        el.pointer(path).map(Value::to_string).ok_or_else(|| {
+        el.pointer(path).map(|k| compare_key(k, fold)).ok_or_else(|| {
             format!(
                 "path {path:?} matched nothing in element {j} of array {i}; a missing key cannot \
                  be compared (the JSON pointer for the element itself is \"\")"
@@ -586,6 +623,23 @@ pub fn difference_by(value: Value, path: &str) -> Result<Value, String> {
         }
     }
     Ok(Value::Array(out))
+}
+
+/// The text a keyed op compares: the key's JSON, a string key folded first when
+/// `fold` is set.
+fn compare_key(key: &Value, fold: bool) -> String {
+    match key {
+        Value::String(s) if fold => Value::String(fold_text(s)).to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Trimmed, lowercased, each run of whitespace made one space.
+fn fold_text(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 pub fn size(value: &Value) -> Result<Value, String> {
@@ -778,7 +832,7 @@ fn group_keys(name: &str, value: Value, path: &str) -> Result<Vec<(String, Value
     };
     let mut keyed = Vec::with_capacity(items.len());
     for (i, el) in items.into_iter().enumerate() {
-        let Some(raw) = el.pointer(path).cloned() else {
+        let Some(raw) = el.pointer(path) else {
             // live-tested (haiku-4.5): "." is the common wrong guess for
             // "the element itself" — the JSON pointer for that is ""
             let hint = if path == "." {
@@ -791,21 +845,113 @@ fn group_keys(name: &str, value: Value, path: &str) -> Result<Vec<(String, Value
                  drop rows{hint}"
             ));
         };
-        let key = match raw {
-            Value::String(s) => s,
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            other => {
-                return Err(format!(
-                    "{name} needs a string, number, or boolean key at {path:?} but element {i} \
-                     has {} — group by a scalar field, not a container",
-                    kind_of(&other)
-                ));
-            }
+        let Some(key) = scalar_key(raw) else {
+            return Err(format!(
+                "{name} needs a string, number, or boolean key at {path:?} but element {i} \
+                 has {} — group by a scalar field, not a container",
+                kind_of(raw)
+            ));
         };
         keyed.push((key, el));
     }
     Ok(keyed)
+}
+
+/// The string a key compares by: numbers and booleans stringify; null and
+/// containers are no key (see `group_keys`).
+fn scalar_key(raw: &Value) -> Option<String> {
+    match raw {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Reconcile `got` with `expected` by key. Keys follow `group_keys`; an
+/// expected element must have one, a got element without one is counted.
+pub fn coverage(value: Value, path: &str, ordered: bool, fold: bool) -> Result<Value, String> {
+    use std::collections::{HashMap, HashSet};
+    const TWO_ARRAYS: &str = "a value of two arrays [expected, got]";
+    let Value::Array(lists) = value else {
+        return Err(needs("coverage", TWO_ARRAYS, &value));
+    };
+    let kinds: Vec<&str> = lists.iter().map(kind_of).collect();
+    let Ok([Value::Array(expected), Value::Array(got)]) = <[Value; 2]>::try_from(lists) else {
+        return Err(format!(
+            "coverage needs {TWO_ARRAYS} (got [{}])",
+            kinds.join(", ")
+        ));
+    };
+    // (compared, as written)
+    let key_at = |el: &Value| {
+        let raw = el.pointer(path)?;
+        let key = scalar_key(raw)?;
+        Some(match raw {
+            Value::String(_) if fold => (fold_text(&key), key),
+            _ => (key.clone(), key),
+        })
+    };
+
+    let mut index = HashMap::with_capacity(expected.len());
+    let mut order = Vec::with_capacity(expected.len());
+    for (i, el) in expected.iter().enumerate() {
+        let Some((cmp, key)) = key_at(el) else {
+            return Err(format!(
+                "expected element {i} has no string, number, or boolean key at {path:?}; every \
+                 expected element needs one (the JSON pointer for the element itself is \"\")"
+            ));
+        };
+        if let Some(first) = index.insert(cmp.clone(), i) {
+            return Err(format!(
+                "expected element {i} repeats the key {key:?} of element {first}; the expected \
+                 list needs unique keys, compared as text, so 1 and \"1\" are one key (fp::uniqBy \
+                 keeps those two apart)"
+            ));
+        }
+        order.push((cmp, key));
+    }
+
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut moved = HashSet::new();
+    let (mut nulls, mut unkeyed) = (0, 0);
+    let (mut unknown, mut duplicate, mut misplaced) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, el) in got.iter().enumerate() {
+        if el.is_null() {
+            nulls += 1;
+            continue;
+        }
+        let Some((cmp, key)) = key_at(el) else {
+            unkeyed += 1;
+            continue;
+        };
+        let count = seen.entry(cmp.clone()).or_insert(0);
+        *count += 1;
+        if *count == 2 {
+            duplicate.push(key.clone());
+        }
+        match index.get(&cmp) {
+            None if *count == 1 => unknown.push(key),
+            Some(&at) if ordered && at != i && moved.insert(cmp) => misplaced.push(key),
+            _ => {}
+        }
+    }
+    let missing: Vec<&String> = order
+        .iter()
+        .filter(|(cmp, _)| !seen.contains_key(cmp))
+        .map(|(_, key)| key)
+        .collect();
+    let complete = missing.is_empty() && unknown.is_empty() && nulls == 0 && unkeyed == 0;
+    let exact = complete && duplicate.is_empty() && misplaced.is_empty();
+    let mut out = serde_json::json!({
+        "expected": expected.len(), "got": got.len(), "missing": missing, "unknown": unknown,
+        "duplicate": duplicate, "null": nulls, "unkeyed": unkeyed,
+        "complete": complete, "exact": exact,
+    });
+    if ordered {
+        out["misplaced"] = serde_json::json!(misplaced);
+    }
+    Ok(out)
 }
 
 pub fn group_by(value: Value, path: &str) -> Result<Value, String> {
@@ -989,6 +1135,7 @@ pub(crate) fn is_transform(function_id: &str) -> bool {
             | WHEN_ID
             | UNIQ_BY_ID
             | DIFFERENCE_BY_ID
+            | COVERAGE_ID
     )
 }
 
@@ -1027,10 +1174,16 @@ pub fn apply(function_id: &str, args: &Value) -> Option<Result<Value, String>> {
         MAX_ID => Some(parse::<ReduceRequest>(args).and_then(|r| max(r.value, r.path.as_deref()))),
         GROUP_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| group_by(r.value, &r.path))),
         COUNT_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| count_by(r.value, &r.path))),
-        UNIQ_BY_ID => Some(parse::<SortByRequest>(args).and_then(|r| uniq_by(r.value, &r.path))),
-        DIFFERENCE_BY_ID => {
-            Some(parse::<SortByRequest>(args).and_then(|r| difference_by(r.value, &r.path)))
+        UNIQ_BY_ID => {
+            Some(parse::<KeyedRequest>(args).and_then(|r| uniq_by(r.value, &r.path, r.fold)))
         }
+        DIFFERENCE_BY_ID => {
+            Some(parse::<KeyedRequest>(args).and_then(|r| difference_by(r.value, &r.path, r.fold)))
+        }
+        COVERAGE_ID => Some(
+            parse::<CoverageRequest>(args)
+                .and_then(|r| coverage(r.value, &r.path, r.ordered, r.fold)),
+        ),
         _ => None,
     }
 }
@@ -1171,26 +1324,39 @@ mod tests {
     fn difference_by_drops_the_keys_of_the_other_arrays() {
         let fresh = json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 3, "v": "c"}]);
         assert_eq!(
-            difference_by(json!([fresh.clone(), [{"id": 2, "v": "old"}]]), "/id").unwrap(),
+            difference_by(
+                json!([fresh.clone(), [{"id": 2, "v": "old"}]]),
+                "/id",
+                false
+            )
+            .unwrap(),
             json!([{"id": 1, "v": "a"}, {"id": 3, "v": "c"}])
         );
         assert_eq!(
-            difference_by(json!([fresh, [{"id": 1}], [{"id": 3}, {"id": 9}]]), "/id").unwrap(),
+            difference_by(
+                json!([fresh, [{"id": 1}], [{"id": 3}, {"id": 9}]]),
+                "/id",
+                false
+            )
+            .unwrap(),
             json!([{"id": 2, "v": "b"}]),
             "every other array excludes"
         );
         assert_eq!(
-            difference_by(json!([[1, "1", {"a": 1}], [1, {"a": 1}]]), "").unwrap(),
+            difference_by(json!([[1, "1", {"a": 1}], [1, {"a": 1}]]), "", false).unwrap(),
             json!(["1"]),
             "\"\" compares whole elements"
         );
-        assert_eq!(difference_by(json!([[1, 2]]), "").unwrap(), json!([1, 2]));
-        assert_eq!(difference_by(json!([]), "").unwrap(), json!([]));
-        let err = difference_by(json!([[{"id": 1}], [{"x": 2}]]), "/id").unwrap_err();
+        assert_eq!(
+            difference_by(json!([[1, 2]]), "", false).unwrap(),
+            json!([1, 2])
+        );
+        assert_eq!(difference_by(json!([]), "", false).unwrap(), json!([]));
+        let err = difference_by(json!([[{"id": 1}], [{"x": 2}]]), "/id", false).unwrap_err();
         assert!(err.contains("element 0 of array 1"), "{err}");
-        let err = difference_by(json!([[1], null]), "").unwrap_err();
+        let err = difference_by(json!([[1], null]), "", false).unwrap_err();
         assert!(err.contains("element 1 is null"), "{err}");
-        let err = difference_by(json!({"rows": []}), "").unwrap_err();
+        let err = difference_by(json!({"rows": []}), "", false).unwrap_err();
         assert!(
             err.contains("differenceBy") && err.contains("rows"),
             "{err}"
@@ -1205,20 +1371,169 @@ mod tests {
     }
 
     #[test]
+    fn coverage_lists_missing_keys() {
+        let expected = json!([{"key": "A"}, {"key": "B"}, {"key": "C"}, {"key": "D"}]);
+        let got = json!([{"key": "A"}, {"key": "B"}, {"key": "C"}]);
+        assert_eq!(
+            coverage(json!([expected, got]), "/key", false, false).unwrap(),
+            json!({"expected": 4, "got": 3, "missing": ["D"], "unknown": [], "duplicate": [],
+                   "null": 0, "unkeyed": 0, "complete": false, "exact": false})
+        );
+    }
+
+    #[test]
+    fn coverage_lists_duplicate_unknown_null_unkeyed_and_misplaced_keys() {
+        let expected = json!([{"id": "A"}, {"id": "B"}, {"id": "C"}]);
+        let got = json!([
+            {"id": "B"}, {"id": "A"}, {"id": "A"}, {"id": "Z"}, {"id": "Z"},
+            null, {"title": "no id"}, {"id": null}, {"id": "C"}
+        ]);
+        assert_eq!(
+            coverage(json!([expected.clone(), got.clone()]), "/id", true, false).unwrap(),
+            json!({"expected": 3, "got": 9, "missing": [], "unknown": ["Z"],
+                   "duplicate": ["A", "Z"], "null": 1, "unkeyed": 2,
+                   "misplaced": ["B", "A", "C"], "complete": false, "exact": false})
+        );
+        let unordered = coverage(json!([expected, got]), "/id", false, false).unwrap();
+        assert!(unordered.get("misplaced").is_none(), "{unordered}");
+        // Keys compare as strings, like groupBy: 1 and "1" are one key.
+        let out = coverage(json!([[1, "2", true], ["1", 2, "true"]]), "", true, false).unwrap();
+        assert_eq!(out["exact"], json!(true), "{out}");
+        assert_eq!(
+            apply(
+                COVERAGE_ID,
+                &json!({"value": [["A", "B"], ["B", "A"]], "path": "", "ordered": true})
+            )
+            .unwrap()
+            .unwrap()["misplaced"],
+            json!(["B", "A"])
+        );
+    }
+
+    #[test]
+    fn coverage_refuses_an_expected_list_with_a_repeated_or_missing_key() {
+        let err = coverage(json!([[{"id": "A"}, {"x": 1}], []]), "/id", false, false).unwrap_err();
+        assert!(err.contains("expected element 1"), "{err}");
+        let err = coverage(
+            json!([[{"id": "A"}, {"id": {"n": 1}}], []]),
+            "/id",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("expected element 1"), "{err}");
+        let err =
+            coverage(json!([[{"id": "A"}, {"id": "A"}], []]), "/id", false, false).unwrap_err();
+        assert!(
+            err.contains("expected element 1")
+                && err.contains("\"A\"")
+                && err.contains("element 0"),
+            "{err}"
+        );
+        let err = coverage(json!([["A", null], []]), "", false, false).unwrap_err();
+        assert!(err.contains("expected element 1"), "{err}");
+        // `value` must be exactly [expected array, got array].
+        for bad in [
+            json!([["A"]]),
+            json!([["A"], null]),
+            json!([[], [], []]),
+            json!("A"),
+        ] {
+            let err = coverage(bad.clone(), "", false, false).unwrap_err();
+            assert!(
+                err.contains("coverage needs") && err.contains("[expected, got]"),
+                "{bad}: {err}"
+            );
+        }
+        let err = coverage(json!({"rows": []}), "", false, false).unwrap_err();
+        assert!(err.contains("coverage") && err.contains("rows"), "{err}");
+    }
+
+    #[test]
+    fn coverage_is_complete_and_exact_when_the_lists_match() {
+        let full = |got: Value, ordered: bool| {
+            coverage(json!([["A", "B", "C"], got]), "", ordered, false).unwrap()
+        };
+        assert_eq!(
+            full(json!(["A", "B", "C"]), true),
+            json!({"expected": 3, "got": 3, "missing": [], "unknown": [], "duplicate": [],
+                   "null": 0, "unkeyed": 0, "misplaced": [], "complete": true, "exact": true})
+        );
+        let shuffled = full(json!(["C", "A", "B"]), false);
+        assert_eq!(
+            (&shuffled["complete"], &shuffled["exact"]),
+            (&json!(true), &json!(true))
+        );
+        let shuffled = full(json!(["C", "A", "B"]), true);
+        assert_eq!(
+            (&shuffled["complete"], &shuffled["exact"]),
+            (&json!(true), &json!(false))
+        );
+        let twice = full(json!(["A", "B", "C", "A"]), false);
+        assert_eq!(
+            (&twice["complete"], &twice["exact"]),
+            (&json!(true), &json!(false))
+        );
+        let empty = coverage(json!([[], []]), "", false, false).unwrap();
+        assert_eq!(
+            (&empty["complete"], &empty["exact"]),
+            (&json!(true), &json!(true))
+        );
+    }
+
+    #[test]
+    fn coverage_is_not_complete_when_only_an_unknown_null_or_unkeyed_element_is_wrong() {
+        for (lists, path) in [
+            (json!([["A"], ["A", "Q"]]), ""),
+            (json!([["A"], ["A", null]]), ""),
+            (json!([[{"id": "A"}], [{"id": "A"}, {}]]), "/id"),
+        ] {
+            let out = coverage(lists.clone(), path, false, false).unwrap();
+            assert_eq!(out["missing"], json!([]), "{lists}: {out}");
+            assert_eq!(out["complete"], json!(false), "{lists}: {out}");
+        }
+    }
+
+    #[test]
+    fn coverage_is_registered_with_its_schema() {
+        assert!(is_transform(COVERAGE_ID));
+        assert!(COVERAGE_DESC.contains("[expected, got]"));
+        let schema = serde_json::to_value(schemars::schema_for!(CoverageRequest)).unwrap();
+        for field in ["value", "path", "ordered"] {
+            assert!(
+                schema["properties"].get(field).is_some(),
+                "{field}: {schema}"
+            );
+        }
+        assert_eq!(schema["required"], json!(["path", "value"]), "{schema}");
+        assert!(include_str!("main.rs").contains("util::COVERAGE_ID"));
+        // Pure like its neighbours, so both policy files allow it.
+        for policy in [
+            include_str!("../iii-permissions.yaml"),
+            include_str!("../../iii-permissions.yaml"),
+        ] {
+            assert!(policy.lines().any(|l| l.trim() == "- fp::coverage"));
+        }
+    }
+
+    #[test]
     fn uniq_by_keeps_the_first_element_per_key() {
         let rows = json!([
             {"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 1, "v": "c"}, {"id": "1", "v": "d"}
         ]);
         assert_eq!(
-            uniq_by(rows, "/id").unwrap(),
+            uniq_by(rows, "/id", false).unwrap(),
             json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": "1", "v": "d"}])
         );
         // "" keys by the element itself: the same as uniq.
         let plain = json!([1, {"a": 1}, 1, {"a": 1}, "1"]);
-        assert_eq!(uniq_by(plain.clone(), "").unwrap(), uniq(plain).unwrap());
-        let err = uniq_by(json!([{"id": 1}, {"x": 2}]), "/id").unwrap_err();
+        assert_eq!(
+            uniq_by(plain.clone(), "", false).unwrap(),
+            uniq(plain).unwrap()
+        );
+        let err = uniq_by(json!([{"id": 1}, {"x": 2}]), "/id", false).unwrap_err();
         assert!(err.contains("element 1"), "{err}");
-        let err = uniq_by(json!({"rows": []}), "/id").unwrap_err();
+        let err = uniq_by(json!({"rows": []}), "/id", false).unwrap_err();
         assert!(err.contains("uniqBy") && err.contains("rows"), "{err}");
         assert_eq!(
             apply(
@@ -1227,6 +1542,98 @@ mod tests {
             ),
             Some(Ok(json!([{"k": 1}])))
         );
+    }
+
+    #[test]
+    fn fold_makes_keys_that_differ_in_case_and_spacing_equal() {
+        let found = json!([
+            {"id": "Missing auth check", "n": 1},
+            {"id": "  missing \t AUTH\ncheck ", "n": 2},
+            {"id": "Other", "n": 3},
+            {"id": 1, "n": 4},
+            {"id": "1", "n": 5}
+        ]);
+        let run = |id: &str, args: Value| apply(id, &args).unwrap();
+        // The first element per folded key is kept, unchanged; a number is not folded.
+        assert_eq!(
+            run(
+                UNIQ_BY_ID,
+                json!({"value": found, "path": "/id", "fold": true})
+            ),
+            Ok(json!([
+                {"id": "Missing auth check", "n": 1},
+                {"id": "Other", "n": 3},
+                {"id": 1, "n": 4},
+                {"id": "1", "n": 5}
+            ]))
+        );
+        for fold in [json!({}), json!({"fold": false})] {
+            let mut args = json!({"value": found, "path": "/id"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(fold.as_object().unwrap().clone());
+            assert_eq!(run(UNIQ_BY_ID, args), Ok(found.clone()));
+        }
+        assert_eq!(
+            run(
+                DIFFERENCE_BY_ID,
+                json!({"value": [[{"id": " OTHER "}, {"id": "New  one"}], [{"id": "other"}]],
+                       "path": "/id", "fold": true})
+            ),
+            Ok(json!([{"id": "New  one"}]))
+        );
+        assert_eq!(
+            run(
+                DIFFERENCE_BY_ID,
+                json!({"value": [[{"id": " OTHER "}], [{"id": "other"}]], "path": "/id"})
+            ),
+            Ok(json!([{"id": " OTHER "}]))
+        );
+        // Keys are reported as written.
+        let out = run(
+            COVERAGE_ID,
+            json!({"value": [["Missing auth check", "Other", "Gone"],
+                             ["missing  AUTH check", "OTHER", " other", "Extra"]],
+                   "path": "", "fold": true}),
+        )
+        .unwrap();
+        assert_eq!(
+            (&out["missing"], &out["unknown"], &out["duplicate"]),
+            (&json!(["Gone"]), &json!(["Extra"]), &json!([" other"]))
+        );
+        let plain = run(
+            COVERAGE_ID,
+            json!({"value": [["Other"], ["other"]], "path": ""}),
+        )
+        .unwrap();
+        assert_eq!(
+            (&plain["missing"], &plain["unknown"]),
+            (&json!(["Other"]), &json!(["other"]))
+        );
+        let err = run(
+            COVERAGE_ID,
+            json!({"value": [["A b", "a  B"], []], "path": "", "fold": true}),
+        )
+        .unwrap_err();
+        assert!(err.contains("element 1 repeats the key \"a  B\""), "{err}");
+        // Keys compare as text here, where fp::uniqBy keeps 1 and "1" apart.
+        let mixed = json!([1, "1"]);
+        assert_eq!(
+            run(UNIQ_BY_ID, json!({"value": mixed, "path": ""})).unwrap(),
+            mixed
+        );
+        let err = run(COVERAGE_ID, json!({"value": [mixed, []], "path": ""})).unwrap_err();
+        assert!(
+            err.contains("compared as text, so 1 and \"1\" are one key"),
+            "{err}"
+        );
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(KeyedRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(CoverageRequest)).unwrap(),
+        ] {
+            assert!(schema["properties"].get("fold").is_some(), "{schema}");
+            assert_eq!(schema["required"], json!(["path", "value"]), "{schema}");
+        }
     }
 
     #[test]
@@ -1256,6 +1663,7 @@ mod tests {
             GROUP_BY_ID,
             COUNT_BY_ID,
             UNIQ_BY_ID,
+            COVERAGE_ID,
         ] {
             assert!(is_transform(id), "{id} must run inline as a pipe step");
         }

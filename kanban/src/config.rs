@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 pub const CONFIG_ID: &str = "kanban";
 pub const CONFIG_NAME: &str = "Kanban";
-pub const CONFIG_DESCRIPTION: &str = "Where the board file lives, how tickets are numbered, which columns the board has, and which one counts as done.";
+pub const CONFIG_DESCRIPTION: &str = "Board file, ticket keys and columns.";
 pub const DEFAULT_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
 const DEFAULT_PREFIX: &str = "KAN";
 

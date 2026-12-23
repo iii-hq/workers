@@ -17,7 +17,7 @@ import {
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert } from '@iii-workers/icons'
 import { useCallback, useState } from 'react'
 import { type ColumnStat, columnStats } from '../lib/rpc'
 import { useDatabaseRead } from './useDatabaseRead'

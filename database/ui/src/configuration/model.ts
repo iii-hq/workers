@@ -112,26 +112,26 @@ export const DATABASE_CONFIG_FIELD_PATHS = [
 
 /** TLS modes, weakest first, with what each one checks. */
 export const TLS_MODES: readonly { value: string; label: string; description: string }[] = [
-  { value: 'disable', label: 'Disable', description: 'Plaintext. Local development only.' },
+  { value: 'disable', label: 'Disable', description: 'No encryption. Local development only.' },
   {
     value: 'prefer',
     label: 'Prefer',
-    description: 'TLS when the server offers it (chain validated), plaintext when it does not.',
+    description: 'Encrypts when the server supports it.',
   },
   {
     value: 'require',
     label: 'Require',
-    description: 'TLS required and the chain validated; the host name is not checked. The default.',
+    description: 'Always encrypts. Doesn’t check the host name. The default.',
   },
   {
     value: 'verify-ca',
     label: 'Verify CA',
-    description: 'TLS required and the chain validated against the trusted CAs; the host name is not checked.',
+    description: 'Also checks your trusted CAs, not the host name.',
   },
   {
     value: 'verify-full',
     label: 'Verify full',
-    description: 'TLS required, chain validated, and the certificate must name the database host.',
+    description: 'Also checks the certificate names the database host.',
   },
 ]
 

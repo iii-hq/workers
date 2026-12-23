@@ -244,7 +244,7 @@ async fn a_timer_past_seven_days_is_refused_and_the_last_removal_cancels_its_one
         engine.push(host::observer_added(
             id,
             ON_TIMER_FN,
-            "test::wake",
+            "test::notify",
             json!({ "at": at }),
             json!({}),
         ));
@@ -257,7 +257,7 @@ async fn a_timer_past_seven_days_is_refused_and_the_last_removal_cancels_its_one
     engine.push(host::observer_added(
         "c",
         ON_TIMER_FN,
-        "test::wake",
+        "test::notify",
         json!({ "at": later }),
         json!({}),
     ));
@@ -272,7 +272,7 @@ async fn a_timer_past_seven_days_is_refused_and_the_last_removal_cancels_its_one
     engine.push(host::observer_added(
         "d",
         ON_TIMER_FN,
-        "test::wake",
+        "test::notify",
         json!({ "at": latest }),
         json!({}),
     ));
@@ -292,7 +292,7 @@ async fn the_observers_of_a_past_instant_share_one_call() {
         engine.push(host::observer_added(
             id,
             ON_TIMER_FN,
-            "test::wake",
+            "test::notify",
             json!({ "at": at }),
             json!({}),
         ));

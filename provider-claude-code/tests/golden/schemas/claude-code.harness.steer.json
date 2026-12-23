@@ -1,0 +1,58 @@
+{
+  "description": "Internal: a message sent while a Chat turn runs, typed into Claude Code at once so its model reads it at its next step (chat-harnesses H24); refused, the harness queues it for after the turn.",
+  "function_id": "claude-code::harness::steer",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A message sent while the turn `turn_id` runs.",
+    "properties": {
+      "harness": {
+        "description": "The conversation's harness (`claude-code`).",
+        "type": "string"
+      },
+      "message": {
+        "description": "The person's message, as a turn gets it (attachments included)."
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      },
+      "user_entry_id": {
+        "description": "The transcript entry the harness appends for `message` once it is taken.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "message",
+      "session_id",
+      "turn_id",
+      "user_entry_id"
+    ],
+    "title": "SteerRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Whether the message went into the turn.",
+    "properties": {
+      "accepted": {
+        "description": "Taken: it is typed into Claude Code now. Otherwise the harness queues it.",
+        "type": "boolean"
+      },
+      "reason": {
+        "description": "Why it was not taken, for the logs.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "accepted"
+    ],
+    "title": "SteerResponse",
+    "type": "object"
+  }
+}

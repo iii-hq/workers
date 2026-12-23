@@ -62,12 +62,12 @@ export function TaskDetail({
         </DetailRow>
         <DetailRow label="Timezone">UTC</DetailRow>
         <DetailRow label="Target" mono>
-          {task.target ?? 'wake'}
+          {task.target ?? 'notify session'}
         </DetailRow>
         {task.target ? (
           <DetailRow label="Chat">{task.sessionTitle ?? (task.fromChat ? 'a chat' : 'its own session')}</DetailRow>
         ) : (
-          <DetailRow label="Wakes">{task.sessionTitle ?? 'its own session'}</DetailRow>
+          <DetailRow label="Notifies">{task.sessionTitle ?? 'its own session'}</DetailRow>
         )}
         <DetailRow label="Session" mono>
           {task.sessionId}

@@ -5,7 +5,7 @@
 // "Test change" takes free input, and it is pre-filled.
 import { Button, Checkbox, Select, SegmentedControl, StatusPanel, uiClasses } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronDown, ChevronUp, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { ChevronDown, ChevronUp, LoaderCircle, TriangleAlert } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useId, useState } from 'react'
 import type { EvalApi } from '../../../api'

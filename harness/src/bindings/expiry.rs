@@ -1,22 +1,22 @@
-//! Wake expiry — a binding that dies without ever firing must WAKE its owner
-//! with the news, instead of leaving the session parked forever next to a
+//! Observer expiry — a binding that dies without ever firing must NOTIFY its
+//! owner with the news, instead of leaving the session parked forever next to a
 //! deadline that already passed.
 //!
-//! Two paths retire an unfired wake:
+//! Two paths retire an unfired observer:
 //!
 //! * its `lifecycle.expires_at` passes — the binding's own deadline timer
-//!   ([`arm`]) fires at that instant;
+//!   ([`schedule_deadline`]) fires at that instant;
 //! * a lineage session removes it out from under the parked owner
 //!   (`harness::unobserve` from a child cleaning up the run).
 //!
-//! Both end in [`notify_wake_lost`]: a `[notification]` message into the
-//! session the wake would have delivered to, plus the same durable
+//! Both end in [`notify_observer_lost`]: a `[notification]` message into the
+//! session the observer would have notified, plus the same durable
 //! `observer_fired` record every other delivery outcome writes — so the
 //! timeline can answer "why did this session un-park with no event?".
 //!
 //! Deadlines are timers, not a scan. A binding with an `expires_at` gets one
-//! one-shot ([`crate::timer::OneShots`], keyed by binding id) armed when it is
-//! registered and re-armed from the durable store by every [`sweep`] — run
+//! one-shot ([`crate::timer::OneShots`], keyed by binding id) set when it is
+//! registered and set again from the durable store by every [`sweep`] — run
 //! once at boot and again on each engine worker connect/disconnect/announce
 //! ([`crate::engine_events`]), which is how the bindings of a harness
 //! instance that went away get a timer in the instances that remain. The
@@ -27,7 +27,7 @@
 //! atomic claim against a concurrent real fire: `claim_fire`'s
 //! compare-and-set resolves to `Gone` once the record is missing, so one hand
 //! can never tell the owner "nothing is coming" while the other delivers the
-//! wake.
+//! notification.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -52,7 +52,7 @@ const RETRY_BASE_MS: i64 = 1_000;
 const RETIRE_ROUNDS: usize = 8;
 
 /// Boot pass, then one pass per engine worker change. Never on a clock: the
-/// deadlines themselves are the binding timers each pass (re-)arms.
+/// deadlines themselves are the binding timers each pass sets (again).
 pub async fn run(deps: Arc<Deps>) {
     sweep(&deps).await;
     loop {
@@ -62,9 +62,9 @@ pub async fn run(deps: Arc<Deps>) {
 }
 
 /// One reconciliation pass over the durable store: dispose delivery
-/// observers whose record is gone, retry Compose wake recovery, retire every binding
-/// whose lifecycle is already spent (an unfired once-wake also wakes its
-/// owner), and arm the deadline timer of every other binding that has one.
+/// observers whose record is gone, retry Compose observer recovery, retire every binding
+/// whose lifecycle is already spent (an unfired once-observer also notifies
+/// its owner), and set the deadline timer of every other binding that has one.
 /// Returns how many were retired.
 pub async fn sweep(deps: &Deps) -> usize {
     let store = deps.bindings().await;
@@ -90,7 +90,7 @@ pub async fn sweep(deps: &Deps) -> usize {
         if binding.is_exhausted(now) {
             retired += usize::from(retire_due(deps, &binding.id, now).await);
         } else {
-            arm(deps, &binding);
+            schedule_deadline(deps, &binding);
             // Retries a re-observe after an absence that could not finish.
             super::gc::spawn_observe_again(deps, &binding.id);
         }
@@ -98,18 +98,18 @@ pub async fn sweep(deps: &Deps) -> usize {
     retired
 }
 
-/// Arm `binding`'s deadline timer: at `expires_at` it is retired through
-/// [`retire_due`]. A binding without a deadline gets none; one already armed
-/// in this process keeps its timer.
-pub fn arm(deps: &Deps, binding: &Binding) {
+/// Set `binding`'s deadline timer: at `expires_at` it is retired through
+/// [`retire_due`]. A binding without a deadline gets none; one whose timer is
+/// already set in this process keeps it.
+pub fn schedule_deadline(deps: &Deps, binding: &Binding) {
     let worker = deps.clone();
     schedule(&deps.expiry_timers, binding, move |id, due| async move {
         retire_due(&worker, &id, due).await;
     });
 }
 
-/// The timer half of [`arm`], over any due action — what the paused-clock
-/// tests drive. Returns whether a timer is armed for the binding.
+/// The timer half of [`schedule_deadline`], over any due action — what the
+/// paused-clock tests drive. Returns whether a timer is set for the binding.
 fn schedule<F, Fut>(timers: &OneShots, binding: &Binding, on_due: F) -> bool
 where
     F: FnOnce(String, i64) -> Fut,
@@ -153,7 +153,7 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
         if !binding.is_exhausted(now) {
             // Not spent at this deadline (a later or no deadline): follow
             // the record instead of retiring early.
-            arm(deps, &binding);
+            schedule_deadline(deps, &binding);
             return false;
         }
         if left_to_its_delivery(&binding, deps.deliveries.contains(&binding.id)) {
@@ -177,10 +177,10 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
 }
 
 /// A spent record whose delivery still runs in this process: that delivery
-/// retires it once the woken turn is seeded, and deleting it first unparks
+/// retires it once the notified turn is seeded, and deleting it first unparks
 /// the session mid-delivery. The caller still rechecks it later: the marker
 /// can belong to a duplicate fire that only loses its claim, while the pass
-/// woken by the delivery that failed its own retire is this very check.
+/// started by the delivery that failed its own retire is this very check.
 fn left_to_its_delivery(binding: &Binding, dispatching: bool) -> bool {
     dispatching && binding.is_spent()
 }
@@ -253,10 +253,11 @@ async fn retire_spent(deps: &Deps, store: &BindingStore, binding: &Binding) -> b
     true
 }
 
-/// A wake binding that never delivered — the only shape whose retirement
-/// strands a parked session, so the only one that warrants a notification.
-pub fn is_unfired_wake(binding: &Binding) -> bool {
-    super::is_armed_wake(binding, 0) && binding.fires == 0
+/// An observer that notifies its session and never delivered — the only
+/// shape whose retirement strands a parked session, so the only one that
+/// warrants a notification.
+pub fn is_unfired_observer(binding: &Binding) -> bool {
+    super::is_active_observer(binding, 0) && binding.fires == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,36 +269,36 @@ enum ExpiredRetirementMode {
 /// A stopped session gets no notice: it would start the new paid turn the stop asked
 /// not to have.
 fn expired_retirement_mode(binding: &Binding, owner_stopped: bool) -> ExpiredRetirementMode {
-    if is_unfired_wake(binding) && !owner_stopped {
+    if is_unfired_observer(binding) && !owner_stopped {
         ExpiredRetirementMode::NotifyAndRecord
     } else {
         ExpiredRetirementMode::RecordOnly
     }
 }
 
-/// Why an unfired wake is gone.
-pub enum WakeLost<'a> {
+/// Why an unfired observer is gone.
+pub enum ObserverLost<'a> {
     Expired,
     Unregistered { by: &'a str },
 }
 
-/// Deliver the news: a `[notification]` into the wake's destination session
-/// (so the owner un-parks and gets to run its own fallback — report, tear
-/// down, re-arm) and an `observer_fired` record in the owner's timeline. Both
+/// Deliver the news: a `[notification]` into the observer's destination
+/// session (so the owner un-parks and gets to run its own fallback — report,
+/// tear down, observe again) and an `observer_fired` record in the owner's timeline. Both
 /// best-effort; the binding is already retired either way.
-pub async fn notify_wake_lost(deps: &Deps, binding: &Binding, cause: WakeLost<'_>) {
-    let session_id = wake_session(binding);
-    let message = AgentMessage::user_text(wake_lost_text(binding, &cause));
+pub async fn notify_observer_lost(deps: &Deps, binding: &Binding, cause: ObserverLost<'_>) {
+    let session_id = notified_session(binding);
+    let message = AgentMessage::user_text(observer_lost_text(binding, &cause));
     // One expiry per binding ever (the delete claimed it), so the entry ids
     // need no ordinal — and they must never collide with each other or with a
     // real fire's `e_fire_*`/`e_obsfired_*` pair (session-manager dedups on
     // entry ids).
-    let wake_entry_id = format!("e_expire_{}", binding.id);
+    let notice_entry_id = format!("e_expire_{}", binding.id);
     if let Err(e) = crate::functions::send::inject(
         deps,
         session_id,
         message,
-        Some(&wake_entry_id),
+        Some(&notice_entry_id),
         Some(&json!({ "notification": true, "binding": binding.id })),
     )
     .await
@@ -306,33 +307,33 @@ pub async fn notify_wake_lost(deps: &Deps, binding: &Binding, cause: WakeLost<'_
             binding = %binding.id,
             session_id = %session_id,
             error = %e,
-            "wake-lost notification failed to deliver"
+            "observer-lost notification failed to deliver"
         );
     }
 
     let note = match &cause {
-        WakeLost::Expired => format!(
-            "expired unfired at {}; owner notified",
+        ObserverLost::Expired => format!(
+            "expired without firing at {}; owner notified",
             binding.lifecycle.expires_at.unwrap_or_default()
         ),
-        WakeLost::Unregistered { by } => format!("unregistered by {by} before any fire"),
+        ObserverLost::Unregistered { by } => format!("unregistered by {by} before any fire"),
     };
-    let (outcome, retirement_reason) = wake_lost_classification(&cause);
+    let (outcome, retirement_reason) = observer_lost_classification(&cause);
     emit_retirement_record(deps, binding, outcome, retirement_reason, Some(&note)).await;
 }
 
 /// Record an expiry after the caller won the binding's retirement CAS. The
-/// wake path deliberately delegates to `notify_wake_lost`, which already
+/// notify path deliberately delegates to `notify_observer_lost`, which already
 /// emits exactly one notification and one retirement record.
 pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
-    let stopped_turn = if is_unfired_wake(binding) {
-        stopped_turn(deps, wake_session(binding)).await
+    let stopped_turn = if is_unfired_observer(binding) {
+        stopped_turn(deps, notified_session(binding)).await
     } else {
         None
     };
     match expired_retirement_mode(binding, stopped_turn.is_some()) {
         ExpiredRetirementMode::NotifyAndRecord => {
-            notify_wake_lost(deps, binding, WakeLost::Expired).await;
+            notify_observer_lost(deps, binding, ObserverLost::Expired).await;
         }
         ExpiredRetirementMode::RecordOnly => {
             let note = format!(
@@ -348,18 +349,22 @@ pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
             )
             .await;
             if let Some(turn_id) = stopped_turn {
-                crate::turn_loop::finish_stopped_exchange(deps, wake_session(binding), &turn_id)
-                    .await;
+                crate::turn_loop::finish_stopped_exchange(
+                    deps,
+                    notified_session(binding),
+                    &turn_id,
+                )
+                .await;
             }
         }
     }
 }
 
-/// Report an unfired wake removed from outside its owner's turn. Same rule as its
+/// Report an unfired observer removed from outside its owner's turn. Same rule as its
 /// deadline: a stopped session gets no notice.
-pub async fn report_wake_removed(deps: &Deps, binding: &Binding, by: &str) {
-    let Some(turn_id) = stopped_turn(deps, wake_session(binding)).await else {
-        notify_wake_lost(deps, binding, WakeLost::Unregistered { by }).await;
+pub async fn report_observer_removed(deps: &Deps, binding: &Binding, by: &str) {
+    let Some(turn_id) = stopped_turn(deps, notified_session(binding)).await else {
+        notify_observer_lost(deps, binding, ObserverLost::Unregistered { by }).await;
         return;
     };
     let note = format!("unregistered by {by} before any fire");
@@ -371,7 +376,7 @@ pub async fn report_wake_removed(deps: &Deps, binding: &Binding, by: &str) {
         Some(&note),
     )
     .await;
-    crate::turn_loop::finish_stopped_exchange(deps, wake_session(binding), &turn_id).await;
+    crate::turn_loop::finish_stopped_exchange(deps, notified_session(binding), &turn_id).await;
 }
 
 /// The session's last turn, when a stop reached it: cancelled while it ran, or
@@ -411,21 +416,23 @@ async fn emit_retirement_record(
     .await;
 }
 
-fn wake_lost_classification(cause: &WakeLost<'_>) -> (fired::FireOutcome, fired::RetirementReason) {
+fn observer_lost_classification(
+    cause: &ObserverLost<'_>,
+) -> (fired::FireOutcome, fired::RetirementReason) {
     match cause {
-        WakeLost::Expired => (
+        ObserverLost::Expired => (
             fired::FireOutcome::Expired,
             fired::RetirementReason::Expired,
         ),
-        WakeLost::Unregistered { .. } => (
+        ObserverLost::Unregistered { .. } => (
             fired::FireOutcome::Unregistered,
             fired::RetirementReason::Unregistered,
         ),
     }
 }
 
-/// The session a wake delivers to — same resolution the live fire path uses.
-fn wake_session(binding: &Binding) -> &str {
+/// The session an observer notifies — same resolution the live fire path uses.
+pub(crate) fn notified_session(binding: &Binding) -> &str {
     binding
         .target
         .payload
@@ -435,15 +442,15 @@ fn wake_session(binding: &Binding) -> &str {
         .unwrap_or(&binding.owner.session_id)
 }
 
-/// The message the woken session reads. It must carry enough to act on
-/// without any lookup: what was watched, that zero fires happened, and that
-/// NOTHING else will wake the session for it.
-fn wake_lost_text(binding: &Binding, cause: &WakeLost<'_>) -> String {
+/// The message the notified session reads. It must carry enough to act on
+/// without any lookup: what was observed, that zero fires happened, and that
+/// NOTHING else will notify the session about it.
+fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
     let watch = binding
         .source_text()
-        .unwrap_or_else(|| "unknown watch".to_string());
+        .unwrap_or_else(|| "an unknown function".to_string());
     if crate::child_report::mode(binding).is_some() {
-        // A report has no source to re-arm: point the parent at the child's status instead.
+        // A report has no source to observe again: point the parent at the child's status instead.
         let args = binding.source.as_ref().and_then(|s| s.args.as_ref());
         let arg = |k: &str| {
             args.and_then(|a| a.get(k))
@@ -453,33 +460,33 @@ fn wake_lost_text(binding: &Binding, cause: &WakeLost<'_>) -> String {
         };
         let (child, name, id) = (arg("session_id"), arg("name"), &binding.id);
         return match cause {
-            WakeLost::Expired => format!(
-                "[notification] wake expired unfired: {watch} (binding {id}): no report arrived \
-                 in 6 h from child {name}. It may still be running: read harness::status \
-                 {{\"session_id\":\"{child}\"}} once. Nothing else will wake this session for it."
+            ObserverLost::Expired => format!(
+                "[notification] observer expired without firing: {watch} (binding {id}): no report \
+                 arrived in 6 h from child {name}. It may still be running: read harness::status \
+                 {{\"session_id\":\"{child}\"}} once. Nothing else will notify this session about it."
             ),
-            WakeLost::Unregistered { by } => format!(
-                "[notification] wake removed: {watch} (binding {id}) was unobserved by session \
+            ObserverLost::Unregistered { by } => format!(
+                "[notification] observer removed: {watch} (binding {id}) was unobserved by session \
                  {by} before child {name} ended. Its reply will not reach this session; read \
                  harness::status {{\"session_id\":\"{child}\"}} once if you need it."
             ),
         };
     }
     match cause {
-        WakeLost::Expired => format!(
-            "[notification] wake expired unfired: {watch} (binding {}) passed its lifecycle \
-             deadline (expires_at {}) with 0 fires. Nothing else will wake this session for it — \
-             this is the deadline path, and the work may still be running. To keep waiting, \
-             re-arm a new watch with a longer `expires_in_ms` first and then read the current \
-             state, because anything that happened while no watch was armed will not reach it. \
-             Otherwise report what you know \
+        ObserverLost::Expired => format!(
+            "[notification] observer expired without firing: {watch} (binding {}) passed its \
+             lifecycle deadline (expires_at {}) with 0 fires. Nothing else will notify this \
+             session about it — this is the deadline path, and the work may still be running. \
+             To keep waiting, observe it again with a longer `expires_in_ms` first and then read \
+             the current state, because anything that happened while nothing was observing it \
+             will not reach it. Otherwise report what you know \
              or tear down.",
             binding.id,
             binding.lifecycle.expires_at.unwrap_or_default()
         ),
-        WakeLost::Unregistered { by } => format!(
-            "[notification] wake removed: {watch} (binding {}) was unobserved by session {by} \
-             before it ever fired. Nothing else will wake this session for it.",
+        ObserverLost::Unregistered { by } => format!(
+            "[notification] observer removed: {watch} (binding {}) was unobserved by session {by} \
+             before it ever fired. Nothing else will notify this session about it.",
             binding.id
         ),
     }
@@ -490,7 +497,7 @@ mod tests {
     use super::*;
     use crate::bindings::{BindingTarget, Lifecycle, OwnerScope, SourceSpec};
 
-    fn wake(expires_at: Option<i64>) -> Binding {
+    fn observer(expires_at: Option<i64>) -> Binding {
         Binding {
             id: "sub_1".into(),
             observer_id: None,
@@ -523,7 +530,7 @@ mod tests {
     }
 
     /// The deadline is its own timer: nothing runs while it is ahead — no
-    /// sweep, no other wake-up — and the retirement runs AT `expires_at`.
+    /// sweep, no other pass — and the retirement runs AT `expires_at`.
     #[tokio::test(start_paused = true)]
     async fn a_deadline_runs_its_retirement_at_the_due_instant_and_not_before() {
         let timers = OneShots::new();
@@ -532,7 +539,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(schedule(
             &timers,
-            &wake(Some(deadline)),
+            &observer(Some(deadline)),
             move |id, due| async move {
                 tx.send((id, due, tokio::time::Instant::now())).unwrap();
             }
@@ -563,7 +570,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         assert!(schedule(
             &timers,
-            &wake(Some(AgentMessage::now_ms() + 60_000)),
+            &observer(Some(AgentMessage::now_ms() + 60_000)),
             move |id, _| async move {
                 tx.send(id).unwrap();
             }
@@ -575,59 +582,62 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_a_deadline_arms_and_rearming_keeps_the_pending_timer() {
+    async fn only_a_deadline_sets_a_timer_and_setting_it_again_keeps_the_pending_one() {
         let timers = OneShots::new();
-        assert!(!schedule(&timers, &wake(None), |_, _| async {}));
+        assert!(!schedule(&timers, &observer(None), |_, _| async {}));
         assert!(timers.is_empty(), "no deadline, no timer");
-        let binding = wake(Some(AgentMessage::now_ms() + 60_000));
+        let binding = observer(Some(AgentMessage::now_ms() + 60_000));
         assert!(schedule(&timers, &binding, |_, _| async {}));
         assert!(schedule(&timers, &binding, |_, _| async {
-            panic!("a re-arm must not replace the pending deadline");
+            panic!("setting it again must not replace the pending deadline");
         }));
         assert_eq!(timers.len(), 1);
     }
 
     #[test]
     fn only_a_spent_record_whose_delivery_runs_here_is_left_to_it() {
-        let mut claimed = wake(Some(100));
+        let mut claimed = observer(Some(100));
         claimed.fires = 1;
         assert!(left_to_its_delivery(&claimed, true));
         assert!(
             !left_to_its_delivery(&claimed, false),
             "a dead claimer's record is the pass's to clean up"
         );
-        // An unfired wake past its deadline is not spent: its expiry notice
+        // An unfired observer past its deadline is not spent: its expiry notice
         // goes out even while another fire of it is being dispatched.
-        let expired = wake(Some(100));
+        let expired = observer(Some(100));
         assert!(expired.is_exhausted(100));
         assert!(!left_to_its_delivery(&expired, true));
     }
 
     #[test]
-    fn only_a_never_fired_once_wake_warrants_a_notification() {
-        assert!(is_unfired_wake(&wake(None)));
+    fn only_a_never_fired_once_observer_warrants_a_notification() {
+        assert!(is_unfired_observer(&observer(None)));
         assert_eq!(
-            expired_retirement_mode(&wake(None), false),
+            expired_retirement_mode(&observer(None), false),
             ExpiredRetirementMode::NotifyAndRecord
         );
         assert_eq!(
-            expired_retirement_mode(&wake(None), true),
+            expired_retirement_mode(&observer(None), true),
             ExpiredRetirementMode::RecordOnly,
             "the notice would restart a stopped session"
         );
 
-        let mut fired = wake(None);
+        let mut fired = observer(None);
         fired.fires = 1;
-        assert!(!is_unfired_wake(&fired), "a delivered wake needs no eulogy");
+        assert!(
+            !is_unfired_observer(&fired),
+            "a delivered observer needs no eulogy"
+        );
         assert_eq!(
             expired_retirement_mode(&fired, false),
             ExpiredRetirementMode::RecordOnly
         );
 
-        let mut standing = wake(None);
+        let mut standing = observer(None);
         standing.lifecycle.once = false;
         assert!(
-            !is_unfired_wake(&standing),
+            !is_unfired_observer(&standing),
             "a standing notify parks nobody"
         );
         assert_eq!(
@@ -635,9 +645,12 @@ mod tests {
             ExpiredRetirementMode::RecordOnly
         );
 
-        let mut call = wake(None);
+        let mut call = observer(None);
         call.target = BindingTarget::new("state::set");
-        assert!(!is_unfired_wake(&call), "a call target delivers to no chat");
+        assert!(
+            !is_unfired_observer(&call),
+            "a call target delivers to no chat"
+        );
         assert_eq!(
             expired_retirement_mode(&call, false),
             ExpiredRetirementMode::RecordOnly
@@ -646,7 +659,7 @@ mod tests {
 
     #[test]
     fn recurring_call_expiry_keeps_source_and_count_in_its_record_only_shape() {
-        let mut call = wake(Some(1_700_000_000_000));
+        let mut call = observer(Some(1_700_000_000_000));
         call.target = BindingTarget::new("state::set");
         call.lifecycle.once = false;
         call.fires = 4;
@@ -670,23 +683,37 @@ mod tests {
 
     #[test]
     fn the_notice_names_the_watch_the_deadline_and_the_finality() {
-        let text = wake_lost_text(&wake(Some(1_700_000_000_000)), &WakeLost::Expired);
-        assert!(text.starts_with("[notification] "), "got: {text}");
+        let text = observer_lost_text(&observer(Some(1_700_000_000_000)), &ObserverLost::Expired);
+        assert!(
+            text.starts_with("[notification] observer expired without firing: "),
+            "got: {text}"
+        );
         assert!(text.contains("state::on-changed"), "got: {text}");
         assert!(text.contains("report_ready"), "got: {text}");
         assert!(text.contains("1700000000000"), "got: {text}");
         assert!(text.contains("0 fires"), "got: {text}");
         assert!(
-            text.contains("Nothing else will wake this session"),
+            text.contains("Nothing else will notify this session about it"),
             "the finality is the actionable part: {text}"
         );
 
-        let removed = wake_lost_text(&wake(None), &WakeLost::Unregistered { by: "s_child" });
+        let removed = observer_lost_text(
+            &observer(None),
+            &ObserverLost::Unregistered { by: "s_child" },
+        );
+        assert!(
+            removed.starts_with("[notification] observer removed: "),
+            "got: {removed}"
+        );
         assert!(
             removed.contains("unobserved by session s_child"),
             "got: {removed}"
         );
-        assert!(removed.contains("Nothing else will wake this session"));
+        assert!(removed.contains("Nothing else will notify this session about it"));
+        assert!(
+            !text.contains("wake") && !removed.contains("wake"),
+            "{text}\n{removed}"
+        );
     }
 
     #[test]
@@ -697,9 +724,11 @@ mod tests {
             "s_c",
             crate::child_report::Mode::All,
         );
-        let t = wake_lost_text(&b, &WakeLost::Expired);
+        let t = observer_lost_text(&b, &ObserverLost::Expired);
         assert!(
-            t.starts_with("[notification] wake expired unfired: `harness::child-report`"),
+            t.starts_with(
+                "[notification] observer expired without firing: `harness::child-report`"
+            ),
             "{t}"
         );
         assert!(
@@ -710,7 +739,7 @@ mod tests {
             t.contains("harness::status {\"session_id\":\"s_c\"} once"),
             "{t}"
         );
-        assert!(!t.contains("re-arm"), "{t}");
+        assert!(!t.contains("observe it again"), "{t}");
     }
 
     #[test]
@@ -721,9 +750,9 @@ mod tests {
             "s_c",
             crate::child_report::Mode::All,
         );
-        let t = wake_lost_text(&b, &WakeLost::Unregistered { by: "s_x" });
+        let t = observer_lost_text(&b, &ObserverLost::Unregistered { by: "s_x" });
         assert!(
-            t.starts_with("[notification] wake removed: `harness::child-report`"),
+            t.starts_with("[notification] observer removed: `harness::child-report`"),
             "{t}"
         );
         assert!(
@@ -737,14 +766,14 @@ mod tests {
     #[test]
     fn expiry_and_manual_unregistration_have_distinct_structured_reasons() {
         assert_eq!(
-            wake_lost_classification(&WakeLost::Expired),
+            observer_lost_classification(&ObserverLost::Expired),
             (
                 fired::FireOutcome::Expired,
                 fired::RetirementReason::Expired,
             )
         );
         assert_eq!(
-            wake_lost_classification(&WakeLost::Unregistered { by: "console" }),
+            observer_lost_classification(&ObserverLost::Unregistered { by: "console" }),
             (
                 fired::FireOutcome::Unregistered,
                 fired::RetirementReason::Unregistered,
@@ -757,10 +786,10 @@ mod tests {
         // A first real fire appends `e_fire_sub_1_1` + `e_obsfired_sub_1_1`.
         // The expiry pair must be distinct from both AND from each other, or
         // session-manager's entry-id idempotence swallows one append.
-        let wake_id = format!("e_expire_{}", "sub_1");
+        let notice_id = format!("e_expire_{}", "sub_1");
         let record_id = format!("e_obsexpired_{}", "sub_1");
-        assert_ne!(wake_id, record_id);
-        assert_ne!(wake_id, "e_fire_sub_1_1");
+        assert_ne!(notice_id, record_id);
+        assert_ne!(notice_id, "e_fire_sub_1_1");
         assert_ne!(record_id, "e_obsfired_sub_1_1");
     }
 }

@@ -200,11 +200,11 @@ test('acp-client states the checks an agent entry must pass', async () => {
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const agents = spec.sections[0].fields[0]
   assert.match(agents.description, /`client` is reserved/)
-  assert.match(agents.description, /at most 60 characters/)
-  assert.match(agents.description, /starts with a lowercase letter/)
+  assert.match(agents.description, /Up to 60 characters/)
+  assert.match(agents.description, /starting with a letter/)
   const field = (path) => agents.fields.find((f) => f.path.join('.') === path)
-  assert.match(field('name').description, /At most 48 characters/)
-  assert.match(field('cwd').description, /`~` is not expanded/)
+  assert.match(field('name').description, /Up to 48 characters/)
+  assert.match(field('cwd').description, /`~` isn’t expanded/)
   for (const timeout of spec.sections[1].fields.filter((f) => f.kind === 'number')) {
     assert.equal(timeout.max, 604800, timeout.path.join('.'))
   }
@@ -215,37 +215,82 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const iiiCli = spec.sections[1].fields.find((f) => f.path.join('.') === 'iii_cli')
   assert.equal(iiiCli.kind, 'switch')
-  assert.equal(iiiCli.label, 'Tell agents about the iii command line tool')
+  assert.equal(iiiCli.label, 'Tell agents about the iii CLI')
   assert.equal(
     iiiCli.description,
-    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
+    'Agents learn to call iii functions with `iii call`. Applies to agents started after the change.',
   )
   assert.equal(iiiCli.defaultValue, true)
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
-test('acp-client has a switch, on by default, that allows every permission request', async () => {
+test('acp-client has a select for permission requests that stores true, "edits" or false', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
   assert.equal(paths.indexOf('auto_allow'), paths.indexOf('iii_cli') + 1)
   const autoAllow = spec.sections[1].fields.find((f) => f.path.join('.') === 'auto_allow')
-  assert.equal(autoAllow.kind, 'switch')
-  assert.equal(autoAllow.label, 'Allow every permission request')
-  assert.equal(
-    autoAllow.description,
-    'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+  assert.equal(autoAllow.kind, 'select')
+  assert.equal(autoAllow.label, 'Permission requests')
+  assert.deepEqual(
+    autoAllow.options.map((o) => [o.value, o.label]),
+    [
+      ['true', 'Allow every request'],
+      ['"edits"', "Allow file changes in the chat's folder, ask for the rest"],
+      ['false', 'Ask for every request'],
+    ],
   )
-  assert.equal(autoAllow.defaultValue, true)
+  assert.equal(autoAllow.json, true)
+  assert.equal(autoAllow.defaultValue, 'true')
+  // acp-client reads a value it does not know as "ask": the form offers that one in its place.
+  assert.equal(autoAllow.rawFallback, 'false')
   assert.ok(spec.expectedFields.includes('auto_allow'))
+
+  const values = await loadConfigurationValues()
+  assert.equal(values.jsonChoice(undefined, 'true'), 'true')
+  assert.equal(values.jsonChoice(true, 'true'), 'true')
+  assert.equal(values.jsonChoice(false, 'true'), 'false')
+  assert.equal(values.jsonChoice('edits', 'true'), '"edits"')
+  // A hand-written value is no choice: the form shows it as it is.
+  assert.equal(values.jsonChoice('all', 'true'), '"all"')
+  assert.equal(values.jsonChoice('true', 'true'), '"true"')
+  assert.deepEqual(['true', '"edits"', 'false', 'x'].map(values.jsonChoiceValue), [true, 'edits', false, 'x'])
+  // An environment value's default names its choice, as JSON text or as a bare word.
+  const texts = ['true', '"edits"', 'false']
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:false}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:edits}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:"edits"}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:true}', texts, 'false'), 'true')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:all}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('all', texts, 'false'), 'false')
+
+  // The worker's default entry has no key, so the select shows its default.
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('auto_allow' in shown, false)
+  const saved = values.setAtPath(shown, autoAllow.path, values.jsonChoiceValue('"edits"'))
+  assert.deepEqual(saved, { agents: {}, auto_allow: 'edits' })
+})
+
+test('acp-client has a switch, on by default, for ACP version 2 with Codex', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
+  assert.equal(paths.indexOf('protocol_v2'), paths.indexOf('auto_allow') + 1)
+  const protocolV2 = spec.sections[1].fields.find((f) => f.path.join('.') === 'protocol_v2')
+  assert.equal(protocolV2.kind, 'switch')
+  assert.equal(protocolV2.label, 'Speak ACP version 2 with Codex')
+  assert.equal(protocolV2.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('protocol_v2'))
 
   // The worker's default entry has no key, so the switch shows its default.
   const normalization = await loadConfigurationNormalization()
   const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
-  assert.equal('auto_allow' in shown, false)
+  assert.equal('protocol_v2' in shown, false)
   const values = await loadConfigurationValues()
-  const saved = values.setAtPath(shown, autoAllow.path, false)
-  assert.deepEqual(saved, { agents: {}, auto_allow: false })
+  const saved = values.setAtPath(shown, protocolV2.path, false)
+  assert.deepEqual(saved, { agents: {}, protocol_v2: false })
 })
 
 test('acp-client has the switches, on by default, that find agent CLIs', async () => {
@@ -262,14 +307,14 @@ test('acp-client has the switches, on by default, that find agent CLIs', async (
   assert.equal(autoDetect.label, 'Find installed agent CLIs')
   assert.equal(
     autoDetect.description,
-    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
+    'Adds every agent CLI found on this computer. To hide one, add its id with Disabled on.',
   )
   assert.equal(autoDetect.defaultValue, true)
   assert.equal(loginShellPath.kind, 'switch')
   assert.equal(loginShellPath.label, 'Read PATH from the login shell')
   assert.equal(
     loginShellPath.description,
-    "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+    'Also looks in the folders your login shell adds to PATH.',
   )
   assert.equal(loginShellPath.defaultValue, true)
   assert.deepEqual(spec.expectedFields.slice(-2), ['auto_detect', 'login_shell_path'])
@@ -647,9 +692,134 @@ test('memory and memory-consolidate model fields are automatic pickers', async (
     assert.equal(field.kind, 'model', `${id}.${path}`)
     assert.equal(field.automatic, true, `${id}.${path}`)
     assert.equal(field.thinkingKey, undefined, `${id}.${path} declares one leaf`)
-    assert.match(field.description, /Automatic uses the default model of the first usable provider\./)
+    assert.match(field.description, /Automatic uses your first available provider's default model\./)
   }
   assert.doesNotMatch(JSON.stringify(manifest.workerConfigurationManifest), /first router model/)
+})
+
+async function loadMemoryProviders() {
+  const result = await esbuild.build({
+    entryPoints: ['src/configuration-forms/memory-providers.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    logLevel: 'silent',
+  })
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)
+}
+
+test('memory opens with privacy, then each feature that calls a model', async () => {
+  const manifest = await loadManifest()
+  const { sections } = manifest.workerConfigurationSpecs.get('memory')
+  assert.deepEqual(
+    sections.map((section) => section.title),
+    ['Privacy', 'Extraction', 'Embeddings', 'Storage and recall', 'Learned rules'],
+  )
+  const fields = sections.flatMap((section) => section.fields)
+  const byPath = (path) => fields.find((field) => field.path.join('.') === path)
+  // An entry stored before the switch existed reads as off, as in Rust.
+  assert.equal(byPath('local_only').defaultValue, undefined)
+  assert.equal(byPath('extraction_model').localOnlyKey, 'local_only')
+  const provider = byPath('embedding_provider')
+  assert.equal(provider.optional, true)
+  assert.equal(provider.optionsFrom.functionId, 'router::embed::providers')
+  assert.deepEqual(
+    provider.optionsFrom.choices({
+      providers: [
+        { id: 'openai', display_name: 'OpenAI', configured: false, locality: 'remote' },
+        { id: 'minilm', display_name: 'minilm', configured: true, locality: 'local' },
+        { id: 'custom', configured: true },
+        { id: ' ' },
+      ],
+    }),
+    [
+      { value: 'openai', label: 'OpenAI (remote, not configured)' },
+      { value: 'minilm', label: 'minilm (local)' },
+      { value: 'custom', label: 'custom (location unknown)' },
+    ],
+  )
+  assert.deepEqual(provider.optionsFrom.choices(undefined), [])
+})
+
+test('memory asks about the draft: cleared choices are automatic, templates stay out', async () => {
+  const { providersRequest } = await loadMemoryProviders()
+  assert.deepEqual(providersRequest({}), {
+    extraction_model: '',
+    embedding_provider: '',
+    embedding_model: '',
+    local_only: false,
+  })
+  assert.deepEqual(
+    providersRequest({
+      local_only: '${MEMORY_LOCAL}',
+      extraction_enabled: false,
+      embeddings_enabled: true,
+      extraction_model: null,
+      embedding_provider: ' minilm ',
+      embedding_model: '${EMBEDDING_MODEL:nomic}',
+    }),
+    {
+      extraction_model: '',
+      embedding_provider: 'minilm',
+      extraction_enabled: false,
+      embeddings_enabled: true,
+    },
+  )
+})
+
+test('memory says when a template keeps an edit out of the preview', async () => {
+  const { templateNote } = await loadMemoryProviders()
+  const draft = { embedding_provider: '${EMBEDDER:minilm}', extraction_model: 'llamacpp::qwen' }
+  assert.match(templateNote('embeddings', draft), /environment variable/)
+  assert.equal(templateNote('extraction', draft), '')
+  assert.match(templateNote('extraction', { local_only: '${LOCAL}' }), /environment variable/)
+  assert.equal(templateNote('embeddings', {}), '')
+})
+
+test('memory says where each feature sends data and when that can cost money', async () => {
+  const { featureView, memoryProvidersFrom } = await loadMemoryProviders()
+  const read = (extraction, embeddings = { state: 'off' }) => memoryProvidersFrom({ extraction, embeddings })
+  assert.equal(memoryProvidersFrom(undefined), null)
+  assert.equal(memoryProvidersFrom({ extraction: { state: 'new-state' }, embeddings: { state: 'off' } }), null)
+
+  const remote = read({
+    state: 'ready',
+    provider: 'anthropic',
+    provider_name: 'Anthropic',
+    model: 'anthropic::claude-fixture',
+    locality: 'remote',
+    reason: 'provider_default',
+    last_error: 'provider error 429',
+  })
+  const view = featureView('extraction', remote.extraction)
+  assert.equal(view.badge.label, 'Remote')
+  assert.equal(view.lines[0], 'Anthropic · anthropic::claude-fixture')
+  assert.match(view.lines.join(' '), /Automatic: .*may charge/)
+  assert.equal(view.problem, 'provider error 429')
+  assert.deepEqual(featureView('embeddings', remote.embeddings).lines, ['Nothing is sent.'])
+
+  const local = read({ state: 'ready', provider: 'llamacpp', locality: 'local', reason: 'pinned' })
+  assert.match(featureView('extraction', local.extraction).lines.join(' '), /no provider charge/)
+
+  // A provider that does not say, or a router that reports nothing, is never called local.
+  const silent = read({ state: 'ready', provider: 'custom' })
+  assert.equal(featureView('extraction', silent.extraction).badge.label, 'Unknown')
+  assert.match(featureView('extraction', silent.extraction).lines.join(' '), /Treat it as remote/)
+
+  // A backfill failure is not a recall failure, and an untried model is not called confirmed.
+  const waiting = read({ state: 'off' }, { ...remote.embeddings, state: 'ready', provider: 'openai', model: 'm', confirmed: false, backfill_error: 'bank main: 429' })
+  const pending = featureView('embeddings', waiting.embeddings)
+  assert.match(pending.lines.join(' '), /Not confirmed yet/)
+  assert.equal(pending.problem, 'Some memories are not embedded yet. bank main: 429')
+
+  // Blocked: what stops, and where it would go once allowed, before it is allowed.
+  const blocked = read({ state: 'blocked', detail: 'local-only mode: none' })
+  const held = featureView('extraction', blocked.extraction, remote.extraction)
+  assert.equal(held.badge.label, 'Blocked')
+  assert.match(held.lines[0], /not remembered/)
+  assert.match(held.lines[1], /With Local only off, it goes to Anthropic .*may charge/)
+  assert.equal(featureView('embeddings', blocked.extraction).lines.length, 1)
 })
 
 test('memory-consolidate groups schedule, scope and model', async () => {

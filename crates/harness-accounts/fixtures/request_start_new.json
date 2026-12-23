@@ -1,0 +1,8 @@
+{
+  "harness": "codex",
+  "name": "Client",
+  "color": "violet",
+  "shape": "device_code",
+  "make_default": true,
+  "client_ref": "window-1"
+}

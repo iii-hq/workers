@@ -22,6 +22,10 @@ pub struct SessionError {
 }
 
 impl SessionError {
+    /// The CLI has its sign-in where this worker can't read it.
+    pub(crate) const KEYRING: &str = "keyring_unreadable";
+    pub(crate) const ANOTHER_PERSON: &str = "account_changed";
+
     pub fn storage() -> Self {
         Self::new(
             "storage_unavailable",
@@ -46,6 +50,14 @@ impl SessionError {
             "The Codex session changed. Retry the operation.",
         )
     }
+    /// A call that began as somebody else is never sent again as who is there
+    /// by now.
+    pub(crate) fn another_person() -> Self {
+        Self::new(
+            Self::ANOTHER_PERSON,
+            "Codex account changed. Send the request again.",
+        )
+    }
     pub(crate) fn new(code: &str, message: &str) -> Self {
         Self {
             code: code.into(),
@@ -61,10 +73,10 @@ impl SessionError {
     }
     pub fn error_kind(&self) -> llm_router::types::events::ErrorKind {
         use llm_router::types::events::ErrorKind;
-        if self.code == "auth_expired" {
-            ErrorKind::AuthExpired
-        } else {
-            ErrorKind::Transient
+        match self.code.as_str() {
+            "auth_expired" | "not_signed_in" | Self::ANOTHER_PERSON => ErrorKind::AuthExpired,
+            "unknown_account" | Self::KEYRING => ErrorKind::Permanent,
+            _ => ErrorKind::Transient,
         }
     }
 }
@@ -147,6 +159,12 @@ pub struct AuthStatusResponse {
     pub status: AuthStatus,
     pub source: Option<CredentialSource>,
     pub account_id: Option<String>,
+    /// The ChatGPT account's email, read from its tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The ChatGPT plan (`plus`, `pro`, `team`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub login: Option<LoginStartResponse>,
 }
 
@@ -191,12 +209,42 @@ impl OAuthTransport for OAuthClient {
 
 pub trait LegacySource: Send + Sync {
     fn resolve(&self) -> BoxFuture<'_, Result<Option<ResolvedCredential>, SessionError>>;
+
+    /// The vault's credential as it is, without the CLI's: nothing is renewed.
+    fn vault(&self) -> BoxFuture<'_, Result<Option<Value>, SessionError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 struct LegacyCredentials(IIIClient);
 impl LegacySource for LegacyCredentials {
     fn resolve(&self) -> BoxFuture<'_, Result<Option<ResolvedCredential>, SessionError>> {
         Box::pin(crate::auth::fetch_legacy_credential(&self.0))
+    }
+
+    fn vault(&self) -> BoxFuture<'_, Result<Option<Value>, SessionError>> {
+        Box::pin(async {
+            let held = crate::router_client::get_token_if_available(&self.0, crate::PROVIDER_ID);
+            held.await.map_err(|_| SessionError::storage())
+        })
+    }
+}
+
+/// What the provider has of its own, as it is stored.
+pub(crate) enum Stored {
+    Session(SessionRecord),
+    /// Nobody ever signed in to the provider; the vault has a credential.
+    Vault(Value),
+    Nothing,
+}
+
+impl Stored {
+    /// When the person signed in to the provider, when that is known.
+    pub fn signed_in_ms(&self) -> Option<u64> {
+        match self {
+            Self::Session(record) => record.signed_in_ms,
+            _ => None,
+        }
     }
 }
 
@@ -255,6 +303,22 @@ impl AuthManager {
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// What [`Self::resolve`] starts from, but for the CLI's own sign-in:
+    /// nothing is renewed.
+    pub(crate) async fn stored(&self) -> Result<Stored, SessionError> {
+        if let Some(record) = self.store.load().await? {
+            return Ok(Stored::Session(record));
+        }
+        let vault = self.legacy.vault().await?;
+        Ok(vault.map_or(Stored::Nothing, Stored::Vault))
+    }
+
+    /// Whether Codex refused this vault or CLI token.
+    pub(crate) fn refused(&self, token: &str) -> bool {
+        let rejected = self.rejected_legacy.lock().expect("rejected mutex");
+        rejected.as_deref() == Some(token)
     }
 
     /// `rejected_token` forces one refresh after a 401, only if that exact
@@ -360,8 +424,8 @@ impl AuthManager {
             match self.oauth.refresh(credential).await {
                 Ok(fresh) => {
                     let write = PendingRefresh {
+                        next: SessionRecord::connected(fresh).since(record.signed_in_ms),
                         expected: record,
-                        next: SessionRecord::connected(fresh),
                     };
                     *pending = Some(write);
                     // Next pass stores the rotated token before returning it.
@@ -381,27 +445,39 @@ impl AuthManager {
     }
 
     pub async fn status(self: &Arc<Self>) -> Result<AuthStatusResponse, SessionError> {
-        let (status, source, account_id) = match self.resolve(None).await {
+        let none = crate::auth::AccountProfile::default;
+        let (status, source, account_id, profile) = match self.resolve(None).await {
             Ok(Some(resolved)) => (
                 AuthStatus::Authenticated,
                 Some(resolved.source),
                 account_id(&resolved.value),
+                crate::auth::account_profile_of(&resolved.value),
             ),
-            Ok(None) => (AuthStatus::SignedOut, None, None),
+            Ok(None) => (AuthStatus::SignedOut, None, None, none()),
             Err(e) if e.code == "auth_expired" => {
                 let stored = self.store.load().await?;
                 if let Some(record) = stored {
                     match record.credential {
-                        Some(credential) => (
-                            if !record.needs_login && credential.expires_at > now_seconds() + 60 {
-                                AuthStatus::Authenticated
-                            } else {
-                                AuthStatus::Expired
-                            },
-                            Some(CredentialSource::Managed),
-                            Some(credential.account_id),
-                        ),
-                        None => (AuthStatus::SignedOut, None, None),
+                        Some(credential) => {
+                            let tokens: Vec<&str> = credential
+                                .id_token
+                                .as_deref()
+                                .into_iter()
+                                .chain(std::iter::once(credential.access_token.as_str()))
+                                .collect();
+                            (
+                                if !record.needs_login && credential.expires_at > now_seconds() + 60
+                                {
+                                    AuthStatus::Authenticated
+                                } else {
+                                    AuthStatus::Expired
+                                },
+                                Some(CredentialSource::Managed),
+                                Some(credential.account_id.clone()),
+                                crate::auth::account_profile(&tokens),
+                            )
+                        }
+                        None => (AuthStatus::SignedOut, None, None, none()),
                     }
                 } else {
                     let legacy = self.legacy.resolve().await?;
@@ -409,6 +485,10 @@ impl AuthManager {
                         AuthStatus::Expired,
                         legacy.as_ref().map(|r| r.source),
                         legacy.as_ref().and_then(|r| account_id(&r.value)),
+                        legacy
+                            .as_ref()
+                            .map(|r| crate::auth::account_profile_of(&r.value))
+                            .unwrap_or_default(),
                     )
                 }
             }
@@ -425,6 +505,8 @@ impl AuthManager {
             status,
             source,
             account_id,
+            email: profile.email,
+            plan: profile.plan,
             login,
         })
     }
@@ -494,9 +576,11 @@ impl AuthManager {
         self.cancel_current();
         for _ in 0..3 {
             let current = self.store.load().await?;
+            let since = current.as_ref().and_then(|record| record.signed_in_ms);
+            let signed_out = SessionRecord::logged_out().since(since);
             if self
                 .store
-                .compare_and_set(current.as_ref(), &SessionRecord::logged_out())
+                .compare_and_set(current.as_ref(), &signed_out)
                 .await?
             {
                 return Ok(());
@@ -548,7 +632,8 @@ impl AuthManager {
             return;
         }
         let result = async {
-            let next = SessionRecord::connected(credential);
+            let now = crate::now_ms() as u64;
+            let next = SessionRecord::connected(credential).since(Some(now));
             // Logout, cancel, and replacement login are excluded by the
             // transition lock. A refresh of the old session can still win a
             // CAS race; retry without discarding the authorized new account.
@@ -598,7 +683,7 @@ impl AuthManager {
     }
 }
 
-fn account_id(value: &Value) -> Option<String> {
+pub(crate) fn account_id(value: &Value) -> Option<String> {
     let inner = value.get("credential").unwrap_or(value);
     inner
         .get("account_id")

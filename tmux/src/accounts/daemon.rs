@@ -19,6 +19,10 @@ use crate::model::{RulesMode, now_ms};
 const TICK: Duration = Duration::from_secs(15);
 /// How often panes waiting for their turn to end are looked at.
 const PENDING_TICK: Duration = Duration::from_secs(2);
+/// How long the rules may spend asking Claude Code for the sessions on
+/// their picks' folders, all picks together: past it, they switch on a
+/// later look.
+const RULES_LIST_BUDGET: Duration = Duration::from_secs(20);
 
 /// Whether the live feed has an observer now.
 pub type Observed = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -144,6 +148,20 @@ fn may_be_ready(claude_pid: Option<u32>) -> bool {
 /// and its pane says why (`move_error`).
 pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
     let accounts: &Arc<Accounts> = collector.accounts();
+    // A switch that waits (G4): the sessions outside tmux on its account's
+    // folder are listed before the gate is taken (Claude Code is asked; a
+    // switch or a move someone asked for does not wait on it), when due.
+    let global_due = global_may_be_ready(accounts).await;
+    let listed = match global_due
+        .then(|| accounts.registry().pending_global)
+        .flatten()
+    {
+        Some(pending) => {
+            let listed = accounts.background_sessions(&pending.account).await;
+            Some((pending, listed))
+        }
+        None => None,
+    };
     // One at a time with the switches and the moves someone asked for: a
     // look in the middle of one would see the stores half-way. Busy now,
     // the next tick looks.
@@ -172,7 +190,6 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
         monitor.poke();
     }
     let release = accounts.login_release_due();
-    let global_due = global_may_be_ready(accounts).await;
     let discover = accounts.take_pending();
     let waiting = accounts.waiting();
     if !discover && waiting.is_empty() && !global_due && !release {
@@ -215,7 +232,12 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
         panes = super::switch::as_followers(&panes, &released);
         changed = true;
     }
-    if global_due && super::switch::finish_pending(&tmux, accounts, &panes).await {
+    // Only for the switch that waits now: one that changed while its
+    // sessions were listed is listed again on the next tick.
+    if let Some((pending, listed)) = listed
+        && accounts.registry().pending_global.as_ref() == Some(&pending)
+        && super::switch::finish_pending(&tmux, accounts, &panes, Some(listed)).await
+    {
         changed = true;
     }
     for (pane, _) in accounts.waiting() {
@@ -266,7 +288,7 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
             continue;
         };
         let outcome = match plan {
-            Ok(plan) => super::moves::apply(&tmux, accounts, pane, &plan).await,
+            Ok(plan) => super::moves::apply(&tmux, accounts, pane, &plan, None).await,
             Err(error) => Err(error),
         };
         match outcome {
@@ -285,8 +307,15 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
                     .account
                     .clone()
                     .unwrap_or_else(|| super::GLOBAL.into());
-                match super::moves::set_marks(&tmux, id, &mark, pane.info.skip_permissions, None)
-                    .await
+                match super::moves::set_marks(
+                    &tmux,
+                    id,
+                    &mark,
+                    None,
+                    pane.info.skip_permissions,
+                    None,
+                )
+                .await
                 {
                     Ok(()) => accounts.forget_waiting(id),
                     // The mark is still there: the pane keeps waiting, and
@@ -374,9 +403,65 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
     let Some(decision) = super::rules::decide(&registry, &snapshot.claude.accounts, now) else {
         return read;
     };
-    // The panes as they are under the gate, which the switch holds on,
-    // from a look that listed them all: an empty one from a failed look
-    // would take every folder for free (G4).
+    // Picked without the swap gate: never an account with Claude Code
+    // working on its folder (a pane, or a session outside tmux such as the
+    // Chat's), or one that can't be restarted, but the next one instead
+    // (G12). The panes come from a look that listed them all (an empty one
+    // from a failed look would take every folder for free); each pick's
+    // sessions are listed, one folder at a time, within
+    // [`RULES_LIST_BUDGET`] in all.
+    let panes = match collector.claude_panes_checked().await {
+        Ok(panes) => panes,
+        Err(error) => {
+            tracing::debug!(%error, "panes not listed; the rules switch on a later look");
+            return read;
+        }
+    };
+    let pids = super::switch::pane_pids(&panes);
+    let mut unready = super::switch::unready_targets(&panes);
+    let deadline = std::time::Instant::now() + RULES_LIST_BUDGET;
+    let mut decision = decision;
+    let listed = loop {
+        if !unready.contains(&decision.to) {
+            // A folder that isn't signed in is no pick, and one without its
+            // `.claude.json` is not listed (the listing would write one).
+            if accounts.listable(&decision.to).await {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    tracing::debug!(account = %decision.to, "the sessions on the picks' folders took too long to list; the rules switch on a later look");
+                    return read;
+                }
+                let listed = accounts
+                    .background_sessions_within(
+                        &decision.to,
+                        left.min(super::background::LIST_TIMEOUT),
+                    )
+                    .await;
+                match &listed {
+                    Ok(rows) if super::background::busy(rows, &pids).is_empty() => break listed,
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::debug!(account = %decision.to, %error, "sessions not listed; the rules pick another")
+                    }
+                }
+            }
+            unready.insert(decision.to.clone());
+        }
+        let ready: Vec<crate::model::ClaudeAccount> = snapshot
+            .claude
+            .accounts
+            .iter()
+            .filter(|account| account.id == registry.global || !unready.contains(&account.id))
+            .cloned()
+            .collect();
+        // Every round rules one more account out, so this ends.
+        match super::rules::decide(&registry, &ready, now) {
+            Some(next) if !unready.contains(&next.to) => decision = next,
+            _ => return read,
+        }
+    };
+    // The panes as they are under the gate, which the switch holds on; the
+    // switch lists the pick's sessions once more, briefly, before the swap.
     let _gate = accounts.swap_gate.lock().await;
     let Ok(tmux) = collector.tmux().await else {
         return read;
@@ -388,24 +473,10 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
             return read;
         }
     };
-    // Never an account with Claude Code working on its folder, or one that
-    // can't be restarted: the next one instead (G12).
-    let unready = super::switch::unready_targets(&panes);
-    let decision = if unready.contains(&decision.to) {
-        let ready: Vec<crate::model::ClaudeAccount> = snapshot
-            .claude
-            .accounts
-            .iter()
-            .filter(|account| account.id == registry.global || !unready.contains(&account.id))
-            .cloned()
-            .collect();
-        match super::rules::decide(&registry, &ready, now) {
-            Some(decision) => decision,
-            None => return read,
-        }
-    } else {
-        decision
-    };
+    // Busy or stuck since it was picked: picked again on a later look.
+    if super::switch::unready_targets(&panes).contains(&decision.to) {
+        return read;
+    }
     let from = registry.global.clone();
     tracing::info!(%from, to = %decision.to, reason = %decision.reason, "switching the global account");
     let by = super::switch::By::Rules {
@@ -420,9 +491,12 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
             after_turn: Vec::new(),
             at_ms: now,
             back_at_ms: decision.back_at_ms,
+            sessions_error: None,
         },
     };
-    match super::switch::switch_locked(&tmux, accounts, &panes, &decision.to, by).await {
+    match super::switch::switch_locked(&tmux, accounts, &panes, &decision.to, by, Some(listed))
+        .await
+    {
         Ok(_) => true,
         Err(super::switch::SwitchError::Stale) => {
             tracing::info!(
@@ -443,15 +517,22 @@ pub async fn run_rules(collector: &Arc<Collector>) -> bool {
     }
 }
 
+/// Whether the rules may list account `id`'s folder: it is signed in, and
+/// holds the `.claude.json` Claude Code keeps there (a listing on a folder
+/// without one writes it).
 /// Whether a switch waits (G4) and may be ready: some Claude Code it waits
 /// for is gone or idle, or nothing is known of them (a worker started
-/// since). A small file read per pane, no collection.
-async fn global_may_be_ready(accounts: &Arc<Accounts>) -> bool {
+/// since). A small file read per pane, no collection; background sessions
+/// it waits for are listed again only once that is due (every 10 seconds).
+pub(super) async fn global_may_be_ready(accounts: &Arc<Accounts>) -> bool {
     let Some(pending) = accounts.registry().pending_global else {
         return false;
     };
     // After a failure that may pass, not before its next try is due.
     if !accounts.pending_try_due(&pending) {
+        return false;
+    }
+    if !accounts.sessions_look_due(&pending) {
         return false;
     }
     let Some(pids) = accounts.global_waiting() else {

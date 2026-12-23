@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
@@ -53,6 +53,20 @@ it('renders a normal composer for a native imported conversation', () => {
   expect(html).not.toContain('Update history')
   expect(html).not.toContain('Read-only')
   expect(html).not.toContain('/source/project')
+})
+it('says beside the composer that a held chat only reads', () => {
+  const said = 'This chat only reads. Open a new chat to change things.'
+  const html = render({
+    ...conversation,
+    sessionMetadata: { sentinel: true, held_to_reads: conversation.id },
+  })
+  expect(html).toContain(said)
+  expect(html).toContain('contentEditable="true"')
+  // A fork copies the metadata, and is a new chat that nothing holds.
+  for (const held_to_reads of [undefined, true, 'the-chat-it-came-from']) {
+    const other = { ...conversation, sessionMetadata: { held_to_reads } }
+    expect(render(other)).not.toContain('This chat only reads')
+  }
 })
 it('preserves the generic read-only session guard', () => {
   const html = render({ ...conversation, sessionMetadata: { read_only: true } })

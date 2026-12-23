@@ -22,7 +22,9 @@ pub mod token;
 mod wire;
 
 pub use provider::{MentionDetails, MentionProvider, ProviderError};
-pub use token::{MentionRef, format_mention, parse_mentions, parse_prose_mentions};
+pub use token::{
+    MentionRef, format_mention, parse_mentions, parse_prose_mention_spans, parse_prose_mentions,
+};
 pub use wire::{
     DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MentionField, MentionGetRequest, MentionItem,
     MentionOpen, MentionSearchContext, MentionSearchRequest, MentionSearchResponse, MentionView,

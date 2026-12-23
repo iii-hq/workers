@@ -14,7 +14,9 @@
 //! and from what Codex records (D13); they are cached in the worker's cache
 //! folder, never with a token.
 
+pub mod background;
 pub mod codex;
+pub mod codex_home;
 pub mod credentials;
 pub mod daemon;
 pub mod launch;
@@ -26,6 +28,7 @@ pub mod oauth;
 pub mod outside;
 pub mod panes;
 pub mod paths;
+pub mod project;
 pub mod registry;
 pub mod renew;
 pub mod rules;
@@ -43,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use crate::model::{
-    ClaudeAccount, ClaudeSnapshot, CodexUsage, PendingGlobal, UsageSnapshot, now_ms,
+    ClaudeAccount, ClaudeSnapshot, CodexUsage, PendingGlobal, UsageSnapshot, WaitingSession, now_ms,
 };
 use credentials::{Credentials, Profile, SecretStore};
 use paths::ClaudePaths;
@@ -206,6 +209,16 @@ pub struct Accounts {
     /// The Claude Code processes a switch that waits (G4) waits for, as
     /// last seen; `None` when not known.
     global_waiting: Mutex<Option<Vec<Option<u32>>>>,
+    /// The sessions outside tmux on the new account's folder a switch that
+    /// waits (G4) waits for, as last listed for that very switch; `None`
+    /// when none were listed for it.
+    sessions_waiting: Mutex<Option<SessionsWait>>,
+    /// How often a switch that waits lists those sessions again, in
+    /// milliseconds.
+    sessions_every_ms: AtomicU64,
+    /// How long a switch that waits goes on waiting while those sessions
+    /// can't be listed at all, in milliseconds.
+    unlisted_limit_ms: AtomicU64,
     /// The account that was global before a sign-in by hand on the slot
     /// (G6), until its pinned panes follow the new one.
     login_release: Mutex<Option<String>>,
@@ -217,6 +230,35 @@ pub struct Accounts {
 
 /// The swap gate held by whoever owns it, a task included.
 pub type Gate = tokio::sync::OwnedMutexGuard<()>;
+
+/// How often a switch that waits lists the sessions outside tmux on the
+/// new account's folder again (G4): Claude Code is asked, not a file read.
+const SESSIONS_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a switch that waits goes on waiting while Claude Code can't
+/// list those sessions at all (every listing failed, none showed one at
+/// work): then it goes on, and `last_switch.sessions_error` says why.
+const UNLISTED_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// See [`Accounts::sessions_waiting`].
+#[derive(Debug, Clone)]
+struct SessionsWait {
+    /// The switch that waits: its account and `at_ms`.
+    account: String,
+    at_ms: u64,
+    sessions: Vec<WaitingSession>,
+    /// Why they could not be listed.
+    error: Option<String>,
+    /// Since when every listing failed; `None` once one answered.
+    unlisted_since: Option<std::time::Instant>,
+    /// When they may be listed again.
+    next: std::time::Instant,
+}
+
+impl SessionsWait {
+    fn of(&self, pending: &registry::PendingSwitch) -> bool {
+        self.account == pending.account && self.at_ms == pending.at_ms
+    }
+}
 
 /// See [`Accounts::pending_retry`].
 #[derive(Debug, Clone)]
@@ -315,6 +357,9 @@ impl Accounts {
             slot_stamp: Mutex::new(None),
             recent_swap: Mutex::new(None),
             global_waiting: Mutex::new(None),
+            sessions_waiting: Mutex::new(None),
+            sessions_every_ms: AtomicU64::new(SESSIONS_EVERY.as_millis() as u64),
+            unlisted_limit_ms: AtomicU64::new(UNLISTED_LIMIT.as_millis() as u64),
             login_release: Mutex::new(None),
             pending_retry: Mutex::new(None),
             logins: login::Logins::default(),
@@ -468,6 +513,7 @@ impl Accounts {
                     after_turn: Vec::new(),
                     at_ms: now_ms(),
                     back_at_ms: None,
+                    sessions_error: None,
                 });
                 registry.global = global;
             }
@@ -561,11 +607,163 @@ impl Accounts {
     }
 
     /// The Claude Code processes the switch that waits waits for (G4).
+    /// `None` (it waits no more, or nothing is known) forgets the sessions
+    /// outside tmux it waited for too.
     pub fn note_global_waiting(&self, pids: Option<Vec<Option<u32>>>) {
+        if pids.is_none() {
+            self.forget_sessions_waiting();
+        }
         *self
             .global_waiting
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = pids;
+    }
+
+    /// The sessions running on account `id`'s folder outside tmux
+    /// ([`background::list`]): the Chat's conversations on that account, any
+    /// `claude --bg` started there by hand, Claude Code in a terminal.
+    pub async fn background_sessions(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<Vec<background::Row>, String> {
+        self.background_sessions_within(id, background::LIST_TIMEOUT)
+            .await
+    }
+
+    /// [`Accounts::background_sessions`] that must answer within `timeout`.
+    /// A folder that is not [`Accounts::listable`] lists none, and Claude
+    /// Code is not run there.
+    pub async fn background_sessions_within(
+        self: &Arc<Self>,
+        id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<background::Row>, String> {
+        let Some(paths) = self.paths.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if !self.listable(id).await {
+            return Ok(Vec::new());
+        }
+        background::list(
+            self.logins.claude_with_env(),
+            &paths.home,
+            &paths.account_dir(id),
+            timeout,
+        )
+        .await
+    }
+
+    /// Whether Claude Code may be asked for the sessions on account `id`'s
+    /// folder: it holds a sign-in (nothing of a folder without one moves in
+    /// a switch, and a switch to it is refused) and its `.claude.json` (a
+    /// listing on a folder without one writes a first one there). Read now.
+    pub async fn listable(self: &Arc<Self>, id: &str) -> bool {
+        let (this, id) = (self.clone(), id.to_string());
+        tokio::task::spawn_blocking(move || {
+            this.paths()
+                .is_some_and(|paths| paths.account_json(&id).is_file())
+                && this.folder_signed_in(&id)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// The switch that waits (`pending`) waits for `sessions` on its
+    /// account's folder, or for them to be listed at all (`error`): listed
+    /// again once [`Accounts::sessions_look_due`]. A failed listing keeps
+    /// the time the listings started failing; one that answered clears it.
+    pub fn note_sessions_waiting(
+        &self,
+        pending: &registry::PendingSwitch,
+        sessions: Vec<WaitingSession>,
+        error: Option<String>,
+    ) {
+        let every =
+            std::time::Duration::from_millis(self.sessions_every_ms.load(Ordering::Relaxed));
+        let now = std::time::Instant::now();
+        let mut slot = self
+            .sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let since = slot
+            .as_ref()
+            .filter(|wait| wait.of(pending))
+            .and_then(|wait| wait.unlisted_since);
+        let unlisted_since = (error.is_some() && sessions.is_empty()).then(|| since.unwrap_or(now));
+        *slot = Some(SessionsWait {
+            account: pending.account.clone(),
+            at_ms: pending.at_ms,
+            sessions,
+            error,
+            unlisted_since,
+            next: now + every,
+        });
+    }
+
+    /// The sessions the switch that waits waits for are forgotten (it is
+    /// over, or another replaced it).
+    pub fn forget_sessions_waiting(&self) {
+        *self
+            .sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Whether the sessions the switch that waits (`pending`) waits for may
+    /// be listed again: none were listed for it yet, none held it when they
+    /// were (only panes do, looked at first), or their next look is due.
+    pub fn sessions_look_due(&self, pending: &registry::PendingSwitch) -> bool {
+        self.sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|wait| wait.of(pending))
+            .filter(|wait| !wait.sessions.is_empty() || wait.error.is_some())
+            .is_none_or(|wait| std::time::Instant::now() >= wait.next)
+    }
+
+    /// The sessions the switch that waits (`pending`) waits for, and why
+    /// they could not be listed, as last noted for it.
+    pub fn sessions_waiting(
+        &self,
+        pending: &registry::PendingSwitch,
+    ) -> (Vec<WaitingSession>, Option<String>) {
+        self.sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|wait| wait.of(pending))
+            .map(|wait| (wait.sessions.clone(), wait.error.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Whether the sessions the switch that waits to make `account` global
+    /// (since `at_ms`) waits for could not be listed at all for too long
+    /// ([`UNLISTED_LIMIT`]).
+    pub fn unlisted_too_long(&self, account: &str, at_ms: u64) -> bool {
+        let limit =
+            std::time::Duration::from_millis(self.unlisted_limit_ms.load(Ordering::Relaxed));
+        self.sessions_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|wait| wait.account == account && wait.at_ms == at_ms)
+            .and_then(|wait| wait.unlisted_since)
+            .is_some_and(|since| since.elapsed() >= limit)
+    }
+
+    /// List the sessions a switch waits for every `every` instead of every
+    /// 10 seconds (tests).
+    pub fn set_sessions_every(&self, every: std::time::Duration) {
+        self.sessions_every_ms
+            .store(every.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Go on with a switch whose sessions can't be listed after `limit`
+    /// instead of 5 minutes (tests).
+    pub fn set_unlisted_limit(&self, limit: std::time::Duration) {
+        self.unlisted_limit_ms
+            .store(limit.as_millis() as u64, Ordering::Relaxed);
     }
 
     /// See [`Accounts::note_global_waiting`].
@@ -1059,6 +1257,10 @@ impl Accounts {
                         .or_else(|| profile.as_ref().and_then(|p| p.rate_limit_tier.clone())),
                     signed_in,
                     token_expired: signed_in && token_expired,
+                    sign_in_refused: signed
+                        .as_ref()
+                        .and_then(|c| c.refresh.as_ref())
+                        .is_some_and(|refresh| self.renewals.is_dead(refresh)),
                     shared: entry.shared.clone(),
                     panes: panes.per_account.get(&entry.id).copied().unwrap_or(0),
                     usage,
@@ -1073,10 +1275,9 @@ impl Accounts {
             now,
             &mut state.first_seen,
         );
-        let pending_global = registry
-            .pending_global
-            .as_ref()
-            .map(|pending| PendingGlobal {
+        let pending_global = registry.pending_global.as_ref().map(|pending| {
+            let (waiting_for_sessions, sessions_error) = self.sessions_waiting(pending);
+            PendingGlobal {
                 account: pending.account.clone(),
                 by: pending.by.clone(),
                 waiting_for: panes
@@ -1084,8 +1285,11 @@ impl Accounts {
                     .get(&pending.account)
                     .cloned()
                     .unwrap_or_default(),
+                waiting_for_sessions,
+                sessions_error,
                 at_ms: pending.at_ms,
-            });
+            }
+        });
         UsageSnapshot {
             claude: ClaudeSnapshot {
                 available,

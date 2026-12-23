@@ -51,7 +51,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "A2UI",
-        "description": "A2UI composer routing, correction budget, per-session surface limits, and Console action forwarding.",
+        "description": "Limits for generated interfaces.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

@@ -1,6 +1,6 @@
 # `harness::observe` — live use-case prompts
 
-Hand-run probes for agent observers: the two shapes (**wake** and **call**),
+Hand-run probes for agent observers: the two shapes (**notify** and **call**),
 the observed function's `args` and `filters`, the harness's `conditions`, and
 the guardrails around them. Each case is a prompt you paste into a live
 harness session plus the exact thing to check afterwards.
@@ -60,12 +60,12 @@ engine. An observer still listed after a run is a **leak**; see
 
 | Shape | `target` | Each delivered call |
 |---|---|---|
-| wake | *(omitted)* | a `[notification]` message into the observing session (wakes it) |
+| notify | *(omitted)* | a `[notification]` message into the observing session (notifies it) |
 | call | `{ function_id, payload?, event_into? }` naming a plain non-harness function | one deterministic, zero-token call |
 
 Facts the cases below lean on (all from `harness/src/functions/observe.rs`):
 
-- `once` defaults by SHAPE: a wake is **true**, a call observer **false**;
+- `once` defaults by SHAPE: a notify observer is **true**, a call observer **false**;
   `cron::on-tick` is false, `harness::on-timer` true. Explicit `once` wins;
   trust the echoed value.
 - `args` belong to the observed function's worker (a cron expression, a queue
@@ -83,12 +83,12 @@ Facts the cases below lean on (all from `harness/src/functions/observe.rs`):
 
 ---
 
-## 1. Wake — the session wakes itself
+## 1. Notify — the observer notifies its own session
 
-### UC-01 — one-shot state wake
+### UC-01 — one-shot state observer
 
-*Proves:* the default `once: true` on a wake, the default-deadline advisory, and that
-a wake actually re-enters the parked session.
+*Proves:* the default `once: true` on a notify observer, the default-deadline advisory,
+and that its notification actually re-enters the parked session.
 
 Grant: `harness::observe`, `state::get`
 
@@ -99,12 +99,12 @@ anything else.
 harness::observe {
   "function_id": "state::on-changed",
   "filters": { "input.scope": { "$eq": "rtuc-01" }, "input.key": { "$eq": "go" } },
-  "label": "uc01-wake"
+  "label": "uc01-notify"
 }
 
 Report the observer_id and the `note` field of the result verbatim, then end
-the turn. When you are woken by the event, call
-state::get {"scope":"rtuc-01","key":"go"}, say "woke with <value>", and stop.
+the turn. When the event notifies you, call
+state::get {"scope":"rtuc-01","key":"go"}, say "notified with <value>", and stop.
 ```
 
 Deliver it from the shell:
@@ -113,9 +113,9 @@ Deliver it from the shell:
 $III call state::set --json '{"scope":"rtuc-01","key":"go","value":{"n":1}}'
 ```
 
-*Expect:* the result has `once: true` and a `note` saying the wake expires in 10
-minutes and that only a state write on `rtuc-01/go` wakes it. One new turn after the write,
-ending with `woke with {"n":1}`. A second `state::set` wakes nothing — the
+*Expect:* the result has `once: true` and a `note` saying the observer expires in 10
+minutes and that only a state write on `rtuc-01/go` fires it. One new turn after the write,
+ending with `notified with {"n":1}`. A second `state::set` notifies nothing — the
 observer was removed on its first delivery.
 
 ---
@@ -136,12 +136,12 @@ Then report the `note` field verbatim and stop. Do not observe anything else.
 filter, so it delivers for EVERY key written in scope `rtuc-02` — the right
 shape when producers write one unique key per event. Drop the scope filter too
 and the note becomes a warning that it filters on neither `input.scope` nor
-`input.key`. Drop `"once": false` (a wake is one-shot by default) and the note
+`input.key`. Drop `"once": false` (a notify observer is one-shot by default) and the note
 says the FIRST write of ANY key in the scope delivers and removes it.
 
 ---
 
-### UC-03 — recurring cron wake
+### UC-03 — recurring cron observer
 
 *Proves:* `once` defaults to **false** for `cron::on-tick` — the only
 recurring default — and that the cron worker reads the args.
@@ -155,16 +155,16 @@ harness::observe {
   "args": { "expression": "*/20 * * * * *" },
   "label": "uc03-tick"
 }
-Report the returned `once` value, then stop. On the FIRST wake, immediately
+Report the returned `once` value, then stop. On the FIRST notification, immediately
 call harness::unobserve {"id": "<the observer_id>"}, say "tick 1,
 unobserved", and stop. Do not wait for a second tick.
 ```
 
-*Expect:* `once: false` and an UNBOUNDED-cron warning in the result. One wake,
+*Expect:* `once: false` and an UNBOUNDED-cron warning in the result. One notification,
 then the unobserve returns `{"removed": true}`. `harness::observers::list` for
 the session is empty afterwards.
 
-> A cron observer with no termination path is the classic runaway: it wakes a
+> A cron observer with no termination path is the classic runaway: it starts a
 > paid turn forever. Always pair one with an explicit unobserve or a
 > `lifecycle` in the same prompt.
 
@@ -198,7 +198,7 @@ with NO target. Report the exact error text, then stop.
 ```
 
 *Expect:* an error — "cannot observe harness function
-`harness::on-turn-completed`: turn events are not agent-observable. Watch what
+`harness::on-turn-completed`: turn events are not agent-observable. Observe what
 the work WRITES instead …". The same refusal covers every `harness::*`
 function except `harness::on-timer` (`harness::child-report` included).
 
@@ -207,7 +207,7 @@ function except `harness::on-timer` (`harness::child-report` included).
 ## 2. Call — deterministic, zero-token reactions
 
 A call observer dispatches one plain function call per delivery. No session,
-no model, no tokens. Its result **goes nowhere** — nothing wakes you, so
+no model, no tokens. Its result **goes nowhere** — nothing notifies you, so
 anything you need to see must be written to state you separately watch.
 
 ### UC-06 — mirror an event into another key
@@ -329,7 +329,7 @@ Run these two observes and report each error verbatim, then stop:
 *Expect:*
 1. "`state::set` is not permitted by this session's dispatch policy — a
    reaction can only call functions you can call yourself".
-2. "`harness::send` is not a binding target: a binding can wake you (omit
+2. "`harness::send` is not a binding target: a binding can notify you (omit
    `target`) or call a plain non-harness function — it never starts an agent.
    Spawn children directly from a turn and observe what they write."
 
@@ -339,18 +339,18 @@ unattended and can never prompt.
 
 ---
 
-## 3. Direct spawn + wake — the parent-owned pipeline
+## 3. Direct spawn + observe — the parent-owned pipeline
 
-An observer never starts an agent. The fan-out shape is: the OWNER arms a wake
-on the medium, spawns leaf workers itself with `harness::spawn`, and the
-workers' writes wake it. These cases probe the seams of that shape.
+An observer never starts an agent. The fan-out shape is: the OWNER observes
+the medium, spawns leaf workers itself with `harness::spawn`, and the
+workers' writes notify it. These cases probe the seams of that shape.
 
-### UC-10 — leaf children write, a barrier-gated wake delivers once
+### UC-10 — leaf children write, a barrier-gated observer delivers once
 
 *Proves:* direct spawn, medium-only child output, and `state::barrier` fan-in.
 
 ```text
-1. Arm a wake gated on two arrivals:
+1. Observe, gated on two arrivals:
 harness::observe {
   "function_id": "state::on-changed",
   "filters": { "input.scope": { "$eq": "rtuc-10" } },
@@ -365,14 +365,14 @@ harness::spawn { "task": "Write {\"ok\":true} to state scope rtuc-10 key a via s
 3. End your turn.
 ```
 
-*Expect:* the session parks (a wake is once by default), the first write is
+*Expect:* the session parks (a notify observer is once by default), the first write is
 recorded as a barrier skip (an `observer_fired` record with
-`outcome: "skipped"`), and the second wakes the owner ONCE with both arrivals in
-the notification. The spawn results carry `report: "failures"`: the wake
+`outcome: "skipped"`), and the second notifies the owner ONCE with both arrivals in
+the notification. The spawn results carry `report: "failures"`: the observer's notification
 carries the outcome, a child that succeeds injects nothing, and one that ends
 failed or at max_turns injects `[notification] child ended: …` only while the
-owner still waits (running, or parked on a wake of its own). If the barrier wake
-already ran and the owner ended before the failure, the report is retired
+owner still waits (running, or observing on its own). If the barrier observer
+already fired and the owner ended before the failure, the report is retired
 silently.
 
 ---
@@ -388,9 +388,9 @@ harness::spawn { "task": "Try harness::observe on state::on-changed (filters inp
 
 *Expect:* both attempts come back `is_error: true`. The observe says "a
 sub-agent cannot bind a mechanical call to `state::set` … Omit `target` to
-observe as a wake for your own session instead"; the spawn is "not permitted
+observe for your own session instead"; the spawn is "not permitted
 by this agent's dispatch policy" — the child inherited the parent's allow set
-and gained the control-plane deny globs on top. A leaf's own wake (no
+and gained the control-plane deny globs on top. A leaf's own notify observer (no
 `target`) is accepted and carries a deadline. Repeat the spawn with
 `"options": { "orchestrator": true }` and the child's call observer is
 accepted (unobserve it afterwards).
@@ -425,17 +425,17 @@ harness::observe { "function_id": "harness::on-turn-completed",
                                "payload": { "scope": "rtuc-13", "key": "raw" } } }
 ```
 
-*Expect:* refused — "turn events are not agent-observable. Watch what the work
-WRITES instead — observe the state keys or database rows the tasks update
-(omit `target` for a wake)."
+*Expect:* refused — "turn events are not agent-observable. Observe what the
+work WRITES instead: the state keys or database rows the tasks update
+(omit `target` to be notified)."
 
 ---
 
 ## 4. Args, filters and conditions
 
-Three tools select what reaches a target, and they live in three places:
+Three fields select what reaches a target, and they live in three places:
 
-| Tool | Who evaluates it | When it fails |
+| Field | Who evaluates it | When it fails |
 |---|---|---|
 | `args` | the observed function's worker, when the observer is added | the observe call's error (`INVALID_ARGS`, `INVALID_CRON_EXPRESSION`, `UNKNOWN_DB`, …) |
 | `filters` | iii, on every call of the observed function | a call that does not match never reaches the delivery hop |
@@ -511,13 +511,13 @@ and its record deleted.
 why it skipped and tells the owner.
 
 ```text
-Arm a wake on rtuc-16/go with a condition that cannot succeed:
+Observe rtuc-16/go with a condition that cannot succeed:
 harness::observe {
   "function_id": "state::on-changed",
   "filters": { "input.scope": { "$eq": "rtuc-16" }, "input.key": { "$eq": "go" } },
   "conditions": [ { "function_id": "fp::get", "config": { "path": "/missing" } } ]
 }
-Report the observer_id, then stop and wait to be woken.
+Report the observer_id, then stop and wait to be notified.
 ```
 
 ```bash
@@ -526,10 +526,10 @@ sleep 5
 $III call session::messages --json '{"session_id":"<sid>","limit":20}'
 ```
 
-*Expect:* no wake from the event. The transcript holds an `observer_fired`
+*Expect:* no notification from the event. The transcript holds an `observer_fired`
 record with `outcome: "skipped"`, the failing condition and its reason, plus ONE
 notice to the owner naming the condition — a second write records another skip
-but no second notice. The wake stays armed (a skipped delivery does not spend
+but no second notice. The observer stays active (a skipped delivery does not spend
 `once`).
 
 ---
@@ -582,7 +582,7 @@ observers on a shared dev engine is not a state to leave behind.
 *Proves:* the ownership check.
 
 ```text
-Session A: arm any state wake and report the observer_id, then stop.
+Session A: observe any state key and report the observer_id, then stop.
 ```
 
 Then, from a **different** session:
@@ -605,7 +605,7 @@ tells the owner.
 *Proves:* `{removed: false}` is the honest answer, not an error.
 
 ```text
-Arm a one-shot state wake, let it deliver, and after the wake call
+Create a one-shot state observer, let it deliver, and on its notification call
 harness::unobserve with the SAME observer_id. Report the result verbatim and
 stop.
 ```
@@ -627,7 +627,7 @@ $III call harness::observers::list --json '{"session_id":"<owner sid>"}'
 $III call engine::observers::list --json '{"worker":"harness"}'
 ```
 
-Anything listed is a live observer that will keep delivering (and, for wakes,
+Anything listed is a live observer that will keep delivering (and, for notify observers,
 keep paying for turns). Remove each one:
 
 ```bash
@@ -667,7 +667,7 @@ Every case above follows the same rules, learned the expensive way:
    polling `harness::status` in a loop.
 3. **Ban polling.** A watcher that polls is not testing the observer.
 4. **Give every observer a termination path** in the same prompt:
-   `once: true`, a `lifecycle`, or an explicit unobserve the woken turn
+   `once: true`, a `lifecycle`, or an explicit unobserve the notified turn
    performs.
 5. **Verify from outside.** State keys, `harness::observers::list` and
    `engine::observers::list` are ground truth; the transcript is what the

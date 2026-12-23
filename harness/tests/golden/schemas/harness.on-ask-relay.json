@@ -1,0 +1,195 @@
+{
+  "function_id": "harness::on-ask-relay",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Relay": {
+        "description": "An answered card's relay state, set by the worker its answer went to through `harness::ask::relay`.",
+        "properties": {
+          "at_ms": {
+            "description": "When the harness took this state (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "attach": {
+            "description": "The command that opens the agent's terminal, on `failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choice": {
+            "description": "The option label the answer chose.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/RelayState"
+          }
+        },
+        "required": [
+          "at_ms",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RelayState": {
+        "description": "How an answer is reaching the asking worker's agent (permission-requests D16).",
+        "oneOf": [
+          {
+            "description": "The worker took the answer and is handing it to its agent.",
+            "enum": [
+              "applying"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent took it.",
+            "enum": [
+              "applied"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent still waits: answer it in its terminal (`attach`).",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`harness::on-ask-relay`: the worker an answered card's answer went to reported how it is reaching its agent (`harness::ask::relay`).",
+    "properties": {
+      "question_id": {
+        "type": "string"
+      },
+      "relay": {
+        "$ref": "#/definitions/Relay"
+      },
+      "root_session_id": {
+        "description": "As on [`AskEvent`]: absent when the tree could not be resolved.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "question_id",
+      "relay",
+      "session_id"
+    ],
+    "title": "AskRelayEvent",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Relay": {
+        "description": "An answered card's relay state, set by the worker its answer went to through `harness::ask::relay`.",
+        "properties": {
+          "at_ms": {
+            "description": "When the harness took this state (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "attach": {
+            "description": "The command that opens the agent's terminal, on `failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choice": {
+            "description": "The option label the answer chose.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/RelayState"
+          }
+        },
+        "required": [
+          "at_ms",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RelayState": {
+        "description": "How an answer is reaching the asking worker's agent (permission-requests D16).",
+        "oneOf": [
+          {
+            "description": "The worker took the answer and is handing it to its agent.",
+            "enum": [
+              "applying"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent took it.",
+            "enum": [
+              "applied"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent still waits: answer it in its terminal (`attach`).",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`harness::on-ask-relay`: the worker an answered card's answer went to reported how it is reaching its agent (`harness::ask::relay`).",
+    "properties": {
+      "question_id": {
+        "type": "string"
+      },
+      "relay": {
+        "$ref": "#/definitions/Relay"
+      },
+      "root_session_id": {
+        "description": "As on [`AskEvent`]: absent when the tree could not be resolved.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "question_id",
+      "relay",
+      "session_id"
+    ],
+    "title": "AskRelayEvent",
+    "type": "object"
+  }
+}

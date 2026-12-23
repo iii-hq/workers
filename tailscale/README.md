@@ -1,6 +1,6 @@
 # tailscale
 
-Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
+Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
 
 ## Install
 
@@ -41,7 +41,7 @@ iii call tailscale::share mode=serve https_port=443 path=/
 iii call tailscale::file::send --json '{"paths":["/Users/me/report.pdf"],"target":"phone"}'
 ```
 
-`tailscale::share` returns the HTTPS link and its QR code; `mode=funnel` publishes to the internet and needs `allow_funnel: true` in the configuration plus `confirm_public: true` on the request. `tailscale::serve::add` publishes any local port, loopback URL, or directory the same way. Stopping a Funnel route (`share::stop` / `serve::remove` with `mode=funnel`) removes public access and keeps the tailnet route; `mode=serve` removes the route. The worker never resets routes it did not create unless `serve::reset` is called with `confirm=true`.
+`tailscale::share` returns the HTTPS link and its QR code. The Console answers a host name only when its origin is listed: add the link's origin (`https://<node>.ts.net`, with `:<port>` unless it is 443) to the Console's `allowed_origins` (its `console` configuration entry); it applies without a restart. Also, `mode=funnel` publishes to the internet and needs `allow_funnel: true` in the configuration plus `confirm_public: true` on the request. `tailscale::serve::add` publishes any local port, loopback URL, or directory the same way. Stopping a Funnel route (`share::stop` / `serve::remove` with `mode=funnel`) removes public access and keeps the tailnet route; `mode=serve` removes the route. The worker never resets routes it did not create unless `serve::reset` is called with `confirm=true`.
 
 The full catalogue lives in [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/tailscale/skills/SKILL.md) and in `iii call engine::workers::info name=tailscale`.
 
@@ -56,6 +56,34 @@ default_https_port: 443              # port used when a publish request omits on
 allow_funnel: false                  # operator lock for public Funnel routes
 command_timeout_ms: 20000            # per CLI invocation
 ```
+
+## Tailnet admin API
+
+The `devices::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
+
+1. `auth::get_token` with `{ "provider": "tailscale" }` (`api.auth_provider`), when a worker serves it (the worker checks `engine::functions::list` first, so an engine without one logs nothing). It answers `{ "access_token": "...", "expires_at": <unix seconds> }`, or `{ "api_key": "..." }`. This keeps the OAuth client in the vault and gives the worker only short-lived tokens.
+2. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients): `api.oauth_client_id` with `api.oauth_client_secret: secret://NAME` (or `env://NAME`), resolved through the [`secrets`](../secrets) worker, which must list `tailscale` among the secret's consumers. The worker exchanges it for an access token at `/api/v2/oauth/token`.
+3. Only when no OAuth client is configured, an [API access token](https://tailscale.com/kb/1101/api): `api.api_key: secret://NAME`. These expire after 1 to 90 days, so an OAuth client is the better choice. A configured OAuth client whose secret cannot be resolved is an error, not a reason to use the API key.
+
+```yaml
+api:
+  base_url: https://api.tailscale.com
+  tailnet: "-"                        # the credential's tailnet
+  auth_provider: tailscale            # empty skips auth::get_token
+  oauth_client_id: ""
+  oauth_client_secret: ""             # secret://TS_OAUTH_CLIENT_SECRET
+  oauth_scopes: ""                    # empty takes everything the client was granted
+  api_key: ""                         # secret://TS_API_KEY
+  timeout_ms: 20000
+```
+
+The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
+
+Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes`, and their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
+
+`authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change.
+
+**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`).
 
 ## Run from source with compose
 
@@ -81,3 +109,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
+- Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`) included: with an admin credential they read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those three in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

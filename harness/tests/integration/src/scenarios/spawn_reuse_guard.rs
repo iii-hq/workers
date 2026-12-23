@@ -19,8 +19,8 @@
 //!      a new turn on top of the child's retained transcript (the gen-7
 //!      matcher pins task one, its reply, and task two in one history).
 //!
-//! Each child turn's end wakes the parent with its report, so the parent re-tasks
-//! from the turn the first report woke, and the second report arrives as its own
+//! Each child turn's end notifies the parent with its report, so the parent re-tasks
+//! from the turn the first report started, and the second report arrives as its own
 //! notification: one per spawn, none deduped.
 
 use serde_json::json;
@@ -74,7 +74,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     // Parent and child turns are independently scheduled. Match each request
     // by its strict contract instead of relying on queue arrival order.
     .match_any_dispatch()
-    // Only the parent's turns are tracked: each child turn's report wakes the
+    // Only the parent's turns are tracked: each child turn's report notifies the
     // parent, so turns one and two park and turn three is the terminal one.
     .await_target_calls(1)
     .terminal_turn_statuses(["completed", "completed", "completed"])
@@ -166,7 +166,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // The fresh child's opening step, held until its parent parked on its
-    // report, so the report wakes a parked turn.
+    // report, so the report notifies a parked turn.
     .generation(
         Generation::new(4)
             .expect(
@@ -204,7 +204,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("fresh child spawned", 10, 2)),
     )
-    // Parent turn 2, woken by the first report: re-task the OWN child by its
+    // Parent turn 2, notified by the first report: re-task the OWN child by its
     // explicit id — the allowed reuse (retry/re-task flows must keep working).
     .generation(
         Generation::new(6)
@@ -288,7 +288,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("own child re-tasked", 10, 2)),
     )
-    // Parent turn 3, woken by the second report.
+    // Parent turn 3, notified by the second report.
     .generation(
         Generation::new(10)
             .expect(
@@ -373,7 +373,7 @@ mod tests {
         assert!(
             expanded
                 .system_prompt
-                .contains("harness::spawn, ir123456789abc::record, session::ensure")
+                .contains("harness::spawn, harness::todo, ir123456789abc::record, session::ensure")
         );
     }
 

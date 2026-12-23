@@ -13,20 +13,20 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 const MODELS = [
-  { value: 'laya', label: 'laya', description: 'English · ModernBERT-large · 421M · 512 tokens' },
-  { value: 'laya-multilingual', label: 'laya-multilingual', description: '100+ languages · mmBERT-base · 322M · 1024 tokens' },
-  { value: 'laya-typed-decisions', label: 'laya-typed-decisions', description: 'Fine-tuned for laya’s four workflows · ModernBERT-large · 421M · 1024 tokens' },
+  { value: 'laya', label: 'laya', description: 'English · 512 tokens' },
+  { value: 'laya-multilingual', label: 'laya-multilingual', description: '100+ languages · 1024 tokens' },
+  { value: 'laya-typed-decisions', label: 'laya-typed-decisions', description: 'Typed-decision workflows · 1024 tokens' },
 ]
 const DEFAULT_MODEL = 'laya'
 const routingFlags = [
-  { field: 'auto_route', fallback: false, label: 'Route by state language', description: 'Evaluations without an explicit model go to laya-multilingual when the state is not English and to laya when it is, each when that checkpoint is loaded (script and stopword detection, like laya’s Router). Text the detector cannot place stays on the default model.' },
-  { field: 'auto_task_detection', fallback: false, label: 'Detect typed-decisions workflows', description: 'Evaluations whose question ids form one of laya’s four workflows go to laya-typed-decisions. Needs that checkpoint preloaded.' },
-  { field: 'choice_tournament', fallback: false, label: 'Wide choices as a tournament', description: 'A choice of more than 16 options is asked in groups of 16, then once more over the group winners, instead of in one row whose labels get cut. More accurate on wide label sets; costs one more pass, and confidence covers the finalists only.' },
+  { field: 'auto_route', fallback: false, label: 'Route by state language', description: 'Sends non-English text to laya-multilingual when it is loaded.' },
+  { field: 'auto_task_detection', fallback: false, label: 'Detect typed-decisions workflows', description: 'Sends known workflows to laya-typed-decisions. Preload it first.' },
+  { field: 'choice_tournament', fallback: false, label: 'Wide choices as a tournament', description: 'Asks about more than 16 options in rounds of 16. More accurate, a bit slower.' },
 ]
 const limitFields = [
-  { field: 'batch_questions', label: 'Questions per batch', fallback: 16, description: 'Questions scored in one forward pass (at most 8 for the 1024-token checkpoints); cancellation and deadlines are checked between batches. Clear to use 16.' },
-  { field: 'max_request_bytes', label: 'Maximum request bytes', fallback: 8388608, description: 'Maximum encoded request size. Clear to use 8388608 (8 MiB).' },
-  { field: 'max_timeout_ms', label: 'Maximum timeout (ms)', fallback: 300000, description: 'Maximum caller timeout. Clear to use 300000 (5 minutes).' },
+  { field: 'batch_questions', label: 'Questions per batch', fallback: 16, description: 'Empty means 16. 1024-token checkpoints take at most 8.' },
+  { field: 'max_request_bytes', label: 'Maximum request bytes', fallback: 8388608, description: 'Largest request in bytes. Empty means 8 MiB.' },
+  { field: 'max_timeout_ms', label: 'Maximum timeout (ms)', fallback: 300000, description: 'Longest a call may wait. Empty means 5 minutes.' },
 ]
 const knownFields = ['model', 'threads', 'gpu_layers', 'preload', ...routingFlags.map(({ field }) => field), ...limitFields.map(({ field }) => field)]
 
@@ -79,8 +79,8 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
     return (
       <StatusPanel
         variant="info"
-        headline="Judge laya configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -124,7 +124,7 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
   const selectedModel = typeof value.model === 'string' ? value.model : DEFAULT_MODEL
   const status =
     loaded === null && !probeError ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : probeError ? (
       <Chip tone="warning">Worker not answering · {probeError}</Chip>
     ) : loaded && loaded.name !== selectedModel ? (
@@ -140,14 +140,14 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
     <div className="laya-ui-form" ref={rootRef}>
       <SettingsSection
         title="Checkpoint"
-        description="The model runs inside this worker on the CPU: no API key, no external service. The checkpoint is downloaded from the Hugging Face Hub at start and cached."
+        description="Runs on this machine with no API key. Downloads when it starts."
       >
         <SettingsList>
           <SettingsField
             id="laya-cfg-model"
             field="model"
             label="Model"
-            description="Applied at the next worker start."
+            description="Restart needed."
             error={props.errors?.get('/model')}
             meta={status}
             renderControl={(controlProps) => (
@@ -168,7 +168,7 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
             id="laya-cfg-threads"
             field="threads"
             label="CPU threads"
-            description="Threads for the forward pass, applied at the next worker start. Hybrid CPUs are fastest around their performance-core count; the built-in default is min(8, logical cores)."
+            description="Best near your performance-core count. Restart needed."
             error={props.errors?.get('/threads')}
             renderControl={(controlProps) => (
               <Input
@@ -187,7 +187,7 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
             id="laya-cfg-gpu_layers"
             field="gpu_layers"
             label="GPU layers"
-            description="Layers offloaded to the GPU in Vulkan or Metal builds, applied at the next start. Clear to offload every layer when a GPU is present; 0 keeps the model on the CPU."
+            description="Empty runs every layer on the GPU, 0 runs none. Restart needed."
             error={props.errors?.get('/gpu_layers')}
             renderControl={(controlProps) => (
               <Input
@@ -206,14 +206,14 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
       </SettingsSection>
       <SettingsSection
         title="Routing"
-        description="Extra checkpoints cost about 1 GB of RAM each and load at the next worker start; routing flags hot-reload for new calls."
+        description="Each extra checkpoint uses about 1 GB of memory."
       >
         <SettingsList>
           <SettingsField
             id="laya-cfg-preload"
             field="preload"
             label="Preload checkpoints"
-            description="Also load these at start; requests select them by model, and routing uses them."
+            description="Loaded at start for routing. Restart needed."
             error={props.errors?.get('/preload')}
             renderControl={(controlProps) => (
               <div id={controlProps.id} aria-describedby={controlProps['aria-describedby']}>
@@ -251,7 +251,7 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
       </SettingsSection>
       <SettingsSection
         title="Execution limits"
-        description="Positive integers only. These hot-reload for new calls."
+        description="Apply to new calls right away."
       >
         <SettingsList>
           {limitFields.map(({ field, label, fallback, description }) => (

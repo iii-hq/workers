@@ -6,7 +6,6 @@ import {
   Copy,
   FilePen,
   FileText,
-  FolderOpen,
   FolderX,
   Globe,
   Info,
@@ -21,7 +20,7 @@ import {
   SquareTerminal,
   TriangleAlert,
   Wrench,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -30,6 +29,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -37,30 +37,55 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Checkbox } from '@/components/ui/Checkbox'
-import { Hint } from '@/components/ui/Hint'
-import { SegmentedControl } from '@/components/ui/ModeToggle'
+import { Input } from '@/components/ui/Input'
+import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
+import { Select, type SelectOption } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
+  type AgentSession,
+  type AgentSessionPreview,
+  type AgentSessions,
+  attachSession,
   type ConversationPreview,
   type ConversationSource,
+  continueHarness,
   conversationSources,
   conversationTitle,
   type Discovery,
   discoverConversations,
   discoveryNotices,
   type ExternalConversation,
+  homePath,
   importConversation,
+  listAgentSessions,
+  listedHarnesses,
   type PreviewMessage,
+  previewAgentSession,
   previewConversation,
   previewNotices,
   projectName,
   promptText,
+  searchSessions,
+  sessionConversation,
+  sessionsHome,
   titleFromPrompt,
 } from '@/lib/conversation-import'
 import { errText } from '@/lib/errors'
+import {
+  type HarnessEntry,
+  refreshHarnessCatalog,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
+import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 
@@ -96,12 +121,18 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-export function summaryText(value: ImportSummary): string {
+/** `verb` is `Continued` for a listed run: its chats are bound to the agent's sessions, not copies. */
+export function summaryText(
+  value: ImportSummary,
+  verb: 'Imported' | 'Continued' = 'Imported',
+): string {
   const failures = value.failed === 0 ? '' : ` · ${value.failed} failed`
-  if (value.imported === 0) return `Nothing imported${failures}`
+  if (value.imported === 0) return `Nothing ${verb.toLowerCase()}${failures}`
   const commands =
     value.commands === 0 ? '' : ` · ${plural(value.commands, 'command')}`
-  return `Imported ${plural(value.imported, 'chat')} · ${plural(value.messages, 'message')}${commands}${failures}`
+  const messages =
+    value.messages === 0 ? '' : ` · ${plural(value.messages, 'message')}`
+  return `${verb} ${plural(value.imported, 'chat')}${messages}${commands}${failures}`
 }
 
 /** "2h ago" for a source timestamp, in the sidebar's own elapsed copy. */
@@ -109,11 +140,6 @@ export function whenLabel(timestamp: number, now = Date.now()): string {
   const elapsed = formatElapsed(timestamp, now)
   if (elapsed === null) return ''
   return elapsed === 'just now' ? elapsed : `${elapsed} ago`
-}
-
-/** `~/.codex` for a directory under the host user's home; anything else as is. */
-export function homePath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
 }
 
 /**
@@ -176,13 +202,45 @@ export function callSummary(
     input !== null && typeof input === 'object' && !Array.isArray(input)
       ? (input as Record<string, unknown>)
       : {}
-  const id = functionId.toLowerCase()
-  if (['exec', 'bash', 'shell', 'local_shell', 'exec_command'].includes(id)) {
-    // Agents prefix most commands with a `cd` into the project: the rest is the command.
-    const command = firstString(args, ['command', 'cmd'])
+  // Agents prefix most commands with a `cd` into the project: the rest is the command.
+  const commandLine = (raw: string): string =>
+    raw
       .replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, '')
       .split('\n')[0]
-      ?.trim()
+      ?.trim() ?? ''
+  if (functionId.startsWith('agent::')) {
+    // An ACP agent's call, named by its ACP kind; the title is never the verb.
+    const kind = functionId.slice('agent::'.length)
+    const path = firstString(args, ['path'])
+    const title = firstString(args, ['title'])
+    const command = commandLine(firstString(args, ['command']))
+    const detail = path ? basename(path) : title
+    switch (kind) {
+      case 'execute':
+        return command
+          ? { kind: 'run', verb: 'Ran', detail: command }
+          : { kind: 'run', verb: 'Ran a command', detail }
+      case 'read':
+        return { kind: 'read', verb: 'Read', detail }
+      case 'edit':
+        return { kind: 'edit', verb: 'Edited', detail }
+      case 'delete':
+        return { kind: 'edit', verb: 'Deleted', detail }
+      case 'move':
+        return { kind: 'edit', verb: 'Moved', detail }
+      case 'search':
+        return { kind: 'search', verb: 'Searched', detail }
+      case 'fetch':
+        return { kind: 'fetch', verb: 'Fetched', detail }
+      case 'plan':
+        return { kind: 'plan', verb: 'Updated the plan', detail }
+      default:
+        return { kind: 'other', verb: 'Used a tool', detail }
+    }
+  }
+  const id = functionId.toLowerCase()
+  if (['exec', 'bash', 'shell', 'local_shell', 'exec_command'].includes(id)) {
+    const command = commandLine(firstString(args, ['command', 'cmd']))
     return command
       ? { kind: 'run', verb: 'Ran', detail: command }
       : { kind: 'run', verb: 'Ran a command', detail: '' }
@@ -350,14 +408,17 @@ export function previewCounts(messages: PreviewMessage[]): {
   return { messages: text, commands }
 }
 
+/** What the preview pane shows: a file's preview, or the messages a listed session's agent replayed. */
+export type PaneContent = Omit<ConversationPreview, 'conversation'>
+
 /**
  * The preview's title: the listed one when it reads as words, else the
  * first prompt of a preview that starts at the beginning, else the project
  * and day the listing fell back to.
  */
 export function previewTitle(
-  conversation: ExternalConversation,
-  preview: ConversationPreview | null,
+  conversation: Omit<ExternalConversation, 'source'>,
+  preview: PaneContent | null,
 ): string {
   if (titleFromPrompt(conversation.title))
     return conversationTitle(conversation)
@@ -373,7 +434,14 @@ export function previewTitle(
 
 type RowStatus = 'queued' | 'importing' | 'done' | 'failed'
 
-function RowStatusLabel({ status }: { status: RowStatus }) {
+/** A `listed` row continues the agent's own session, so it says "Continued", as the footer does. */
+function RowStatusLabel({
+  status,
+  listed,
+}: {
+  status: RowStatus
+  listed?: boolean
+}) {
   if (status === 'importing') {
     return (
       <span className="flex items-center gap-1.5 text-body text-ink-faint">
@@ -381,7 +449,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
           className="size-4 animate-spin motion-reduce:animate-none"
           aria-hidden
         />
-        Importing
+        {listed ? 'Continuing' : 'Importing'}
       </span>
     )
   }
@@ -389,7 +457,7 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
     return (
       <span className="flex items-center gap-1.5 text-body text-ok">
         <CircleCheck className="size-4" aria-hidden />
-        Imported
+        {listed ? 'Continued' : 'Imported'}
       </span>
     )
   }
@@ -406,6 +474,8 @@ function RowStatusLabel({ status }: { status: RowStatus }) {
 
 export function HistoryRow({
   conversation,
+  listed,
+  previewable,
   selected,
   open,
   status,
@@ -416,7 +486,11 @@ export function HistoryRow({
   onOpen,
   onKeyDown,
 }: {
-  conversation: ExternalConversation
+  conversation: Omit<ExternalConversation, 'source'>
+  /** A listed source's row: it shows the whole folder (`homePath(cwd)`), since a listed source spans many folders and the row's folder becomes the chat's, and its button ticks the row unless it is `previewable`. */
+  listed?: boolean
+  /** A listed row whose agent can replay it: it behaves as a file row (its button opens the preview, `aria-current` when open, no `aria-pressed`). */
+  previewable?: boolean
   selected: boolean
   open: boolean
   status?: RowStatus
@@ -430,8 +504,12 @@ export function HistoryRow({
   const title = conversationTitle(conversation)
   const project = projectName(conversation.cwd)
   const meta = [
-    // A title that fell back to the project already names it.
-    project && !title.startsWith(`${project} · `) ? project : null,
+    listed
+      ? conversation.cwd && homePath(conversation.cwd)
+      : // A title that fell back to the project already names it.
+        project && !title.startsWith(`${project} · `)
+        ? project
+        : null,
     whenLabel(conversation.updated_at, now),
     conversation.message_count === undefined
       ? null
@@ -444,8 +522,8 @@ export function HistoryRow({
       data-open={open || undefined}
       data-status={status}
       className={cn(
-        'iii-ui-motion-control group/row flex items-start gap-3 rounded-lg px-3 py-2.5 transition-[background-color] hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
-        open && 'bg-surface-selected hover:bg-surface-selected',
+        'iii-ui-motion-control group/row flex items-start gap-3 rounded-md px-3 py-2.5 transition-[background-color] hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
+        open && 'bg-surface-selected hover:bg-surface-active',
       )}
     >
       {/* The box only selects; the rest of the row opens the preview. */}
@@ -456,14 +534,15 @@ export function HistoryRow({
         aria-label={`Select ${title}`}
         onChange={onToggle}
       />
-      <button
-        type="button"
+      {/* The row draws the focus ring around the whole row. */}
+      <Pressable
         data-row-button
         tabIndex={open ? 0 : -1}
         onClick={onOpen}
         onKeyDown={onKeyDown}
-        aria-current={open || undefined}
-        className="min-w-0 flex-1 text-left outline-none"
+        aria-current={listed && !previewable ? undefined : open || undefined}
+        aria-pressed={listed && !previewable ? selected : undefined}
+        className="min-w-0 flex-1 text-left focus-visible:ring-0"
       >
         <span className="block truncate font-inter text-sm leading-5 text-ink">
           {title}
@@ -472,14 +551,17 @@ export function HistoryRow({
           {meta.join(' · ')}
         </span>
         {failure ? (
-          <span className="mt-0.5 block truncate font-inter text-body leading-5 text-alert">
+          <span
+            title={failure}
+            className="mt-0.5 block truncate font-inter text-body leading-5 text-alert"
+          >
             {failure}
           </span>
         ) : null}
-      </button>
+      </Pressable>
       {status ? (
         <span className="mt-0.5 shrink-0">
-          <RowStatusLabel status={status} />
+          <RowStatusLabel status={status} listed={listed} />
         </span>
       ) : null}
     </div>
@@ -496,13 +578,13 @@ function SkeletonRows() {
           className="flex items-start gap-3 px-3 py-2.5"
           style={{ opacity: 1 - index * 0.16 }}
         >
-          <Skeleton className="size-[18px] rounded-[5px]" />
+          <Skeleton className="size-4.5 rounded-sm" />
           <div className="min-w-0 flex-1 pt-0.5">
             <Skeleton
-              className="block h-[12px] rounded-sm"
+              className="block h-3 rounded-sm"
               style={{ width: `${width * 100}%` }}
             />
-            <Skeleton className="mt-2 block h-[10px] w-2/5 rounded-sm opacity-70" />
+            <Skeleton className="mt-2 block h-2.5 w-2/5 rounded-sm opacity-70" />
           </div>
         </div>
       ))}
@@ -514,17 +596,17 @@ function PreviewSkeleton() {
   return (
     <div aria-hidden className="flex flex-col gap-5">
       <div className="ml-auto w-3/5 rounded-xl bg-surface px-3.5 py-3">
-        <Skeleton className="block h-[10px] w-full rounded-sm" />
-        <Skeleton className="mt-2 block h-[10px] w-2/3 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full rounded-sm" />
+        <Skeleton className="mt-2 block h-2.5 w-2/3 rounded-sm" />
       </div>
       <div className="flex flex-col gap-2">
-        <Skeleton className="block h-[10px] w-full rounded-sm" />
-        <Skeleton className="block h-[10px] w-11/12 rounded-sm" />
-        <Skeleton className="block h-[10px] w-3/5 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full rounded-sm" />
+        <Skeleton className="block h-2.5 w-11/12 rounded-sm" />
+        <Skeleton className="block w-3/5 h-2.5 rounded-sm" />
       </div>
       <div className="flex flex-col gap-2.5">
-        <Skeleton className="block h-[10px] w-1/2 rounded-sm opacity-70" />
-        <Skeleton className="block h-[10px] w-2/5 rounded-sm opacity-70" />
+        <Skeleton className="block h-2.5 w-1/2 rounded-sm opacity-70" />
+        <Skeleton className="block h-2.5 w-2/5 rounded-sm opacity-70" />
       </div>
     </div>
   )
@@ -553,7 +635,7 @@ function Placeholder({
     >
       <span
         className={cn(
-          'mb-3 flex size-10 items-center justify-center rounded-xl',
+          'mb-3 flex size-10 items-center justify-center rounded-lg',
           tone === 'alert'
             ? 'bg-alert-muted text-alert'
             : 'bg-muted text-ink-faint',
@@ -651,27 +733,42 @@ function CallRow({
 }
 
 export function PreviewPane({
-  source,
+  sourceLabel,
   conversation,
   preview,
   error,
   loading,
   selected,
   busy,
+  continuing,
   onToggle,
   onBack,
+  listed,
+  unsupported,
+  continued,
+  onRetry,
 }: {
-  source: ConversationSource
-  conversation: ExternalConversation | null
-  preview: ConversationPreview | null
+  /** Who speaks: `conversationSources[source]`, or the agent's name. */
+  sourceLabel: string
+  conversation: Omit<ExternalConversation, 'source'> | null
+  preview: PaneContent | null
   error: string
   loading: boolean
   selected?: boolean
   busy?: boolean
+  /** The import continues the agent's session, so the chat runs in the session's own folder. */
+  continuing?: boolean
   onToggle?: () => void
   onBack?: () => void
+  /** The previewed row is an agent's listed session: its own words for each state. */
+  listed?: boolean
+  /** listed: the agent's sentence when it does not replay sessions. */
+  unsupported?: string
+  /** listed: the session was continued in a chat by this dialog's run. */
+  continued?: boolean
+  /** listed: asks the agent again after a failed replay. */
+  onRetry?: () => void
 }) {
-  const sourceLabel = conversationSources[source]
   const rows = useMemo(
     () => (preview ? previewRows(preview.messages) : []),
     [preview],
@@ -688,7 +785,8 @@ export function PreviewPane({
         ? shown
         : null
   const title = conversation ? previewTitle(conversation, preview) : ''
-  const project = projectName(conversation?.cwd)
+  const launchCwd = continuing ? conversation?.launch_cwd : undefined
+  const project = projectName(launchCwd ?? conversation?.cwd)
   return (
     <section
       aria-label="Preview"
@@ -698,19 +796,24 @@ export function PreviewPane({
         <header className="shrink-0 border-b border-border px-4 pt-3.5 pb-3">
           <div className="flex items-start gap-2">
             {onBack ? (
-              <Hint label="Back to chats">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="-mt-0.5 -ml-1.5 shrink-0 @2xl:hidden"
-                  aria-label="Back to chats"
-                  onClick={onBack}
-                >
-                  <ArrowLeft />
-                </Button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="-mt-0.5 -ml-1.5 shrink-0 @2xl:hidden"
+                      aria-label="Back to chats"
+                      onClick={onBack}
+                    >
+                      <ArrowLeft />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="bottom">Back to chats</TooltipContent>
+              </Tooltip>
             ) : null}
-            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-[15px] font-semibold leading-6 tracking-[-0.01em] text-ink">
+            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-sm font-semibold leading-6 tracking-[-0.01em] text-ink">
               {title}
             </h3>
             {onToggle ? (
@@ -726,20 +829,33 @@ export function PreviewPane({
             ) : null}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-inter text-body leading-5 text-ink-faint">
-            <Hint label={conversation.cwd ?? 'No project recorded'}>
-              <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
-                <FolderOpen className="size-4 shrink-0" aria-hidden />
-                <span className="truncate">{project ?? 'No project'}</span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex max-w-[16rem] items-center gap-1.5 rounded-md bg-surface px-1.5 py-0.5 text-xs font-medium text-ink-faint">
+                    <FolderGlyph />
+                    <span className="truncate">{project ?? 'No project'}</span>
+                  </span>
+                }
+              />
+              <TooltipContent side="bottom">
+                {launchCwd
+                  ? `Continues in ${launchCwd}`
+                  : continuing
+                    ? 'This history does not name the folder it started in, so it cannot be continued: turn off Continue to import a copy'
+                    : (conversation.cwd ?? 'No project recorded')}
+              </TooltipContent>
+            </Tooltip>
+            {Number.isFinite(conversation.updated_at) ? (
+              <span className="tabular-nums">
+                {new Date(conversation.updated_at).toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
               </span>
-            </Hint>
-            <span className="tabular-nums">
-              {new Date(conversation.updated_at).toLocaleString(undefined, {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit',
-              })}
-            </span>
+            ) : null}
             {total ? (
               <>
                 <span aria-hidden>·</span>
@@ -757,7 +873,38 @@ export function PreviewPane({
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {!conversation ? (
           <Placeholder icon={MessagesSquare} title="Nothing to preview">
-            Choose a chat to read the end of it here.
+            {listed
+              ? 'Choose a session to read the end of it here.'
+              : 'Choose a chat to read the end of it here.'}
+          </Placeholder>
+        ) : listed && continued ? (
+          <Placeholder
+            role="status"
+            icon={MessagesSquare}
+            title="Continued in a chat"
+          >
+            This session’s messages are in that chat.
+          </Placeholder>
+        ) : listed && unsupported ? (
+          <Placeholder role="status" icon={MessagesSquare} title="No preview">
+            {`${unsupported} The session can still be continued.`}
+          </Placeholder>
+        ) : error && listed ? (
+          <Placeholder
+            role="alert"
+            icon={TriangleAlert}
+            tone="alert"
+            title={`${sourceLabel} could not replay this session`}
+            actions={
+              onRetry ? (
+                <Button variant="secondary" onClick={onRetry}>
+                  <RotateCw aria-hidden />
+                  Try again
+                </Button>
+              ) : null
+            }
+          >
+            <span className="break-all font-geist-mono text-xs">{error}</span>
           </Placeholder>
         ) : error ? (
           <Placeholder
@@ -768,7 +915,21 @@ export function PreviewPane({
             <span className="break-all font-geist-mono text-xs">{error}</span>
           </Placeholder>
         ) : loading || !preview || !notices || !shown ? (
-          <PreviewSkeleton />
+          <>
+            {listed && loading ? (
+              <p
+                role="status"
+                className="flex items-center gap-1.5 text-body text-ink-faint"
+              >
+                <Loader2
+                  className="size-4 animate-spin motion-reduce:animate-none"
+                  aria-hidden
+                />
+                {`Asking ${sourceLabel} for this session's messages`}
+              </p>
+            ) : null}
+            <PreviewSkeleton />
+          </>
         ) : (
           <>
             {notices.truncated ? (
@@ -788,9 +949,19 @@ export function PreviewPane({
               </p>
             ))}
             {rows.length === 0 ? (
-              <Placeholder icon={MessagesSquare} title="Nothing to import">
-                This chat has no messages or commands to bring across.
-              </Placeholder>
+              listed ? (
+                <Placeholder
+                  role="status"
+                  icon={MessagesSquare}
+                  title="Nothing to show"
+                >
+                  {`${sourceLabel} replayed no messages for this session.`}
+                </Placeholder>
+              ) : (
+                <Placeholder icon={MessagesSquare} title="Nothing to import">
+                  This chat has no messages or commands to bring across.
+                </Placeholder>
+              )
             ) : null}
             {rows.map((row) =>
               row.kind === 'text' ? (
@@ -905,6 +1076,52 @@ export function DiscoveryFailed({
   )
 }
 
+export function SessionsUnavailable({
+  agent,
+  answer,
+  onRetry,
+}: {
+  agent: string
+  answer: Exclude<AgentSessions, { status: 'ok' }>
+  onRetry: () => void
+}) {
+  if (answer.status === 'unsupported') {
+    return <Placeholder role="status" icon={FolderX} title={answer.message} />
+  }
+  if (answer.status === 'sign_in') {
+    return (
+      <Placeholder
+        role="status"
+        icon={TriangleAlert}
+        title={`Sign in to ${agent}`}
+        actions={
+          <Button variant="secondary" onClick={onRetry}>
+            Check again
+          </Button>
+        }
+      >
+        {answer.message}
+      </Placeholder>
+    )
+  }
+  return (
+    <Placeholder
+      role="alert"
+      icon={TriangleAlert}
+      tone="alert"
+      title={`${agent} could not list its sessions`}
+      actions={
+        <Button variant="secondary" onClick={onRetry}>
+          <RotateCw aria-hidden />
+          Retry
+        </Button>
+      }
+    >
+      {answer.message}
+    </Placeholder>
+  )
+}
+
 const LEFT_BEHIND =
   'Messages and commands come across; reasoning, attachments and subagents stay behind.'
 
@@ -919,12 +1136,22 @@ export function ImportFooter({
   onImportMore,
   onRetryFailed,
   onOpen,
+  continueIn,
+  listedIn,
 }: {
   phase: 'browse' | 'importing' | 'done'
   selectedCount: number
   canImport: boolean
   progress: { done: number; total: number; title: string }
   summary: ImportSummary | null
+  /** The agent the source's sessions can continue in; null when they cannot. */
+  continueIn: {
+    name: string
+    checked: boolean
+    onChange: (checked: boolean) => void
+  } | null
+  /** The agent a listed source's sessions continue in: every row continues, so there is no choice. */
+  listedIn?: string
   onCancel: () => void
   onImport: () => void
   onImportMore: () => void
@@ -941,8 +1168,8 @@ export function ImportFooter({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2 text-sm">
             <span className="shrink-0 font-medium text-ink tabular-nums">
-              Importing {Math.min(progress.done + 1, progress.total)} of{' '}
-              {progress.total}
+              {listedIn ? 'Continuing' : 'Importing'}{' '}
+              {Math.min(progress.done + 1, progress.total)} of {progress.total}
             </span>
             <span className="truncate text-body text-ink-faint">
               {progress.title}
@@ -978,7 +1205,7 @@ export function ImportFooter({
               aria-hidden
             />
           )}
-          {summaryText(summary)}
+          {summaryText(summary, listedIn ? 'Continued' : 'Imported')}
         </p>
         <div className="flex shrink-0 items-center gap-2">
           <Button variant="secondary" onClick={onImportMore}>
@@ -986,7 +1213,9 @@ export function ImportFooter({
           </Button>
           {summary.lastSessionId ? (
             <Button onClick={onOpen}>
-              {summary.imported > 1 ? 'Open last imported' : 'Open chat'}
+              {summary.imported > 1
+                ? `Open last ${listedIn ? 'continued' : 'imported'}`
+                : 'Open chat'}
             </Button>
           ) : (
             <Button onClick={onRetryFailed}>Retry failed</Button>
@@ -997,22 +1226,55 @@ export function ImportFooter({
   }
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-inter">
-      <p className="flex min-w-[16rem] flex-1 items-start gap-2 text-body leading-5 text-ink-faint">
-        <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-        {LEFT_BEHIND}
-      </p>
+      <div className="flex min-w-[16rem] flex-1 flex-col items-start gap-2">
+        {continueIn ? (
+          <Checkbox
+            label={`Continue in ${continueIn.name}`}
+            checked={continueIn.checked}
+            onChange={(event) =>
+              continueIn.onChange(event.currentTarget.checked)
+            }
+          />
+        ) : null}
+        <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+          {listedIn
+            ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
+            : continueIn?.checked
+              ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
+              : LEFT_BEHIND}
+        </p>
+      </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <Button variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
         <Button disabled={!canImport} onClick={onImport}>
-          {selectedCount === 0
-            ? 'Import'
-            : `Import ${plural(selectedCount, 'chat')}`}
+          {listedIn
+            ? selectedCount > 1
+              ? `Continue ${selectedCount} in ${listedIn}`
+              : `Continue in ${listedIn}`
+            : selectedCount === 0
+              ? 'Import'
+              : `Import ${plural(selectedCount, 'chat')}`}
         </Button>
       </div>
     </div>
   )
+}
+
+// Session ids are the agent's own: two agents can list the same one.
+function previewKey(harness: string, id: string): string {
+  return `${harness} ${id}`
+}
+
+/** An agent that does not replay says so once, for all its sessions. */
+function cachedPreview(
+  cache: Map<string, AgentSessionPreview>,
+  harness: string,
+  id: string,
+): AgentSessionPreview | undefined {
+  return cache.get(harness) ?? cache.get(previewKey(harness, id))
 }
 
 export function ImportConversationsDialog({
@@ -1025,11 +1287,20 @@ export function ImportConversationsDialog({
   onImported: (id: string) => void
 }) {
   const [source, setSource] = useState<ConversationSource>('codex')
+  // The listed source picked; null means the file source `source`.
+  const [pickedAgent, setPickedAgent] = useState<HarnessEntry | null>(null)
+  const agentId = pickedAgent?.id ?? null
+  const [sessions, setSessions] = useState<AgentSessions | null>(null)
+  const [folderDraft, setFolderDraft] = useState('')
+  const [folder, setFolder] = useState('')
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
   const listRef = useRef<HTMLElement>(null)
+  const folderRef = useRef<HTMLInputElement>(null)
+  // A relist asked from the folder field or a retry disables the field and unmounts the retry: focus goes back to the field once the answer is in.
+  const refocusFolder = useRef(false)
   const [discovery, setDiscovery] = useState<Discovery | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -1037,6 +1308,16 @@ export function ImportConversationsDialog({
   const [openId, setOpenId] = useState<string | null>(null)
   // Below @2xl the preview is a step of its own; wider, both show.
   const [step, setStep] = useState<'list' | 'preview'>('list')
+  // The preview column, focused when Try again unmounts itself and the list is out of sight.
+  const paneRef = useRef<HTMLDivElement>(null)
+  // Below @2xl a step hides the other column and the control that had focus in it: what takes the focus once the step shows.
+  const stepFocus = useRef<'pane' | 'row' | null>(null)
+  const rowButton = (id: string | null) =>
+    id === null
+      ? null
+      : (listRef.current?.querySelector<HTMLButtonElement>(
+          `[data-import-row="${CSS.escape(id)}"] [data-row-button]`,
+        ) ?? null)
   const [preview, setPreview] = useState<ConversationPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -1046,6 +1327,61 @@ export function ImportConversationsDialog({
   const [progress, setProgress] = useState({ done: 0, total: 0, title: '' })
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const busy = phase === 'importing'
+  // The dialog stays mounted while closed: read the engine only while it is open.
+  const caps = useChatCapabilities(open)
+  const catalog = useHarnessCatalog(open && caps.harnesses)
+  const agent = continueHarness(source, catalog, caps.adoptHarnesses)
+  const present = listedHarnesses(catalog, caps.sessionHarnesses)
+  // A run keeps its agent on screen, also one that left the catalogue mid-run.
+  const listed =
+    busy && pickedAgent && !present.some((h) => h.id === pickedAgent.id)
+      ? [...present, pickedAgent]
+      : present
+  const listedAgent = listed.find((h) => h.id === agentId) ?? null
+  const listedAgentId = listedAgent?.id ?? null
+  const sourceOptions: SelectOption<string>[] = [
+    ...SOURCE_OPTIONS,
+    ...listed.map((h) => ({ value: h.id, label: h.name })),
+  ]
+  const [continueInAgent, setContinueInAgent] = useState(true)
+  const continuing = agent !== null && continueInAgent
+  const previewable =
+    listedAgent !== null &&
+    caps.sessionPreview &&
+    listedAgent.worker === 'acp-client'
+  // The person opened a row since the list last started: the dialog's own pick of the first row asks no agent.
+  const [previewOpened, setPreviewOpened] = useState(false)
+  // `ok` and `continued` answers under previewKey(harness, id), `unsupported` under the harness alone.
+  const previewCache = useRef(new Map<string, AgentSessionPreview>())
+  // The last answer that landed (the only home of a failed one); setting it re-renders after a cache write.
+  const [shownPreview, setShownPreview] = useState<{
+    key: string
+    answer: AgentSessionPreview
+  } | null>(null)
+  // Each replay starts the agent: one at a time per dialog.
+  const previewChain = useRef<Promise<void>>(Promise.resolve())
+  const previewGeneration = useRef(0)
+  const previewWanted = useRef<string | null>(null)
+  // So a load queued twice for a failed row runs once.
+  const previewLanded = useRef<string | null>(null)
+  const [previewRetry, setPreviewRetry] = useState(0)
+
+  function forgetPreviews() {
+    previewCache.current.clear()
+    previewGeneration.current += 1
+    previewLanded.current = null
+    setShownPreview(null)
+  }
+
+  // An agent that leaves the catalogue drops the dialog back to the file source, but never mid-run; it is not listed again until it is picked again.
+  useEffect(() => {
+    if (agentId !== null && !listedAgent) setPickedAgent(null)
+  }, [agentId, listedAgent])
+
+  // The catalogue is read once per tab; the person may have signed in since.
+  useEffect(() => {
+    if (open && caps.harnesses) void refreshHarnessCatalog()
+  }, [open, caps.harnesses])
 
   // Search as you type: the server filters, so wait for the typing to settle.
   useEffect(() => {
@@ -1059,7 +1395,15 @@ export function ImportConversationsDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly reruns the same discovery request.
   useEffect(() => {
     generation.current += 1
-    if (!open) return
+    if (!open) {
+      // Closing forgets a picked agent: the next opening starts no agent until one is picked.
+      setPickedAgent(null)
+      forgetPreviews()
+      setPreviewOpened(false)
+      return
+    }
+    // Search must never reach the agent, and the file list never runs behind a picked one.
+    if (agentId !== null) return
     let cancelled = false
     setLoading(true)
     // A new search keeps the current list on screen until the next one lands;
@@ -1090,12 +1434,12 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [open, source, search, retry])
+  }, [open, source, search, retry, agentId])
 
   useEffect(() => {
     setPreview(null)
     setPreviewError('')
-    if (!openId || !open) {
+    if (!openId || !open || agentId !== null) {
       setPreviewLoading(false)
       return
     }
@@ -1114,10 +1458,53 @@ export function ImportConversationsDialog({
     return () => {
       cancelled = true
     }
-  }, [source, openId, open])
+  }, [source, openId, open, agentId])
 
-  const conversations = discovery?.conversations ?? []
-  const openConversation = conversations.find((c) => c.id === openId) ?? null
+  useEffect(() => {
+    if (loading || !refocusFolder.current) return
+    refocusFolder.current = false
+    folderRef.current?.focus()
+  }, [loading])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly asks the agent again.
+  useEffect(() => {
+    if (!open || !listedAgentId) return
+    let cancelled = false
+    setPreviewOpened(false)
+    setStep('list')
+    setSelected(new Set())
+    setStatus({})
+    setFailures({})
+    setSummary(null)
+    setPhase('browse')
+    setError('')
+    setSessions(null) // unmounts SessionsUnavailable, so Retry and Check again are gone while the agent is asked
+    setLoading(true)
+    void listAgentSessions(listedAgentId, folder || undefined).then(
+      (answer) => {
+        if (cancelled) return
+        setSessions(answer)
+        setOpenId(
+          answer.status === 'ok'
+            ? (answer.sessions[0]?.agent_session_id ?? null)
+            : null,
+        )
+        setLoading(false)
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [open, listedAgentId, folder, retry])
+
+  const conversations: Omit<ExternalConversation, 'source'>[] = listedAgent
+    ? sessions?.status === 'ok'
+      ? searchSessions(sessions.sessions, search).map(sessionConversation)
+      : []
+    : (discovery?.conversations ?? [])
+  // Only PreviewPane reads it, and only for a file source.
+  const openConversation =
+    discovery?.conversations.find((c) => c.id === openId) ?? null
   const selectedIds = conversations
     .filter((c) => selected.has(c.id))
     .map((c) => c.id)
@@ -1125,14 +1512,118 @@ export function ImportConversationsDialog({
     conversations.length > 0 && selectedIds.length === conversations.length
   const someSelected = selectedIds.length > 0 && !allSelected
   const notices = discovery ? discoveryNotices(discovery) : null
+  // A listed source searches on the client: when the search hides the open row, the first shown one holds the tab stop.
+  const rowOpenId =
+    listedAgent && !conversations.some((c) => c.id === openId)
+      ? (conversations[0]?.id ?? null)
+      : openId
+  // Only the row the person opened is replayed, never one a search brings to the top.
+  const previewedId =
+    previewable && previewOpened && conversations.some((c) => c.id === openId)
+      ? openId
+      : null
+  // A chat already continues it, so the agent would refuse the replay.
+  const previewContinued =
+    previewedId !== null && status[previewedId] === 'done'
+  // With nothing previewed (an agent that stops replaying, a search that hides the opened row) the preview step has no way back.
+  const layoutStep = listedAgent && previewedId === null ? 'list' : step
+  useEffect(() => {
+    const to = stepFocus.current
+    stepFocus.current = null
+    // Two columns leave the list in sight, and the focus on its row.
+    if (to === 'pane' && listRef.current?.checkVisibility?.() === false)
+      paneRef.current?.focus()
+    else if (to === 'row') rowButton(rowOpenId)?.focus()
+  })
+  const back = () => {
+    stepFocus.current = 'row'
+    setStep('list')
+  }
+  const previewedSession =
+    sessions?.status === 'ok'
+      ? (sessions.sessions.find((s) => s.agent_session_id === previewedId) ??
+        null)
+      : null
+  const previewAnswer =
+    previewedSession && listedAgentId
+      ? (cachedPreview(
+          previewCache.current,
+          listedAgentId,
+          previewedSession.agent_session_id,
+        ) ??
+        (shownPreview?.key ===
+        previewKey(listedAgentId, previewedSession.agent_session_id)
+          ? shownPreview.answer
+          : undefined))
+      : undefined
 
-  function switchSource(next: ConversationSource) {
-    if (busy || next === source) return
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewRetry asks a failed preview again.
+  useEffect(() => {
+    const key =
+      open &&
+      previewable &&
+      listedAgentId &&
+      previewedSession &&
+      !busy &&
+      !previewContinued
+        ? previewKey(listedAgentId, previewedSession.agent_session_id)
+        : null
+    previewWanted.current = key
+    if (!key || !listedAgentId || !previewedSession) return
+    const [harness, session] = [listedAgentId, previewedSession]
+    if (cachedPreview(previewCache.current, harness, session.agent_session_id))
+      return
+    setShownPreview((shown) => (shown?.key === key ? null : shown)) // a failed answer is asked again
+    if (previewLanded.current === key) previewLanded.current = null
+    const generation = previewGeneration.current
+    previewChain.current = previewChain.current
+      .then(async () => {
+        // Its turn: only for the row still previewed, with no answer since it was queued, in the same cache.
+        if (
+          generation !== previewGeneration.current ||
+          previewWanted.current !== key ||
+          previewLanded.current === key ||
+          cachedPreview(previewCache.current, harness, session.agent_session_id)
+        )
+          return
+        const answer = await previewAgentSession(harness, session)
+        if (generation !== previewGeneration.current) return
+        if (answer.status === 'ok' || answer.status === 'continued')
+          previewCache.current.set(key, answer)
+        if (answer.status === 'unsupported')
+          previewCache.current.set(harness, answer)
+        previewLanded.current = key
+        setShownPreview({ key, answer })
+      })
+      .catch(() => {})
+  }, [
+    open,
+    previewable,
+    listedAgentId,
+    previewedSession,
+    previewRetry,
+    busy,
+    previewContinued,
+  ])
+
+  function switchSource(next: string) {
+    if (busy || next === (listedAgentId ?? source)) return
     setQuery('')
     setSearch('')
     setOpenId(null)
     setStep('list')
-    setSource(next)
+    setFolderDraft('')
+    setFolder('')
+    setSessions(null)
+    const file = SOURCE_OPTIONS.find((o) => o.value === next)
+    if (file) {
+      setPickedAgent(null)
+      setSource(file.value)
+    } else {
+      setPickedAgent(listed.find((h) => h.id === next) ?? null)
+      // The file list's footer, skipped count and notices all read `discovery`.
+      setDiscovery(null)
+    }
   }
 
   function toggle(id: string) {
@@ -1176,11 +1667,8 @@ export function ImportConversationsDialog({
       conversations[Math.max(0, Math.min(target, conversations.length - 1))]
     if (!next) return
     setOpenId(next.id)
-    listRef.current
-      ?.querySelector<HTMLButtonElement>(
-        `[data-import-row="${CSS.escape(next.id)}"] [data-row-button]`,
-      )
-      ?.focus()
+    setPreviewOpened(true)
+    rowButton(next.id)?.focus()
   }
 
   async function loadMore() {
@@ -1205,8 +1693,13 @@ export function ImportConversationsDialog({
 
   async function importIds(ids: string[]) {
     if (ids.length === 0) return
+    const listedRows: AgentSession[] | null =
+      listedAgent && sessions?.status === 'ok' ? sessions.sessions : null
+    // Every listed row, not only the searched ones, so "Retry failed" still titles a row the search now hides.
     const titles = new Map(
-      conversations.map((c) => [c.id, conversationTitle(c)]),
+      (listedRows ? listedRows.map(sessionConversation) : conversations).map(
+        (c) => [c.id, conversationTitle(c)],
+      ),
     )
     setPhase('importing')
     setStep('list')
@@ -1226,11 +1719,27 @@ export function ImportConversationsDialog({
       })
       setStatus((value) => ({ ...value, [id]: 'importing' }))
       try {
-        const result = await importConversation(source, id)
-        imported += 1
-        messages += result.total_messages
-        commands += result.imported_commands ?? 0
-        lastSessionId = result.session_id
+        if (listedAgent && listedRows) {
+          const session = listedRows.find((s) => s.agent_session_id === id)
+          const title = titles.get(id)
+          // The run blocks every way the list can change (busy); a row that is gone fails like any other row.
+          if (!session || title === undefined)
+            throw new Error('This session is no longer in the list.')
+          const result = await attachSession(listedAgent.id, session, title)
+          imported += 1
+          messages += result.messages ?? 0
+          lastSessionId = result.session_id
+        } else {
+          const result = await importConversation(
+            source,
+            id,
+            continuing ? agent.id : undefined,
+          )
+          imported += 1
+          messages += result.total_messages
+          commands += result.imported_commands ?? 0
+          lastSessionId = result.session_id
+        }
         setStatus((value) => ({ ...value, [id]: 'done' }))
       } catch (e) {
         failed += 1
@@ -1244,14 +1753,16 @@ export function ImportConversationsDialog({
     // conversation created behind this dialog.
     setSummary({ imported, messages, commands, failed, lastSessionId })
     setPhase('done')
+    // A continued session has new messages, and its agent is free to replay again.
+    forgetPreviews()
   }
 
   function importMore() {
     setPhase('browse')
     setSummary(null)
     setStatus({})
-    setFailures({})
-    setSelected(new Set())
+    // Failed rows stay selected, with their sentence: one refused because it cannot continue can go again with the box off.
+    setSelected(new Set(failedIds))
   }
 
   const failedIds = Object.entries(status)
@@ -1262,10 +1773,15 @@ export function ImportConversationsDialog({
   const showSkeleton = loading && !discovery
   const unavailable = discovery !== null && !discovery.available
   const noResults =
-    discovery?.available === true && conversations.length === 0 && !loading
-  const countLabel = discovery?.available
-    ? `${conversations.length}${discovery.next_cursor ? '+' : ''}`
-    : ''
+    (listedAgent ? sessions?.status === 'ok' : discovery?.available === true) &&
+    conversations.length === 0 &&
+    !loading
+  const countLabel =
+    listedAgent && sessions?.status === 'ok'
+      ? `${conversations.length}${sessions.truncated ? '+' : ''}`
+      : discovery?.available
+        ? `${conversations.length}${discovery.next_cursor ? '+' : ''}`
+        : ''
 
   return (
     <Dialog
@@ -1274,27 +1790,26 @@ export function ImportConversationsDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-[1000px] [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-250 [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
         <div className="shrink-0 px-5 pt-5 pr-12">
           <DialogTitle className="font-inter text-base font-semibold tracking-[-0.01em] text-ink">
             Import chats
           </DialogTitle>
           <DialogDescription className="mt-1 font-inter text-sm text-ink-faint">
-            Pick up Codex and Claude Code sessions from this machine where they
-            left off.
+            Pick up your agents' sessions from this machine where they left off.
           </DialogDescription>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-4 pb-3">
-          <SegmentedControl
-            variant="radio"
+          <Select
             aria-label="History source"
-            value={source}
+            className="shrink-0"
+            value={listedAgentId ?? source}
+            options={sourceOptions}
             onChange={switchSource}
-            options={SOURCE_OPTIONS}
           />
           <SearchField
-            className="min-w-[12rem] flex-1"
+            className="min-w-32 flex-1"
             name="import-search"
             aria-label="Search by title or project"
             placeholder="Search by title or project"
@@ -1308,6 +1823,35 @@ export function ImportConversationsDialog({
             }}
             disabled={busy || unavailable}
           />
+          {listedAgent ? (
+            <Input
+              ref={folderRef}
+              className="min-w-32 flex-1"
+              aria-label="Filter by folder path"
+              placeholder="Filter by folder path"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              value={folderDraft}
+              onChange={setFolderDraft}
+              disabled={busy || loading}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  // `~/…` as a row shows it, made absolute when a row tells where home is.
+                  const next = expandHome(
+                    folderDraft.trim(),
+                    sessions?.status === 'ok'
+                      ? sessionsHome(sessions.sessions)
+                      : null,
+                  )
+                  if (next !== folder) refocusFolder.current = true
+                  setFolder(next)
+                }
+              }}
+            />
+          ) : null}
         </div>
 
         <div className="@container flex min-h-0 flex-1 flex-col border-t border-border px-5 pt-3">
@@ -1315,6 +1859,15 @@ export function ImportConversationsDialog({
             <DiscoveryFailed
               error={error}
               onRetry={() => setRetry((value) => value + 1)}
+            />
+          ) : listedAgent && sessions && sessions.status !== 'ok' ? (
+            <SessionsUnavailable
+              agent={listedAgent.name}
+              answer={sessions}
+              onRetry={() => {
+                refocusFolder.current = true
+                setRetry((value) => value + 1)
+              }}
             />
           ) : unavailable ? (
             <SourceUnavailable
@@ -1345,6 +1898,20 @@ export function ImportConversationsDialog({
                   ? 'None of the newest histories match. Older ones have not been searched yet.'
                   : 'Search matches chat titles and folders.'}
               </Placeholder>
+            ) : listedAgent ? (
+              <Placeholder
+                role="status"
+                icon={MessagesSquare}
+                title={
+                  folder
+                    ? `No ${listedAgent.name} sessions in this folder`
+                    : `No ${listedAgent.name} sessions`
+                }
+              >
+                {folder
+                  ? `Check the folder, or clear it and press Enter to list the sessions ${listedAgent.name} shows without one.`
+                  : "Some agents list only one folder's sessions. Type its path above and press Enter."}
+              </Placeholder>
             ) : (
               <Placeholder
                 icon={MessagesSquare}
@@ -1368,20 +1935,25 @@ export function ImportConversationsDialog({
           ) : (
             <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 @2xl:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
               <div
-                data-step={step}
+                data-step={layoutStep}
                 className="flex min-h-0 flex-col data-[step=preview]:hidden @2xl:data-[step=preview]:flex"
               >
                 {/* The select-all box sits on the rows' own checkbox column. */}
                 <div className="flex h-9 shrink-0 items-center gap-3 px-3 font-inter">
                   {showSkeleton ? (
                     <>
-                      <Skeleton className="size-[18px] rounded-[5px]" />
-                      <span className="flex items-center gap-1.5 text-body text-ink-faint">
+                      <Skeleton className="size-4.5 rounded-sm" />
+                      <span
+                        role={listedAgent ? 'status' : undefined}
+                        className="flex items-center gap-1.5 text-body text-ink-faint"
+                      >
                         <Loader2
                           className="size-4 animate-spin motion-reduce:animate-none"
                           aria-hidden
                         />
-                        Reading {conversationSources[source]} history
+                        {listedAgent
+                          ? `Asking ${listedAgent.name} for its sessions`
+                          : `Reading ${conversationSources[source]} history`}
                       </span>
                     </>
                   ) : (
@@ -1405,9 +1977,9 @@ export function ImportConversationsDialog({
                       </span>
                       {selectedIds.length > 0 && !busy ? (
                         <Button
-                          variant="ghost"
+                          variant="quiet"
                           size="xs"
-                          className="-mr-1.5 text-ink-faint"
+                          className="-mr-1.5"
                           onClick={() => setSelected(new Set())}
                         >
                           Clear
@@ -1435,8 +2007,10 @@ export function ImportConversationsDialog({
                     <HistoryRow
                       key={conversation.id}
                       conversation={conversation}
+                      listed={listedAgent !== null}
+                      previewable={previewable}
                       selected={selected.has(conversation.id)}
-                      open={conversation.id === openId}
+                      open={conversation.id === rowOpenId}
                       status={status[conversation.id]}
                       failure={failures[conversation.id]}
                       busy={busy}
@@ -1444,15 +2018,21 @@ export function ImportConversationsDialog({
                       onToggle={() => toggle(conversation.id)}
                       onOpen={() => {
                         setOpenId(conversation.id)
-                        setStep('preview')
+                        setPreviewOpened(true)
+                        // A listed session the agent cannot replay has no preview step: opening it ticks it.
+                        if (listedAgent && !previewable) toggle(conversation.id)
+                        else {
+                          stepFocus.current = 'pane'
+                          setStep('preview')
+                        }
                       }}
                       onKeyDown={(event) => rowKeyDown(conversation.id, event)}
                     />
                   ))}
                   {discovery?.next_cursor && conversations.length > 0 ? (
                     <Button
-                      variant="ghost"
-                      className="mt-1 w-full text-ink-faint"
+                      variant="quiet"
+                      className="mt-1 w-full"
                       disabled={loading || busy}
                       onClick={() => void loadMore()}
                     >
@@ -1480,39 +2060,130 @@ export function ImportConversationsDialog({
                 </section>
                 {discovery ? (
                   <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
-                    <Hint label={`${discovery.directory} on the ADE host`}>
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <FolderOpen className="size-4 shrink-0" aria-hidden />
-                        <span className="truncate font-geist-mono">
-                          {homePath(discovery.directory)}
-                        </span>
-                      </span>
-                    </Hint>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <FolderGlyph />
+                            <span className="truncate font-geist-mono">
+                              {homePath(discovery.directory)}
+                            </span>
+                          </span>
+                        }
+                      />
+                      <TooltipContent side="bottom">{`${discovery.directory} on the ADE host`}</TooltipContent>
+                    </Tooltip>
                     {notices && notices.skipped > 0 ? (
-                      <Hint label="Empty, unsupported or unreadable histories are left out">
-                        <span className="shrink-0 tabular-nums">
-                          · {notices.skipped} skipped
-                        </span>
-                      </Hint>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span className="shrink-0 tabular-nums">
+                              · {notices.skipped} skipped
+                            </span>
+                          }
+                        />
+                        <TooltipContent side="bottom">
+                          Empty, unsupported or unreadable histories are left
+                          out
+                        </TooltipContent>
+                      </Tooltip>
                     ) : null}
+                  </p>
+                ) : listedAgent &&
+                  sessions?.status === 'ok' &&
+                  sessions.truncated ? (
+                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
+                    <Info className="size-4 shrink-0" aria-hidden />
+                    {`${listedAgent.name} has more sessions than this list shows. Type a folder to narrow it.`}
                   </p>
                 ) : null}
               </div>
               <div
-                data-step={step}
-                className="flex min-h-0 flex-col pb-3 data-[step=list]:hidden @2xl:data-[step=list]:flex"
+                ref={paneRef}
+                tabIndex={-1}
+                data-step={layoutStep}
+                className="flex min-h-0 flex-col pb-3 outline-none data-[step=list]:hidden @2xl:data-[step=list]:flex"
               >
-                <PreviewPane
-                  source={source}
-                  conversation={openConversation}
-                  preview={preview}
-                  error={previewError}
-                  loading={previewLoading || showSkeleton}
-                  selected={openId !== null && selected.has(openId)}
-                  busy={busy}
-                  onToggle={openId ? () => toggle(openId) : undefined}
-                  onBack={() => setStep('list')}
-                />
+                {listedAgent && previewable ? (
+                  <PreviewPane
+                    listed
+                    sourceLabel={listedAgent.name}
+                    conversation={
+                      previewedSession
+                        ? {
+                            ...sessionConversation(previewedSession),
+                            launch_cwd: previewedSession.cwd,
+                          }
+                        : null
+                    }
+                    preview={
+                      previewAnswer?.status === 'ok'
+                        ? {
+                            messages: previewAnswer.messages,
+                            truncated: previewAnswer.truncated,
+                            warnings: [],
+                          }
+                        : null
+                    }
+                    error={
+                      previewAnswer?.status === 'failed'
+                        ? previewAnswer.message
+                        : ''
+                    }
+                    unsupported={
+                      previewAnswer?.status === 'unsupported'
+                        ? previewAnswer.message
+                        : undefined
+                    }
+                    loading={
+                      previewedSession !== null &&
+                      previewAnswer === undefined &&
+                      !busy &&
+                      !previewContinued
+                    }
+                    continued={
+                      previewContinued || previewAnswer?.status === 'continued'
+                    }
+                    selected={previewedId !== null && selected.has(previewedId)}
+                    busy={busy}
+                    continuing
+                    onToggle={
+                      previewedId ? () => toggle(previewedId) : undefined
+                    }
+                    onBack={back}
+                    onRetry={() => {
+                      setShownPreview(null)
+                      setPreviewRetry((n) => n + 1)
+                      // Try again unmounts itself: focus the previewed row, or the pane when the list is hidden (a hidden row takes no focus).
+                      const row = rowButton(previewedId)
+                      row?.focus()
+                      if (!row || document.activeElement !== row)
+                        paneRef.current?.focus()
+                    }}
+                  />
+                ) : listedAgent ? (
+                  <section
+                    aria-label="Preview"
+                    className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+                  >
+                    <Placeholder icon={MessagesSquare} title="No preview">
+                      {`${listedAgent.name} keeps each session's messages. The chat opens with the ones ${listedAgent.name} can replay, and ${listedAgent.name} picks up where the session left off.`}
+                    </Placeholder>
+                  </section>
+                ) : (
+                  <PreviewPane
+                    sourceLabel={conversationSources[source]}
+                    conversation={openConversation}
+                    preview={preview}
+                    error={previewError}
+                    loading={previewLoading || showSkeleton}
+                    selected={openId !== null && selected.has(openId)}
+                    busy={busy}
+                    continuing={continuing}
+                    onToggle={openId ? () => toggle(openId) : undefined}
+                    onBack={back}
+                  />
+                )}
               </div>
             </div>
           )}
@@ -1525,6 +2196,16 @@ export function ImportConversationsDialog({
             canImport={selectedIds.length > 0 && !loading && !error}
             progress={progress}
             summary={summary}
+            continueIn={
+              !listedAgent && agent
+                ? {
+                    name: agent.name,
+                    checked: continueInAgent,
+                    onChange: setContinueInAgent,
+                  }
+                : null
+            }
+            listedIn={listedAgent?.name}
             onCancel={() => onOpenChange(false)}
             onImport={() => void importIds(selectedIds)}
             onImportMore={importMore}

@@ -63,3 +63,61 @@ function nameOf(file: File): string {
   const extension = file.type.split('/')[1] ?? 'bin'
   return `pasted.${extension}`
 }
+
+/**
+ * The largest file the composer attaches: session-manager's default
+ * `max_attachment_bytes`. Anything bigger would only fail at send, after the
+ * message is already in the transcript, so it is turned away at attach.
+ */
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
+/**
+ * Pictures are capped lower: the send path downscales them before the model
+ * sees them, and past this size it refuses to decode one in the browser
+ * (`MAX_SOURCE_IMAGE_BYTES`).
+ */
+export const MAX_ATTACHMENT_IMAGE_BYTES = 32 * 1024 * 1024
+
+export function attachmentLimit(type: string): number {
+  return type.startsWith('image/')
+    ? MAX_ATTACHMENT_IMAGE_BYTES
+    : MAX_ATTACHMENT_BYTES
+}
+
+/** `72 MB`, the way the limit itself is written. */
+export function formatMegabytes(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, '') : Math.round(mb)} MB`
+}
+
+/**
+ * Splits picked files into the ones that fit and a sentence about the ones
+ * that do not, written to say what to do — or `null` when all fit.
+ */
+export function splitOversized<
+  T extends { name: string; size: number; type: string },
+>(items: T[]): { fit: T[]; notice: string | null } {
+  const fit: T[] = []
+  const over: T[] = []
+  for (const item of items) {
+    ;(item.size > attachmentLimit(item.type) ? over : fit).push(item)
+  }
+  if (over.length === 0) return { fit, notice: null }
+  if (over.length === 1) {
+    const [only] = over
+    return {
+      fit,
+      notice: `${only.name} is ${formatMegabytes(only.size)}. ${
+        only.type.startsWith('image/') ? 'Pictures' : 'Files'
+      } can be up to ${formatMegabytes(attachmentLimit(only.type))}, so it was not attached.`,
+    }
+  }
+  return {
+    fit,
+    notice: `${over.length} files were not attached: ${over
+      .map((item) => item.name)
+      .join(', ')}. Files can be up to ${formatMegabytes(
+      MAX_ATTACHMENT_BYTES,
+    )} and pictures up to ${formatMegabytes(MAX_ATTACHMENT_IMAGE_BYTES)}.`,
+  }
+}

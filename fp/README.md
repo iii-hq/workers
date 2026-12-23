@@ -49,8 +49,9 @@ harness registers the hook function. The worker also observes
 | `fp::split` | `_.split` | `{ value, separator }` |
 | `fp::join` | `_.join` | `{ value, separator? }` (default `,`) |
 | `fp::uniq` | `_.uniq` | `{ value }` — dedupe, first occurrences win |
-| `fp::uniqBy` | `_.uniqBy` | `{ value, path }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index |
-| `fp::differenceBy` | `_.differenceBy` | `{ value, path }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array |
+| `fp::uniqBy` | `_.uniqBy` | `{ value, path, fold? }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index. `fold: true` compares a string key trimmed, lowercased and with each run of whitespace made one space; the element kept is unchanged |
+| `fp::differenceBy` | `_.differenceBy` | `{ value, path, fold? }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array. `fold` as for `uniqBy` |
+| `fp::coverage` | — | `{ value, path, ordered?, fold? }` — `value` is `[expected, got]`: reconcile by the key at `path` (`""` = the element itself), compared as strings like `groupBy`. Returns `{ expected, got, missing, unknown, duplicate, null, unkeyed, misplaced?, complete, exact }`: counts of both lists; expected keys absent from got; got keys absent from expected; got keys seen more than once; got elements that are null / have no string, number or boolean key; with `ordered: true`, got keys at another index than in expected. `complete` = nothing missing or unknown and no null or unkeyed element; `exact` = `complete` with no duplicate or misplaced key. An expected element with no key or a repeated one errors naming its index. `fold` as for `uniqBy`; keys are reported as written |
 | `fp::size` | `_.size` | `{ value }` — array length / string chars / object key count |
 | `fp::compact` | `_.compact` | `{ value }` — remove `null` elements (`0`/`false`/`""` are kept) |
 | `fp::nth` | `_.nth` | `{ value, n }` — element at index; negative counts from the end |
@@ -138,9 +139,11 @@ fp::batch { calls: [
   `id` defaults to the position. `ok` is true only when every call answered.
 - Defaults: 10 s per call (`timeout_ms`, per call or per request), 16 KB per
   result (`max_entry_bytes`; a bigger result comes back as the first bytes
-  of its JSON text with `truncated: true` and the full `chars`), 12 calls
-  per request (`max_calls`; more still runs, with a warning that the
-  response may be too large to deliver; hard ceiling 64).
+  of its JSON text ending in `… [truncated: N chars in all; call <function>
+  directly for the whole result]`, all within `max_entry_bytes`, with
+  `truncated: true` and the full `chars`), 12 calls per request
+  (`max_calls`; more still runs, with a warning that the response may be too
+  large to deliver; hard ceiling 64).
 - A default `session::read-attachment` window is larger than 16 KB. Give each
   one in a batch `max_chars: 4000` and read the rest of a long file with direct
   calls from its `next_offset`.
@@ -166,7 +169,8 @@ fp::batch { calls: [
   are refused, fail-closed. A path-access rejection inside a pipe just fails
   the step; only a direct call offers the access-grant ladder.
 - Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
-  control; agents observe through `harness::observe`), nested pipes, and every class the
+  control; agents observe through `harness::observe`), `engine::workers::register` (it would give
+  fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
   metadata reads `list`/`get`/`status`/`detect` (credentials),
@@ -174,8 +178,12 @@ fp::batch { calls: [
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
   control), `workflow::start` (the harness hook stamps the caller's session
-  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later), event hooks
-  (any id whose last segment starts `on-` or `on_`), terminals and console UI
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
+  `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
+  `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
+  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
+  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and

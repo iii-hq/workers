@@ -9,20 +9,32 @@ import {
   FolderOpen,
   Link as LinkIcon,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { Eyebrow } from '@/components/ui/Eyebrow'
-import { Hint } from '@/components/ui/Hint'
 import type { EntryKind } from './parsers'
 
 /** "Visible but locked" marker for non_accessible entries (C211 on use). */
 export function LockedBadge() {
   return (
-    <Hint label="matches non_accessible_globs — listed, but coder::* ops on it return C211">
-      <Eyebrow className="inline-flex items-center gap-1 text-warn cursor-help">
-        <TriangleAlert aria-hidden className="size-4" />
-        locked
-      </Eyebrow>
-    </Hint>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Eyebrow className="inline-flex items-center gap-1 text-warn cursor-help">
+            <TriangleAlert aria-hidden className="size-4" />
+            locked
+          </Eyebrow>
+        }
+      />
+      <TooltipContent side="bottom">
+        matches non_accessible_globs — listed, but coder::* ops on it return
+        C211
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

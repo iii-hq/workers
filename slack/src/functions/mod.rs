@@ -13,6 +13,7 @@ pub mod bindings;
 pub mod call;
 pub mod chat;
 pub mod conversations;
+pub mod download;
 pub mod events;
 pub mod files;
 pub mod interactions;
@@ -29,8 +30,8 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, Observed, RegisterFunction, Source};
 use schemars::JsonSchema;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::deps::Deps;
@@ -122,8 +123,52 @@ pub(crate) fn register_observed<Req, Resp, F, Fut>(
     );
 }
 
+// A typed function's request: the Slack method's own parameters plus the fields
+// that choose how the call is sent, which never reach Slack. The schema keeps
+// the method's own name (`{T}`), with these fields merged in. (Plain comments:
+// a doc comment here would become every typed function's schema description.)
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "{T}")]
+pub struct Routed<T> {
+    /// Send with the configured user token (`xoxp-`) and act as that person
+    /// instead of the bot. Default false. With no `bot_token` configured, every
+    /// call uses the user token. (Slack's own `as_user` parameter, where a method
+    /// has one, passes through to Slack unchanged.)
+    #[serde(default)]
+    pub use_user_token: bool,
+    /// The configured Slack workspace to call (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(flatten)]
+    pub params: T,
+}
+
+impl<T> Routed<T> {
+    pub fn route(&self) -> crate::clients::slack::Route {
+        crate::clients::slack::Route {
+            workspace: self.workspace.clone(),
+            use_user_token: self.use_user_token,
+        }
+    }
+}
+
+// A function whose request has no `use_user_token` (it always uses one token) but may
+// name a workspace, which never reaches Slack.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "{T}")]
+pub struct InWorkspace<T> {
+    /// The configured Slack workspace to call (a name from `workspaces`, or
+    /// `default`). Absent means the default workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(flatten)]
+    pub params: T,
+}
+
 /// Generate a passthrough registration fn: serialize `$req` into Slack params,
-/// POST `$method` with the bot token, return the full Slack payload.
+/// POST `$method` with the token the request chooses (see [`Routed`]), return the
+/// full Slack payload.
 #[macro_export]
 macro_rules! slack_method {
     ($fname:ident, $id:expr, $method:expr, $desc:expr, $req:ty) => {
@@ -131,17 +176,18 @@ macro_rules! slack_method {
             iii: &::std::sync::Arc<::iii_sdk::IIIClient>,
             deps: &::std::sync::Arc<$crate::deps::Deps>,
         ) {
-            $crate::functions::register::<$req, $crate::response::SlackResponse, _, _>(
+            $crate::functions::register::<
+                $crate::functions::Routed<$req>,
+                $crate::response::SlackResponse,
+                _,
+                _,
+            >(
                 iii,
                 deps,
                 $id,
                 $desc,
-                |d, req: $req| async move {
-                    let params = ::serde_json::to_value(&req).map_err(|e| {
-                        ::iii_sdk::errors::Error::Handler(format!("serialize {}: {e}", $method))
-                    })?;
-                    let value = $crate::clients::slack::call(&d, $method, params).await?;
-                    Ok($crate::response::SlackResponse::from_value(value))
+                |d, req: $crate::functions::Routed<$req>| async move {
+                    $crate::functions::passthrough(&d, $method, req).await
                 },
             );
         }
@@ -167,4 +213,72 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     interactions::register(iii, deps);
     bindings::register(iii, deps);
     tracing::info!("all slack functions registered");
+}
+
+/// The body of every [`slack_method!`] function: the method's own params go to
+/// Slack, sent as the request's route chooses.
+pub async fn passthrough<T: Serialize>(
+    deps: &Deps,
+    method: &str,
+    req: Routed<T>,
+) -> Result<crate::response::SlackResponse, Error> {
+    let params = serde_json::to_value(&req.params)
+        .map_err(|e| Error::Handler(format!("serialize {method}: {e}")))?;
+    let value = crate::clients::slack::call_routed(deps, method, params, &req.route()).await?;
+    Ok(crate::response::SlackResponse::from_value(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn routing_fields_never_reach_slack() {
+        let req: Routed<chat::PostMessageReq> = serde_json::from_value(json!({
+            "channel": "C1", "text": "hi", "use_user_token": true, "unfurl_links": false,
+            "workspace": "acme", "as_user": true
+        }))
+        .unwrap();
+        assert_eq!(
+            req.route(),
+            crate::clients::slack::Route {
+                workspace: Some("acme".into()),
+                use_user_token: true
+            }
+        );
+        // Slack's own `as_user` is a method parameter: it passes through.
+        assert_eq!(
+            serde_json::to_value(&req.params).unwrap(),
+            json!({ "channel": "C1", "text": "hi", "unfurl_links": false, "as_user": true })
+        );
+        let plain: Routed<users::InfoReq> =
+            serde_json::from_value(json!({ "user": "U1" })).unwrap();
+        assert_eq!(plain.route(), crate::clients::slack::Route::default());
+        let search: InWorkspace<search::MessagesReq> = serde_json::from_value(
+            json!({ "query": "q", "workspace": "gov", "sort": "timestamp" }),
+        )
+        .unwrap();
+        assert_eq!(search.workspace.as_deref(), Some("gov"));
+        assert_eq!(
+            serde_json::to_value(&search.params).unwrap(),
+            json!({ "query": "q", "sort": "timestamp" })
+        );
+        assert_eq!(
+            serde_json::to_value(&plain.params).unwrap(),
+            json!({ "user": "U1" })
+        );
+    }
+
+    #[test]
+    fn a_routed_schema_keeps_the_method_name_and_adds_use_user_token() {
+        let schema = schema_value::<Routed<chat::PostMessageReq>>();
+        assert_eq!(schema["title"], "PostMessageReq");
+        assert_eq!(schema["properties"]["use_user_token"]["type"], "boolean");
+        assert_eq!(
+            schema["properties"]["workspace"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(schema["required"], json!(["channel"]));
+    }
 }

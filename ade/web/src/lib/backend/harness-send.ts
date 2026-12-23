@@ -172,8 +172,8 @@ export interface HarnessChildRef {
   turn_id: string
 }
 
-/** One armed wake: an observer the session created that will notify it. */
-export interface HarnessArmedWake {
+/** One active observer: an observer the session created that will notify it. */
+export interface HarnessActiveObserver {
   observer_id: string
   /** The observed function and the observer's args and filters. */
   function_id?: string
@@ -224,10 +224,18 @@ export interface HarnessStatusReport {
   /** function_call_ids parked awaiting a deferred result / approval. */
   pending_function_calls: string[]
   children: HarnessChildRef[]
-  /** A completed turn is parked rather than terminal while this is true. */
-  expects_wake: boolean
-  /** Wake details are omitted when no wake is armed. */
-  armed_wakes?: HarnessArmedWake[]
+  /**
+   * The session is observing: a completed turn is parked rather than
+   * terminal while this is true. Absent from harnesses built before the
+   * rename, which send only `expects_wake`.
+   */
+  observing?: boolean
+  /** Deprecated alias of `observing`, kept for harnesses built before the rename. */
+  expects_wake?: boolean
+  /** The session's active observers; omitted when it is not observing. */
+  observers?: HarnessActiveObserver[]
+  /** Deprecated alias of `observers`, kept for harnesses built before the rename. */
+  armed_wakes?: HarnessActiveObserver[]
   /** Messages queued while a step streams, in arrival order. */
   queued?: HarnessQueuedMessage[]
   result?: unknown
@@ -246,6 +254,23 @@ export interface HarnessStatusReport {
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown
   }
+  /** The agent's execution list (`harness::todo`); absent without one. */
+  todo?: HarnessTodoList
+}
+
+export interface HarnessTodoItem {
+  label: string
+  status: 'pending' | 'in_progress' | 'completed'
+  group?: string
+  detail?: string
+}
+
+export interface HarnessTodoList {
+  /** The current list; empty when only finished lists remain. */
+  items: HarnessTodoItem[]
+  updated_at_ms: number
+  /** Lists the agent finished, oldest first; absent from older harnesses. */
+  finished?: { items: HarnessTodoItem[]; finished_at_ms: number }[]
 }
 
 export interface HarnessStopResponse {
@@ -309,7 +334,7 @@ export function sendTurn(
 /**
  * Call `harness::stop`: set the abort flag and `router::abort` any live
  * stream. Omit `turnId` to stop the session's current turn. A person pressed
- * Stop, so a parked session's wake deadline must not start another turn.
+ * Stop, so a parked session's observer deadline must not start another turn.
  */
 export async function stopTurn(
   client: Pick<IiiClient, 'call'>,

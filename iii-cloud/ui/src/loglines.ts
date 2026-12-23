@@ -3,7 +3,7 @@
 
 import type { LogLine } from './follow'
 import { ANSI } from './model'
-import { LOG_LEVELS, type LogsFilter } from './route'
+import { LOG_LEVELS, LOG_SOURCES, type LogsFilter } from './route'
 import type { LogHistogram } from './types'
 
 const HOUR = 3_600_000
@@ -252,3 +252,37 @@ export function axisTicks(from: number, to: number, max = 7): { at: number; labe
     label: step >= DAY || t === midnight(t) ? dayOf(new Date(t).toISOString()) : brief(new Date(t).toISOString()),
   }))
 }
+
+// ---- the query bar ----
+
+/** `12.4K`: a count that fits a chip. */
+export const compact = (n: number) =>
+  new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+
+/**
+ * What a typed `key:value` word says as a filter, or null when it is not one (text stays text). `deployId` turns
+ * `#29` or `29` into the deployment's id; a word that names none is not a token.
+ */
+export function parseToken(word: string, deployId: (v: string) => string | undefined): Partial<LogsFilter> | null {
+  const m = /^(level|source|worker|deploy|deployment|trace):(.+)$/i.exec(word)
+  if (!m) return null
+  const key = m[1].toLowerCase()
+  const v = m[2]
+  const lower = v.toLowerCase()
+  if (key === 'level') return (LOG_LEVELS as readonly string[]).includes(lower) ? { level: lower as never } : null
+  if (key === 'source') return (LOG_SOURCES as readonly string[]).includes(lower) ? { source: lower as never } : null
+  if (key === 'worker') return { worker: v }
+  if (key === 'trace') return { trace: v }
+  const id = deployId(v)
+  return id ? { deploy: id } : null
+}
+
+/** A minute of lines around one: the window "Around this line" reads. */
+export const aroundWindow = (iso: string, ms = 30_000) => ({
+  since: new Date(Date.parse(iso) - ms).toISOString(),
+  until: new Date(Date.parse(iso) + ms).toISOString(),
+})
+
+/** The lines as a text file: time, level, who wrote it, the message. */
+export const linesText = (lines: LogLine[]) =>
+  `${lines.map((l) => [l.time ?? '', l.level ?? '', l.worker ?? l.source ?? '', plain(l.message)].join(' ')).join('\n')}\n`

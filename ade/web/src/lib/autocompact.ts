@@ -578,8 +578,8 @@ export function settingsRowText(
   if (global === undefined) return null
   const tokens = globalTokens(global)
   return tokens === null
-    ? "Off: conversations compact at the model's limit, as today."
-    : `At ${formatTokens(tokens)}, or at the model's limit when it comes first.`
+    ? "Off. Chats compact at the model's limit."
+    : `At ${formatTokens(tokens)}, or the model's limit if sooner.`
 }
 
 /** A model row's numbers, in mono: "200k window · 116k input budget". */

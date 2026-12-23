@@ -30,6 +30,7 @@
 //! a turn pinned to an account never runs on another account's token.
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -148,16 +149,17 @@ impl AccountError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::NotSignedIn(id) if id == GLOBAL => {
-                "No Claude Code account is signed in as the global one. Sign in, then try again."
-                    .to_string()
-            }
+            Self::NotSignedIn(id) if id == GLOBAL => format!(
+                "No Claude Code account is signed in as the global one. Sign one in from \
+                 {SIGN_IN_PLACE}, then try again."
+            ),
             Self::NotSignedIn(id) => format!(
-                "The Claude Code account \"{id}\" is not signed in. Sign in to it, then try again."
+                "The Claude Code account \"{id}\" is not signed in. Sign it in from \
+                 {SIGN_IN_PLACE}, then try again."
             ),
             Self::TokenExpired(id) => format!(
                 "The sign-in of the Claude Code account \"{id}\" has expired and could not be \
-                 renewed. Sign in to it again, then try again."
+                 renewed. Sign it in again from {SIGN_IN_PLACE}, then try again."
             ),
             Self::Busy(id) => format!(
                 "The Claude Code account \"{id}\" is busy renewing its sign-in. Try again in a moment."
@@ -181,9 +183,48 @@ impl std::fmt::Display for AccountError {
 /// What a 401 that survives the second ask says, for an account's token.
 pub fn rejected_message(account: &str) -> String {
     format!(
-        "Claude Code rejected the sign-in of the account \"{account}\". Sign in to it again, \
-         then try again."
+        "Claude Code rejected the sign-in of the account \"{account}\". Sign it in again from \
+         {SIGN_IN_PLACE}, then try again."
     )
+}
+
+/// Where the person signs a Claude Code account in: tmux's accounts, which
+/// the iii app and the ADE show. Never Claude Code's own `/login`.
+pub const SIGN_IN_PLACE: &str = "Claude Code accounts in the iii app or the ADE";
+
+/// Why the accounts cannot be asked about on an engine without the tmux
+/// worker, which holds them.
+pub const NO_TMUX: &str =
+    "the Claude Code accounts need the tmux worker, which is not running on this engine";
+
+/// Where an account's sign-in lives now, for the `claude` that runs on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountHome {
+    /// It is the global account: its sign-in is the slot's (`~/.claude`),
+    /// what `claude` uses with `CLAUDE_CONFIG_DIR` unset.
+    Global,
+    /// Another account: its own folder, which `CLAUDE_CONFIG_DIR` names.
+    Folder(PathBuf),
+}
+
+/// Where an account's sign-in lives now and whether it holds one, as one
+/// `tmux::accounts::list` asked anew says ([`AccountSource::sign_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInPlace {
+    /// The concrete account id.
+    pub account: String,
+    /// What people call it (its `name`), else its id.
+    pub label: String,
+    /// It is the global account: its sign-in is the slot's (`~/.claude`).
+    pub global: bool,
+    /// Where its sign-in lives now.
+    pub home: AccountHome,
+    /// tmux says it holds a sign-in there.
+    pub signed_in: bool,
+    /// A switch of the global account waits that moves this account's
+    /// sign-in (to or from the slot), or a sign-in of it is under way
+    /// (`pending_global`, `logins`): where it lives may change in a moment.
+    pub settling: bool,
 }
 
 /// The provider's one way to Claude Code tokens (D30). Implemented by
@@ -202,6 +243,31 @@ pub trait AccountSource: Send + Sync {
     fn invalidate(&self, account: &str);
     /// The id of the account that is global now.
     fn global(&self) -> BoxFuture<'_, Result<String, AccountError>>;
+    /// Where `account`'s sign-in lives now, asked anew (a switch of the
+    /// global account moves sign-ins between the slot and the folders).
+    /// Another account than the global one must be signed in.
+    fn home<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<AccountHome, AccountError>>;
+    /// The account whose sign-in a Claude Code folder holds now, asked
+    /// anew (never the id [`Self::global`] keeps a while: right after a
+    /// switch that would be the old global account). `None` is the slot,
+    /// which holds the global account; `Some(dir)` holds the account whose
+    /// [`Self::home`] is [`AccountHome::Folder`] `dir`. None when no account
+    /// is signed in as the global one, when `dir` is no account's own folder
+    /// (the global account's row names a folder too, but its sign-in is the
+    /// slot's), or when more than one names it.
+    fn account_in<'a>(
+        &'a self,
+        dir: Option<&'a Path>,
+    ) -> BoxFuture<'a, Result<Option<String>, AccountError>>;
+    /// Where `account`'s sign-in lives now and whether it holds one, asked
+    /// anew (never a cached token): `None` is the account that is global
+    /// now. An account tmux does not list is [`AccountError::UnknownAccount`];
+    /// no account signed in as the global one, for `None`, is
+    /// [`AccountError::NotSignedIn`] ([`GLOBAL`]).
+    fn sign_in<'a>(
+        &'a self,
+        account: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SignInPlace, AccountError>>;
 }
 
 /// The engine calls [`TmuxAccounts`] makes, so tests can answer them.
@@ -435,6 +501,213 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
             Ok(id)
         })
     }
+
+    fn home<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<AccountHome, AccountError>> {
+        Box::pin(async move {
+            let raw = self
+                .engine
+                .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
+                .await
+                .map_err(|error| self.unavailable(ACCOUNTS_LIST_FN, error))?;
+            // The answer names the global account too: kept, as `global` would.
+            if let Ok(id) = global_id(&raw) {
+                *self.global.lock().expect("global lock") = Some((Instant::now(), id));
+            }
+            account_home(&raw, account)
+        })
+    }
+
+    fn account_in<'a>(
+        &'a self,
+        dir: Option<&'a Path>,
+    ) -> BoxFuture<'a, Result<Option<String>, AccountError>> {
+        Box::pin(async move {
+            let raw = self
+                .engine
+                .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
+                .await
+                .map_err(|error| self.unavailable(ACCOUNTS_LIST_FN, error))?;
+            let global = global_id(&raw).ok();
+            if let Some(id) = &global {
+                *self.global.lock().expect("global lock") = Some((Instant::now(), id.clone()));
+            }
+            Ok(match dir {
+                None => global,
+                Some(dir) => folder_owner(&raw, dir),
+            })
+        })
+    }
+
+    fn sign_in<'a>(
+        &'a self,
+        account: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SignInPlace, AccountError>> {
+        Box::pin(async move {
+            let raw = self
+                .engine
+                .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
+                .await
+                .map_err(|error| {
+                    // No tmux worker: nothing holds the accounts here.
+                    if is_function_not_found(&error) {
+                        self.forget_detection();
+                        return AccountError::Unavailable(NO_TMUX.into());
+                    }
+                    self.unavailable(ACCOUNTS_LIST_FN, error)
+                })?;
+            let global = global_id(&raw);
+            if let Ok(id) = &global {
+                *self.global.lock().expect("global lock") = Some((Instant::now(), id.clone()));
+            }
+            sign_in_place(&raw, account, global)
+        })
+    }
+}
+
+/// [`AccountSource::sign_in`] read from a `tmux::accounts::list` answer
+/// (`global`: its global account, as [`global_id`] reads it).
+fn sign_in_place(
+    raw: &Value,
+    account: Option<&str>,
+    global: Result<String, AccountError>,
+) -> Result<SignInPlace, AccountError> {
+    let id = match account {
+        Some(id) => id.trim().to_string(),
+        None => global.clone()?,
+    };
+    let row = raw
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AccountError::Unavailable(format!("{ACCOUNTS_LIST_FN} listed no accounts")))?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str).map(str::trim) == Some(id.as_str()))
+        .ok_or_else(|| AccountError::UnknownAccount(id.clone()))?;
+    // Named after the account people know it by; tmux's own name for the
+    // account it starts with ("Claude Code") would read "the Claude Code
+    // account Claude Code", so that one goes by its id.
+    let label = row
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("claude code"))
+        .unwrap_or(&id)
+        .to_string();
+    let signed_in = row.get("signed_in").and_then(Value::as_bool) == Some(true);
+    let is_global = global.as_deref() == Ok(id.as_str());
+    let home = if is_global {
+        AccountHome::Global
+    } else {
+        row.get("dir")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .map(AccountHome::Folder)
+            .ok_or_else(|| {
+                AccountError::Unavailable(format!(
+                    "{ACCOUNTS_LIST_FN} named no folder for the account \"{id}\""
+                ))
+            })?
+    };
+    let settling = settling(raw, &id, is_global);
+    Ok(SignInPlace {
+        account: id,
+        label,
+        global: is_global,
+        home,
+        signed_in,
+        settling,
+    })
+}
+
+/// Whether, in a `tmux::accounts::list` answer, the account `id` (`global`:
+/// it is the global one) is about to change place: a switch of the global
+/// account waits that makes it global, or that replaces it as the global
+/// one (`pending_global`), or a sign-in of it is under way (`logins`,
+/// `waiting_code` or `checking`). An older tmux says neither: never.
+fn settling(raw: &Value, id: &str, global: bool) -> bool {
+    let pending = raw
+        .get("pending_global")
+        .and_then(|p| p.get("account"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let switching = pending.is_some_and(|to| to == id || global);
+    let signing_in = raw
+        .get("logins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|login| {
+            login.get("account").and_then(Value::as_str).map(str::trim) == Some(id)
+                && matches!(
+                    login.get("state").and_then(Value::as_str),
+                    Some("waiting_code" | "checking")
+                )
+        });
+    switching || signing_in
+}
+
+/// The account whose own folder `dir` is in a `tmux::accounts::list`
+/// answer: the one [`account_home`] gives `dir` to (signed in, not the
+/// global one). None for no account, or for more than one.
+fn folder_owner(raw: &Value, dir: &Path) -> Option<String> {
+    let global = raw.get("global").and_then(Value::as_str).map(str::trim);
+    let mut owners = raw
+        .get("accounts")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?.trim();
+            let theirs = Path::new(row.get("dir").and_then(Value::as_str)?);
+            (!id.is_empty()
+                && Some(id) != global
+                && row.get("signed_in").and_then(Value::as_bool) == Some(true)
+                && theirs.is_absolute()
+                && same_folder(theirs, dir))
+            .then(|| id.to_string())
+        });
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner)
+}
+
+/// Whether `a` and `b` name the same folder: the same path once `.` and
+/// trailing slashes are folded, or the same folder on disk.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let clean = |p: &Path| p.components().collect::<PathBuf>();
+    clean(a) == clean(b)
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Where `tmux::accounts::list` says `account`'s sign-in lives: the slot
+/// for the global account, else the folder its row names (`dir`), which
+/// must hold a sign-in. The global account's row names its folder too, but
+/// its sign-in is the slot's while it is global.
+fn account_home(raw: &Value, account: &str) -> Result<AccountHome, AccountError> {
+    let row = raw
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AccountError::Unavailable(format!("{ACCOUNTS_LIST_FN} listed no accounts")))?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str).map(str::trim) == Some(account))
+        .ok_or_else(|| AccountError::UnknownAccount(account.to_string()))?;
+    if raw.get("global").and_then(Value::as_str).map(str::trim) == Some(account) {
+        return Ok(AccountHome::Global);
+    }
+    if row.get("signed_in").and_then(Value::as_bool) != Some(true) {
+        return Err(AccountError::NotSignedIn(account.to_string()));
+    }
+    row.get("dir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(AccountHome::Folder)
+        .ok_or_else(|| {
+            AccountError::Unavailable(format!(
+                "{ACCOUNTS_LIST_FN} named no folder for the account \"{account}\""
+            ))
+        })
 }
 
 /// `tmux::accounts::list`'s `global`: the global account's id. `null` or
@@ -595,6 +868,7 @@ pub(crate) mod testing {
     //! A fake engine for the account code: answers by function id, records
     //! every call.
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Arc;
 
     type Answer = Box<dyn Fn(&str, &Value) -> Result<Value, Error> + Send + Sync>;
@@ -603,6 +877,7 @@ pub(crate) mod testing {
     pub struct FakeEngine {
         pub calls: Arc<Mutex<Vec<(String, Value)>>>,
         answer: Arc<Answer>,
+        pauses: Arc<Mutex<VecDeque<BoxFuture<'static, ()>>>>,
     }
 
     impl FakeEngine {
@@ -612,7 +887,16 @@ pub(crate) mod testing {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 answer: Arc::new(Box::new(answer)),
+                pauses: Arc::new(Mutex::new(VecDeque::new())),
             }
+        }
+
+        /// Has the next call not answered yet wait for `pause` first (a
+        /// sleep, a gate the test opens): one per call, in order. Taken
+        /// before the call's answer is made, so an answer may pause the
+        /// call after it.
+        pub fn pause_next(&self, pause: impl std::future::Future<Output = ()> + Send + 'static) {
+            self.pauses.lock().unwrap().push_back(Box::pin(pause));
         }
 
         /// How many times `function_id` was called.
@@ -646,8 +930,14 @@ pub(crate) mod testing {
                 .lock()
                 .unwrap()
                 .push((function_id.to_string(), payload.clone()));
+            let pause = self.pauses.lock().unwrap().pop_front();
             let answer = (self.answer)(function_id, &payload);
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if let Some(pause) = pause {
+                    pause.await;
+                }
+                answer
+            })
         }
 
         fn worker_namespace(&self) -> String {
@@ -1223,6 +1513,242 @@ mod tests {
                 assert_eq!(error.kind(), ErrorKind::AuthExpired);
                 assert!(error.message().contains("global"), "{}", error.message());
             }
+        }
+    }
+
+    /// tmux's list with `global` and the rows `(id, signed in)`, each with
+    /// its folder under `/accounts`.
+    fn listing(global: &str, rows: &[(&str, bool)]) -> Value {
+        let accounts: Vec<Value> = rows
+            .iter()
+            .map(|(id, signed_in)| {
+                json!({ "id": id, "dir": format!("/accounts/{id}"), "signed_in": signed_in })
+            })
+            .collect();
+        json!({ "global": global, "accounts": accounts })
+    }
+
+    #[tokio::test]
+    async fn an_accounts_home_is_its_folder_unless_it_is_the_global_one() {
+        let answer = Arc::new(Mutex::new(listing(
+            "work",
+            &[("work", true), ("personal", true), ("old", false)],
+        )));
+        let answered = answer.clone();
+        let engine = FakeEngine::new(move |_, _| Ok(answered.lock().unwrap().clone()));
+        let source = TmuxAccounts::new(engine.clone());
+        // Another account: the folder tmux names for it.
+        assert_eq!(
+            source.home("personal").await.unwrap(),
+            AccountHome::Folder(PathBuf::from("/accounts/personal"))
+        );
+        // The global one: the slot, although its row names a folder too.
+        assert_eq!(source.home("work").await.unwrap(), AccountHome::Global);
+        // Signed out, or gone: the account's error, which fails the turn.
+        assert_eq!(
+            source.home("old").await.unwrap_err(),
+            AccountError::NotSignedIn("old".into())
+        );
+        assert_eq!(
+            source.home("gone").await.unwrap_err(),
+            AccountError::UnknownAccount("gone".into())
+        );
+        // Asked anew each time: a switch moves the sign-ins at once.
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 4);
+        *answer.lock().unwrap() = listing("personal", &[("work", true), ("personal", true)]);
+        assert_eq!(source.home("personal").await.unwrap(), AccountHome::Global);
+        assert_eq!(
+            source.home("work").await.unwrap(),
+            AccountHome::Folder(PathBuf::from("/accounts/work"))
+        );
+        // ...and the global id it named is the one `global` answers now.
+        assert_eq!(source.global().await.unwrap(), "personal");
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 6);
+
+        // An answer without rows, or a row without a folder, says nothing.
+        for raw in [
+            json!({ "global": "work" }),
+            json!({ "global": "work", "accounts": [{ "id": "personal", "signed_in": true }] }),
+            json!({ "global": "work", "accounts": [{ "id": "personal", "signed_in": true, "dir": "rel/dir" }] }),
+        ] {
+            assert!(
+                matches!(
+                    account_home(&raw, "personal"),
+                    Err(AccountError::Unavailable(_))
+                ),
+                "{raw}"
+            );
+        }
+        // tmux not there: unavailable, never the slot.
+        let engine = FakeEngine::new(|_, _| Err(tmux_error("failed")));
+        assert!(matches!(
+            TmuxAccounts::new(engine).home("personal").await,
+            Err(AccountError::Unavailable(_))
+        ));
+    }
+
+    // Prevents: a turn that failed on Claude Code's sign-in run again where
+    // the account's sign-in is not, or on what a cached token says.
+    #[tokio::test]
+    async fn a_sign_in_is_where_tmux_lists_it_now() {
+        let answer = Arc::new(Mutex::new(json!({ "global": "work", "accounts": [
+            { "id": "work", "name": "Work", "dir": "/accounts/work", "signed_in": true },
+            { "id": "personal", "name": " ", "dir": "/accounts/personal", "signed_in": false },
+            { "id": "odd", "name": "Odd", "signed_in": true },
+            { "id": "default", "name": "claude code", "dir": "/accounts/default", "signed_in": true },
+        ] })));
+        let answered = answer.clone();
+        let engine = FakeEngine::new(move |_, _| Ok(answered.lock().unwrap().clone()));
+        let source = TmuxAccounts::new(engine.clone());
+        let place = |account, label: &str, global, home, signed_in| SignInPlace {
+            account: String::from(account),
+            label: label.into(),
+            global,
+            home,
+            signed_in,
+            settling: false,
+        };
+        // The global account (asked as itself, or as "the global one"): the
+        // slot, under the name people gave it.
+        let work = place("work", "Work", true, AccountHome::Global, true);
+        assert_eq!(source.sign_in(None).await.unwrap(), work);
+        assert_eq!(source.sign_in(Some("work")).await.unwrap(), work);
+        // Another one: its folder, signed out here, named by its id when it
+        // has no name.
+        assert_eq!(
+            source.sign_in(Some("personal")).await.unwrap(),
+            place(
+                "personal",
+                "personal",
+                false,
+                AccountHome::Folder(PathBuf::from("/accounts/personal")),
+                false
+            )
+        );
+        // tmux's name for the account it starts with goes by its id: never
+        // "the Claude Code account Claude Code".
+        assert_eq!(
+            source.sign_in(Some("default")).await.unwrap().label,
+            "default"
+        );
+        assert_eq!(
+            source.sign_in(Some("gone")).await.unwrap_err(),
+            AccountError::UnknownAccount("gone".into())
+        );
+        assert!(matches!(
+            source.sign_in(Some("odd")).await,
+            Err(AccountError::Unavailable(_))
+        ));
+        // Asked anew each time, never a token.
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 6);
+        assert_eq!(engine.count(CREDENTIAL_FN), 0);
+        // A switch that waits, or a sign-in under way, says the account is
+        // about to change place (harness-hub D393's `busy`).
+        let mut settling = answer.lock().unwrap().clone();
+        settling["pending_global"] =
+            json!({ "account": "personal", "by": "person", "waiting_for": [], "at_ms": 1 });
+        *answer.lock().unwrap() = settling.clone();
+        assert!(source.sign_in(Some("personal")).await.unwrap().settling);
+        assert!(
+            source.sign_in(None).await.unwrap().settling,
+            "the global one changes too"
+        );
+        assert!(!source.sign_in(Some("default")).await.unwrap().settling);
+        settling["pending_global"] = Value::Null;
+        settling["logins"] = json!([
+            { "login_id": "l1", "account": "default", "state": "checking", "url": "u", "expires_at_ms": 1, "browser": "none" },
+            { "login_id": "l2", "account": "work", "state": "done", "url": "u", "expires_at_ms": 1, "browser": "none" },
+        ]);
+        *answer.lock().unwrap() = settling;
+        assert!(source.sign_in(Some("default")).await.unwrap().settling);
+        assert!(
+            !source.sign_in(Some("work")).await.unwrap().settling,
+            "a sign-in that ended"
+        );
+        *answer.lock().unwrap() = json!({ "global": "work", "accounts": [
+            { "id": "work", "name": "Work", "dir": "/accounts/work", "signed_in": true },
+        ] });
+        // No global account: nobody's sign-in is the slot's.
+        *answer.lock().unwrap() = json!({ "global": null, "accounts": [] });
+        assert_eq!(
+            source.sign_in(None).await.unwrap_err(),
+            AccountError::NotSignedIn(GLOBAL.into())
+        );
+        let source = TmuxAccounts::new(FakeEngine::new(|_, _| Err(tmux_error("failed"))));
+        assert!(matches!(
+            source.sign_in(None).await,
+            Err(AccountError::Unavailable(_))
+        ));
+        // No tmux worker on the engine: that is why.
+        let source = TmuxAccounts::new(FakeEngine::new(|_, _| {
+            Err(Error::Remote {
+                code: "function_not_found".into(),
+                message: "Function tmux::accounts::list not found".into(),
+                stacktrace: None,
+            })
+        }));
+        assert_eq!(
+            source.sign_in(None).await.unwrap_err(),
+            AccountError::Unavailable(NO_TMUX.into())
+        );
+    }
+
+    // Prevents: a usage limit hit in one account's folder named after
+    // another account (the one global, the one the turn wanted).
+    #[tokio::test]
+    async fn a_folder_names_the_account_whose_own_folder_it_is() {
+        let answer = Arc::new(Mutex::new(listing(
+            "work",
+            &[("work", true), ("personal", true), ("old", false)],
+        )));
+        let answered = answer.clone();
+        let engine = FakeEngine::new(move |_, _| Ok(answered.lock().unwrap().clone()));
+        let source = TmuxAccounts::new(engine.clone());
+        let folder = |id: &str| PathBuf::from(format!("/accounts/{id}"));
+        let named = async |dir: Option<&Path>| source.account_in(dir).await.unwrap();
+        assert_eq!(
+            named(Some(&folder("personal"))).await.as_deref(),
+            Some("personal")
+        );
+        assert_eq!(
+            named(Some(Path::new("/accounts/./personal/")))
+                .await
+                .as_deref(),
+            Some("personal")
+        );
+        // The slot holds the global account.
+        assert_eq!(named(None).await.as_deref(), Some("work"));
+        // The global account's folder: its sign-in is the slot's, so the
+        // folder holds no account to name. Signed out, or no account's
+        // folder: none either, never a guess.
+        assert_eq!(named(Some(&folder("work"))).await, None);
+        assert_eq!(named(Some(&folder("old"))).await, None);
+        assert_eq!(named(Some(&folder("nobody"))).await, None);
+        // Asked anew, the slot too, while `global` keeps the old id a
+        // while: after a switch, the slot holds the new global account and
+        // the old global one's folder is its own.
+        assert_eq!(source.global().await.unwrap(), "work");
+        *answer.lock().unwrap() = listing("personal", &[("work", true), ("personal", true)]);
+        assert_eq!(named(None).await.as_deref(), Some("personal"));
+        assert_eq!(named(Some(&folder("work"))).await.as_deref(), Some("work"));
+        assert_eq!(named(Some(&folder("personal"))).await, None);
+        assert_eq!(engine.count(ACCOUNTS_LIST_FN), 9);
+        // No account signed in as the global one: the slot names none.
+        *answer.lock().unwrap() = json!({ "global": null, "accounts": [] });
+        assert_eq!(named(None).await, None);
+        // Two accounts on one folder say nothing of which.
+        let twice = json!({ "global": "work", "accounts": [
+            { "id": "a", "dir": "/accounts/x", "signed_in": true },
+            { "id": "b", "dir": "/accounts/x", "signed_in": true },
+        ] });
+        assert_eq!(folder_owner(&twice, Path::new("/accounts/x")), None);
+        // tmux not there: an error, which names no account.
+        let source = TmuxAccounts::new(FakeEngine::new(|_, _| Err(tmux_error("failed"))));
+        for dir in [Some(folder("personal")), None] {
+            assert!(matches!(
+                source.account_in(dir.as_deref()).await,
+                Err(AccountError::Unavailable(_))
+            ));
         }
     }
 

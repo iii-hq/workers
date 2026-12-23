@@ -1,6 +1,6 @@
 import { readFontSize, stepFontSize, writeFontSize } from '@iii-workers/terminal-font'
-import { StatusBar, Tooltip } from '@iii-dev/console-ui'
-import { ArrowDown, RefreshCw } from 'lucide-react'
+import { StatusBar, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { ArrowDown, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { TerminalSession } from './terminal-session'
 
@@ -103,15 +103,20 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
         <div className="shui-terminal-hud">{actions}</div>
       )}
       {!atBottom ? (
-        <Tooltip label="Jump to latest output">
-          <button
-            type="button"
-            className="shui-terminal-jump"
-            onClick={jumpToLatest}
-            aria-label="Jump to latest output"
-          >
-            <ArrowDown aria-hidden />
-          </button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                className="shui-terminal-jump"
+                onClick={jumpToLatest}
+                aria-label="Jump to latest output"
+              >
+                <ArrowDown aria-hidden />
+              </button>
+            }
+          />
+          <TooltipContent>Jump to latest output</TooltipContent>
         </Tooltip>
       ) : null}
     </div>

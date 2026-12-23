@@ -48,6 +48,7 @@ mod tests {
                     serde_json::json!({"function": "shell::run", "action": "allow", "modes": ["auto"]}),
                 ],
                 grant_reask_limit: crate::config::default_grant_reask_limit(),
+                ..WorkerConfig::default()
             });
             let res = handle(
                 &stack.deps,

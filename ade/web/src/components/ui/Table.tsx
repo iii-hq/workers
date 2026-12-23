@@ -12,15 +12,24 @@ import { cn } from '@/lib/utils'
 
 export type TableDensity = 'comfortable' | 'compact'
 
-/** The scrolling box around a table: horizontal overflow, nothing else. */
+/**
+ * The scrolling box around a table: horizontal overflow, nothing else.
+ * `framed` draws the card ring on the scroller itself, with a focus ring
+ * for when it is a keyboard stop (chat markdown tables).
+ */
 export const TableViewport = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & { variant?: 'default' | 'framed' }
+>(({ className, variant = 'default', ...props }, ref) => (
   <div
     ref={ref}
     data-slot="table-container"
-    className={cn('relative w-full overflow-x-auto', className)}
+    className={cn(
+      'relative w-full overflow-x-auto',
+      variant === 'framed' &&
+        'rounded-lg border border-border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+      className,
+    )}
     {...props}
   />
 ))
@@ -45,6 +54,12 @@ export interface TableProps
   density?: TableDensity
   /** Keep the first/last cell padding — for a table inside a card or panel. */
   inset?: boolean
+  /**
+   * `data`: the shadcn data-table look for read-only tables (chat
+   * markdown): a lightly tinted header row with muted medium labels, roomy
+   * cells, and no hover wash, since nothing in the row is clickable.
+   */
+  variant?: 'default' | 'data'
 }
 
 /**
@@ -54,14 +69,26 @@ export interface TableProps
  * its own.
  */
 export const Table = React.forwardRef<HTMLTableElement, TableProps>(
-  ({ className, density = 'comfortable', inset, ...props }, ref) => (
+  (
+    {
+      className,
+      density = 'comfortable',
+      inset,
+      variant = 'default',
+      ...props
+    },
+    ref,
+  ) => (
     <table
       ref={ref}
       data-slot="table"
       data-density={density}
       data-inset={inset || undefined}
+      data-variant={variant}
       className={cn(
         'w-full caption-bottom text-sm',
+        variant === 'data' &&
+          '[&_thead_tr]:bg-muted/50 [&_th]:h-9 [&_th]:px-3 [&_th]:text-body [&_th]:font-medium [&_th]:text-muted-foreground [&_td]:px-3 [&_td]:py-2 [&_td]:text-foreground [&_tbody_tr:hover]:bg-transparent',
         density === 'compact' && '[&_td]:py-1 [&_th]:h-8',
         // Flush with the page text when the table stands alone; inside a
         // `TableFrame` the first and last cells keep a 12px gutter from the

@@ -191,6 +191,7 @@ fn a_stored_secret_request_with_the_old_decide_mode_still_loads() {
         state: SecretState::Waiting,
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: "t".into(),
         resolved_at: None,
         error: None,

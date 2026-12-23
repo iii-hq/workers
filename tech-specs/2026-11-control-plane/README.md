@@ -152,7 +152,7 @@ Canvas artboard `Overview`. Two columns. The left one comes first on a phone.
 | Section | Facts, read live | Prose, from the summary |
 |---|---|---|
 | Summary | — | `brief.headline`, `brief.text`, references as links |
-| Tiles | Needs you (count, and how many are Now); Working (root sessions with an active turn in their tree); Waiting (on an answer or a wake, or stalled); Open PRs (how many have CI failing); Active releases | — |
+| Tiles | Needs you (count, and how many are Now); Working (root sessions with an active turn in their tree); Waiting (on an answer or an observer, or stalled); Open PRs (how many have CI failing); Active releases | — |
 | Needs you (left) | the top 3 Now items in §6.1 order, each with Open and with Ask about this on questions; a "No rush" button with its count; a link to all | — |
 | Diary (left) | — | today's newest `diary` lines, each with its time and reference |
 | Releases (right) | `kanban::release::list`: the newest 2 released, then active, then planned by `target_at`; each with done/total, `open_questions` and what blocks it | — |
@@ -545,7 +545,7 @@ untouched.
 
 Canvas artboard `Runs`. A run is a root session that is not a side chat and
 not a writer, of kind `user` or `automation`, that either:
-- has an active turn in its tree, open questions or an armed wake; or
+- has an active turn in its tree, open questions or an active observer; or
 - is linked to a card and ended in the last 24 h.
 
 A chat that simply ended is not a run.
@@ -571,7 +571,7 @@ applies.
 | Title, profile, how it started | `session::get`; "board dispatch" when the session id starts with `dispatch-` |
 | Progress per release | the card's subtasks, `kanban::ticket::list {parent_id: <card>}` without `compact`, grouped by `release_id`, with a legend (done, in progress) and an `aria-label` on each bar |
 | Pills | the card's pills, as the agent set them |
-| State and age | `session::get` and `harness::status` (`open_asks`, `expects_wake`, `armed_wakes`, `children`) |
+| State and age | `session::get` and `harness::status` (`open_asks`, `observing`, `observers`, `children`) |
 | What it is doing | the summary's `now[session:<id>]`, else the last assistant message, cut to one line |
 | Last progress | the newest `updated_at` among the card and its subtasks, else the session's |
 | Needs you | the open items of the session, of its children, and of its card |
@@ -581,8 +581,8 @@ applies.
 
 A run is **stalled** when every one of these holds:
 - its root is `done`, with no running children and no open questions;
-- it has wakes armed (`expects_wake`), but none of them has a future deadline
-  (`armed_wakes[].expires_at`);
+- it is observing (`observing`), but none of its observers has a future
+  deadline (`observers[].expires_at`);
 - nothing has changed for `stall_after_min` (ADE configuration
   `control-plane.stall_after_min`, default 30).
 
@@ -677,7 +677,7 @@ First adopters:
    - a chat session left on an ask card, with no card;
    - a board-dispatched `backend-engineer` session that opens a PR naming its
      card;
-   - a root session made to stall (a wake with no deadline that never fires).
+   - a root session made to stall (an observer with no deadline that never fires).
 
    Then check that:
    - **Needs you:**

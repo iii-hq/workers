@@ -6,8 +6,8 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: provider-claude-code
-tags: [llm, anthropic, claude, claude-code, subscription, provider]
-description: Claude Code (Pro/Max subscription) Messages API provider worker; implements provider::claude-code::stream and provider::claude-code::refresh_models behind llm-router, using the OAuth token of each turn's Claude Code account from the tmux worker when it holds the accounts, else from the auth-credentials vault or ~/.claude/.credentials.json.
+tags: [llm, anthropic, claude, claude-code, subscription, provider, harness, chat]
+description: Claude Code (Pro/Max subscription) for iii. The Messages API provider behind llm-router (provider::claude-code::stream, refresh_models, count_tokens), using the OAuth token of each turn's Claude Code account from the tmux worker when it holds the accounts, else from the auth-credentials vault or ~/.claude/.credentials.json; and the Chat harness claude-code (claude-code::harness::*), which runs the interactive Claude Code CLI itself in background sessions (claude --bg) on Linux and macOS, on each conversation's Claude Code account.
 
 dependencies:
   state: "latest"

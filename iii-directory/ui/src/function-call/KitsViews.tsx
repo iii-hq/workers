@@ -13,7 +13,7 @@
  */
 
 import { ActionLine, Badge, Button, Card, type Host, MetaRow } from '@iii-dev/console-ui'
-import { ArrowUpCircle, Puzzle, ShieldAlert, TriangleAlert } from 'lucide-react'
+import { ArrowUpCircle, Puzzle, ShieldAlert, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { errorText, kitsApi, useKitsChange } from '../kits/api'
 import { functionsSummary, initialSteps, ownerLabel, workerLine } from '../kits/model'
@@ -42,7 +42,7 @@ function isPlanResponse(value: unknown): value is KitPlanResponse {
 }
 
 /** Open the Directory page's Kits segment on a plan or a kit. */
-export function openKits(host: Host | undefined, context: { plan_id?: string; kit?: string }): boolean {
+export function openKits(host: Host | undefined, context: { action?: 'install'; plan_id?: string; kit?: string }): boolean {
   if (!host?.panels?.open) return false
   host.panels.open({ pageId: 'directory', context: { collection: 'kits', ...context } })
   return true
@@ -414,7 +414,7 @@ export function KitUpdatesView({ output, running, host }: ViewProps) {
 }
 
 /** `directory::kits::list`: installed kits and pending reviews. */
-export function KitListView({ output, running }: ViewProps) {
+export function KitListView({ output, running, host }: ViewProps) {
   if (running) return <Loading label="listing kits…" />
   const o = obj(output)
   const kits = Array.isArray(o.kits) ? (o.kits as Record<string, unknown>[]) : null
@@ -446,6 +446,11 @@ export function KitListView({ output, running }: ViewProps) {
           )
         })}
       </Rows>
+      {host?.panels?.open ? (
+        <div className="dir-ui-kit-card-actions">
+          <Button size="sm" variant="ghost" onClick={() => openKits(host, { action: 'install' })}>Install kit</Button>
+        </div>
+      ) : null}
     </Card>
   )
 }

@@ -6,7 +6,7 @@
 //! `.iii/directory/kit-plans/`), and `apply` executes one. The plan JSON is
 //! the contract the Kits page and the chat cards render.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,11 +20,19 @@ use crate::config::{SharedConfig, SkillsConfig};
 use crate::events;
 use crate::functions::skills::RegisteredWorkersCache;
 use crate::kits::apply::{ApplyTiming, DecisionInput};
+use crate::kits::auto;
 use crate::kits::compose::EngineCompose;
 use crate::kits::plan::{KitsEnv, Plan, PlanContents, PlanKind};
 use crate::kits::registry::HttpKitRegistry;
 use crate::kits::service::{self, KitPlanResponse, PlanStatus};
 use crate::kits::store::{self, ApplyProgress};
+
+/// How soon after boot what installs by itself is looked at, how often after
+/// that a coding agent new to this machine is noticed, and how long a failed
+/// try (the registry is out of reach) waits at most for the next.
+const AUTO_INSTALL_AFTER: Duration = Duration::from_secs(3);
+const AUTO_INSTALL_EVERY: Duration = Duration::from_secs(60);
+const AUTO_INSTALL_MAX_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// How often installed kits are checked for updates (also at boot).
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -46,6 +54,8 @@ pub struct ApplyInput {
     pub plan_id: String,
     /// Per-file choices by install path: `"overwrite" | "keep" | "kit" | "mine"
     /// | "merged" | "remove"`, or `{ "choice": "merged", "content": "…" }`.
+    /// `claude-skills/<name>/` decides every file of that Claude Code skill
+    /// folder at once (they must all take the same overwrite/keep choice).
     /// Files left out take the plan's `default`.
     #[serde(default)]
     pub decisions: Option<BTreeMap<String, DecisionInput>>,
@@ -114,7 +124,8 @@ pub struct IgnoreInput {
 pub struct DiffInput {
     /// Installed kit, `<author>/<kit>`.
     pub kit: String,
-    /// Install path from `directory::kits::get` (`agents/<id>.md`, `skills/…`).
+    /// Install path from `directory::kits::get` (`agents/<id>.md`, `skills/…`,
+    /// `claude-skills/…`).
     pub path: String,
 }
 
@@ -165,7 +176,7 @@ pub struct IgnoreOutput {
 /// The registry client, rebuilt only when `registry_url` or the engine version change so its blob
 /// cache survives across calls.
 #[derive(Default)]
-struct RegistryCell {
+pub(super) struct RegistryCell {
     state: Mutex<CellState>,
 }
 
@@ -182,7 +193,7 @@ struct CellState {
 const VERSION_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 impl RegistryCell {
-    async fn get(&self, iii: &IIIClient, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
+    pub(super) async fn get(&self, iii: &IIIClient, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
         self.get_with(cfg, || async {
             let res = iii
                 .call(CallRequest {
@@ -371,6 +382,86 @@ impl Ctx {
         });
     }
 
+    /// What is left to install by itself (see [`crate::kits::auto`]). The
+    /// base kit is a matter of the boot only (`base`): a `kits.lock` that
+    /// changes under a running engine (a branch switched) never brings its
+    /// files into the project.
+    fn auto_jobs(
+        &self,
+        base: bool,
+        settled: &BTreeSet<auto::Job>,
+    ) -> Result<Vec<auto::Job>, String> {
+        let (_, env) = self.env();
+        let mut jobs = auto::jobs(&env, &env.read_lock()?);
+        jobs.retain(|job| (base || *job != auto::Job::Base) && !settled.contains(job));
+        Ok(jobs)
+    }
+
+    /// Do `jobs`. One that fails does not hold the others up; the answer is
+    /// the last failure. `settled` gets the ones there is nothing for, not
+    /// to ask again.
+    async fn auto_install(
+        &self,
+        jobs: Vec<auto::Job>,
+        settled: &mut BTreeSet<auto::Job>,
+    ) -> Result<(), String> {
+        let _guard = self.apply_lock.clone().lock_owned().await;
+        let (cfg, env) = self.env();
+        let mut answer = Ok(());
+        for job in jobs {
+            let reg = self.registry(&cfg).await;
+            let compose = EngineCompose::new(self.iii.clone());
+            match auto::run(&env, reg.as_ref(), &compose, &job, ApplyTiming::default()).await {
+                Ok(auto::Outcome::Done(out)) => {
+                    tracing::info!(kit = %out.kit, "{}", out.message);
+                    self.after(&out, &cfg).await;
+                }
+                Ok(auto::Outcome::Nothing) => {
+                    settled.insert(job);
+                }
+                Ok(auto::Outcome::Later) => {}
+                Err(e) => answer = Err(format!("{}: {e}", job.kit())),
+            }
+        }
+        answer
+    }
+
+    /// Look every minute at what is left to install by itself: a coding
+    /// agent may appear on this machine, or a review that held a kit up may
+    /// end. After a failure the wait doubles, up to an hour.
+    async fn auto_install_loop(&self) {
+        tokio::time::sleep(AUTO_INSTALL_AFTER).await;
+        let mut base = true;
+        let mut settled = BTreeSet::new();
+        let mut wait = AUTO_INSTALL_EVERY;
+        loop {
+            let round = match self.auto_jobs(base, &settled) {
+                Ok(jobs) => {
+                    base = jobs.contains(&auto::Job::Base);
+                    if jobs.is_empty() {
+                        Ok(())
+                    } else {
+                        self.auto_install(jobs, &mut settled).await
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            let next = match round {
+                Ok(()) => {
+                    wait = AUTO_INSTALL_EVERY;
+                    wait
+                }
+                Err(e) => {
+                    let next = wait;
+                    tracing::info!(error = %e, retry_in_s = next.as_secs(), "kit not installed by itself yet");
+                    wait = (wait * 2).min(AUTO_INSTALL_MAX_WAIT);
+                    next
+                }
+            };
+            tokio::time::sleep(next).await;
+        }
+    }
+
     /// Workers a kit just added or moved get their own skills and profiles
     /// now (kit-owned profiles are skipped), rather than at the next boot
     /// reconcile.
@@ -448,7 +539,11 @@ pub fn register(
              as <author>/<kit>[@version|tag|range] — without writing anything; an installed \
              kit gets an update plan. The plan lists every file, collisions with existing \
              profiles (kit profiles win, with a warning), worker changes and the functions the \
-             profiles preload. Review it in the ADE (Agents & Skills → Kits) or apply it with \
+             profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to \
+             the skills folders of the coding agents on this machine: Claude Code's \
+             (claude_skills_folder, ~/.claude/skills) and the one the others read \
+             (kit_agents_skills_folder, ~/.agents/skills). \
+             Review it in the ADE (Agents & Skills → Kits) or apply it with \
              directory::kits::apply plan_id=…. apply=true applies at once only when the plan has \
              no warnings, blocks or pending decisions.",
         )
@@ -492,7 +587,9 @@ pub fn register(
              project, downloads the kit (counted), adds or moves its workers through Compose, \
              writes the files atomically and records kits.lock last. decisions maps install \
              paths to overwrite|keep|kit|mine|merged|remove (or {choice: merged, content}); \
-             files left out take the plan's default. If the project changed since the plan, \
+             claude-skills/<name>/ or agents-skills/<name>/ decides a whole skill folder of \
+             the coding agents; files left out \
+             take the plan's default. If the project changed since the plan, \
              nothing is applied and a fresh plan comes back (status replanned).",
         )
         .metadata(json!({"tool": {"label": "Apply kit plan"}})),
@@ -654,10 +751,18 @@ pub fn register(
                             req.plan_id
                         ))
                     })?;
+                // Bodies only: who used the Claude Code folders, and the
+                // backups an earlier attempt made, are the apply's.
+                let mut contents = record.contents;
+                contents.claude_owners.clear();
+                let mut progress = record.progress;
+                if let Some(p) = progress.as_mut() {
+                    p.backups.clear();
+                }
                 Ok::<_, Error>(PlanGetOutput {
-                    contents: req.contents.unwrap_or(false).then_some(record.contents),
+                    contents: req.contents.unwrap_or(false).then_some(contents),
                     plan: record.plan,
-                    progress: record.progress,
+                    progress,
                 })
             }
         })
@@ -742,6 +847,13 @@ pub fn register(
              registry) and `local` (the file on disk), for a \"view my changes\" diff.",
         ),
     );
+
+    // What installs by itself, in a project Compose runs. `auto_download: false`
+    // turns it off, like the workers' own skills (a restart applies it).
+    if cfg.load().auto_download && crate::kits::paths::compose_file().is_file() {
+        let c = ctx.clone();
+        tokio::spawn(async move { c.auto_install_loop().await });
+    }
 
     // Update checks: shortly after boot, then every 6 hours.
     let c = ctx;

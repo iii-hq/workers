@@ -86,7 +86,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: CONFIG_ID,
         name: "sandbox-code-runner",
-        description: "sandbox-code-runner settings — whether its usage guidance is injected into agent system prompts (on by default).",
+        description: "How agents learn to use sandboxes.",
         schema: RunnerSharedConfig::json_schema(),
         default_value: RunnerSharedConfig::default().to_json(),
     }

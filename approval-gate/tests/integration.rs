@@ -110,6 +110,55 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
     .await;
 }
 
+/// The configuration worker refuses a `null` entry through
+/// `configuration::set`, and the floor stays. A `null` that reaches the entry
+/// another way (its files) is covered by `configuration`'s unit tests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_null_set_is_refused_and_the_floor_stays() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let iii = &stack.iii;
+        call(
+            iii,
+            "configuration::set",
+            json!({ "id": "approval-gate", "value": { "never": ["secrets::*"] } }),
+        )
+        .await
+        .expect("configuration set");
+        assert!(
+            wait_for(5_000, || {
+                stack
+                    .config
+                    .try_read()
+                    .map(|cfg| cfg.never == vec!["secrets::*".to_string()])
+                    .unwrap_or(false)
+            })
+            .await,
+            "the floor should load"
+        );
+        let nulled = call(
+            iii,
+            "configuration::set",
+            json!({ "id": "approval-gate", "value": null }),
+        )
+        .await;
+        assert!(nulled.is_err(), "{nulled:?}");
+        settle().await;
+        assert_eq!(
+            stack.config.read().await.never,
+            vec!["secrets::*".to_string()]
+        );
+        let out = call(
+            iii,
+            "approval::gate",
+            hook_input("s_9", "c_9", "secrets::get"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["decision"], json!("deny"));
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_set_reloads_defaults_reactively() {
     with_stack(BootOpts::needs_approval(), |stack| async move {

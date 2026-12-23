@@ -10,7 +10,7 @@ use crate::contract::{
     AnalyzeSessionRequestV1, AttachValidationRequestV1, ConfigureRequestV1, EvalListRequestV1,
     EvaluationIdRequestV1, MonitorStateRequestV1, RecurrenceRequestV1, ReproduceRequestV1,
     ReviewRequestV1, ReviewsRequestV1, StartValidationRequestV1, StepRequestV1, SweepEventV1,
-    WakeEventV1,
+    TurnCompletedEventV1,
 };
 use crate::runtime::{Deps, TURN_COMPLETED_FN};
 
@@ -29,7 +29,7 @@ pub const REVIEWS_ID: &str = "eval::reviews";
 pub const RECURRENCE_ID: &str = "eval::recurrence";
 pub const REPRODUCE_ID: &str = "eval::reproduce";
 pub const STEP_ID: &str = "eval::step";
-pub const WAKE_ID: &str = "eval::on-turn-completed";
+pub const ON_TURN_COMPLETED_ID: &str = "eval::on-turn-completed";
 pub const SWEEP_ID: &str = "eval::sweep";
 
 /// The cron function that runs the sweep, and the sweep's schedule.
@@ -326,17 +326,19 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let current = deps.clone();
     iii.register_function(
-        WAKE_ID,
-        RegisterFunction::new_async(move |delivered: Delivered<WakeEventV1>| {
+        ON_TURN_COMPLETED_ID,
+        RegisterFunction::new_async(move |delivered: Delivered<TurnCompletedEventV1>| {
             let deps = current.clone();
             let event = delivered_event(delivered).unwrap_or_default();
             async move {
-                crate::runtime::wake(&deps, event)
+                crate::runtime::on_turn_completed(&deps, event)
                     .await
                     .map_err(Error::from)
             }
         })
-        .description("Internal: admission and wake-up for harness::on-turn-completed.")
+        .description(
+            "Internal: admits analyses and resumes running ones on harness::on-turn-completed.",
+        )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
@@ -352,7 +354,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
     );
 }
 
-/// Observe the harness's finished turns (admission and wake-up) and a
+/// Observe the harness's finished turns (admitting analyses and resuming running ones) and a
 /// fifteen-second cron tick (recovery, deadlines and retention), each target
 /// taking the event. An observer stays `pending` until its function
 /// registers; `eval::config` reports the turn observer's state. The
@@ -360,7 +362,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
 pub fn observe(iii: &IIIClient, deps: &Deps) -> [ObserverHandle; 2] {
     let turns = iii.observe(
         Source::function(TURN_COMPLETED_FN).capture([Capture::Output]),
-        WAKE_ID,
+        ON_TURN_COMPLETED_ID,
     );
     deps.observer.set(turns.clone());
     let sweep = iii.observe(
@@ -377,11 +379,11 @@ mod envelope_tests {
     use super::*;
     use crate::observed::envelope;
 
-    /// The wake target is called with the `Observed` envelope: the finished
+    /// The observer's target is called with the `Observed` envelope: the finished
     /// turn is its output.
     #[test]
     fn the_finished_turn_is_read_from_the_envelope() {
-        let delivered: Delivered<WakeEventV1> = serde_json::from_value(envelope(
+        let delivered: Delivered<TurnCompletedEventV1> = serde_json::from_value(envelope(
             TURN_COMPLETED_FN,
             json!({ "session_id": "s-1", "turn_id": "t-1", "terminal": true }),
         ))

@@ -61,7 +61,7 @@ pub struct Deps {
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
     pub ask_timers: crate::timer::OneShots,
-    /// Coalesced wake-ups for the recovery passes the engine's worker
+    /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
     pub kicks: crate::engine_events::RecoveryKicks,
     /// Explicit compactions running in this process; see [`crate::compaction`].
@@ -72,6 +72,11 @@ pub struct Deps {
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// What waits on a person, across sessions; see [`crate::needs_you`].
+    pub needs_you: crate::needs_you::NeedsYou,
+    /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
+    /// the accounts made for them, and the event's coalescing.
+    pub accounts_facade: crate::accounts_facade::Hub,
 }
 
 impl Deps {
@@ -112,6 +117,8 @@ impl Deps {
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            needs_you: crate::needs_you::NeedsYou::default(),
+            accounts_facade: crate::accounts_facade::Hub::default(),
         }
     }
 
@@ -121,11 +128,16 @@ impl Deps {
     }
 
     /// The boundary stamped on a scoped call to `function_id`: the configured
-    /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one.
+    /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one. A turn
+    /// that asked to be held to its folder is, over both.
     pub async fn filesystem_boundary(
         &self,
         function_id: &str,
+        turn: Option<&crate::types::turn::TurnOptions>,
     ) -> crate::filesystem_scope::FilesystemBoundary {
+        if turn.is_some_and(|options| options.keeps_to_folder()) {
+            return crate::filesystem_scope::FilesystemBoundary::Workspace;
+        }
         crate::filesystem_scope::effective_boundary(
             self.cfg().await.filesystem_boundary,
             self.hooks.filesystem_boundary(function_id),

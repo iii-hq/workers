@@ -21,6 +21,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Harness {
     iii: Child,
@@ -57,7 +59,11 @@ impl Drop for Harness {
 /// The worker's own resolver decides, so a machine whose only Chromium is a
 /// Playwright or downloaded copy runs these tests too.
 fn chromium_present() -> bool {
-    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()).is_some()
+    required::required(
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()),
+        "a Chromium",
+    )
+    .is_some()
 }
 
 /// Boot an engine and the worker, the worker seeded with `seed` (YAML
@@ -68,7 +74,7 @@ async fn boot(seed: &str) -> Option<Harness> {
 
 /// `boot`, with `env` set on the worker process.
 async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     if !chromium_present() || !private_home::in_child() {
         return None;
     }
@@ -682,7 +688,9 @@ async fn a_resize_over_a_static_page_brings_a_frame_of_the_new_size() {
 /// reload's commit too; there Chromium could go silent on it for good while
 /// the worker counted a viewer, and the page never repainted in the viewer.
 /// It takes a release build's timing to show (`cargo test --release`): it
-/// failed within ten rounds there, never in a debug build.
+/// failed within ten rounds there, never in a debug build. A Chrome that
+/// drops the resize's view size at the reload's commit (159) fails round 0
+/// of any build unless the worker sends the size again.
 #[tokio::test]
 async fn a_start_racing_the_first_resize_leaves_the_cast_running() {
     let Some(h) = boot("  max_sessions: 4\n").await else {
@@ -798,8 +806,7 @@ async fn frame_density_one_keeps_css_frames_and_a_small_scale_shrinks_them() {
 /// `(pointer: coarse)`, an Android Chrome user agent of this Chromium's
 /// major version with client hints, and an `act` click that arrives as a
 /// tap (touch events, then the click). `mobile: false` brings back the
-/// desktop page it had. A fit that is only grown under several viewers
-/// keeps the mode.
+/// desktop page it had. A fit under several viewers applies like any resize.
 #[tokio::test]
 async fn mobile_resize_emulates_a_phone_the_page_can_see() {
     let Some(h) = boot("  max_sessions: 4\n").await else {
@@ -900,7 +907,8 @@ async fn mobile_resize_emulates_a_phone_the_page_can_see() {
     eprintln!("phone double click events: {events}");
     assert_eq!(events.matches("touchstart").count(), 2, "{events}");
 
-    // Several viewers: a fit may grow the viewport but not flip the mode.
+    // Several viewers: a fit applies like any resize, so it shrinks the
+    // viewport too (it used to only grow it while more than one watched).
     for _ in 0..2 {
         call(
             &client,
@@ -909,18 +917,19 @@ async fn mobile_resize_emulates_a_phone_the_page_can_see() {
         )
         .await;
     }
-    let grown = call(
+    let fitted = call(
         &client,
         "browser::resize",
-        json!({ "session_id": id, "width": 1000, "height": 915, "fit": true }),
+        json!({ "session_id": id, "width": 390, "height": 844,
+                "device_scale_factor": 2.625, "mobile": true, "fit": true }),
     )
     .await;
     assert_eq!(
-        (grown["width"].as_u64(), grown["mobile"].as_bool()),
-        (Some(1000), Some(true)),
-        "{grown}"
+        (fitted["width"].as_u64(), fitted["mobile"].as_bool()),
+        (Some(390), Some(true)),
+        "{fitted}"
     );
-    assert_eq!(grown["mode_changed"], false, "{grown}");
+    assert_eq!(fitted["mode_changed"], false, "{fitted}");
     for _ in 0..2 {
         call(
             &client,
@@ -1047,8 +1056,10 @@ async fn back_from_the_first_page_never_shows_about_blank() {
     client.shutdown_async().await;
 }
 
-/// While someone watches, an agent's click shows the agent's cursor on the
-/// page; a person's own tap from a viewer (`ghost_cursor: false`) does not.
+/// While someone watches, a person's own tap from a viewer
+/// (`ghost_cursor: false`) lands, and no action draws a cursor into the page,
+/// not even one that asks for it (`ghost_cursor: true`, from an older
+/// caller): the worker draws nothing into the page.
 #[tokio::test]
 async fn a_viewers_own_tap_draws_no_agent_cursor() {
     let Some(h) = boot("  max_sessions: 4\n").await else {
@@ -1084,13 +1095,13 @@ async fn a_viewers_own_tap_draws_no_agent_cursor() {
     call(
         &client,
         "browser::act",
-        json!({ "session_id": id, "action": "click", "x": 50, "y": 60 }),
+        json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "ghost_cursor": true }),
     )
     .await;
     assert_eq!(
         evaluate(&client, &id, cursor).await,
-        true,
-        "an agent's click lost its cursor"
+        false,
+        "a click that asked for the cursor drew one into the page"
     );
     client.shutdown_async().await;
 }
@@ -1410,4 +1421,78 @@ async fn measure_frame_bytes_at_density_one_and_two() {
         client.shutdown_async().await;
         drop(h);
     }
+}
+
+/// `live_view: webrtc`: the worker loads its capture extension into the
+/// Chromium it launches, and `browser::stream::*` hands a viewer a video
+/// offer with the input data channel, holds it on renewals, and lets it go
+/// on stop (twice is fine). An incognito tab, which Chromium cannot
+/// capture, is refused so the console keeps its screencast.
+#[tokio::test]
+async fn webrtc_live_view_offers_video_and_input_and_stops_cleanly() {
+    let Some(h) = boot("  live_view: webrtc\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "rtc-test", "scale": 2 });
+
+    let offer = call(&client, "browser::stream::start", viewer.clone()).await;
+    let sdp = offer["sdp"].as_str().expect("an offer sdp");
+    assert!(sdp.starts_with("v=0"), "{sdp}");
+    assert!(sdp.contains("m=video"), "no video section: {sdp}");
+    assert!(
+        sdp.contains("m=application"),
+        "no data channel section: {sdp}"
+    );
+    assert!(
+        sdp.contains("H264") || sdp.contains("VP8"),
+        "no H264/VP8 codec offered: {sdp}"
+    );
+    assert!(
+        offer["stream_id"].as_str().is_some_and(|s| !s.is_empty()),
+        "{offer}"
+    );
+    assert_eq!(offer["input"], true, "{offer}");
+    let (width, height) = (
+        offer["width"].as_u64().unwrap(),
+        offer["height"].as_u64().unwrap(),
+    );
+    assert!(width > 0 && height > 0, "{offer}");
+    assert!(
+        offer["frame_width"].as_u64().unwrap() >= width,
+        "frames are at least CSS-sized: {offer}"
+    );
+
+    let renewed = call(&client, "browser::stream::renew", viewer.clone()).await;
+    assert_eq!(renewed["alive"], true, "{renewed}");
+
+    let stop = json!({ "session_id": id, "viewer_id": "rtc-test" });
+    call(&client, "browser::stream::stop", stop.clone()).await;
+    call(&client, "browser::stream::stop", stop).await;
+    let renewed = call(&client, "browser::stream::renew", viewer).await;
+    assert_eq!(
+        renewed["alive"], false,
+        "a stopped stream renewed: {renewed}"
+    );
+
+    let private = call(
+        &client,
+        "browser::sessions::start",
+        json!({ "incognito": true }),
+    )
+    .await;
+    let private_id = private["session_id"].as_str().expect("session_id");
+    let refused = try_call(
+        &client,
+        "browser::stream::start",
+        json!({ "session_id": private_id, "viewer_id": "rtc-test" }),
+    )
+    .await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("incognito")),
+        "an incognito tab was offered a stream: {refused:?}"
+    );
+    client.shutdown_async().await;
 }

@@ -50,7 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&Config>) -> Result<(
     let mut payload = json!({
         "id": config_id(),
         "name": "GitHub",
-        "description": "GitHub worker: the gh binary path, the GH_TOKEN credential injected into child gh processes, and the timeout / output-capture limits applied to every gh invocation.",
+        "description": "GitHub CLI sign-in and limits.",
         "schema": Config::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -94,7 +94,14 @@ async fn try_get_value(iii: &IIIClient) -> Result<Option<Value>, String> {
     }
 }
 
+/// The cell the worker starts with.
+pub fn config_cell(cfg: Config) -> ConfigCell {
+    crate::repo::allow_hosts(&cfg.allowed_hosts);
+    Arc::new(RwLock::new(Arc::new(cfg)))
+}
+
 pub async fn apply_config(cell: &ConfigCell, cfg: Config) {
+    crate::repo::allow_hosts(&cfg.allowed_hosts);
     *cell.write().await = Arc::new(cfg);
 }
 

@@ -20,7 +20,7 @@ import {
 import { catalog, isBinding, type Json, propByName } from '../host/catalog'
 import type { WebHost } from '../host/host'
 import { type HostNode, itemPath, type JsonObjectItem } from '../host/tree'
-import { LUCIDE } from './icons.generated'
+import { ICONS } from './icons.generated'
 
 // ── Contexts ─────────────────────────────────────────────────────────────────
 
@@ -441,7 +441,7 @@ export function mix(color: string, percent: number): string {
 
 // ── Icons ────────────────────────────────────────────────────────────────────
 
-/** A catalogue icon (Lucide); an unknown name is a neutral square, logged once. */
+/** A catalogue icon (packages/icons, Iconly Bold); an unknown name is a neutral square, logged once. */
 export function Icon({
   name,
   size = 16,
@@ -457,10 +457,10 @@ export function Icon({
 }): ReactNode {
   const host = useContext(HostContext)
   if (!name) return null
-  let C = LUCIDE[name]
+  let C = ICONS[name]
   if (!C) {
     host?.logOnce(`icon:${name}`, `unknown icon "${name}": drawn as a square`)
-    C = LUCIDE.square
+    C = ICONS.square
   }
   return (
     <C
@@ -476,5 +476,5 @@ export function Icon({
 
 /** Whether a name is one of the catalogue's icons. */
 export function knownIcon(name: string): boolean {
-  return name in LUCIDE
+  return name in ICONS
 }

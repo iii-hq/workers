@@ -23,10 +23,10 @@ import { createAgentRunRenderer } from './src/function-call/AgentRunView'
 import { createFileChangesRenderer } from './src/function-call/FileChangesView'
 import { createScaffoldRenderer } from './src/function-call/ScaffoldView'
 import { ShellExplorerPage } from './src/page'
+import { createBranchPicker } from './src/page/BranchPicker'
 import { registerShellPalette } from './src/page/palette'
 import { ShellTurnSummary } from './src/page/ShellTurnSummary'
 import { createTerminalOutputRouter } from './src/page/terminal-output-router'
-import { createWorktreeSwitcher } from './src/page/WorktreeSwitcher'
 
 export default function setup(host: Host) {
   // The output subscription belongs to the loaded UI asset, not to a React
@@ -58,11 +58,11 @@ export default function setup(host: Host) {
   })
 
   // The branch of the chat's folder, in the composer's project strip beside
-  // the folder, with the worktree switcher behind it.
+  // the folder, with the branch picker behind it.
   host.chat?.registerComposerControl?.({
     id: 'ide-worktree-switcher',
     placement: 'project',
-    render: createWorktreeSwitcher(host),
+    render: createBranchPicker(host),
   })
 
   // The palette reaches the shell before the page is open: files by name

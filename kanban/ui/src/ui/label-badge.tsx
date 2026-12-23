@@ -9,15 +9,31 @@ const PILL_ON = 'tw:border-neutral-400 tw:text-neutral-900 tw:dark:border-neutra
 /** A label as an outline badge with a hue dot: the same word always wears the same colour. */
 export function LabelBadge({ label, selected }: { label: string; selected?: boolean }) {
   return (
-    <ShadcnBadge className={`${PILL} ${selected ? PILL_ON : ''}`} data-selected={selected ? 'true' : undefined} variant="outline">
-      <span aria-hidden="true" className="tw:size-2 tw:shrink-0 tw:rounded-full tw:bg-(--kb-tone)" data-tone={toneOf(label)} />
+    <ShadcnBadge
+      className={`${PILL} ${selected ? PILL_ON : ''}`}
+      data-selected={selected ? 'true' : undefined}
+      variant="outline"
+    >
+      <span
+        aria-hidden="true"
+        className="tw:size-2 tw:shrink-0 tw:rounded-full tw:bg-(--kb-tone)"
+        data-tone={toneOf(label)}
+      />
       <span className="tw:truncate">{label}</span>
     </ShadcnBadge>
   )
 }
 
 /** Up to `max` labels, then `+N` with the rest in its title. */
-export function LabelList({ labels, highlight = [], max = 3 }: { labels: string[]; highlight?: string[]; max?: number }) {
+export function LabelList({
+  labels,
+  highlight = [],
+  max = 3,
+}: {
+  labels: string[]
+  highlight?: string[]
+  max?: number
+}) {
   if (labels.length === 0) return null
   const ordered = [...labels].sort((a, b) => Number(highlight.includes(b)) - Number(highlight.includes(a)))
   const rest = ordered.slice(max)

@@ -6,6 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::elicitation::{MAX_DESCRIPTION_CHARS, MAX_WHY_CHARS};
+use crate::wire;
+
 pub const ASK_OPEN_FN: &str = "harness::ask::open";
 pub const ASK_WITHDRAW_FN: &str = "harness::ask::withdraw";
 /// The card waits for `harness::ask::open` this long; else the request is declined.
@@ -16,6 +19,8 @@ pub(crate) const MAX_OPTIONS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
+/// A v2 request's question: its title and the tool call's.
+const MAX_QUESTION_CHARS: usize = 300;
 
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,23 +85,48 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         .iter()
         .map(|o| o["optionId"].as_str().unwrap_or_default())
         .collect();
-    let names = options.iter().zip(&ids).map(|(option, id)| {
-        let name = option["name"].as_str().filter(|n| !n.trim().is_empty());
-        name.unwrap_or(id)
-    });
-    let labels: Vec<(String, String)> = unique_labels(names)
+    let names: Vec<&str> = options
+        .iter()
+        .zip(&ids)
+        .map(|(option, id)| {
+            let name = option["name"].as_str().filter(|n| !n.trim().is_empty());
+            name.unwrap_or(id)
+        })
+        .collect();
+    let labels: Vec<(String, String)> = unique_labels(names.iter().copied())
         .into_iter()
         .zip(ids.iter().map(|id| id.to_string()))
         .collect();
-    let question = match title(params) {
-        Some(title) => title.to_string(),
-        None => format!("{name} asks for permission"),
+    // Only ACP v2 has a request title: the agent's own question, under a key
+    // only the v2 normalizer sets.
+    let asked = params[wire::V2_TITLE]
+        .as_str()
+        .filter(|t| !t.trim().is_empty());
+    let question = match (asked, title(params)) {
+        (Some(asked), Some(call)) => single_line(&format!("{asked} {call}"), MAX_QUESTION_CHARS),
+        (Some(asked), None) => single_line(asked, MAX_QUESTION_CHARS),
+        (None, Some(call)) => call.to_string(),
+        (None, None) => format!("{name} asks for permission"),
     };
-    let options: Vec<Value> = labels.iter().map(|(l, _)| json!({"label": l})).collect();
-    let request = json!({
+    // A name cut to fit the label is shown whole under it.
+    let options: Vec<Value> = labels
+        .iter()
+        .zip(&names)
+        .map(|((label, _), name)| match dropped(label, name) {
+            Some(rest) => json!({"label": label, "description": rest}),
+            None => json!({"label": label}),
+        })
+        .collect();
+    let mut request = json!({
         "questions": [{"header": "Permission", "question": question, "options": options}],
         "about": {"class": "security"},
     });
+    let why = params[wire::V2_DESCRIPTION]
+        .as_str()
+        .map(|d| single_line(d, MAX_WHY_CHARS));
+    if let Some(why) = why.filter(|w| !w.is_empty()) {
+        request["about"]["why"] = json!(why);
+    }
     Some(Card { request, labels })
 }
 
@@ -120,6 +150,13 @@ pub fn allow_option(params: &Value) -> Option<String> {
     let allow = ["allow_once", "allow_always"]
         .iter()
         .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
+    allow["optionId"].as_str().map(str::to_string)
+}
+
+/// The `optionId` of the request's first `allow_once` option.
+pub fn allow_once_option(params: &Value) -> Option<String> {
+    let options = params["options"].as_array()?;
+    let allow = options.iter().find(|o| o["kind"] == "allow_once")?;
     allow["optionId"].as_str().map(str::to_string)
 }
 
@@ -150,18 +187,18 @@ pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) ->
 }
 
 /// The card labels for these names: each on one line, at most 80
-/// characters, and unique, a repeat getting ` (<n>)` that no other name's
-/// own label uses.
+/// characters ending in `…` when cut, and unique, a repeat getting ` (<n>)`
+/// that no other name's own label uses.
 pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let natural: Vec<String> = names
         .into_iter()
-        .map(|name| single_line(name, MAX_LABEL_CHARS))
+        .map(|name| cut_line(name, MAX_LABEL_CHARS))
         .collect();
     let mut labels: Vec<String> = Vec::new();
     for label in &natural {
         let mut label = label.clone();
         if labels.contains(&label) {
-            let stem = single_line(&label, REPEATED_LABEL_CHARS);
+            let stem = cut_line(&label, REPEATED_LABEL_CHARS);
             label = (2..)
                 .map(|n| format!("{stem} ({n})"))
                 .find(|candidate| !labels.contains(candidate) && !natural.contains(candidate))
@@ -170,6 +207,34 @@ pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec
         labels.push(label);
     }
     labels
+}
+
+/// `single_line`, ending in `…` within `max` when it cuts.
+/// What `label` dropped of `name`, as a line that goes on from it
+/// (`…<the rest>`), when the label does not hold the whole name.
+pub(crate) fn dropped(label: &str, name: &str) -> Option<String> {
+    let full = single_line(name, usize::MAX);
+    let kept = label
+        .chars()
+        .zip(full.chars())
+        .take_while(|(l, f)| l == f)
+        .count();
+    if kept == full.chars().count() {
+        return None;
+    }
+    let rest: String = full.chars().skip(kept).collect();
+    Some(cut_line(
+        &format!("…{}", rest.trim_start()),
+        MAX_DESCRIPTION_CHARS,
+    ))
+}
+
+fn cut_line(text: &str, max: usize) -> String {
+    let line = single_line(text, usize::MAX);
+    match line.chars().count() > max {
+        true => format!("{}…", single_line(&line, max - 1)),
+        false => line,
+    }
 }
 
 /// On one line with no control characters, trimmed, at most `max` characters.
@@ -238,6 +303,44 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_request_with_a_title_and_description_gets_the_usual_card() {
+        let mut request = allow_reject();
+        let usual = card(&request, "Fake").unwrap();
+        request["title"] = json!("Run command?");
+        request["description"] = json!("It lists the files.");
+        assert_eq!(card(&request, "Fake").unwrap(), usual);
+    }
+
+    #[test]
+    fn a_v2_request_asks_its_title_with_the_tool_call_and_says_why() {
+        let mut request = allow_reject();
+        request["_v2Title"] = json!("Run command?");
+        request["_v2Description"] = json!("It lists the files.");
+        request["toolCall"]["title"] = json!("ls\n-la");
+        let card = card(&request, "Fake").unwrap();
+        assert_eq!(
+            card.request,
+            json!({
+                "questions": [{"header": "Permission", "question": "Run command? ls -la",
+                               "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                "about": {"class": "security", "why": "It lists the files."},
+            })
+        );
+        // No tool title: the title alone; a blank description gives no why.
+        request["toolCall"] = json!({"toolCallId": "t1"});
+        request["_v2Description"] = json!("  ");
+        let card = super::card(&request, "Fake").unwrap();
+        assert_eq!(card.request["questions"][0]["question"], "Run command?");
+        assert_eq!(card.request["about"], json!({"class": "security"}));
+        // The question is capped.
+        request["toolCall"]["title"] = json!("x".repeat(400));
+        let card = super::card(&request, "Fake").unwrap();
+        let question = card.request["questions"][0]["question"].as_str().unwrap();
+        assert_eq!(question.chars().count(), MAX_QUESTION_CHARS);
+        assert!(question.starts_with("Run command? xxx"));
+    }
+
+    #[test]
     fn more_than_four_options_keep_the_first_of_each_kind() {
         let card = card(
             &params(vec![
@@ -269,12 +372,93 @@ mod tests {
             "Fake",
         )
         .unwrap();
-        let x74 = "x".repeat(74);
+        let (x79, x73) = ("x".repeat(79), "x".repeat(73));
         assert_eq!(
             labels(&card),
-            ["Allow once", &"x".repeat(80), &format!("{x74} (2)"), "d"]
+            [
+                "Allow once",
+                &format!("{x79}…"),
+                &format!("{x73}… (2)"),
+                "d"
+            ]
         );
         assert!(card.labels.iter().all(|(l, _)| l.chars().count() <= 80));
+    }
+
+    #[test]
+    fn a_cut_name_ends_in_an_ellipsis_and_its_description_goes_on_from_it() {
+        let rule = format!(
+            "Yes, and don't ask again for commands that start with `{}`",
+            "e".repeat(60)
+        );
+        let other = format!("{rule} too");
+        let card = card(
+            &params(vec![
+                option("allow_once", "Yes, proceed", "allow_once"),
+                option("amend", &rule, "allow_always"),
+                option("amend_too", &other, "allow_always"),
+                option("cancel", "No", "reject_once"),
+            ]),
+            "Fake",
+        )
+        .unwrap();
+        let cut: String = rule.chars().take(79).collect();
+        let stem: String = rule.chars().take(73).collect();
+        assert_eq!(
+            card.request["questions"][0]["options"],
+            json!([
+                {"label": "Yes, proceed"},
+                {"label": format!("{cut}…"), "description": format!("…{}", &rule[79..])},
+                {"label": format!("{stem}… (2)"), "description": format!("…{}", &other[73..])},
+                {"label": "No"},
+            ])
+        );
+        for (label, id) in &card.labels {
+            let pick = answered(json!({"header": "Permission", "choice": label}), false);
+            assert_eq!(outcome_for(&card, None, &pick), selected(id));
+        }
+        // A description is cut too, with the same mark; a label that holds the whole name has none.
+        assert_eq!(dropped(&"z".repeat(80), &"z".repeat(80)), None);
+        assert_eq!(dropped("ab…", "ab   cd"), Some("…cd".into()));
+        assert_eq!(dropped("Yes (2)", "Yes"), None);
+        let long = "y".repeat(300);
+        let card = super::card(
+            &params(vec![
+                option("a", &long, "allow_once"),
+                option("r", "No", "reject_once"),
+            ]),
+            "Fake",
+        )
+        .unwrap();
+        let description = card.request["questions"][0]["options"][0]["description"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            description,
+            format!("…{}…", "y".repeat(MAX_DESCRIPTION_CHARS - 2))
+        );
+    }
+
+    #[test]
+    fn the_cut_copy_of_two_identical_names_that_fit_gets_its_rest() {
+        let name = "z".repeat(78);
+        let card = card(
+            &params(vec![
+                option("a", &name, "allow_once"),
+                option("b", &name, "allow_always"),
+                option("r", "No", "reject_once"),
+            ]),
+            "Fake",
+        )
+        .unwrap();
+        assert_eq!(
+            card.request["questions"][0]["options"],
+            json!([
+                {"label": name},
+                {"label": format!("{}… (2)", "z".repeat(73)), "description": "…zzzzz"},
+                {"label": "No"},
+            ])
+        );
     }
 
     #[test]

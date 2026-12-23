@@ -14,21 +14,23 @@ use serde_json::Value;
 use crate::error::WorkflowError;
 use crate::functions::Deps;
 use crate::locks::WorkflowLocks;
-use crate::types::{NodeState, RunStatus, WorkflowRunRecord};
+use crate::types::{Acceptance, LoopEnd, NodeState, RunStatus, WorkflowRunRecord};
 
 /// The event function every terminal run calls. Private: only this worker
 /// calls it; anyone may observe it.
 pub const ON_RUN_COMPLETED_FN: &str = "workflow::on-run-completed";
 pub const ON_RUN_COMPLETED_DESC: &str = "A workflow run reached a terminal state (completed, failed or cancelled); the event is \
-     {run_id, status, result, result_error, failed_nodes}. To wait for one run, observe it \
+     {run_id, status, result, result_error, failed_nodes, loop_ends, acceptance}: loop_ends says \
+     why each loop ended (only `condition` passed), acceptance whether the result met the \
+     request's `accept` (only `accepted` was approved by a reviewer). To wait for one run, observe it \
      with args {run_id}: a run that already ended is replayed at once, and an unknown or \
      collected run is refused with UNKNOWN_RUN. Without args it reports every run; `filters` \
      on input.run_id or input.status narrow that but get no replay, so never wait for one run \
      with filters. Delivery is at-least-once: dedup on run_id. A replay reaches a call target \
      as the bare event, not the observed envelope. A notification ending in `…(truncated)`, or \
      with an array ending in an `…N more entries omitted` string, is incomplete: call \
-     workflow::status once for the run. If the wake expires unfired, observe again the same \
-     way. Called by the workflow worker only.";
+     workflow::status once for the run. If the observer expires without firing, observe again \
+     the same way. Called by the workflow worker only.";
 
 /// The observer args of `workflow::on-run-completed`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
@@ -46,6 +48,12 @@ pub struct RunCompletedArgs {
 pub struct RunCompletedEvent {
     pub run_id: String,
     pub status: RunStatus,
+    /// The verdict on the request's `accept`; omitted without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    /// Why each loop ended; omitted for a run without a loop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loop_ends: Vec<LoopEnd>,
     /// The run's result; null unless it completed.
     #[serde(default)]
     pub result: Option<serde_json::Value>,
@@ -70,6 +78,8 @@ impl From<&WorkflowRunRecord> for RunCompletedEvent {
         Self {
             run_id: record.run_id.clone(),
             status: record.status,
+            acceptance: record.acceptance.clone(),
+            loop_ends: record.loop_ends.clone(),
             result: record.result.clone(),
             result_error: record.result_error.clone(),
             failed_nodes,
@@ -92,7 +102,7 @@ pub trait EventDeliverer: Send + Sync {
     fn observed_for(&self, function_id: &str, call: &Call) -> bool;
 
     /// Whether an observer of this one run (args `{run_id}`) is active. An
-    /// every-run observer does not count: it wakes no caller.
+    /// every-run observer does not count: it notifies no caller.
     fn run_observed(&self, run_id: &str) -> bool;
 
     /// Send `request`, best-effort: a failure is dropped.
@@ -477,6 +487,8 @@ mod tests {
                 result: None,
                 result_error: Some("node 'a': boom".into()),
                 failed_nodes: vec![],
+                acceptance: None,
+                loop_ends: Vec::new(),
             }
         );
     }

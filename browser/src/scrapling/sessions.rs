@@ -864,6 +864,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn page_info_flags_count_per_session_fetch_only() {
+        let flags = json!({"include_metadata": true, "include_links": true});
+        let mut call = flags.clone();
+        call["session_id"] = json!("id");
+        let http = HttpBackend::new(&json!({"type": "http"})).request(&call);
+        let browser = merge_browser_request(&browser_constructor_config(&json!({})), &call);
+        for merged in [http, browser] {
+            assert_eq!(
+                (&merged["include_metadata"], &merged["include_links"]),
+                (&json!(true), &json!(true))
+            );
+        }
+        let opened = HttpBackend::new(&json!({"type": "http", "include_links": true}));
+        assert!(
+            opened
+                .request(&json!({"url": "u"}))
+                .get("include_links")
+                .is_none()
+        );
+        assert_eq!(browser_constructor_config(&flags), json!({}));
+        for key in ["include_metadata", "include_links"] {
+            assert!(
+                !HTTP_CONSTRUCTOR_KEYS.contains(&key) && !BROWSER_CONSTRUCTOR_KEYS.contains(&key),
+                "{key}"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn idle_reap_removes_metadata_and_backend_together() {
         let registry = Registry::new(1, 1);

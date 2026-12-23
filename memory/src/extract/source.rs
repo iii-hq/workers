@@ -24,14 +24,14 @@ use crate::types::Provenance;
 /// are 34 to 50).
 const SPAN_PAGES: usize = 10;
 /// Pages a turn walk from the root may take.
-const TURN_PAGES: usize = 30;
+pub(super) const TURN_PAGES: usize = 30;
 /// One session-manager read. A read starts only with all of it left before
 /// [`READ_TOTAL`] and is never cut short, so a timeout is a hung sibling (an
 /// error the caller retries) while a long walk is a skip.
 const PAGE_MS: u64 = 5_000;
 /// The whole read; a read that could not finish by then is not started and
 /// the note is skipped as `too_long`.
-const READ_TOTAL: Duration = Duration::from_secs(10);
+pub(super) const READ_TOTAL: Duration = Duration::from_secs(10);
 
 /// One transcript line as the verify judge reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -47,7 +47,7 @@ pub struct Line {
 pub(crate) type Missing = &'static str;
 
 /// A read that ends early: a skip, or a sibling failure the caller retries.
-enum Stop {
+pub(super) enum Stop {
     Missing(Missing),
     Failed(MemoryError),
 }
@@ -162,7 +162,7 @@ async fn turn(
 /// Pages `session::messages` from `payload`, at most `max` pages, handing
 /// each page's items to `feed` until it returns false or the path ends.
 /// More pages than `max` is `too_long`.
-async fn pages(
+pub(super) async fn pages(
     iii: &IIIClient,
     deadline: Instant,
     mut payload: Value,
@@ -381,13 +381,14 @@ mod tests {
             ]
         );
 
-        // A turn woken without a user line starts at its first entry.
+        // A turn an observer's notification started without a user line starts
+        // at its first entry.
         let mut walk = TurnWalk::new("t1");
         walk.feed(&[
             item("a0", "assistant", "an earlier reply", Some("t0")),
-            item("a1", "assistant", "woken", Some("t1")),
+            item("a1", "assistant", "notified", Some("t1")),
         ]);
-        assert_eq!(texts(&walk.finish().unwrap()), ["woken"]);
+        assert_eq!(texts(&walk.finish().unwrap()), ["notified"]);
 
         // An injected memory block between the request and the turn keeps
         // the request; a text-less earlier reply still ends it.
@@ -410,9 +411,9 @@ mod tests {
         walk.feed(&[
             item("u0", "user", "an earlier request", None),
             item("a0", "assistant", "", Some("t0")),
-            item("a1", "assistant", "woken", Some("t1")),
+            item("a1", "assistant", "notified", Some("t1")),
         ]);
-        assert_eq!(texts(&walk.finish().unwrap()), ["woken"]);
+        assert_eq!(texts(&walk.finish().unwrap()), ["notified"]);
 
         let mut walk = TurnWalk::new("unknown");
         assert!(walk.feed(&[item("u0", "user", "hello", None)]));

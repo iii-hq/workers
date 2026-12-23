@@ -19,9 +19,38 @@ pub const CALLBACK_PATH: &str = "/mcp-client/oauth/callback";
 /// How long a started sign-in waits for its callback.
 pub const LOGIN_TTL: Duration = Duration::from_secs(600);
 
-/// The redirect URI of every sign-in, on the engine's http port.
-pub fn redirect_uri(port: Option<u16>) -> String {
-    format!("http://127.0.0.1:{}{CALLBACK_PATH}", port.unwrap_or(3111))
+/// `III_MCP_CLIENT_PUBLIC_URL` as a base for the redirect URI: an `https`
+/// origin (or `http` on a loopback host), with no path, query or user.
+/// Anything else is refused, with why.
+pub fn public_url_from(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value.trim())
+        .map_err(|e| format!("III_MCP_CLIENT_PUBLIC_URL is not a URL: {e}"))?;
+    let secure = url.scheme() == "https"
+        || (url.scheme() == "http" && crate::config::is_loopback(url.host()));
+    if !secure {
+        return Err("III_MCP_CLIENT_PUBLIC_URL must be https, or http on a loopback host".into());
+    }
+    if url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(
+            "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query, fragment, user or password".into(),
+        );
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// The redirect URI of a sign-in: on the public address the browser reaches
+/// the http worker at, when one is set, so the browser comes straight back
+/// to the engine; else on the engine's own http port.
+pub fn redirect_uri_with(public: Option<&str>, port: Option<u16>) -> String {
+    match public {
+        Some(base) => format!("{base}{CALLBACK_PATH}"),
+        None => format!("http://127.0.0.1:{}{CALLBACK_PATH}", port.unwrap_or(3111)),
+    }
 }
 
 /// The `state` pair of a callback address; `None` without one.
@@ -65,6 +94,9 @@ pub fn login_error_text(error: &AuthError) -> String {
         | AuthError::AuthorizationServersUnavailable { .. }
         | AuthError::HttpError(_)
         | AuthError::UrlError(_) => METADATA,
+        AuthError::CredentialStoreError(reason) if reason == crate::credential_store::SCOPE_REFUSED => {
+            "sign-in refused: the provider granted more scopes than the entry permits"
+        }
         AuthError::CredentialStoreError(_) => {
             "the sign-in session could not be saved: the secrets worker did not answer"
         }
@@ -171,6 +203,16 @@ impl<S> PendingLogins<S> {
                 expires_at,
             },
         );
+    }
+
+    /// Select the account lock before consuming the state. Cancellation
+    /// while waiting still wins when take_if checks the state again.
+    pub(crate) fn server_for(&self, state: &str) -> Option<String> {
+        self.by_state
+            .lock()
+            .unwrap()
+            .get(state)
+            .map(|p| p.server.clone())
     }
 
     /// The server and session `state` started; once.
@@ -352,10 +394,39 @@ mod tests {
     #[test]
     fn redirect_uri_uses_the_http_port_or_3111() {
         assert_eq!(
-            redirect_uri(Some(8080)),
+            redirect_uri_with(None, Some(8080)),
             "http://127.0.0.1:8080/mcp-client/oauth/callback"
         );
-        assert_eq!(redirect_uri(None), CB);
+        assert_eq!(redirect_uri_with(None, None), CB);
+    }
+
+    #[test]
+    fn a_public_url_puts_the_redirect_where_the_browser_reaches_the_engine() {
+        let base = public_url_from("https://engine.example.ts.net:3111/").unwrap();
+        assert_eq!(base, "https://engine.example.ts.net:3111");
+        assert_eq!(
+            redirect_uri_with(Some(&base), Some(8080)),
+            "https://engine.example.ts.net:3111/mcp-client/oauth/callback"
+        );
+        assert_eq!(
+            public_url_from("http://127.0.0.1:3111").unwrap(),
+            "http://127.0.0.1:3111"
+        );
+        assert_eq!(
+            public_url_from("http://localhost:3111").unwrap(),
+            "http://localhost:3111"
+        );
+        for refused in [
+            "http://engine.example.com",
+            "https://engine.example.com/base",
+            "https://engine.example.com/?x=1",
+            "https://user@engine.example.com",
+            "https://:pw@engine.example.com",
+            "https://engine.example.com/#x",
+            "not a url",
+        ] {
+            assert!(public_url_from(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

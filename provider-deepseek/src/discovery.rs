@@ -10,6 +10,7 @@ use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -17,12 +18,10 @@ use serde_json::Value;
 /// Derive the models endpoint from the generation endpoint. DeepSeek's
 /// OpenAI surface is rooted at the bare host (`/chat/completions`,
 /// `/models`), so the same sibling rule serves custom `/v1/…` gateways.
-pub fn models_url(api_url: &str) -> String {
-    api_url
-        .trim_end_matches('/')
-        .strip_suffix("/chat/completions")
-        .map(|base| format!("{base}/models"))
-        .unwrap_or_else(|| "https://api.deepseek.com/models".to_string())
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
+    sibling_url(api_url, &["/chat/completions"], "models")
 }
 
 /// `{ "data": [ { "id": … } ] }` → enriched catalog rows. Ids are taken
@@ -93,7 +92,12 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_API_URL);
-    match fetch_live_models(http, &models_url(api_url), credential_parts(&credential)).await {
+    let Some(url) = models_url(api_url) else {
+        return Err(upstream_unavailable(
+            "no models endpoint for the configured api_url: it must end in /chat/completions",
+        ));
+    };
+    match fetch_live_models(http, &url, credential_parts(&credential)).await {
         FetchOutcome::Ok(models) => {
             let count = models.len();
             router_client::reconcile(iii, models, token.as_deref()).await?;
@@ -133,21 +137,30 @@ mod tests {
     fn models_url_is_the_sibling_of_the_generation_endpoint() {
         assert_eq!(
             models_url(DEFAULT_API_URL),
-            "https://api.deepseek.com/models"
+            Some("https://api.deepseek.com/models".into())
         );
         assert_eq!(
             models_url("https://api.deepseek.com/chat/completions/"),
-            "https://api.deepseek.com/models"
+            Some("https://api.deepseek.com/models".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/chat/completions"),
-            "http://127.0.0.1:9999/v1/models"
+            Some("http://127.0.0.1:9999/v1/models".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.deepseek.com/models"
+            models_url("https://proxy.example/v1/chat/completions?beta=true"),
+            Some("https://proxy.example/v1/models".into())
         );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/custom#/chat/completions",
+            "https://proxy.example/v1",
+            "https://chat/completions",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]
@@ -156,16 +169,13 @@ mod tests {
             "object": "list",
             "data": [
                 { "id": "deepseek-flash", "object": "model", "owned_by": "deepseek" },
-                { "id": "deepseek-v4-pro", "object": "model", "owned_by": "deepseek" },
                 { "id": "", "object": "model" },
                 { "object": "model" },
             ]
         });
         let models = parse_live_models(&json);
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["deepseek-flash", "deepseek-v4-pro"]);
-        assert_eq!(models[1].context_window, 1_000_000);
-        assert_eq!(models[1].display_name.as_deref(), Some("DeepSeek V4 Pro"));
+        assert_eq!(ids, ["deepseek-flash"]);
         // The live id is `deepseek-flash`; a row keyed on the retired
         // `deepseek-v4-flash` left flash on the 65K/8K unknown-model defaults.
         assert_eq!(models[0].context_window, 1_000_000);

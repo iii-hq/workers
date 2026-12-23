@@ -10,8 +10,11 @@ set -Eeuo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/../../.." && pwd)
 artifact_dir=${HARNESS_QUICKSTART_ARTIFACTS_DIR:-"$repo_root/target/harness-quickstart"}
-install_url=${III_INSTALL_URL:-https://install.iii.dev/iii/main/install.sh}
 cli_channel=${III_CLI_CHANNEL:-rc}
+# The installer the Install page documents, one script per channel. It downloads
+# from the CDN; install.iii.dev's script asks the GitHub API without a token
+# (60 calls an hour per IP), which failed Step 1 on shared addresses.
+install_url=${III_INSTALL_URL:-https://iii.dev/registry/install/iii/$cli_channel.sh}
 worker_tag=${III_WORKER_TAG:-latest}
 release_worker=${HARNESS_QUICKSTART_RELEASE_WORKER:-}
 release_version=${HARNESS_QUICKSTART_RELEASE_VERSION:-}
@@ -482,7 +485,7 @@ wait_for_terminal_turns() {
     for ((attempt = 0; attempt < wait_seconds; attempt++)); do
       response=$("$iii_bin" call harness::status --port "$engine_port" \
         --json "{\"session_id\":\"$session_id\",\"verbose\":true}" 2>>"$log_dir/terminal-status.log" || true)
-      if jq -e '.status == "completed" and (.expects_wake // false) == false' \
+      if jq -e '.status == "completed" and ((.observing // false) or (.expects_wake // false)) == false' \
         <<<"$response" >/dev/null 2>&1; then
         statuses=$(jq -c \
           --arg session_id "$session_id" \
@@ -517,7 +520,7 @@ verify_first_capability() {
     response=$("$iii_bin" call harness::status --port "$engine_port" \
       --json "{\"session_id\":\"$session_id\",\"verbose\":true}" \
       2>>"$log_dir/first-capability-terminal.log" || true)
-    if jq -e '.status == "completed" and (.expects_wake // false) == false' \
+    if jq -e '.status == "completed" and ((.observing // false) or (.expects_wake // false)) == false' \
       <<<"$response" >/dev/null 2>&1; then
       completed=1
       break
@@ -573,13 +576,13 @@ verify_first_capability() {
     --arg function "$capability_function" \
     --arg output_marker "$capability_output_marker" \
     --arg status "$(jq -r '.status' <<<"$response")" \
-    --argjson expects_wake "$(jq -c '.expects_wake // false' <<<"$response")" \
+    --argjson observing "$(jq -c '(.observing // false) or (.expects_wake // false)' <<<"$response")" \
     --argjson call_count "$call_count" \
     --argjson successful_result_count "$result_count" \
     '{
       schema_version: 1,
       session_id: $session_id,
-      terminal: {status: $status, expects_wake: $expects_wake},
+      terminal: {status: $status, observing: $observing},
       function: $function,
       output_marker: $output_marker,
       call_count: $call_count,
@@ -739,13 +742,8 @@ log "Step 1/9: Install iii from $install_url (channel=$cli_channel)"
 log_command "curl -fsSL $install_url -o install.sh"
 curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
   "$install_url" -o "$run_root/install.sh"
-if [[ "$cli_channel" == "rc" ]]; then
-  log_command "sh install.sh --rc"
-  sh "$run_root/install.sh" --rc 2>&1 | tee "$log_dir/install.log"
-else
-  log_command "sh install.sh"
-  sh "$run_root/install.sh" 2>&1 | tee "$log_dir/install.log"
-fi
+log_command "sh install.sh --non-interactive"
+sh "$run_root/install.sh" --non-interactive 2>&1 | tee "$log_dir/install.log"
 iii_bin=$(command -v iii || true)
 [[ -n "$iii_bin" && -x "$iii_bin" ]] || die "iii CLI was not installed"
 log_command "iii --version"
@@ -790,6 +788,13 @@ fi
 log "Step 5/9: Verify registered functions"
 wait_for_functions
 wait_for_providers
+# Compose leaves a project up without a container that is not required and
+# failed to start, so the steps below can pass while a new user's project lacks
+# a worker (iii-directory 1.4.0 needed GLIBC_2.43 and died on glibc 2.39).
+dead=$(grep -ahoE "containers? ('[^']+'(, )?)+ failed and (is|are) not required" "$log_dir"/compose*.log \
+  | grep -oE "'[^']+'" | tr -d "'" | sort -u | paste -sd, -) || true
+[[ -z "$dead" ]] || die "workers that failed to start: $dead (see logs/compose.log)"
+ok "no declared worker failed to start"
 
 log "Step 6/9: Verify Sonnet 5.5 and Luna availability"
 wait_for_model anthropic claude-sonnet-5-5 "$artifact_dir/model-anthropic.json"

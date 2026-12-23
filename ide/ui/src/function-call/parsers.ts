@@ -164,8 +164,9 @@ export type ShellExecRequest = z.infer<typeof shellExecRequestSchema>
 export const shellExecBgRequestSchema = shellExecRequestSchema
 export type ShellExecBgRequest = ShellExecRequest
 
-/** `ExecResponse` — all 7 keys always present; `exit_code` null when
-    killed by signal/timeout. */
+/** `ExecResponse` — all 8 keys always present; `exit_code` null when
+    killed by signal/timeout. `output_open` is optional here only because
+    calls recorded before the field existed lack it. */
 export const shellExecResponseSchema = z.object({
   exit_code: z.nullable(z.number()),
   stdout: z.string(),
@@ -174,6 +175,7 @@ export const shellExecResponseSchema = z.object({
   timed_out: z.boolean(),
   stdout_truncated: z.boolean(),
   stderr_truncated: z.boolean(),
+  output_open: z.optional(z.boolean()),
 })
 export type ShellExecResponse = z.infer<typeof shellExecResponseSchema>
 

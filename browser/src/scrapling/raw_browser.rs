@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::config::{SecurityMode, WorkerConfig};
 use crate::scrapling::cdp::{CdpClient, CdpEvent, CdpSession, EventReceiver};
 use crate::scrapling::egress_gate::EgressGate;
+use crate::scrapling::fetch::{REDIRECT_REFUSED, RedirectCheck};
 use crate::scrapling::page::PageData;
 use crate::ssrf::SsrfPolicy;
 
@@ -152,7 +153,7 @@ const STEALTH_ARGS: &[&str] = &[
     "--disable-offer-upload-credit-cards",
     "--disable-background-timer-throttling",
     "--disable-new-content-rendering-timeout",
-    "--run-all-compositor-stages-before-draw",
+    // --run-all-compositor-stages-before-draw left out: stealth screenshots hung with it (MOT-6229).
     "--disable-client-side-phishing-detection",
     "--disable-backgrounding-occluded-windows",
     "--disable-layer-tree-host-memory-pressure",
@@ -182,7 +183,6 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--enable-tcp-fast-open",
     "--enable-surface-synchronization",
     "--disable-offer-upload-credit-cards",
-    "--run-all-compositor-stages-before-draw",
     "--autoplay-policy=user-gesture-required",
     "--enable-features=NetworkService,NetworkServiceInProcess,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
@@ -280,6 +280,7 @@ pub struct RawBrowserOptions {
     pub hide_canvas: bool,
     pub allow_webgl: bool,
     pub solve_cloudflare: bool,
+    pub redirect_check: Option<RedirectCheck>,
 }
 
 /// Upper clamp for `retry_delay` (seconds). `Duration::from_secs_f64` PANICS
@@ -342,6 +343,7 @@ impl RawBrowserOptions {
             hide_canvas: bool_field(payload, "hide_canvas", false)?,
             allow_webgl: bool_field(payload, "allow_webgl", true)?,
             solve_cloudflare,
+            redirect_check: None,
         })
     }
 
@@ -661,12 +663,13 @@ impl RawBrowser {
             None
         };
 
-        let (client, profile, remote) = if let Some(url) = &options.cdp_url {
+        // Drops run last to first: a cancelled start kills Chromium before its profile is removed.
+        let (profile, client, remote) = if let Some(url) = &options.cdp_url {
             (
+                None,
                 CdpClient::connect_websocket_url(url)
                     .await
                     .map_err(|e| e.to_string())?,
-                None,
                 true,
             )
         } else {
@@ -681,13 +684,16 @@ impl RawBrowser {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))
             {
-                certify_chromium(&executable)?;
+                let executable = executable.clone();
+                tokio::task::spawn_blocking(move || certify_chromium(&executable))
+                    .await
+                    .map_err(|e| e.to_string())??;
             }
             let profile = TempProfile::new()?;
             let mut command =
                 launch_command(&executable, &profile.path, options, stealth, gate.as_ref());
             let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
-            (client, Some(profile), false)
+            (Some(profile), client, false)
         };
 
         initialize_root(&client, persistent && !remote).await?;
@@ -753,6 +759,7 @@ impl RawBrowser {
             }
             match result {
                 Ok(page) => return Ok(page),
+                Err(error) if error.starts_with(REDIRECT_REFUSED) => return Err(error),
                 Err(error) => last = Some(error),
             }
             if attempt + 1 < options.retries {
@@ -771,6 +778,8 @@ impl RawBrowser {
     ) -> Result<PageData, String> {
         let mut page = RawPage::open(&self.client, context_id, options, stealth).await?;
         let result = page.navigate(url, options).await;
+        // A refused navigation can fail the read of the page: report the refusal.
+        let result = page.check_refused().and(result);
         page.close().await;
         result
     }
@@ -928,6 +937,11 @@ struct RawPage {
     session: CdpSession,
     target_id: String,
     events: EventReceiver,
+    /// The first main-frame document request `redirect_check` refused.
+    refused: Arc<Mutex<Option<String>>>,
+    /// Answers paused requests in its own task: while a request of the main
+    /// frame is paused, `Page.navigate` and the page's other commands wait.
+    interceptor: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RawPage {
@@ -981,17 +995,33 @@ impl RawPage {
             };
             let session = client.session(session_id);
             let events = session.subscribe();
+            let paused = (intercepts(options) || options.redirect_check.is_some())
+                .then(|| session.subscribe());
             initialize_page(&session, options, stealth).await?;
-            Ok((session, events))
+            Ok((session, events, paused))
         }
         .await;
         match attach {
-            Ok((session, events)) => Ok(Self {
-                client: client.clone(),
-                session,
-                target_id,
-                events,
-            }),
+            Ok((session, events, paused)) => {
+                let refused = Arc::new(Mutex::new(None));
+                let interceptor = paused.map(|paused| {
+                    tokio::spawn(serve_paused(
+                        session.clone(),
+                        paused,
+                        options.clone(),
+                        target_id.clone(),
+                        refused.clone(),
+                    ))
+                });
+                Ok(Self {
+                    client: client.clone(),
+                    session,
+                    target_id,
+                    events,
+                    refused,
+                    interceptor,
+                })
+            }
             Err(error) => {
                 if let Ok(close) = client.send("Target.closeTarget", json!({"targetId": target_id}))
                 {
@@ -1137,9 +1167,10 @@ impl RawPage {
                 .map_err(|e| e.to_string())?
                 .await
                 .map_err(|e| e.to_string())?;
-            let body = decode_network_body(&body, charset(content_type).as_deref())?;
-            let document = crate::scrapling::dom::parse(&body);
-            crate::scrapling::dom::outer_html(document.root())
+            text_as_html(decode_network_body(
+                &body,
+                charset(content_type).as_deref(),
+            )?)
         };
         let mut captured_xhr = Vec::new();
         for id in xhr_ids {
@@ -1163,6 +1194,8 @@ impl RawPage {
                 .and_then(charset)
                 .or_else(|| Some("utf-8".to_string())),
             html,
+            raw: None,
+            document_markdown: None,
             captured_xhr,
         })
     }
@@ -1192,83 +1225,16 @@ impl RawPage {
             .unwrap_or(Value::Null))
     }
 
-    async fn intercept(&self, event: &CdpEvent, options: &RawBrowserOptions) -> Result<(), String> {
-        let request_id = event
-            .params
-            .get("requestId")
-            .and_then(Value::as_str)
-            .ok_or("Fetch.requestPaused returned no requestId")?;
-        let resource = event
-            .params
-            .get("resourceType")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let host = event
-            .params
-            .pointer("/request/url")
-            .and_then(Value::as_str)
-            .and_then(|url| url::Url::parse(url).ok())
-            .and_then(|url| url.host_str().map(str::to_string));
-        let blocked = (options.disable_resources && BLOCKED_RESOURCE_TYPES.contains(&resource))
-            || host.as_deref().is_some_and(|host| {
-                options
-                    .blocked_domains
-                    .iter()
-                    .any(|domain| domain_matches(host, domain))
-                    || (options.block_ads
-                        && ad_domains()
-                            .iter()
-                            .any(|domain| domain_matches(host, domain)))
-            });
-        let (method, params) = if blocked {
-            (
-                "Fetch.failRequest",
-                json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
-            )
-        } else {
-            ("Fetch.continueRequest", json!({"requestId": request_id}))
-        };
-        self.session
-            .send(method, params)
-            .map_err(|e| e.to_string())?
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    async fn authenticate(
-        &self,
-        event: &CdpEvent,
-        options: &RawBrowserOptions,
-    ) -> Result<(), String> {
-        let request_id = event
-            .params
-            .get("requestId")
-            .and_then(Value::as_str)
-            .ok_or("Fetch.authRequired returned no requestId")?;
-        let is_proxy = event
-            .params
-            .pointer("/authChallenge/source")
-            .and_then(Value::as_str)
-            == Some("Proxy");
-        let response = if let (true, Some((username, password))) = (is_proxy, &options.proxy_auth) {
-            json!({
-                "response": "ProvideCredentials",
-                "username": username,
-                "password": password
-            })
-        } else {
-            json!({"response": "Default"})
-        };
-        self.session
-            .send(
-                "Fetch.continueWithAuth",
-                json!({"requestId": request_id, "authChallengeResponse": response}),
-            )
-            .map_err(|error| error.to_string())?
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(())
+    fn check_refused(&self) -> Result<(), String> {
+        match self
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            Some(url) => Err(format!("{REDIRECT_REFUSED}{url}")),
+            None => Ok(()),
+        }
     }
 
     async fn page_html(&self) -> Result<String, String> {
@@ -1316,17 +1282,6 @@ impl RawPage {
         document_request: &mut Option<String>,
         xhr_ids: &mut Vec<String>,
     ) -> Result<(), String> {
-        match event.method.as_str() {
-            "Fetch.requestPaused" => {
-                self.intercept(&event, options).await?;
-                return Ok(());
-            }
-            "Fetch.authRequired" => {
-                self.authenticate(&event, options).await?;
-                return Ok(());
-            }
-            _ => {}
-        }
         handle_event(
             event,
             main_frame,
@@ -1503,7 +1458,7 @@ impl RawPage {
             )
             .await?;
             html = self.page_html().await?;
-            let Some(challenge) = cloudflare_challenge(&html) else {
+            let Some(challenge) = cloudflare_challenge(&html)? else {
                 return Ok(());
             };
             if challenge == "non-interactive" {
@@ -1734,6 +1689,9 @@ impl RawPage {
     }
 
     async fn close(&self) {
+        if let Some(interceptor) = &self.interceptor {
+            interceptor.abort();
+        }
         if let Ok(command) = self
             .client
             .send("Target.closeTarget", json!({"targetId": self.target_id}))
@@ -1873,6 +1831,132 @@ fn playwright_headers(headers: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+fn intercepts(options: &RawBrowserOptions) -> bool {
+    options.disable_resources
+        || options.block_ads
+        || !options.blocked_domains.is_empty()
+        || options.proxy_auth.is_some()
+}
+
+/// Answers every paused request and auth challenge of one page until it closes.
+async fn serve_paused(
+    session: CdpSession,
+    mut events: EventReceiver,
+    options: RawBrowserOptions,
+    main_frame: String,
+    refused: Arc<Mutex<Option<String>>>,
+) {
+    let mut authenticated = HashSet::new();
+    // Answers do not wait for their replies: one round trip per request falls
+    // behind the event channel on a page with thousands of requests.
+    while let Ok(event) = events.recv().await {
+        let _ = match event.method.as_str() {
+            "Fetch.requestPaused" => intercept(&session, &event, &options, &main_frame, &refused),
+            "Fetch.authRequired" => authenticate(&session, &event, &options, &mut authenticated),
+            _ => Ok(()),
+        };
+    }
+}
+
+fn intercept(
+    session: &CdpSession,
+    event: &CdpEvent,
+    options: &RawBrowserOptions,
+    main_frame: &str,
+    refused: &Mutex<Option<String>>,
+) -> Result<(), String> {
+    let request_id = event
+        .params
+        .get("requestId")
+        .and_then(Value::as_str)
+        .ok_or("Fetch.requestPaused returned no requestId")?;
+    let resource = event
+        .params
+        .get("resourceType")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let url = event
+        .params
+        .pointer("/request/url")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string));
+    // Robots is about pages: only the main frame's document requests are checked.
+    let disallowed = resource == "Document"
+        && event.params.get("frameId").and_then(Value::as_str) == Some(main_frame)
+        && options
+            .redirect_check
+            .as_ref()
+            .is_some_and(|check| !(check.0)(url));
+    if disallowed {
+        refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| url.to_string());
+    }
+    let blocked = disallowed
+        || (options.disable_resources && BLOCKED_RESOURCE_TYPES.contains(&resource))
+        || host.as_deref().is_some_and(|host| {
+            options
+                .blocked_domains
+                .iter()
+                .any(|domain| domain_matches(host, domain))
+                || (options.block_ads
+                    && ad_domains()
+                        .iter()
+                        .any(|domain| domain_matches(host, domain)))
+        });
+    let (method, params) = if blocked {
+        (
+            "Fetch.failRequest",
+            json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+        )
+    } else {
+        ("Fetch.continueRequest", json!({"requestId": request_id}))
+    };
+    session.send(method, params).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn authenticate(
+    session: &CdpSession,
+    event: &CdpEvent,
+    options: &RawBrowserOptions,
+    authenticated: &mut HashSet<String>,
+) -> Result<(), String> {
+    let request_id = event
+        .params
+        .get("requestId")
+        .and_then(Value::as_str)
+        .ok_or("Fetch.authRequired returned no requestId")?;
+    let is_proxy = event
+        .params
+        .pointer("/authChallenge/source")
+        .and_then(Value::as_str)
+        == Some("Proxy");
+    let response = match (is_proxy, &options.proxy_auth) {
+        // Chromium asks again for the same request when the proxy refuses them.
+        (true, Some((username, password))) if authenticated.insert(request_id.to_string()) => {
+            json!({
+                "response": "ProvideCredentials",
+                "username": username,
+                "password": password
+            })
+        }
+        (true, Some(_)) => json!({"response": "CancelAuth"}),
+        _ => json!({"response": "Default"}),
+    };
+    session
+        .send(
+            "Fetch.continueWithAuth",
+            json!({"requestId": request_id, "authChallengeResponse": response}),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 async fn initialize_root(client: &CdpClient, persistent: bool) -> Result<(), String> {
     client
         .send("Browser.getVersion", json!({}))
@@ -1956,15 +2040,17 @@ async fn initialize_page(
         .map_err(|e| e.to_string())?
         .await
         .map_err(|e| e.to_string())?;
-    if options.disable_resources
-        || options.block_ads
-        || !options.blocked_domains.is_empty()
-        || options.proxy_auth.is_some()
-    {
+    if intercepts(options) || options.redirect_check.is_some() {
+        // The redirect check alone needs only document requests paused.
+        let pattern = if intercepts(options) {
+            json!({"urlPattern": "*", "requestStage": "Request"})
+        } else {
+            json!({"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"})
+        };
         page.send(
             "Fetch.enable",
             json!({
-                "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
+                "patterns": [pattern],
                 "handleAuthRequests": options.proxy_auth.is_some()
             }),
         )
@@ -2224,20 +2310,34 @@ fn domain_matches(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-fn cloudflare_challenge(html: &str) -> Option<&'static str> {
-    for challenge in ["non-interactive", "managed", "interactive"] {
-        if html.contains(&format!("cType: '{challenge}'")) {
-            return Some(challenge);
-        }
+/// The Cloudflare browser-check marker in a page; never `"embedded"` (see `cloudflare_challenge`).
+pub(crate) fn cloudflare_challenge_type(html: &str) -> Option<&'static str> {
+    ["non-interactive", "managed", "interactive"]
+        .into_iter()
+        .find(|challenge| html.contains(&format!("cType: '{challenge}'")))
+}
+
+fn cloudflare_challenge(html: &str) -> Result<Option<&'static str>, String> {
+    if let Some(challenge) = cloudflare_challenge_type(html) {
+        return Ok(Some(challenge));
     }
-    let document = crate::scrapling::dom::parse(html);
-    crate::scrapling::query::css_query(
+    let document = crate::scrapling::dom::parse(html)?;
+    Ok(crate::scrapling::query::css_query(
         &document,
         None,
         "script[src*='challenges.cloudflare.com/turnstile/v']",
     )
     .is_ok_and(|matches| !matches.is_empty())
-    .then_some("embedded")
+    .then_some("embedded"))
+}
+
+/// A document that is not HTML, as HTML. Past the parser's limit it stays as
+/// it came, like an HTML page: whoever parses it next reports the limit.
+fn text_as_html(body: String) -> String {
+    match crate::scrapling::dom::parse(&body) {
+        Ok(document) => crate::scrapling::dom::outer_html(document.root()),
+        Err(_) => body,
+    }
 }
 
 fn challenge_frame_id(tree: &Value) -> Option<&str> {
@@ -2576,17 +2676,17 @@ mod tests {
         );
         assert_eq!(
             cloudflare_challenge("<script>cType: 'managed'</script>"),
-            Some("managed")
+            Ok(Some("managed"))
         );
         assert_eq!(
             cloudflare_challenge(
                 "<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'>"
             ),
-            Some("embedded")
+            Ok(Some("embedded"))
         );
         assert_eq!(
             cloudflare_challenge("<p>https://challenges.cloudflare.com/turnstile/v0/api.js</p>"),
-            None
+            Ok(None)
         );
         let tree = json!({
             "frame": {"id": "root", "url": "https://example.test"},
@@ -2603,6 +2703,11 @@ mod tests {
             Some((10.0, 20.0))
         );
         assert_eq!(box_origin(&json!([10, 20, 10, 20, 10, 20, 10, 20])), None);
+        // Past the parser's limit nobody looked: not the same as no challenge.
+        let huge = "<br>".repeat(crate::scrapling::dom::MAX_NODES);
+        assert!(cloudflare_challenge(&huge).is_err());
+        assert_eq!(text_as_html(huge.clone()), huge);
+        assert_eq!(text_as_html("a".into()), "<html><body>a</body></html>");
     }
 
     #[test]
@@ -2833,6 +2938,7 @@ mod tests {
             .map(str::to_string)
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
+        assert!(!actual.contains(&"--run-all-compositor-stages-before-draw".to_string()));
         assert_eq!(
             scrapling_browser_args(&options, true),
             STEALTH_DEFAULT_ARGS
@@ -2870,6 +2976,21 @@ mod tests {
             ]
             .map(str::to_string)
         );
+    }
+
+    #[test]
+    fn only_the_four_options_pause_requests() {
+        for (payload, paused) in [
+            (json!({}), false),
+            (json!({"proxy": "http://proxy.test:8080"}), false),
+            (json!({"proxy": "http://user:pass@proxy.test:8080"}), true),
+            (json!({"disable_resources": true}), true),
+            (json!({"block_ads": true}), true),
+            (json!({"blocked_domains": ["ads.test"]}), true),
+        ] {
+            let options = RawBrowserOptions::from_payload(&payload).unwrap();
+            assert_eq!(intercepts(&options), paused, "{payload}");
+        }
     }
 
     #[tokio::test]
@@ -2914,5 +3035,331 @@ mod tests {
         assert_eq!(page.status, Some(200));
         assert!(page.html.contains("raw cdp works"), "{}", page.html);
         server.abort();
+    }
+
+    // Fetch.enable pauses every request of the page; these hung for 180 s per
+    // attempt while Page.navigate waited for its paused document request.
+    #[tokio::test]
+    async fn paused_requests_are_answered_while_the_page_loads() {
+        let executable = std::env::var_os("SCRAPLING_CHROMIUM_EXECUTABLE")
+            .map(PathBuf::from)
+            .or_else(|| crate::functions::doctor::detect_executable(&WorkerConfig::default()));
+        let Some(executable) = executable.filter(|path| certify_chromium(path).is_ok()) else {
+            return;
+        };
+        let mut safe = WorkerConfig::default();
+        safe.scrapling.chromium_executable = executable.display().to_string();
+        safe.scrapling.allow_loopback = true;
+        let mut compat = safe.clone();
+        compat.scrapling.security_mode = SecurityMode::Compat;
+        async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(Duration::from_secs(60), future)
+                .await
+                .expect("a paused request was never answered")
+        }
+        let fetch = |config: &WorkerConfig, url: String, payload: Value, stealth: bool| {
+            let config = config.clone();
+            within(async move {
+                let options = RawBrowserOptions::from_payload(&payload).unwrap();
+                let browser = RawBrowser::start(&config, &options, stealth, false).await?;
+                browser.fetch(&url, &options, stealth).await
+            })
+        };
+
+        // Safe mode reaches the origin through the egress gate. Compat mode
+        // sends every request to a proxy with a password, which also serves
+        // the page, so the hosts below never need DNS.
+        let (origin, origin_log, origin_server) = paused_request_server(None).await;
+        let (proxy, proxy_log, proxy_server) = paused_request_server(Some("user:pass")).await;
+        let page = format!("http://{origin}/page");
+        let proxied = |option: &str, value: &Value, password: &str| {
+            let proxy = format!("http://user:{password}@{proxy}");
+            json!({"retries": 1, "timeout": 5000, option: value, "proxy": proxy})
+        };
+        // The page's image, an image on blocked.test and an ad script; only
+        // the page served through the proxy has the last two.
+        let entries = [
+            "127.0.0.1/img.png",
+            "blocked.test/b.png",
+            "doubleclick.net/ads.js",
+        ];
+        for stealth in [false, true] {
+            for (option, value, expected) in [
+                ("disable_resources", json!(true), [false, false, true]),
+                (
+                    "blocked_domains",
+                    json!(["blocked.test"]),
+                    [true, false, true],
+                ),
+                ("block_ads", json!(true), [true, true, false]),
+            ] {
+                origin_log.lock().unwrap().clear();
+                let payload = json!({"retries": 1, "timeout": 5000, option: value});
+                let fetched = fetch(&safe, page.clone(), payload, stealth).await;
+                assert!(fetched.unwrap().html.contains("page"), "{option}");
+                let seen = origin_log.lock().unwrap().clone();
+                assert_eq!(
+                    seen.contains(&entries[0].to_string()),
+                    expected[0],
+                    "{option}: {seen:?}"
+                );
+
+                proxy_log.lock().unwrap().clear();
+                let payload = proxied(option, &value, "pass");
+                let fetched =
+                    fetch(&compat, format!("http://{proxy}/page"), payload, stealth).await;
+                assert!(fetched.unwrap().html.contains("page"), "{option}");
+                let seen = proxy_log.lock().unwrap().clone();
+                assert_eq!(
+                    entries.map(|e| seen.contains(&e.to_string())),
+                    expected,
+                    "{option}: {seen:?}"
+                );
+                assert!(seen.contains(&"407 127.0.0.1/page".to_string()), "{seen:?}");
+            }
+            // Credentials are offered once per request: a wrong password fails, it does not loop.
+            proxy_log.lock().unwrap().clear();
+            let payload = proxied("block_ads", &json!(true), "wrong");
+            let fetched = fetch(&compat, format!("http://{proxy}/page"), payload, stealth).await;
+            let seen = proxy_log.lock().unwrap().clone();
+            let page_requests = seen.iter().filter(|e| e.ends_with("127.0.0.1/page"));
+            assert!(fetched.is_err(), "{seen:?}");
+            assert_eq!(page_requests.collect::<Vec<_>>(), ["407 127.0.0.1/page"; 2]);
+        }
+        proxy_server.abort();
+
+        let options = RawBrowserOptions::from_payload(
+            &json!({"retries": 1, "timeout": 5000, "blocked_domains": ["blocked.test"]}),
+        )
+        .unwrap();
+        within(async {
+            // A session opens a new page for every fetch, each with its own task.
+            let browser = RawBrowser::start(&safe, &options, false, true).await?;
+            for _ in 0..2 {
+                origin_log.lock().unwrap().clear();
+                let fetched = browser.fetch_session(&page, &options, false, false).await?;
+                assert!(fetched.html.contains("page"));
+                assert!(origin_log.lock().unwrap().contains(&entries[0].to_string()));
+            }
+            let shot = browser.screenshot(&page, &options, false, false, "png").await?;
+            assert_eq!(shot.1, "image/png");
+
+            // Thousands of paused requests, more than the event channel holds.
+            let many = RawBrowserOptions::from_payload(
+                &json!({"retries": 1, "timeout": 30000, "blocked_domains": ["blocked.test"]}),
+            )
+            .unwrap();
+            origin_log.lock().unwrap().clear();
+            let started = Instant::now();
+            let url = format!("http://{origin}/many");
+            browser.fetch_session(&url, &many, false, false).await?;
+            let images = origin_log.lock().unwrap().iter().filter(|e| e.ends_with(".png")).count();
+            assert_eq!(images, 3000, "after {:?}", started.elapsed());
+
+            // The image never answers: the page ends on its deadline and close() stops the task.
+            let slow = RawBrowserOptions::from_payload(
+                &json!({"timeout": 2000, "network_idle": true, "blocked_domains": ["blocked.test"]}),
+            )
+            .unwrap();
+            let mut paused = RawPage::open(&browser.client, None, &slow, false).await?;
+            let loaded = paused.navigate(&format!("http://{origin}/slow"), &slow).await;
+            assert!(loaded?.html.contains("slow"));
+            paused.close().await;
+            let task = paused.interceptor.take().expect("no task for blocked_domains");
+            let stopped = tokio::time::timeout(Duration::from_secs(5), task).await;
+            assert!(stopped.expect("close() left the task running").unwrap_err().is_cancelled());
+
+            let plain = RawBrowserOptions::from_payload(&json!({})).unwrap();
+            let blank = RawPage::open(&browser.client, None, &plain, false).await?;
+            assert!(blank.interceptor.is_none());
+            blank.close().await;
+            browser.shutdown().await;
+            Ok::<_, String>(())
+        })
+        .await
+        .unwrap();
+        origin_server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_main_frame_navigation_is_never_requested() {
+        let executable = std::env::var_os("SCRAPLING_CHROMIUM_EXECUTABLE")
+            .map(PathBuf::from)
+            .or_else(|| crate::functions::doctor::detect_executable(&WorkerConfig::default()));
+        let Some(executable) = executable.filter(|path| certify_chromium(path).is_ok()) else {
+            return;
+        };
+        let origin = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = origin.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = origin.accept().await.unwrap();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&request[..read]).to_string();
+                    let path = head
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string();
+                    let (status, location, body) = match path.as_str() {
+                        "/r" => ("302 Found", "Location: /private\r\n", ""),
+                        "/js" => (
+                            "200 OK",
+                            "",
+                            "<script>location.replace('/private')</script>",
+                        ),
+                        "/meta" => (
+                            "200 OK",
+                            "",
+                            "<meta http-equiv=\"refresh\" content=\"0;url=/private\">",
+                        ),
+                        // Navigates while the fetch reads it, so the read itself fails.
+                        "/late" => (
+                            "200 OK",
+                            "",
+                            "<script>Object.defineProperty(document.documentElement, 'outerHTML', {get() { setTimeout(() => location.replace('/private')); return new Promise(() => {}) }})</script>",
+                        ),
+                        "/frame" => (
+                            "200 OK",
+                            "",
+                            "<iframe src=\"/private\"></iframe><img src=\"/private\">",
+                        ),
+                        _ => ("200 OK", "", "<p>page</p>"),
+                    };
+                    // Chromium may also ask for the icon of the page it shows.
+                    if path != "/favicon.ico" {
+                        log.lock().unwrap().push(path);
+                    }
+                    let _ = socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status}\r\n{location}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        let mut config = WorkerConfig::default();
+        config.scrapling.chromium_executable = executable.display().to_string();
+        config.scrapling.allow_loopback = true;
+        // The wait lets the page navigate before it is read, also on a slow machine.
+        let mut options =
+            RawBrowserOptions::from_payload(&json!({"retries": 3, "timeout": 5000, "wait": 500}))
+                .unwrap();
+        options.redirect_check = Some(RedirectCheck(Arc::new(|url: &str| {
+            !url.ends_with("/private")
+        })));
+        for stealth in [false, true] {
+            for path in ["/r", "/js", "/meta", "/late"] {
+                seen.lock().unwrap().clear();
+                let fetched = tokio::time::timeout(Duration::from_secs(30), async {
+                    let browser = RawBrowser::start(&config, &options, stealth, false).await?;
+                    browser
+                        .fetch(&format!("http://{address}{path}"), &options, stealth)
+                        .await
+                })
+                .await
+                .expect("raw browser fetch timed out");
+                let requested = seen.lock().unwrap().clone();
+                assert_eq!(
+                    fetched.err(),
+                    Some(format!("{REDIRECT_REFUSED}http://{address}/private")),
+                    "{path}: {requested:?}"
+                );
+                // One request, no retry, and the refused target never asked for.
+                assert_eq!(requested, [path], "stealth {stealth}");
+            }
+        }
+        // Robots is about pages: an iframe or an image is not checked, even
+        // when disable_resources makes Chromium pause every request.
+        seen.lock().unwrap().clear();
+        options.disable_resources = true;
+        let browser = RawBrowser::start(&config, &options, false, false)
+            .await
+            .unwrap();
+        let page = browser
+            .fetch(&format!("http://{address}/frame"), &options, false)
+            .await
+            .unwrap();
+        assert!(page.html.contains("iframe"), "{}", page.html);
+        assert!(seen.lock().unwrap().contains(&"/private".to_string()));
+        server.abort();
+    }
+
+    /// An origin that is also an HTTP proxy, so compat Chromium sends it every
+    /// request, ad hosts included. It logs `host/path`, prefixed by `407 ` when
+    /// it asked for proxy credentials.
+    async fn paused_request_server(
+        credentials: Option<&str>,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = log.clone();
+        let authorization = credentials.map(|c| {
+            format!("proxy-authorization: basic {}", STANDARD.encode(c)).to_ascii_lowercase()
+        });
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (seen, authorization) = (seen.clone(), authorization.clone());
+                tokio::spawn(async move {
+                    let mut request = [0; 8192];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+                    let target = head.split_whitespace().nth(1).unwrap_or_default();
+                    let path = url::Url::parse(target)
+                        .map_or_else(|_| target.to_string(), |url| url.path().to_string());
+                    let host = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("host: "))
+                        .and_then(|host| host.split(':').next())
+                        .unwrap_or_default();
+                    if authorization
+                        .as_ref()
+                        .is_some_and(|a| !head.contains(a.as_str()))
+                    {
+                        seen.lock().unwrap().push(format!("407 {host}{path}"));
+                        let _ = socket.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        return;
+                    }
+                    seen.lock().unwrap().push(format!("{host}{path}"));
+                    let body = match path.as_str() {
+                        "/page" if authorization.is_some() => "<p>page</p><img src=\"/img.png\"><img src=\"http://blocked.test/b.png\"><script src=\"http://doubleclick.net/ads.js\"></script>".to_string(),
+                        "/page" => "<p>page</p><img src=\"/img.png\">".to_string(),
+                        "/slow" => "<p>slow</p><img src=\"/hang\">".to_string(),
+                        "/many" => (0..3000).map(|i| format!("<img src=\"/{i}.png\">")).collect(),
+                        "/hang" => return std::future::pending().await,
+                        _ => String::new(),
+                    };
+                    let _ = socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        (address, log, server)
     }
 }

@@ -15,7 +15,7 @@ import {
   Separator,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, SlidersHorizontal } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { type CommitMessageConfig, modelLabel } from './use-commit-message'
 

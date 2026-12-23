@@ -24,7 +24,7 @@ import {
   SearchField,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { CaseSensitive, Check, ChevronDown, RefreshCw, Regex, SlidersHorizontal } from 'lucide-react'
+import { CaseSensitive, Check, ChevronDown, RefreshCw, Regex, SlidersHorizontal } from '@iii-workers/icons'
 import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type Glyph, GraphCell, glyphColor, MAX_LANES } from './CommitGraph'
 import type { ContextMenuAnchor } from './ContextMenu'

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ConfigFormProps } from '@iii-dev/console-ui'
-import { act, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { act, type InputHTMLAttributes, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,10 @@ vi.mock('@iii-dev/console-ui', () => ({
       {detail}
     </div>
   ),
-  Input: ({ onChange, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & {
+  Input: ({
+    onChange,
+    ...props
+  }: Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & {
     name: string
     onChange: (value: string) => void
   }) => {
@@ -133,11 +136,9 @@ describe('DirectoryConfigForm function search settings', () => {
 
     expect(html).toContain('<option value="judge" selected="">')
     expect(html).not.toContain('requires a local semantic model')
-    expect(html).toContain('judge-typesafe')
     expect(html).toContain('falls back to Hybrid (Lexical without the model)')
     expect(html).toContain('about 6000 ms')
-    expect(html).toContain('plays a tournament over the whole catalog')
-    expect(html).toContain('valid empty result')
+    expect(html).toContain('play a tournament over the whole catalog')
     expect(html).not.toContain('TYPESAFE_API_KEY')
     expect(html).not.toContain('type="password"')
     expect(html).not.toContain('function_search_jev')
@@ -146,7 +147,7 @@ describe('DirectoryConfigForm function search settings', () => {
   it('renders judge controls with defaults, numeric bounds and hot-reload guidance', () => {
     const html = renderConfiguration({})
 
-    expect(html).toContain('judge options apply without restarting')
+    expect(html).toContain('Changes apply without a restart')
     for (const [field, placeholder, bounds] of [
       ['function_search_judge_timeout_ms', '3000', ['min="1"', 'max="30000"', 'step="1"']],
       ['function_search_judge_min_relevance', '0.5', ['min="0"', 'max="1"', 'step="any"', 'inputMode="decimal"']],
@@ -166,7 +167,7 @@ describe('DirectoryConfigForm function search settings', () => {
   it('renders the judge question as one choice per capability by default', () => {
     const html = renderConfiguration({})
 
-    expect(html).toContain('Judge question')
+    expect(html).toContain('Decision model question')
     expect(html).toContain('<option value="choice" selected="">')
     expect(html).toContain('<option value="noul">')
   })
@@ -213,7 +214,7 @@ describe('DirectoryConfigForm function search settings', () => {
       expect(html).not.toContain(`${pointer}: ${message}`)
     }
     expect(html).toContain('/future_setting: Unknown setting error')
-    expect(html).toContain('There are 4 configuration errors')
+    expect(html).toContain('4 settings need fixing')
   })
 })
 
@@ -234,8 +235,16 @@ describe('DirectoryConfigForm numeric editing', () => {
       const [value, setValue] = useState<ConfigFormProps['value']>(initial)
       replaceValue = setValue
       return (
-        <DirectoryConfigForm id="iii-directory" schema={{}} value={value} errors={errors}
-          onChange={(next) => { saved(next); setValue(next) }} />
+        <DirectoryConfigForm
+          id="iii-directory"
+          schema={{}}
+          value={value}
+          errors={errors}
+          onChange={(next) => {
+            saved(next)
+            setValue(next)
+          }}
+        />
       )
     }
     container = document.createElement('div')
@@ -293,16 +302,17 @@ describe('DirectoryConfigForm numeric editing', () => {
     expect(container.textContent).toContain('Keep this host error')
   })
 
-  it.each(['function_search_judge_timeout_ms', 'function_search_judge_min_relevance'])(
-    'clears %s on blur to restore its worker default', async (field) => {
-      const form = await mountConfiguration({ [field]: 1, registry_search: false })
-      const input = form.input(field)
-      await act(async () => input.focus())
-      await type(input, '')
-      await act(async () => input.blur())
-      expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
-    },
-  )
+  it.each([
+    'function_search_judge_timeout_ms',
+    'function_search_judge_min_relevance',
+  ])('clears %s on blur to restore its worker default', async (field) => {
+    const form = await mountConfiguration({ [field]: 1, registry_search: false })
+    const input = form.input(field)
+    await act(async () => input.focus())
+    await type(input, '')
+    await act(async () => input.blur())
+    expect(form.saved).toHaveBeenCalledExactlyOnceWith({ registry_search: false })
+  })
 
   it('discards pending input when the host replaces the configured value', async () => {
     const form = await mountConfiguration({ function_search_judge_min_relevance: 0.5 })

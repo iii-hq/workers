@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 
@@ -31,25 +32,23 @@ pub async fn handle(deps: &Deps, req: LinkCardRequest) -> Result<LinkCardRespons
     }
     let root = super::metrics::resolve_root(deps, &req.session_id).await?;
     let session = deps.session().await;
-    let mut metadata = session
+    let metadata = session
         .metadata_of(&root)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session `{root}` does not exist")))?;
-    if let Some(existing) = metadata.get("kanban_ticket").and_then(Value::as_str) {
-        if existing != req.ticket {
-            return Err(HarnessError::InvalidRequest(format!(
-                "session `{root}` already links ticket `{existing}`"
-            )));
-        }
+    if metadata.get("kanban_ticket").and_then(Value::as_str) == Some(req.ticket.as_str()) {
         return Ok(LinkCardResponse {
             session_id: root,
             ticket: req.ticket,
         });
     }
-    metadata.insert("kanban_ticket".into(), Value::String(req.ticket.clone()));
-    // ponytail: session::set-meta replaces the whole object, so this read-modify-write can
-    // lose a concurrent metadata update; make session-manager expose an atomic merge if needed.
-    session.set_metadata(&root, metadata).await?;
+    // A merge, not a whole-map write: a concurrent metadata update survives.
+    session
+        .patch_meta(
+            &root,
+            &MetaPatch::set("kanban_ticket", Value::String(req.ticket.clone())),
+        )
+        .await?;
     Ok(LinkCardResponse {
         session_id: root,
         ticket: req.ticket,
@@ -116,12 +115,13 @@ mod tests {
                                 }})
                             })
                             .unwrap_or(Value::Null),
-                        "session::set-meta" => {
+                        "session::patch-meta" => {
                             store.metadata_writes += 1;
-                            store.sessions.insert(
-                                data["session_id"].as_str().unwrap().into(),
-                                data["metadata"].as_object().unwrap().clone(),
-                            );
+                            let session = data["session_id"].as_str().unwrap();
+                            let metadata = store.sessions.get_mut(session).unwrap();
+                            for (key, value) in data["set"].as_object().unwrap() {
+                                metadata.insert(key.clone(), value.clone());
+                            }
                             json!({})
                         }
                         "harness::state::compare-and-set" => {
@@ -233,37 +233,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_relinking_a_root_but_accepts_the_same_ticket() {
+    async fn relinking_a_root_replaces_its_ticket_and_the_same_ticket_writes_nothing() {
         let fixture = fixture().await;
         fixture.store.lock().unwrap().sessions.insert(
             "root".into(),
-            Map::from_iter([("kanban_ticket".into(), json!("KAN-597"))]),
+            Map::from_iter([
+                ("kanban_ticket".into(), json!("KAN-597")),
+                ("tenant".into(), json!("acme")),
+            ]),
         );
-        let error = handle(
-            &fixture.deps,
-            LinkCardRequest {
-                session_id: "root".into(),
-                ticket: "KAN-598".into(),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("already links ticket `KAN-597`"));
-        assert_eq!(
-            fixture.store.lock().unwrap().sessions["root"]["kanban_ticket"],
-            "KAN-597"
-        );
-        let linked = handle(
-            &fixture.deps,
-            LinkCardRequest {
-                session_id: "root".into(),
-                ticket: "KAN-597".into(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(linked.ticket, "KAN-597");
-        assert_eq!(fixture.store.lock().unwrap().metadata_writes, 0);
+        // The first call replaces KAN-597; the second is the same ticket and writes nothing.
+        for _ in 0..2 {
+            let linked = handle(
+                &fixture.deps,
+                LinkCardRequest {
+                    session_id: "root".into(),
+                    ticket: "KAN-598".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(linked.ticket, "KAN-598");
+            let store = fixture.store.lock().unwrap();
+            assert_eq!(store.sessions["root"]["kanban_ticket"], "KAN-598");
+            assert_eq!(store.sessions["root"]["tenant"], "acme");
+            assert_eq!(store.metadata_writes, 1);
+        }
     }
 
     #[tokio::test]

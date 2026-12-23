@@ -27,7 +27,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Database, Plus, Trash2 } from 'lucide-react'
+import { ChevronLeft, Database, Plus, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { BucketIcon } from '../lib/bucket-icons'
 import { ColorPicker, IconPicker } from './BucketAppearance'
@@ -218,7 +218,7 @@ function EditorHeader({
 }: {
   icon: ReactNode
   title: string
-  description: string
+  description?: string
   narrow: boolean
   onBack: () => void
   actions?: ReactNode
@@ -233,7 +233,7 @@ function EditorHeader({
       <span className="storage-cfg-editor-icon">{icon}</span>
       <div className="storage-cfg-editor-title">
         <h3>{title}</h3>
-        <p>{description}</p>
+        {description ? <p>{description}</p> : null}
       </div>
       {actions ? <div className="storage-cfg-editor-actions">{actions}</div> : null}
     </header>
@@ -247,7 +247,7 @@ function Section({
   children,
 }: {
   title: string
-  description: string
+  description?: string
   chip?: string
   children: ReactNode
 }) {
@@ -256,7 +256,7 @@ function Section({
       <div className="storage-cfg-section-head">
         <div>
           <h4>{title}</h4>
-          <p>{description}</p>
+          {description ? <p>{description}</p> : null}
         </div>
         {chip ? <Chip>{chip}</Chip> : null}
       </div>
@@ -312,33 +312,30 @@ function LocalEditor({
       <EditorHeader
         icon={<Database />}
         title="local storage"
-        description="Filesystem persistence and direct browser transfers."
+        description="Files on the engine host."
         narrow={narrow}
         onBack={onBack}
       />
       <div className="storage-cfg-editor-scroll">
-        <Section title="Filesystem" description="Objects and metadata are written directly by this worker.">
+        <Section title="Filesystem">
           <TextField
             id="storage-cfg-local-data-dir"
             path="providers/local/data_dir"
             label="Data directory"
             value={asString(local.data_dir)}
             placeholder="data/storage"
-            hint="Relative paths resolve from the worker process directory. Existing RustFS data is not imported automatically."
+            hint="Relative to the worker’s folder. Old RustFS data isn’t imported."
             error={fieldError(errors, 'providers', 'local', 'data_dir')}
             onChange={(next) => setLocalString('data_dir', next)}
           />
         </Section>
 
-        <Section
-          title="Direct transfers"
-          description="Serve signed uploads and downloads without routing file bytes through RPC."
-        >
+        <Section title="Direct transfers" description="Let browsers upload and download files directly.">
           <CheckField
             id="storage-cfg-local-http"
             path="providers/local/http"
             label="Enable the HTTP transfer server"
-            hint="Required by presignPost and local signed GET/PUT URLs. Inline getObject and putObject still work when disabled."
+            hint="Needed for signed upload and download links."
             checked={httpEnabled}
             onChange={(checked) => {
               if (checked) {
@@ -358,7 +355,7 @@ function LocalEditor({
                 label="Bind address"
                 value={asString(http.bind_address)}
                 placeholder="127.0.0.1:0"
-                hint="Use 0.0.0.0 with a fixed port to listen on LAN, VPN, or container interfaces."
+                hint="Use 0.0.0.0 and a fixed port to allow other machines."
                 error={fieldError(errors, 'providers', 'local', 'http', 'bind_address')}
                 onChange={(next) => setHttpString('bind_address', next)}
               />
@@ -368,7 +365,7 @@ function LocalEditor({
                 label="Public URL"
                 value={asString(http.public_url)}
                 placeholder="http://10.0.0.42:49200"
-                hint="The browser-visible URL returned in signatures; use the VPN, proxy, or mapped address here."
+                hint="The address browsers use to reach this server."
                 error={fieldError(errors, 'providers', 'local', 'http', 'public_url')}
                 onChange={(next) => setHttpString('public_url', next)}
               />
@@ -440,7 +437,7 @@ function NotificationFields({
   liveError,
 }: {
   ctx: CredentialContext
-  provider: Exclude<ReturnType<typeof providerOf>, 'local'>
+  provider: Exclude<ReturnType<typeof providerOf>, 'local' | 'worker'>
   /** As saved, why the poller is not running. */
   liveError?: string
 }) {
@@ -457,15 +454,12 @@ function NotificationFields({
   }
 
   return (
-    <Section
-      title="Object events"
-      description="Connect provider notifications to the storage::on-object-created and storage::on-object-deleted events."
-    >
+    <Section title="Object events" description="Fire events when files are added or removed.">
       <CheckField
         id={`storage-cfg-${name}-notifications`}
         path={`buckets/${name}/notifications`}
         label="Enable object event notifications"
-        hint="Saving starts or stops the provider poller immediately. Turning notifications off rejects the observers of this bucket (CONFIG_ERROR)."
+        hint="Turning this off stops this bucket’s observers."
         checked={notificationsEnabled}
         onChange={(checked) => {
           const next = { ...bucket }
@@ -486,7 +480,7 @@ function NotificationFields({
           label="SQS queue URL"
           value={asString(notifications.sqs_queue_url)}
           placeholder="https://sqs.us-east-1.amazonaws.com/123/events"
-          hint="The bucket must publish ObjectCreated and ObjectRemoved events to this queue. Saving reconnects the poller with the current region."
+          hint="The bucket must send ObjectCreated and ObjectRemoved events here."
           error={fieldError(errors, 'buckets', name, 'notifications', 'sqs_queue_url')}
           onChange={(next) => setNotification('sqs_queue_url', next)}
         />
@@ -514,7 +508,7 @@ function NotificationFields({
             onChange={(next) => setNotification('queue_id', next)}
           />
           {credential(ctx, 'notifications.api_token', 'Queue API token', {
-            hint: 'A Cloudflare API token with Queues read and write access.',
+            hint: 'Needs Queues read and write access.',
           })}
         </>
       ) : null}
@@ -578,9 +572,7 @@ function BucketEditor({
       {credential(ctx, 'access_key_id', 'Access key ID', {
         mode: 'identifier',
         placeholder: idPlaceholder,
-        hint: required
-          ? undefined
-          : 'Leave both keys empty to use the engine host’s credentials (environment, profile or instance role).',
+        hint: required ? undefined : 'Leave both empty to use the engine host’s credentials.',
       })}
       {credential(ctx, 'secret_access_key', 'Secret access key')}
     </>
@@ -591,7 +583,7 @@ function BucketEditor({
       <EditorHeader
         icon={<BucketIcon name={display.icon} color={display.color} />}
         title={name}
-        description={`${providerLabel(choice)} bucket exposed to workers as bucket:${name}.`}
+        description={`${providerLabel(choice)} · bucket:${name}`}
         narrow={narrow}
         onBack={onBack}
         actions={
@@ -611,11 +603,11 @@ function BucketEditor({
           </div>
         ) : null}
 
-        <Section title="Bucket identity" description="The worker-facing name and provider determine request routing.">
+        <Section title="Bucket identity">
           <div className="storage-cfg-field-grid">
             <Field
               label={<label htmlFor={`storage-cfg-${name}-name`}>Worker bucket name</label>}
-              hint="Lowercase letters, numbers, underscores, and hyphens; maximum 63 characters."
+              hint="Lowercase letters, numbers, _ and -. Up to 63 characters."
               error={nameError ?? fieldError(errors, 'buckets', name)}
             >
               <Input
@@ -651,18 +643,17 @@ function BucketEditor({
             placeholder={name}
             hint={
               provider === 'local'
-                ? 'Optional override of its folder under the data directory’s buckets/. Empty uses the worker bucket name.'
-                : 'Optional override. Empty uses the worker bucket name.'
+                ? 'Optional. Its folder under buckets/. Defaults to the worker bucket name.'
+                : provider === 'worker'
+                  ? 'Sent to the serving worker, which decides what it names. Defaults to the worker bucket name.'
+                  : 'Optional. Defaults to the worker bucket name.'
             }
             error={fieldError(errors, 'buckets', name, 'bucket')}
             onChange={(next) => setOptional('bucket', next)}
           />
         </Section>
 
-        <Section
-          title="Appearance"
-          description="How apps draw this bucket: the iii app and this console use the same icon and colour."
-        >
+        <Section title="Appearance" description="How apps show this bucket.">
           <Field label="Icon">
             <IconPicker
               value={display.icon}
@@ -681,29 +672,35 @@ function BucketEditor({
         </Section>
 
         {provider === 'local' ? (
-          <Section
-            title="Native local bucket"
-            description="This bucket uses the filesystem and HTTP settings from local storage."
-            chip="local"
-          >
+          <Section title="Native local bucket" chip="local">
             <div className="storage-cfg-info-note">
-              Direct upload and download URLs are available only when the local HTTP transfer server is enabled in the
-              runtime section.
+              Upload and download links need Direct transfers on in local storage.
             </div>
+          </Section>
+        ) : null}
+
+        {provider === 'worker' ? (
+          <Section
+            title="Serving worker"
+            description="Every object call on this bucket is forwarded to that worker’s storage functions. It keeps its own credentials."
+            chip="worker"
+          >
+            <TextField
+              id={`storage-cfg-${name}-worker`}
+              path={`buckets/${name}/worker`}
+              label="Worker"
+              value={asString(bucket.worker)}
+              placeholder="example-drive"
+              hint={`Calls ${asString(bucket.worker).trim() || '<worker>'}::storage::putObject and the rest of the provider contract. Signed links and object events are not available.`}
+              error={fieldError(errors, 'buckets', name, 'worker')}
+              onChange={(next) => onChange({ ...bucket, worker: next.trim() })}
+            />
           </Section>
         ) : null}
 
         {provider === 's3' ? (
           <>
-            <Section
-              title="Connection"
-              description={
-                compatible
-                  ? 'An S3-compatible service: its endpoint, region and addressing.'
-                  : 'AWS: the bucket’s region. AWS defaults apply when static credentials are omitted.'
-              }
-              chip={compatible ? 's3-compatible' : 's3'}
-            >
+            <Section title="Connection" chip={compatible ? 's3-compatible' : 's3'}>
               {compatible ? (
                 <SelectField<PresetId>
                   id={`storage-cfg-${name}-preset`}
@@ -711,7 +708,7 @@ function BucketEditor({
                   label="Service"
                   value={preset.id}
                   options={S3_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
-                  hint="Fills in the endpoint, region and addressing; every field stays editable."
+                  hint="Fills in the fields below. You can still edit them."
                   onChange={(id) => onChange(applyPreset(bucket, id))}
                 />
               ) : null}
@@ -735,7 +732,7 @@ function BucketEditor({
                     placeholder={
                       preset.endpoint ? preset.endpoint.replaceAll('{region}', preset.region) : 'https://s3.example.com'
                     }
-                    hint="Must be reachable from the engine host. Download links point here too."
+                    hint="Must be reachable from the engine host."
                     error={fieldError(errors, 'buckets', name, 'endpoint_url')}
                     onChange={(next) => setOptional('endpoint_url', next)}
                   />
@@ -746,7 +743,7 @@ function BucketEditor({
                   id={`storage-cfg-${name}-path-style`}
                   path={`buckets/${name}/force_path_style`}
                   label="Force path-style addressing"
-                  hint="Usually required by self-hosted services (MinIO, Ceph, SeaweedFS); hosted ones accept virtual-hosted addressing."
+                  hint="Usually needed for self-hosted services like MinIO."
                   checked={bucket.force_path_style === true}
                   onChange={(checked) => {
                     const next = { ...bucket }
@@ -757,10 +754,7 @@ function BucketEditor({
                 />
               ) : null}
             </Section>
-            <Section
-              title="Credentials"
-              description="Stored in the secrets worker; the configuration keeps a reference."
-            >
+            <Section title="Credentials" description="Kept in the secrets store.">
               <div className="storage-cfg-field-grid">{accessKeys(compatible ? 'Access key' : 'AKIA…', false)}</div>
               {credential(ctx, 'session_token', 'Session token', {
                 hint: 'Only for temporary credentials (STS).',
@@ -771,16 +765,12 @@ function BucketEditor({
 
         {provider === 'r2' ? (
           <>
-            <Section
-              title="Connection"
-              description="The standard endpoint is derived from the Cloudflare account ID."
-              chip="r2"
-            >
+            <Section title="Connection" chip="r2">
               {credential(ctx, 'account_id', 'Account ID', {
                 mode: 'identifier',
                 preferText: true,
                 placeholder: '0123456789abcdef0123456789abcdef',
-                hint: 'Shown in the Cloudflare dashboard; it is part of the bucket’s endpoint, not a secret.',
+                hint: 'Find it in the Cloudflare dashboard. It isn’t secret.',
               })}
               <TextField
                 id={`storage-cfg-${name}-endpoint`}
@@ -792,7 +782,7 @@ function BucketEditor({
                 onChange={(next) => setOptional('endpoint_url', next)}
               />
             </Section>
-            <Section title="Credentials" description="An R2 API token’s S3 keys, stored in the secrets worker.">
+            <Section title="Credentials" description="Your R2 API token’s S3 keys.">
               <div className="storage-cfg-field-grid">{accessKeys('R2 access key ID', true)}</div>
             </Section>
           </>
@@ -802,7 +792,7 @@ function BucketEditor({
           <>
             <Section
               title="Connection"
-              description="The engine host’s Application Default Credentials apply when no key is set."
+              description="Without a key, the engine host’s default credentials are used."
               chip="gcs"
             >
               <TextField
@@ -811,18 +801,15 @@ function BucketEditor({
                 label="Custom endpoint URL"
                 value={asString(bucket.endpoint_url)}
                 placeholder="http://fake-gcs:4443"
-                hint="Download links cannot be signed for a custom endpoint; files are then read through the worker."
+                hint="Download links can’t be signed for a custom endpoint."
                 error={fieldError(errors, 'buckets', name, 'endpoint_url')}
                 onChange={(next) => setOptional('endpoint_url', next)}
               />
             </Section>
-            <Section
-              title="Credentials"
-              description="A service-account key, pasted into the secrets worker or read from a file on the engine host."
-            >
+            <Section title="Credentials" description="A service account key, or a key file on the engine host.">
               {credential(ctx, 'credentials_json', 'Service-account key', {
                 mode: 'json',
-                hint: 'The JSON key file’s contents. A key also lets the worker sign download links.',
+                hint: 'Paste the JSON key. Also lets the worker sign download links.',
               })}
               <TextField
                 id={`storage-cfg-${name}-credentials-file`}
@@ -830,7 +817,7 @@ function BucketEditor({
                 label="Credentials file"
                 value={asString(bucket.credentials_file)}
                 placeholder="/etc/iii/gcs-service-account.json"
-                hint="A path on the engine host. Set either this or the key above."
+                hint="Path on the engine host. Set this or the key, not both."
                 error={fieldError(errors, 'buckets', name, 'credentials_file')}
                 onChange={(next) => setOptional('credentials_file', next)}
               />
@@ -838,14 +825,11 @@ function BucketEditor({
           </>
         ) : null}
 
-        <Section
-          title="Test"
-          description="Builds this draft in the worker and lists one object at the root; nothing is saved."
-        >
+        <Section title="Test" description="Checks these settings without saving.">
           <TestBucketRow state={test} blocker={testBlocker(bucketProblems(bucket))} onTest={onTest} />
         </Section>
 
-        {provider !== 'local' ? (
+        {provider !== 'local' && provider !== 'worker' ? (
           <NotificationFields ctx={ctx} provider={provider} liveError={live?.notifications_error} />
         ) : null}
       </div>
@@ -1001,8 +985,8 @@ export function StorageConfigForm(props: StorageConfigFormProps) {
 
   const removeBucket = async (name: string) => {
     const ok = await confirm({
-      title: `Remove bucket ${name} from the storage configuration?`,
-      description: 'Its objects and its secrets stay where they are.',
+      title: 'Remove this bucket?',
+      description: 'Its files and secrets aren’t deleted.',
       confirmLabel: 'Remove',
       tone: 'danger',
     })

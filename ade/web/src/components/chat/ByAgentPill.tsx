@@ -21,7 +21,7 @@ export function ByAgentPill({
       // text in Geist Mono (§1.3.4), in the header and in Conversation details.
       data-keep-mono=""
       className={cn(
-        'inline-flex h-[18px] shrink-0 items-center rounded-sm bg-surface px-1.5 font-mono text-meta whitespace-nowrap text-ink-faint tabular-nums',
+        'inline-flex h-4.5 shrink-0 items-center rounded-sm bg-surface px-1.5 font-mono text-meta whitespace-nowrap text-ink-faint tabular-nums',
         className,
       )}
     >

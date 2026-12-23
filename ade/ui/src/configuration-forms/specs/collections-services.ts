@@ -20,12 +20,12 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'bridge',
     title: 'Bridge',
-    description: 'Remote engine connection and the functions exposed or forwarded across it.',
+    description: 'Connect to a remote iii engine.',
     sections: [
       {
         title: 'Connection',
         fields: [
-          text('url', 'Remote engine URL', 'Unset uses the III_URL fallback and then the built-in address.', {
+          text('url', 'Remote engine URL', 'Unset uses III_URL, then the default address.', {
             optional: true,
           }),
         ],
@@ -40,9 +40,9 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             { local_function: '', remote_function: '' },
             [
               text('local_function', 'Local function'),
-              text('remote_function', 'Remote name', 'Unset uses the local function name.', { optional: true }),
+              text('remote_function', 'Remote name', 'Unset uses the local name.', { optional: true }),
             ],
-            'Functions registered on the remote engine and handled locally.',
+            'Local functions the remote engine can call.',
             { summaryPaths: [['local_function']], addLabel: 'Expose function' },
           ),
         ],
@@ -60,7 +60,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
               text('remote_function', 'Remote function'),
               number('timeout_ms', 'Timeout (ms)', undefined, { min: 1, optional: true }),
             ],
-            'Local function names that proxy calls to the remote engine.',
+            'Remote functions you can call from here.',
             { summaryPaths: [['local_function'], ['remote_function']], addLabel: 'Forward function' },
           ),
         ],
@@ -78,7 +78,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'email',
     title: 'Email',
-    description: 'Named mail accounts and global message limits.',
+    description: 'Mail accounts and message limits.',
     sections: [
       {
         title: 'Accounts',
@@ -101,7 +101,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                   text('username', 'Username', undefined, { optional: true }),
                   password('password', 'Password', undefined, { optional: true }),
                 ],
-                'Outgoing server settings.',
+                'Outgoing mail.',
                 { optional: true, defaultValue: { host: '', port: 587, starttls: true } },
               ),
               object(
@@ -115,11 +115,11 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                   text('username', 'Username', undefined, { optional: true }),
                   password('password', 'Password', undefined, { optional: true }),
                 ],
-                'Incoming server settings.',
+                'Incoming mail.',
                 { optional: true, defaultValue: { host: '', port: 993, tls: true, folders: ['INBOX'] } },
               ),
             ],
-            'Each account owns its provider, sender identity and server credentials.',
+            undefined,
             { keyLabel: 'Account name', summaryPaths: [['from'], ['provider']] },
           ),
         ],
@@ -159,13 +159,13 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'http',
     title: 'HTTP',
-    description: 'Listener, request limits, CORS policy and global middleware.',
+    description: 'HTTP server, CORS and middleware.',
     sections: [
       {
         title: 'Server',
         fields: [
           text('host', 'Bind host'),
-          number('port', 'Port', 'Zero asks the operating system for an available port.', { min: 0, max: 65535 }),
+          number('port', 'Port', 'Zero picks any free port.', { min: 0, max: 65535 }),
           number('default_timeout', 'Request timeout (ms)', undefined, { min: 1 }),
           number('concurrency_request_limit', 'Concurrent requests', undefined, { min: 1 }),
         ],
@@ -178,17 +178,12 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             'CORS policy',
             [
               stringList('allowed_origins', 'Allowed origins', 'Empty allows any origin.', { itemLabel: 'Origin' }),
-              stringList(
-                'allowed_methods',
-                'Allowed methods',
-                'Empty allows any method, including extension and WebDAV methods.',
-                {
-                  itemLabel: 'Method',
-                  placeholder: 'GET, CONNECT or PROPFIND',
-                },
-              ),
+              stringList('allowed_methods', 'Allowed methods', 'Empty allows any method.', {
+                itemLabel: 'Method',
+                placeholder: 'GET, CONNECT or PROPFIND',
+              }),
             ],
-            'Configure an explicit policy or leave it off for the permissive fallback.',
+            'Off allows any origin and method.',
             {
               optional: true,
               defaultValue: { allowed_origins: [], allowed_methods: [] },
@@ -209,7 +204,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
               select('phase', 'Phase', [choice('preHandler', 'Before handler')]),
               number('priority', 'Priority', 'Lower values run first.', { step: 1 }),
             ],
-            'Functions executed for every route before its handler.',
+            'Functions that run before every route.',
             { summaryPaths: [['function_id']], addLabel: 'Add middleware' },
           ),
         ],
@@ -230,7 +225,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'pubsub',
     title: 'Pub/sub',
-    description: 'Hot-swappable local or Redis broadcast backend.',
+    description: 'Keep events local or share them over Redis.',
     sections: [
       {
         title: 'Adapter',
@@ -240,17 +235,12 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             'Backend',
             [
               select('name', 'Adapter', [choice('local', 'Local'), choice('redis', 'Redis')]),
-              structuredValue(
-                'config',
-                'Adapter settings',
-                'Redis accepts redis_url. Nested objects, lists, and scalar adapter values are supported.',
-                {
-                  optional: true,
-                  secretKeys: ['password'],
-                },
-              ),
+              structuredValue('config', 'Adapter settings', 'For Redis, set redis_url.', {
+                optional: true,
+                secretKeys: ['password'],
+              }),
             ],
-            'Unset uses the local in-process adapter.',
+            'Empty keeps events on this engine.',
             { optional: true, defaultValue: { name: 'local', config: {} } },
           ),
         ],
@@ -261,7 +251,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'queue',
     title: 'Queue',
-    description: 'Queue transport and durable named function queues.',
+    description: 'How queued work is stored and run.',
     sections: [
       {
         title: 'Adapter',
@@ -284,24 +274,24 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                     choice('file_based', 'Durable files'),
                     choice('in_memory', 'Memory only'),
                   ]),
-                  text('config.file_path', 'Data directory', 'Used by durable file storage; defaults to data/queue.', {
+                  text('config.file_path', 'Data directory', 'Defaults to data/queue.', {
                     optional: true,
                   }),
                   number(
                     'config.save_interval_ms',
                     'Save interval (ms)',
-                    'How often the journal is folded into the snapshot; defaults to 5000. Mutations are journaled immediately. Applies at the next restart.',
+                    'How often the snapshot is saved. Default 5000. Applies after restart.',
                     { min: 0, optional: true },
                   ),
                 ],
-                'Runs in process. Memory is the runtime default; durable file storage is optional.',
+                'Runs in process, in memory or durable files.',
               ),
               variantOption(
                 'redis',
                 'Redis',
                 { name: 'redis', config: { redis_url: 'redis://localhost:6379' } },
-                [text('config.redis_url', 'Redis URL', 'Redis provides pub/sub without retries or durability.')],
-                'Connect to a Redis pub/sub transport.',
+                [text('config.redis_url', 'Redis URL', 'No retries or durability.')],
+                'Shared Redis pub/sub.',
               ),
               variantOption(
                 'rabbitmq',
@@ -320,21 +310,18 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                   number('config.max_attempts', 'Delivery attempts', undefined, { min: 0 }),
                   number('config.prefetch_count', 'Consumer prefetch', undefined, { min: 0 }),
                   select('config.queue_mode', 'Queue mode', [choice('standard', 'Standard'), choice('fifo', 'FIFO')]),
-                  text(
-                    'config.priority_field',
-                    'Priority payload field',
-                    'Optional payload field used to stamp message priority.',
-                    { optional: true },
-                  ),
+                  text('config.priority_field', 'Priority payload field', 'Payload field that sets message priority.', {
+                    optional: true,
+                  }),
                 ],
-                'Durable queues with retries, dead letters, FIFO and priority support.',
+                'Durable, with retries, dead letters, FIFO and priority.',
               ),
               variantOption(
                 'in_memory',
                 'Memory only (legacy)',
                 { name: 'in_memory', config: {} },
                 [],
-                'Legacy alias for the built-in in-memory transport.',
+                'Same as Built-in in memory.',
               ),
               variantOption(
                 'file_based',
@@ -344,10 +331,10 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                   text('config.file_path', 'Data directory'),
                   number('config.save_interval_ms', 'Save interval (ms)', undefined, { min: 0 }),
                 ],
-                'Legacy alias for the built-in file-backed transport.',
+                'Same as Built-in with durable files.',
               ),
             ],
-            'Changing transport hot-swaps the adapter and restarts active consumers.',
+            'Changing it restarts active consumers.',
           ),
         ],
       },
@@ -357,7 +344,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
           number(
             'subscriber_retention_ms',
             'Subscriber retention (ms)',
-            "How long a removed subscriber's queue keeps receiving its topic, so a consumer back under the same observer id gets what was published while it was away. Keep it at least the engine's observers.observer_grace_ms. Zero stops it at once. Applies to the built-in transport.",
+            'How long a removed subscriber keeps its messages. Keep it at or above observers.observer_grace_ms.',
             { min: 0, optional: true, placeholder: '30000' },
           ),
         ],
@@ -388,7 +375,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
               number('max_priority', 'Maximum priority levels', undefined, { min: 1, optional: true }),
               text('priority_field', 'Priority payload field', undefined, { optional: true }),
             ],
-            'Definitions are restored when the queue worker restarts.',
+            'Kept across restarts.',
             { keyLabel: 'Queue name', summaryPaths: [['type']] },
           ),
         ],
@@ -420,7 +407,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'rbac-proxy',
     title: 'RBAC proxy',
-    description: 'Public listener, upstream engine and function exposure policy.',
+    description: 'Who can reach the engine and which functions.',
     sections: [
       {
         title: 'Listener and routing',
@@ -428,31 +415,20 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
           text('host', 'Bind host'),
           number('port', 'Public port', undefined, { min: 1, max: 65535 }),
           text('engine_url', 'Upstream engine URL'),
-          text(
-            'middleware_function_id',
-            'Middleware function',
-            'Route allowed non-engine calls through this function.',
-            { optional: true },
-          ),
-          toggle(
-            'expose_worker_internals',
-            'Expose worker internals',
-            'Include operational identity in engine worker results.',
-          ),
+          text('middleware_function_id', 'Middleware function', 'Runs allowed calls through this function first.', {
+            optional: true,
+          }),
+          toggle('expose_worker_internals', 'Expose worker internals', 'Adds worker identity details to worker lists.'),
         ],
       },
       {
-        title: 'RBAC contract',
+        title: 'Access',
         fields: [
           object('rbac', 'Access policy', [
-            text('auth_function_id', 'Authentication function', 'Unset creates a permissive default session.', {
+            text('auth_function_id', 'Authentication function', 'Unset allows every caller.', {
               optional: true,
             }),
-            filterList(
-              'expose_functions',
-              'Exposed functions',
-              'A function is exposed when any wildcard or metadata filter matches.',
-            ),
+            filterList('expose_functions', 'Exposed functions', 'Exposes functions that match any filter.'),
             text('on_function_registration_function_id', 'Function registration hook', undefined, { optional: true }),
             text('on_observer_registration_function_id', 'Observer registration hook', undefined, { optional: true }),
           ]),
@@ -475,7 +451,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'security-scan',
     title: 'Security scan',
-    description: 'Repository catalog, scheduled scans, analysis budgets and optional archives.',
+    description: 'Scheduled repository scans and model budgets.',
     sections: [
       {
         title: 'Repositories',
@@ -492,7 +468,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                 'github',
                 'GitHub mapping',
                 [text('full_name', 'Repository', 'Exact owner/name.')],
-                'Optional operator-verified GitHub identity.',
+                'Links this repository to GitHub.',
                 { optional: true, defaultValue: { full_name: '' } },
               ),
               object(
@@ -503,7 +479,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
                   text('target_ref', 'Target Git ref'),
                   select('mode', 'Mode', [choice('scan', 'Scan'), choice('suggest', 'Suggest')]),
                 ],
-                'Leave disabled to scan only on demand.',
+                'Off scans only on demand.',
                 { optional: true, defaultValue: { expression: '0 0 0 * * *', target_ref: 'HEAD', mode: 'scan' } },
               ),
             ],
@@ -535,7 +511,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
               text('bucket', 'Storage bucket'),
               text('prefix', 'Object prefix', 'Defaults to runs/.', { optional: true }),
             ],
-            'Optional storage-worker copy of each JSON run record.',
+            'Saves a copy of each run to storage.',
             { optional: true, defaultValue: { bucket: '', prefix: 'runs/' } },
           ),
         ],
@@ -561,21 +537,26 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'shell',
     title: 'IDE',
-    description: 'Execution policy, environment, filesystem jail, code surface, turn history and commit messages.',
+    description: 'Commands, file access and commit messages.',
     sections: [
       {
         title: 'Execution',
         fields: [
           number('max_timeout_ms', 'Maximum foreground timeout (ms)', undefined, { min: 1 }),
-          number('max_bg_timeout_ms', 'Maximum background timeout (ms)', 'Zero leaves background jobs unbounded.', {
+          number('max_bg_timeout_ms', 'Maximum background timeout (ms)', 'Zero means no limit.', {
             min: 0,
           }),
           number('default_timeout_ms', 'Default foreground timeout (ms)', undefined, { min: 1 }),
           number('max_output_bytes', 'Captured bytes per stream', undefined, { min: 1 }),
           text('working_dir', 'Default working directory', undefined, { optional: true }),
-          stringList('denylist_patterns', 'Command denylist patterns', 'Advisory regular-expression tripwires.', {
-            itemLabel: 'Pattern',
-          }),
+          stringList(
+            'denylist_patterns',
+            'Command denylist patterns',
+            'Regexes that block matching commands. Not a security boundary.',
+            {
+              itemLabel: 'Pattern',
+            },
+          ),
           number('max_concurrent_jobs', 'Maximum background jobs', undefined, { min: 1 }),
           number('job_retention_secs', 'Finished job retention (seconds)', undefined, { min: 0 }),
         ],
@@ -584,20 +565,22 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
         title: 'Environment',
         fields: [
           object('env', 'Child process environment', [
-            toggle('inherit', 'Inherit the full worker environment', 'May expose worker secrets to child processes.'),
+            toggle('inherit', 'Inherit the full worker environment', 'Commands can see the worker’s secrets.'),
             stringList('allow', 'Forwarded variables', 'Used when full inheritance is off.', { itemLabel: 'Variable' }),
           ]),
         ],
       },
       {
-        title: 'Filesystem jail',
+        title: 'File access',
         fields: [
-          object('fs', 'Filesystem access', [
-            stringList('host_roots', 'Allowed roots', 'The first entry is the primary root.', { itemLabel: 'Path' }),
+          object('fs', 'Access rules', [
+            stringList('host_roots', 'Allowed roots', 'Folders commands can use. The first is the main one.', {
+              itemLabel: 'Path',
+            }),
             toggle(
               'allow_unjailed',
-              'Allow unjailed operation',
-              'Acknowledge access to the entire host when roots are empty.',
+              'Allow access to the whole computer',
+              'With no allowed roots, commands can reach every file.',
             ),
             number('max_read_bytes', 'Maximum read bytes', 'Zero is unlimited.', { min: 0 }),
             number('max_write_bytes', 'Maximum write bytes', 'Zero is unlimited.', { min: 0 }),
@@ -615,16 +598,13 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
         ],
       },
       {
-        title: 'Code surface',
+        title: 'Files and search',
         fields: [
-          object('code', 'coder::* settings', [
-            stringList(
-              'non_accessible_globs',
-              'Protected globs',
-              'Matching paths can be listed but not changed or read.',
-              { itemLabel: 'Glob' },
-            ),
-            stringList('default_exclude_globs', 'Default noise excludes', 'Hidden from tree and search by default.', {
+          object('code', 'Limits', [
+            stringList('non_accessible_globs', 'Protected globs', 'Listed, but never read or changed.', {
+              itemLabel: 'Glob',
+            }),
+            stringList('default_exclude_globs', 'Default excludes', 'Kept out of the file tree and search.', {
               itemLabel: 'Glob',
             }),
             number('max_read_bytes', 'Maximum file read bytes', undefined, { min: 1 }),
@@ -659,12 +639,10 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
               thinkingDefault: 'low',
               optional: true,
             }),
-            text(
-              'instructions',
-              'Instructions',
-              'Added to the prompt on every Generate, e.g. “Use Conventional Commits”.',
-              { optional: true, multiline: true },
-            ),
+            text('instructions', 'Instructions', 'Added to every Generate, like “Use Conventional Commits”.', {
+              optional: true,
+              multiline: true,
+            }),
           ]),
         ],
       },
@@ -710,7 +688,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'worktree',
     title: 'Worktree',
-    description: 'Worktree placement, landing, pruning, operation gates and ignored-file provisioning.',
+    description: 'Where worktrees live and what agents may do.',
     sections: [
       {
         title: 'Creation and landing',
@@ -743,8 +721,8 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
             toggle('allow_branch_delete', 'Allow branch deletion', undefined, { defaultValue: true }),
             toggle('allow_land', 'Allow land', undefined, { defaultValue: true }),
             toggle('allow_prune', 'Allow prune', undefined, { defaultValue: true }),
-            stringList('land_targets', 'Allowed land targets', 'Glob list.', { itemLabel: 'Branch glob' }),
-            stringList('repos', 'Allowed repositories', 'Globs over canonical repository paths.', {
+            stringList('land_targets', 'Allowed land targets', undefined, { itemLabel: 'Branch glob' }),
+            stringList('repos', 'Allowed repositories', 'Globs over full repository paths.', {
               itemLabel: 'Path glob',
             }),
             number('max_worktrees_per_repo', 'Worktrees per repository', 'Zero is unlimited.', { min: 0 }),
@@ -756,7 +734,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
         fields: [
           object('provision', 'Copy ignored files', [
             toggle('copy_ignored', 'Copy ignored files in the background'),
-            stringList('include', 'Include globs', 'Empty includes every ignored path.', { itemLabel: 'Glob' }),
+            stringList('include', 'Include globs', 'Empty copies every ignored file.', { itemLabel: 'Glob' }),
             stringList('exclude', 'Exclude globs', undefined, { itemLabel: 'Glob' }),
             number('max_copy_bytes', 'Maximum copied bytes', undefined, { min: 1 }),
           ]),

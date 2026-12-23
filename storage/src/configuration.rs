@@ -336,12 +336,22 @@ impl StorageRuntime {
             || bucket_names(&previous.config) != bucket_names(&cfg);
         let bucket_count = cfg.buckets.len() + cfg.invalid.len();
         let unavailable = errors.len();
+        // Under the gate too: a relay session of a bucket this configuration
+        // removes, changes or makes read-only is over from here on, even if a
+        // later one brings the bucket back as it was.
+        let ended_uploads = state.uploads.invalidate(&cfg);
         *state.catalog.write().await = Catalog {
             config: cfg,
             errors,
             notification_errors,
         };
         drop(_publish);
+        if ended_uploads {
+            // Removing what they staged talks to the providers: not under
+            // the gate, and not before this configuration counts as applied.
+            let uploads = state.uploads.clone();
+            tokio::spawn(async move { uploads.abort_invalidated().await });
+        }
 
         if let Some(addr) = self.local.current_addr().await {
             tracing::debug!(address = %addr, "native local storage HTTP server ready");
@@ -455,8 +465,13 @@ async fn build_buckets(
     current: &HashMap<String, Arc<dyn Backend>>,
     fingerprints: &HashMap<String, u64>,
 ) -> Vec<(String, Result<BuiltBucket, BucketError>)> {
+    let conflicts = cfg.local_read_only_conflicts();
+    let conflicts = &conflicts;
     let builds = cfg.buckets.iter().map(|(name, bucket)| async move {
         let result = async {
+            if let Some(message) = conflicts.get(name) {
+                return Err(BucketError::new(Stage::Config, message.clone()));
+            }
             let material = Material::resolve(bucket, |key| state.secrets.lookup(key))?;
             let fingerprint = material::fingerprint(name, bucket, &material);
             if !matches!(bucket, BucketConfig::Local(_))
@@ -474,6 +489,7 @@ async fn build_buckets(
                 bucket,
                 &cfg.providers,
                 local_ctx,
+                state.caller.as_ref(),
                 &material,
                 Purpose::Live,
             )
@@ -513,6 +529,7 @@ fn wired_buckets(
                 BucketConfig::Gcs(value) => value.notifications.is_some(),
                 BucketConfig::R2(value) => value.notifications.is_some(),
                 BucketConfig::Local(_) => true,
+                BucketConfig::Worker(_) => false,
             };
             wired.then(|| name.clone())
         })
@@ -531,6 +548,7 @@ fn sourced_buckets(cfg: &WorkerConfig) -> HashSet<String> {
             BucketConfig::Gcs(value) => value.notifications.is_some(),
             BucketConfig::R2(value) => value.notifications.is_some(),
             BucketConfig::Local(_) => true,
+            BucketConfig::Worker(_) => false,
         })
         .map(|(name, _)| name.clone())
         .chain(cfg.invalid.keys().cloned())
@@ -692,7 +710,7 @@ fn poller_specs(cfg: &WorkerConfig, materials: &HashMap<String, Material>) -> Ve
                         .insert(underlying, name.clone());
                 }
             }
-            BucketConfig::Local(_) => {}
+            BucketConfig::Local(_) | BucketConfig::Worker(_) => {}
         }
     }
 
@@ -753,7 +771,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Storage",
-        "description": "Object storage buckets across AWS S3, GCS, Cloudflare R2, and a native local filesystem backend.",
+        "description": "Buckets on S3, GCS, R2, local disk or another worker.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -1322,6 +1340,56 @@ mod tests {
         ));
         assert!(wired.read().await.is_empty());
         assert!(runtime.local.current_addr().await.is_none());
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn publishing_a_configuration_ends_the_relay_sessions_it_leaves_behind() {
+        use crate::handlers::upload;
+        let data_dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(HashMap::new());
+        let runtime = test_runtime(&state);
+        let config = |buckets: serde_json::Value| {
+            WorkerConfig::from_json(&serde_json::json!({
+                "providers": { "local": { "data_dir": data_dir.path().to_string_lossy() } },
+                "buckets": buckets,
+            }))
+            .unwrap()
+        };
+        let both =
+            serde_json::json!({ "gone": { "provider": "local" }, "kept": { "provider": "local" } });
+        runtime
+            .apply_config(&state, config(both.clone()))
+            .await
+            .unwrap();
+        let mut ids = HashMap::new();
+        for bucket in ["gone", "kept"] {
+            let request = serde_json::from_value(
+                serde_json::json!({ "bucket": bucket, "key": "a", "size": 1 }),
+            );
+            let started = upload::start(&state, request.unwrap()).await.unwrap();
+            ids.insert(bucket, started.upload_id);
+        }
+        let without = serde_json::json!({ "kept": { "provider": "local" } });
+        for buckets in [without, both] {
+            runtime.apply_config(&state, config(buckets)).await.unwrap();
+        }
+        // The staged file goes without anybody asking for the session.
+        for _ in 0..500 {
+            if state.uploads.len() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state.uploads.len(), 1);
+        let chunk = async |bucket: &str| {
+            let request = serde_json::from_value(serde_json::json!({
+                "upload_id": ids[bucket], "offset": 0, "body_base64": "YQ==",
+            }));
+            upload::chunk(&state, request.unwrap()).await
+        };
+        assert!(chunk("gone").await.unwrap_err().contains("UPLOAD_ABORTED"));
+        assert_eq!(chunk("kept").await.unwrap().received, 1);
         runtime.shutdown().await;
     }
 

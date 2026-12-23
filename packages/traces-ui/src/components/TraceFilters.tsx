@@ -15,9 +15,11 @@
 // inside the popover.
 //
 // Behaviors preserved:
-//   • 300ms-debounced text inputs (workerName, operationName) — wired
-//     via the parent useTraceFilters hook; here they apply on blur/Enter.
-//   • Min/max duration validation warnings.
+//   • Worker and Operation apply on a short debounce while typing (and at
+//     once on blur/Enter), like every other control in the popover; `*`
+//     in them matches any text (see `engineTextPattern`).
+//   • Min/max duration validation: an inverted range is swapped in the
+//     fields themselves, negatives are rejected.
 //   • Group-by switching (server-side aggregation).
 //   • Status filtering (ok / error / unset / all).
 //   • Sort by column + asc/desc.
@@ -35,10 +37,11 @@ import {
   Timer,
   X,
   XCircle,
-} from 'lucide-react'
-import { useEffect, useReducer, useState } from 'react'
+} from '@iii-workers/icons'
+import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { TraceFilterState } from '../hooks/useTraceFilters'
 import type { GroupByOption } from '../lib/groupTraces'
+import { validateDurationRange } from '../lib/traceFilters'
 import { Button } from '../ui/shadcn/button'
 import {
   DropdownMenu,
@@ -80,6 +83,12 @@ export interface TraceFiltersProps {
     errorCount: number
     avgDuration: number
   }
+  /**
+   * The stats still describe the previous question while the list loads
+   * the answer to a new one (page, sort, search, filter): they stay on
+   * screen, dimmed, instead of reading "0 Traces".
+   */
+  statsStale?: boolean
   /**
    * Rows the live list is holding back while the user reads it (see
    * index.tsx). Rendered as one more segment of the stats block — a quiet
@@ -248,6 +257,9 @@ function FieldSection({
 }
 
 const INPUT = 'h-8 rounded-md text-sm'
+/** Worker and Operation apply this long after the last keystroke — long
+ *  enough not to query on every letter, short enough to read as live. */
+export const TEXT_FILTER_APPLY_MS = 400
 const SELECT_TRIGGER = 'h-8 w-full rounded-md text-sm'
 const TABS_LIST = 'h-8 w-full rounded-md p-0.5'
 const TAB = 'h-7 rounded-[5px] px-2 text-xs'
@@ -294,6 +306,9 @@ export function SearchInput({
 export interface HeldNewTraces {
   /** held rows that will show once landed */
   count: number
+  /** more arrived than the count can prove (it is read off one page):
+   *  the segment says "50+ new" instead of capping at the page size */
+  more?: boolean
   /** on a later page the segment offers the latest traces on page 1 */
   onPage1: boolean
   onShow: () => void
@@ -304,12 +319,15 @@ function Stat({
   icon,
   value,
   label,
+  shortLabel,
   title,
   tone,
 }: {
   icon: React.ReactNode
   value: string
   label: string
+  /** the word a narrow toolbar shows (default: `label`) */
+  shortLabel?: string
   title?: string
   tone?: 'alert'
 }) {
@@ -330,9 +348,14 @@ function Stat({
       >
         {value}
       </span>
-      {/* a narrow toolbar keeps the glyph and number; the word stays for
-          screen readers and in the tooltip */}
+      {/* A narrow toolbar shows a short word instead of none: at 390 and
+          520 px the numbers alone read as "32,596 ⊗ 0 ⏲ 23ms", which says
+          nothing about what they count. The full label stays for screen
+          readers and in the tooltip. */}
       <span className="sr-only @[44rem]:not-sr-only">{label}</span>
+      <span aria-hidden className="@[44rem]:hidden">
+        {shortLabel ?? label}
+      </span>
     </div>
   )
 }
@@ -340,14 +363,26 @@ function Stat({
 export function StatsBlock({
   stats,
   heldNew,
+  stale,
 }: {
   stats: TraceFiltersProps['stats']
   heldNew?: HeldNewTraces
+  stale?: boolean
 }) {
   if (!stats) return null
   const held = heldNew && heldNew.count > 0 ? heldNew : null
+  const heldCount = held
+    ? `${held.count.toLocaleString('en-US')}${held.more ? '+' : ''}`
+    : ''
   return (
-    <div className="flex h-8 items-center gap-2.5 font-inter @[44rem]:gap-3">
+    <div
+      className={cn(
+        'flex h-8 items-center gap-2.5 font-inter transition-opacity duration-[var(--motion-duration-fast)] @[44rem]:gap-3',
+        stale && 'opacity-50',
+      )}
+      aria-busy={stale || undefined}
+      data-trace-stats-stale={stale || undefined}
+    >
       {held ? (
         <Button
           type="button"
@@ -358,19 +393,19 @@ export function StatsBlock({
           className="rounded-md"
           title={
             held.onPage1
-              ? `${held.count} new ${held.count === 1 ? 'trace' : 'traces'} waiting — show them at the top`
+              ? `${heldCount} new ${held.count === 1 && !held.more ? 'trace' : 'traces'} waiting. The list holds while you read it; show them at the top`
               : 'new traces arrived — show the latest on page 1'
           }
           aria-label={
             held.onPage1
-              ? `show ${held.count} new ${held.count === 1 ? 'trace' : 'traces'}`
+              ? `show ${heldCount} new ${held.count === 1 && !held.more ? 'trace' : 'traces'}`
               : 'show the latest traces on page 1'
           }
         >
           <ArrowUp data-icon="inline-start" aria-hidden />
           {held.onPage1 ? (
             <>
-              <span className="font-mono tabular-nums">{held.count}</span>
+              <span className="font-mono tabular-nums">{heldCount}</span>
               <span>new</span>
             </>
           ) : (
@@ -382,18 +417,20 @@ export function StatsBlock({
         icon={<Hash className="size-4" aria-hidden />}
         value={stats.totalTraces.toLocaleString('en-US')}
         label="Traces"
-        title={`${stats.pageTraceCount} traces on this page, ${stats.totalTraces} total matching traces`}
+        title={`${stats.pageTraceCount.toLocaleString('en-US')} traces on this page, ${stats.totalTraces.toLocaleString('en-US')} total matching traces`}
       />
       <Stat
         icon={<XCircle className="size-4" aria-hidden />}
         value={String(stats.errorCount)}
         label="Page errors"
+        shortLabel="Errors"
         tone={stats.errorCount > 0 ? 'alert' : undefined}
       />
       <Stat
         icon={<Timer className="size-4" aria-hidden />}
         value={formatDurationMs(stats.avgDuration)}
         label="Page avg"
+        shortLabel="Avg"
       />
     </div>
   )
@@ -511,6 +548,7 @@ export function TraceFilters({
   searchQuery = '',
   onSearchChange,
   stats,
+  statsStale,
   leading,
   heldNew,
   attributeKeySuggestions = [],
@@ -580,21 +618,75 @@ export function TraceFilters({
   const applyOperation = () => {
     onFilterChange('operationName', tempOperationName || undefined)
   }
+  // Worker and Operation used to apply only on Enter or blur, with nothing
+  // saying so: typing a name and waiting left the list unfiltered while
+  // every other control in the popover applied at once. They now apply a
+  // moment after the last keystroke; Enter and blur still apply at once.
+  useEffect(() => {
+    if ((tempWorkerName || undefined) === filters.workerName) return
+    const timer = setTimeout(
+      () => onFilterChange('workerName', tempWorkerName || undefined),
+      TEXT_FILTER_APPLY_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [tempWorkerName, filters.workerName, onFilterChange])
+  useEffect(() => {
+    if ((tempOperationName || undefined) === filters.operationName) return
+    const timer = setTimeout(
+      () => onFilterChange('operationName', tempOperationName || undefined),
+      TEXT_FILTER_APPLY_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [tempOperationName, filters.operationName, onFilterChange])
+
+  // Duration applies as you type too, like Worker and Operation (it used
+  // to wait for blur: a typed max sat unapplied while the field kept focus,
+  // Escape dropped it, and a cleared field stayed applied). What the
+  // fields show is what applies; a value that can't apply — negative, or
+  // min above max — is flagged on the field and the last good range stays.
+  const durationRange = useMemo(
+    () => validateDurationRange(tempMinDuration, tempMaxDuration),
+    [tempMinDuration, tempMaxDuration],
+  )
+  const durationError =
+    durationRange.minError ?? durationRange.maxError ?? durationRange.rangeError
+  const durationApplied =
+    durationRange.min === (filters.minDurationMs ?? null) &&
+    durationRange.max === (filters.maxDurationMs ?? null)
   const applyDuration = () => {
-    const parsedMin = tempMinDuration
-      ? Number.parseInt(tempMinDuration, 10)
-      : null
-    const parsedMax = tempMaxDuration
-      ? Number.parseInt(tempMaxDuration, 10)
-      : null
-    onFilterChange(
-      'minDurationMs',
-      parsedMin !== null && Number.isFinite(parsedMin) ? parsedMin : null,
-    )
-    onFilterChange(
-      'maxDurationMs',
-      parsedMax !== null && Number.isFinite(parsedMax) ? parsedMax : null,
-    )
+    if (!durationRange.valid || durationApplied) return
+    onFilterChange('minDurationMs', durationRange.min)
+    onFilterChange('maxDurationMs', durationRange.max)
+  }
+  useEffect(() => {
+    if (!durationRange.valid || durationApplied) return
+    const timer = setTimeout(() => {
+      onFilterChange('minDurationMs', durationRange.min)
+      onFilterChange('maxDurationMs', durationRange.max)
+    }, TEXT_FILTER_APPLY_MS)
+    return () => clearTimeout(timer)
+  }, [durationRange, durationApplied, onFilterChange])
+
+  // Closing the popover (Escape, a click outside) settles every typed
+  // field at once: what can apply applies now, and a duration that can't
+  // goes back to the range in force, so reopening never shows a value the
+  // list is not using.
+  const settleTypedFields = () => {
+    if ((tempWorkerName || undefined) !== filters.workerName) applyWorker()
+    if ((tempOperationName || undefined) !== filters.operationName) {
+      applyOperation()
+    }
+    if (durationRange.valid) applyDuration()
+    else {
+      dispatchTempInputs({
+        type: 'SET_MIN_DURATION',
+        payload: filters.minDurationMs?.toString() ?? '',
+      })
+      dispatchTempInputs({
+        type: 'SET_MAX_DURATION',
+        payload: filters.maxDurationMs?.toString() ?? '',
+      })
+    }
   }
 
   const handleTimeRangeChange = (presetIndex: number) => {
@@ -710,21 +802,9 @@ export function TraceFilters({
           : `${filters.attributes.length} set`,
     })
   }
-  if (filters.sortBy && filters.sortBy !== 'start_time') {
-    const opt = SORT_BY_OPTIONS.find((o) => o.value === filters.sortBy)
-    activeFilters.push({
-      key: 'sortBy',
-      name: 'sort',
-      value: (opt?.label ?? filters.sortBy).toLowerCase(),
-    })
-  }
-  if (filters.sortOrder && filters.sortOrder !== 'desc') {
-    activeFilters.push({
-      key: 'sortOrder',
-      name: 'order',
-      value: filters.sortOrder,
-    })
-  }
+  // Sort is not a filter: it narrows nothing, so it adds no chip and no
+  // count to the Filters badge (it read "Filters 1 · 1 active" with every
+  // trace still listed). The popover shows the sort in force.
   if (filters.labelMode && filters.labelMode !== 'function') {
     activeFilters.push({
       key: 'display',
@@ -754,6 +834,7 @@ export function TraceFilters({
     filter.onRemove ? filter.onRemove() : removeFilter(filter.key)
 
   const [popoverOpen, setPopoverOpen] = useState(false)
+  const showDurationSwapped = !!validationWarnings?.durationSwapped
 
   // Hide validation warnings automatically once the underlying values
   // stop being suspect. The parent surfaces a manual dismiss button too.
@@ -772,8 +853,7 @@ export function TraceFilters({
       className="@container flex flex-col gap-2 font-inter"
       data-testid="trace-filters"
     >
-      {(validationWarnings?.durationSwapped ||
-        validationWarnings?.timeRangeSwapped) && (
+      {(showDurationSwapped || validationWarnings?.timeRangeSwapped) && (
         <div
           role="status"
           className="flex items-center gap-2 rounded-xl border border-warn/30 bg-warn-muted px-3 py-1.5 text-xs text-warn-strong"
@@ -781,9 +861,8 @@ export function TraceFilters({
           <AlertTriangle className="size-4 shrink-0" aria-hidden />
           <span className="flex-1">
             Values corrected:{' '}
-            {validationWarnings.durationSwapped &&
-              'min and max duration were swapped. '}
-            {validationWarnings.timeRangeSwapped &&
+            {showDurationSwapped && 'min and max duration were swapped. '}
+            {validationWarnings?.timeRangeSwapped &&
               'start and end time were swapped.'}
           </span>
           {onClearWarnings && (
@@ -809,7 +888,9 @@ export function TraceFilters({
         <SearchInput
           searchQuery={searchQuery}
           onSearchChange={onSearchChange}
-          className="min-w-[9rem] flex-1 @3xl:max-w-[30rem]"
+          // A row of its own on a phone: squeezed beside Group by and
+          // Filters it showed "Search trac".
+          className="min-w-[9rem] flex-1 basis-full @md:basis-0 @3xl:max-w-[30rem]"
         />
 
         <GroupByPicker
@@ -818,7 +899,13 @@ export function TraceFilters({
           suggestions={attributeKeySuggestions}
         />
 
-        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+        <Popover
+          open={popoverOpen}
+          onOpenChange={(open) => {
+            if (!open) settleTypedFields()
+            setPopoverOpen(open)
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -975,7 +1062,7 @@ export function TraceFilters({
                     <Input
                       id="trace-filter-worker"
                       type="text"
-                      placeholder="e.g. api-*, backend"
+                      placeholder="e.g. iii-node, api-*"
                       value={tempWorkerName}
                       onChange={(e) =>
                         dispatchTempInputs({
@@ -985,6 +1072,7 @@ export function TraceFilters({
                       }
                       onBlur={applyWorker}
                       onKeyDown={(e) => handleEnterApply(e, applyWorker)}
+                      aria-describedby="trace-filter-match-hint"
                       className={INPUT}
                     />
                   </Field>
@@ -993,7 +1081,7 @@ export function TraceFilters({
                     <Input
                       id="trace-filter-operation"
                       type="text"
-                      placeholder="e.g. get *, post /api/*"
+                      placeholder="e.g. shop::*, checkout"
                       value={tempOperationName}
                       onChange={(e) =>
                         dispatchTempInputs({
@@ -1003,18 +1091,35 @@ export function TraceFilters({
                       }
                       onBlur={applyOperation}
                       onKeyDown={(e) => handleEnterApply(e, applyOperation)}
+                      aria-describedby="trace-filter-match-hint"
                       className={INPUT}
                     />
                   </Field>
                 </div>
+                <p
+                  id="trace-filter-match-hint"
+                  className="-mt-1 text-xs text-muted-foreground"
+                >
+                  Matches part of the name. * matches any text.
+                </p>
 
                 <Field label="Duration">
                   <div className="flex items-center gap-1.5">
                     <Input
                       type="number"
-                      inputMode="numeric"
+                      inputMode="decimal"
+                      min={0}
+                      step="any"
                       placeholder="min"
                       aria-label="minimum duration in milliseconds"
+                      aria-invalid={
+                        !!(durationRange.minError || durationRange.rangeError)
+                      }
+                      aria-describedby={
+                        durationError
+                          ? 'trace-filter-duration-error'
+                          : undefined
+                      }
                       value={tempMinDuration}
                       onChange={(e) =>
                         dispatchTempInputs({
@@ -1031,9 +1136,19 @@ export function TraceFilters({
                     </span>
                     <Input
                       type="number"
-                      inputMode="numeric"
+                      inputMode="decimal"
+                      min={0}
+                      step="any"
                       placeholder="max"
                       aria-label="maximum duration in milliseconds"
+                      aria-invalid={
+                        !!(durationRange.maxError || durationRange.rangeError)
+                      }
+                      aria-describedby={
+                        durationError
+                          ? 'trace-filter-duration-error'
+                          : undefined
+                      }
                       value={tempMaxDuration}
                       onChange={(e) =>
                         dispatchTempInputs({
@@ -1049,6 +1164,15 @@ export function TraceFilters({
                       ms
                     </span>
                   </div>
+                  {durationError ? (
+                    <p
+                      id="trace-filter-duration-error"
+                      role="alert"
+                      className="text-xs text-alert-strong"
+                    >
+                      {durationError}. The list keeps the last valid range.
+                    </p>
+                  ) : null}
                 </Field>
               </FieldSection>
 
@@ -1157,7 +1281,7 @@ export function TraceFilters({
 
         {stats ? (
           <div className="ml-auto">
-            <StatsBlock stats={stats} heldNew={heldNew} />
+            <StatsBlock stats={stats} heldNew={heldNew} stale={statsStale} />
           </div>
         ) : null}
       </div>

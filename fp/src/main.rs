@@ -171,13 +171,19 @@ fn register_functions(iii: &Arc<IIIClient>) {
         iii,
         util::UNIQ_BY_ID,
         util::UNIQ_BY_DESC,
-        |r: util::SortByRequest| util::uniq_by(r.value, &r.path),
+        |r: util::KeyedRequest| util::uniq_by(r.value, &r.path, r.fold),
     );
     register_util(
         iii,
         util::DIFFERENCE_BY_ID,
         util::DIFFERENCE_BY_DESC,
-        |r: util::SortByRequest| util::difference_by(r.value, &r.path),
+        |r: util::KeyedRequest| util::difference_by(r.value, &r.path, r.fold),
+    );
+    register_util(
+        iii,
+        util::COVERAGE_ID,
+        util::COVERAGE_DESC,
+        |r: util::CoverageRequest| util::coverage(r.value, &r.path, r.ordered, r.fold),
     );
     register_util(
         iii,

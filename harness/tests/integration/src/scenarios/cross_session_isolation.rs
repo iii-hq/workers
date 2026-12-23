@@ -9,9 +9,9 @@
 //!
 //! The session observes `{{run_id}}::record` with a standing notify binding.
 //! A setup call stores a second session's turn record (a stranger: no parent,
-//! a policy that allows the record function). After the arm turn the probe
+//! a policy that allows the record function). After the observe turn the probe
 //! calls the record function through `harness::function::call` first for the
-//! stranger, then for the session itself: only the session's own call wakes
+//! stranger, then for the session itself: only the session's own call notifies
 //! it, once. A leak shows as a second notification, a second
 //! `observer_fired` record, or an unscripted turn.
 
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::ScenarioDriver;
 use super::dsl::{
-    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
+    ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send, TODO,
 };
 use crate::fixtures::ScenarioFixture;
 
@@ -54,7 +54,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "cross-session-isolation",
-        "An observer of a plain function is woken by its own session's call of it, never by \
+        "An observer of a plain function notifies its session on its own session's call of it, never by \
          another session's.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -82,9 +82,9 @@ pub(super) fn scenario() -> ScenarioFixture {
         }),
         json!({}),
     )
-    // The arm turn, then one woken turn: the session's own call.
+    // The observe turn, then one notified turn: the session's own call.
     .terminal_turn_statuses(["completed", "completed"])
-    // Probe calls trip no turn of their own; only the wake adds a trace.
+    // Probe calls trip no turn of their own; only the notification adds a trace.
     .expect_traces(2)
     .probe_after(1, FUNCTION_CALL, call_for(STRANGER, "stranger"))
     .probe_after(1, FUNCTION_CALL, call_for("{{session_id}}", "own"))
@@ -96,10 +96,10 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([Message::user(MESSAGE)])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 json!({ "function_id": record.id(), "once": false, "label": "record" }),
                 8,
@@ -115,14 +115,14 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("armed", 10, 2)),
+            .respond(Response::text("observing", 10, 2)),
     )
     .generation(
         Generation::new(3)
@@ -137,12 +137,12 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "user" }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("woken", 10, 2)),
+            .respond(Response::text("notified", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed", "woken"])?;
+        run.expect_assistant_texts(["observing", "notified"])?;
         let notifications = run
             .transcript
             .iter()
@@ -152,7 +152,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .count();
         anyhow::ensure!(
             notifications == 1,
-            "only the session's own call may wake it, got {notifications} notifications"
+            "only the session's own call may notify it, got {notifications} notifications"
         );
         let fired = run
             .transcript

@@ -48,9 +48,7 @@ pub async fn register_config(
     let mut payload = json!({
         "id": config_id(),
         "name": "code-runner",
-        "description": "Runtime limits for in-process Node.js/Python: output caps and timeouts \
-                        (hot-reload), plus runtime-count, memory, and scratch limits (applied \
-                        at worker restart).",
+        "description": "Limits for running Node.js and Python code.",
         "schema": CodeRunnerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

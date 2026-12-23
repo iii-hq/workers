@@ -1,4 +1,4 @@
-import type { LucideProps } from 'lucide-react'
+import type { LucideProps } from '@iii-workers/icons'
 import { forwardRef } from 'react'
 
 /** Filled eye — the observer mark — with the same sizing and color API as a Lucide icon. */

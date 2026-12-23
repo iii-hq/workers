@@ -1,3 +1,4 @@
+import { embeddingProviderChoices } from '../memory-providers'
 import { judgeProvider, model, number, object, password, select, stringList, text, toggle } from '../spec-helpers'
 import { choice, type WorkerConfigurationSpec } from '../types'
 import { sandboxCatalogChoices } from './sandbox-catalog'
@@ -6,31 +7,28 @@ const actionable = { path: 'profile', in: ['agent_actionable'] } as const
 const reviewAssistant = { path: 'profile', in: ['review_assistant'] } as const
 const filtered = { path: 'profile', in: ['agent_actionable', 'review_assistant'] } as const
 
-const guidanceDescription = 'Add this worker’s usage guidance to agent system prompts. Changes apply live.'
+const guidanceDescription = 'Adds this worker’s usage tips to agent prompts.'
 
 export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'a2ui',
     title: 'A2UI',
-    description: 'Composition defaults and safety budgets for generated interfaces.',
+    description: 'Limits for generated interfaces.',
     sections: [
       {
         title: 'Composer',
         fields: [
-          text('composer_model', 'Model', 'Optional model override for UI composition.', { optional: true }),
-          text('composer_provider', 'Provider', 'Optional provider paired with the model override.', {
+          text('composer_model', 'Model', 'Overrides the model that builds interfaces.', { optional: true }),
+          text('composer_provider', 'Provider', 'Provider for that model.', {
             optional: true,
           }),
-          number('max_output_tokens', 'Maximum output tokens', 'Output budget for one composition or repair call.', {
+          number('max_output_tokens', 'Maximum output tokens', 'Per build or repair call.', {
             min: 1,
           }),
-          number(
-            'max_composer_input_bytes',
-            'Maximum composer input bytes',
-            'Largest UTF-8 prompt sent to the composer.',
-            { min: 1 },
-          ),
-          number('repair_attempts', 'Repair attempts', 'Additional correction calls after an invalid response.', {
+          number('max_composer_input_bytes', 'Maximum composer input bytes', 'Largest prompt sent to the composer.', {
+            min: 1,
+          }),
+          number('repair_attempts', 'Repair attempts', 'Extra tries after an invalid response.', {
             min: 0,
             max: 3,
           }),
@@ -52,12 +50,9 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Actions',
         fields: [
-          toggle(
-            'forward_actions',
-            'Forward ADE actions',
-            'Send actions back to the originating Harness session.',
-            { defaultValue: true },
-          ),
+          toggle('forward_actions', 'Forward ADE actions', 'Sends actions back to the chat that made the interface.', {
+            defaultValue: true,
+          }),
         ],
       },
     ],
@@ -81,7 +76,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'canvas',
     title: 'Canvas',
-    description: 'Limits for stored canvas sources and catalog responses.',
+    description: 'Canvas size limits.',
     sections: [
       {
         title: 'Limits',
@@ -89,7 +84,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number('max_source_bytes', 'Maximum source bytes', 'Largest Excalidraw or Mermaid source accepted.', {
             min: 1,
           }),
-          number('max_list', 'Maximum list size', 'Most canvas records returned by one list call.', { min: 1 }),
+          number('max_list', 'Maximum list size', 'Most canvases returned per list.', { min: 1 }),
         ],
       },
     ],
@@ -98,13 +93,13 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'computer',
     title: 'Computer',
-    description: 'Session, capture, connection and sandbox desktop defaults.',
+    description: 'Desktop sessions, capture and sandbox.',
     legacyWrapper: 'computer',
     sections: [
       {
         title: 'Sessions',
         fields: [
-          text('default_endpoint', 'Default endpoint', 'Guest executor endpoint used when a session omits one.'),
+          text('default_endpoint', 'Default endpoint', 'Used when a session names no endpoint.'),
           select('os', 'Operating system label', [
             choice('linux', 'Linux'),
             choice('macos', 'macOS'),
@@ -112,7 +107,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             choice('android', 'Android'),
           ]),
           number('max_sessions', 'Maximum sessions', undefined, { min: 1 }),
-          number('idle_stop_ms', 'Idle stop (ms)', 'Zero disables the idle sweep.', { min: 0 }),
+          number('idle_stop_ms', 'Idle stop (ms)', 'Zero never stops idle sessions.', { min: 0 }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
           number('connect_timeout_ms', 'Connection timeout (ms)', undefined, { min: 1 }),
         ],
@@ -120,21 +115,21 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Capture',
         fields: [
-          number('screencast_fps', 'Screencast FPS', 'Live view frame-rate cap, for every desktop.', { min: 1 }),
+          number('screencast_fps', 'Screencast FPS', 'Live view frame-rate cap.', { min: 1 }),
           number(
             'max_screenshot_dimension',
             'Maximum screenshot dimension',
-            "Longest image edge in pixels, for this machine and remote desktops. A sandbox's images are its display width and height.",
+            'Longest edge in pixels. Sandboxes use their display size.',
             { min: 320, max: 4096 },
           ),
-          number('screenshot_quality', 'JPEG quality', 'For this machine, sandbox and remote desktops.', {
+          number('screenshot_quality', 'JPEG quality', undefined, {
             min: 1,
             max: 100,
           }),
           toggle(
             'screen_capture_preflight',
             'Screen capture preflight',
-            'Ask macOS for Screen Recording before starting a native session.',
+            'Asks macOS for Screen Recording access before a local session.',
             { defaultValue: true },
           ),
         ],
@@ -146,7 +141,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'sandbox_image',
             'Image',
             [],
-            "Booted when a session names no image. The list is iii-sandbox's custom_images (name — OCI ref); add an OCI image there, in sandbox-libkrun's configuration.",
+            "Used when a session names no image. Add images in sandbox-libkrun's settings.",
             {
               optional: true,
               placeholder: 'Every session names its image',
@@ -156,17 +151,17 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number(
             'sandbox_memory_mb',
             'Memory (MB)',
-            "RAM of the desktop's VM; unset is 2048, enough for a browser. 0 uses iii-sandbox's default (512).",
+            'Empty is 2048, enough for a browser. 0 uses the sandbox default (512).',
             { min: 0, optional: true, placeholder: '2048' },
           ),
-          number('sandbox_cpus', 'CPUs', "vCPUs of the desktop's VM; unset is 2. 0 uses iii-sandbox's default (1).", {
+          number('sandbox_cpus', 'CPUs', 'Empty is 2. 0 uses the sandbox default (1).', {
             min: 0,
             optional: true,
             placeholder: '2',
           }),
           number('sandbox_width', 'Display width', undefined, { min: 1 }),
           number('sandbox_height', 'Display height', undefined, { min: 1 }),
-          toggle('sandbox_network', 'Network access', 'Allow sandbox-backed desktops to reach the network.', {
+          toggle('sandbox_network', 'Network access', 'Sandbox desktops can reach the network.', {
             defaultValue: true,
           }),
           number('sandbox_idle_timeout_secs', 'Sandbox idle timeout (seconds)', undefined, { min: 1 }),
@@ -177,9 +172,9 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           judgeProvider(
             'judge_provider',
-            'Judge provider',
+            'Decision model',
             'computer::run',
-            "The judge computer::run asks to pick each step. Judge default follows the caller's session, then the judge hub's own provider.",
+            'Picks each step of a run. Default follows the calling chat.',
           ),
         ],
       },
@@ -208,7 +203,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'cursor',
     title: 'Cursor',
-    description: 'Backend, credentials, process paths and RPC budgets for Cursor agents.',
+    description: 'Cursor agent backend and limits.',
     sections: [
       {
         title: 'Backend',
@@ -217,10 +212,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             choice('cli-acp', 'Cursor Agent CLI'),
             choice('sdk-bridge', 'SDK bridge'),
           ]),
-          text('agent_binary', 'Agent binary', 'Optional path to the official Cursor Agent CLI.'),
-          text('bridge_binary', 'Bridge binary', 'Path to the separately installed SDK bridge.'),
-          password('api_key', 'API key', 'Environment reference or key used by the SDK bridge.'),
-          text('workspace', 'Workspace', 'Default workspace for local and cloud processes.'),
+          text('agent_binary', 'Agent binary', 'Path to the Cursor Agent CLI.'),
+          text('bridge_binary', 'Bridge binary', 'Path to the SDK bridge, installed separately.'),
+          password('api_key', 'API key', 'Key for the SDK bridge, or an environment reference.'),
+          text('workspace', 'Workspace', 'Default workspace for Cursor agents.'),
         ],
       },
       {
@@ -252,13 +247,13 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'document',
     title: 'Document',
-    description: 'Extraction, embedded-asset and OCR budgets.',
+    description: 'Document reading limits.',
     sections: [
       {
         title: 'Extraction',
         fields: [
           number('max_input_bytes', 'Maximum input bytes', undefined, { min: 1 }),
-          number('max_chars', 'Maximum characters', 'Zero disables the returned-text cap.', { min: 0 }),
+          number('max_chars', 'Maximum characters', 'Zero means no limit.', { min: 0 }),
           number('preview_chars', 'Preview characters', undefined, { min: 0 }),
           number('max_assets', 'Maximum assets', undefined, { min: 0 }),
           number('max_asset_bytes', 'Maximum bytes per asset', undefined, { min: 1 }),
@@ -268,7 +263,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'OCR',
         fields: [
-          text('ocr_model', 'OCR model', 'Optional vision model used when a call names none.', { optional: true }),
+          text('ocr_model', 'OCR model', 'Vision model used when a call names none.', { optional: true }),
           number('max_ocr_pages', 'Maximum OCR pages', undefined, { min: 1 }),
           number('ocr_timeout_ms', 'OCR timeout (ms)', undefined, { min: 1 }),
           number('ocr_render_settle_ms', 'Render settle time (ms)', undefined, { min: 0 }),
@@ -293,7 +288,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'editor',
     title: 'Editor',
-    description: 'Diff, file, search and Git operation limits.',
+    description: 'Editor limits.',
     sections: [
       {
         title: 'Limits',
@@ -321,7 +316,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'fp',
     title: 'Functional pipeline',
-    description: 'Prompt guidance for the functional pipeline worker.',
+    description: 'Agent guidance.',
     sections: [
       {
         title: 'Agent guidance',
@@ -333,13 +328,13 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'github',
     title: 'GitHub',
-    description: 'GitHub CLI authentication, execution limits, PR webhooks and agent notifications.',
+    description: 'GitHub CLI, PR webhooks and agent alerts.',
     sections: [
       {
         title: 'CLI',
         fields: [
           text('gh_executable', 'GitHub CLI executable', 'Binary name or absolute path.'),
-          password('token', 'Token', 'Optional token or environment reference.', { optional: true }),
+          password('token', 'Token', 'Token or environment reference.', { optional: true }),
         ],
       },
       {
@@ -354,22 +349,22 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         title: 'PR webhooks',
         fields: [
           object('webhooks', 'Webhook monitor', [
-            toggle('enabled', 'Enabled', 'Durable PR webhook monitoring. Activation requires a worker restart.'),
-            text('storage_path', 'Storage path', 'Private, persistent SQLite file; not a network filesystem.'),
-            text('tunnel_id', 'Tunnel id', 'Public ingress tunnel used for GitHub deliveries.'),
-            text('queue', 'Queue', 'Durable queue that processes deliveries and notifications.'),
+            toggle('enabled', 'Enabled', 'Watches PRs through webhooks. Turning on needs a worker restart.'),
+            text('storage_path', 'Storage path', 'Private SQLite file. Not on a network drive.'),
+            text('tunnel_id', 'Tunnel id', 'Public tunnel GitHub delivers to.'),
+            text('queue', 'Queue', 'Queue that processes deliveries.'),
             number('max_body_bytes', 'Maximum body bytes', undefined, { min: 1 }),
             number('max_pending', 'Maximum pending jobs', undefined, { min: 1 }),
             number(
               'max_watch_days',
               'Maximum watch duration (days)',
-              'At most 30: each watch holds a tunnel lease, and leases last at most 30 days. Applies to new watches.',
+              'Up to 30, the tunnel lease limit. Applies to new watches.',
               { min: 1, max: 30 },
             ),
             number(
               'orphan_grace_minutes',
-              'Orphan grace (minutes)',
-              'Stop a watch only after it has had no listener for this long. One-shot agent wakes re-arm at the end of a turn, so keep it longer than a turn. 0 stops immediately.',
+              'Stop with no listener after (minutes)',
+              'Keep it longer than a turn. 0 stops at once.',
               { min: 0, max: 1440 },
             ),
           ]),
@@ -386,20 +381,20 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 'profile',
                 'Profile',
                 [
-                  choice('agent_actionable', 'Agent actionable (failures, new comments and reviews)'),
-                  choice('review_assistant', 'Review assistant (compact reviews and batched CI)'),
-                  choice('all', 'All events (full stream, no filtering)'),
+                  choice('agent_actionable', 'Actionable: failures, comments and reviews'),
+                  choice('review_assistant', 'Review assistant: reviews and batched CI'),
+                  choice('all', 'All events, unfiltered'),
                 ],
-                'Each profile shows only the settings it uses. All events delivers every event unfiltered and has no settings.',
+                'Which PR events reach agents.',
               ),
-              toggle('ignore_self', 'Ignore own activity', 'Drop comments/reviews by the authenticated gh login (discovered automatically).', {
+              toggle('ignore_self', 'Ignore own activity', 'Skips comments and reviews by your gh login.', {
                 visibleWhen: actionable,
               }),
-              number('quiet_ms', 'Quiet window (ms)', 'Send after this much silence; each new event restarts it.', {
+              number('quiet_ms', 'Quiet window (ms)', 'Sends after this much silence. New events restart it.', {
                 min: 0,
                 visibleWhen: actionable,
               }),
-              number('max_wait_ms', 'Maximum wait (ms)', 'Never hold a digest longer than this after its first event.', {
+              number('max_wait_ms', 'Maximum wait (ms)', 'Longest a digest waits after its first event.', {
                 min: 0,
                 max: 900000,
                 visibleWhen: actionable,
@@ -409,7 +404,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 max: 100,
                 visibleWhen: actionable,
               }),
-              number('batch_window_ms', 'Batch window (ms)', 'Coalesce CI failures before notifying.', {
+              number('batch_window_ms', 'Batch window (ms)', 'Groups CI failures before notifying.', {
                 min: 0,
                 max: 60000,
                 visibleWhen: reviewAssistant,
@@ -418,10 +413,15 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               toggle('notify_ci_success', 'Notify CI success', 'Only for the success checks below.', {
                 visibleWhen: reviewAssistant,
               }),
-              stringList('success_checks', 'Success checks', 'check_run:<name>, workflow_run:<name> or status:<context>.', {
-                itemLabel: 'Selector',
-                visibleWhen: reviewAssistant,
-              }),
+              stringList(
+                'success_checks',
+                'Success checks',
+                'check_run:<name>, workflow_run:<name> or status:<context>.',
+                {
+                  itemLabel: 'Selector',
+                  visibleWhen: reviewAssistant,
+                },
+              ),
               number('max_comment_chars', 'Maximum comment characters', 'The full text stays in event-detail.', {
                 min: 1,
                 max: 8000,
@@ -431,12 +431,12 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 itemLabel: 'Login',
                 visibleWhen: filtered,
               }),
-              toggle('suppress_bot_noise', 'Suppress bot noise', 'Drop known informational bot templates.', {
+              toggle('suppress_bot_noise', 'Suppress bot noise', 'Skips known informational bot comments.', {
                 visibleWhen: filtered,
               }),
               toggle('notify_resolved_threads', 'Notify resolved threads', undefined, { visibleWhen: filtered }),
             ],
-            'Default for every agent; a github::pr::on-event observer can override it with its notifications arg. Changes apply live.',
+            'Default for every agent. An observer can override it.',
           ),
         ],
       },
@@ -473,8 +473,57 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'memory',
     title: 'Memory',
-    description: 'Storage, recall, extraction, learned-rule and embedding behavior.',
+    description: 'What agents remember and recall.',
     sections: [
+      {
+        title: 'Privacy',
+        fields: [
+          toggle(
+            'local_only',
+            'Local only',
+            'Blocks every model call Memory would make outside this machine. Memory consolidation has its own model setting.',
+          ),
+        ],
+      },
+      {
+        title: 'Extraction',
+        fields: [
+          toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
+          model(
+            'extraction_model',
+            'Extraction model',
+            "Automatic uses your first available provider's default model.",
+            {
+              automatic: true,
+              localOnlyKey: 'local_only',
+            },
+          ),
+          number('extraction_window', 'Message window', undefined, { min: 1 }),
+          number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
+          number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
+        ],
+      },
+      {
+        title: 'Embeddings',
+        description:
+          'A new provider or model embeds every memory again, which a remote provider may charge for. No memory is lost, and recall matches words until it finishes.',
+        fields: [
+          toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
+          select(
+            'embedding_provider',
+            'Embedding provider',
+            [],
+            'Lists the running providers that can embed. Automatic takes the first one.',
+            {
+              optional: true,
+              placeholder: 'Automatic',
+              emptyLabel: 'Automatic',
+              optionsFrom: { functionId: 'router::embed::providers', choices: embeddingProviderChoices },
+            },
+          ),
+          text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
+        ],
+      },
       {
         title: 'Storage and recall',
         fields: [
@@ -482,40 +531,40 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text('default_bank', 'Default bank'),
           toggle('inject_rules', 'Inject rules', undefined, { defaultValue: true }),
           toggle('inject_memories', 'Inject memories', undefined, { defaultValue: true }),
-          toggle('recall_in_automation', 'Recall in automation sessions', 'Off, sessions of kind automation (workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents) get only rules and pinned memories.'),
-          toggle('agent_notes_in_captured', 'Agent notes in captured sessions', 'On, a captured user session is also asked to save a verified finding its messages do not state, such as one seen only in tool output.'),
+          toggle(
+            'recall_in_automation',
+            'Recall in automation sessions',
+            'Automated runs, like workflows, recall memories too.',
+          ),
+          toggle(
+            'agent_notes_in_captured',
+            'Agent notes in captured sessions',
+            'Captured chats also save findings seen only in function output.',
+          ),
           number('recall_limit', 'Recall limit', undefined, { min: 1 }),
           number('recall_budget_tokens', 'Recall token budget', undefined, { min: 1 }),
-          number('pinned_limit', 'Pinned memories per turn', 'Over the cap, the most recently updated are shown.', { min: 0 }),
+          number('pinned_limit', 'Pinned memories per turn', 'Past the cap, the newest are shown.', { min: 0 }),
           number('pinned_max_chars', 'Pinned character budget', undefined, { min: 0 }),
           number('decay_half_life_days', 'Recency half-life (days)', undefined, { min: 1 }),
-          number('retire_expired_after_days', 'Retire finished work after (days)', 'A ticket, pull request or commit line is retired this many days after it was last stated, unless tagged transient or stating a change. 0 keeps them.', { min: 0 }),
+          number(
+            'retire_expired_after_days',
+            'Retire finished work after (days)',
+            'Ticket, PR and commit notes retire after this many days. 0 keeps them.',
+            { min: 0 },
+          ),
         ],
       },
       {
-        title: 'Extraction',
-        fields: [
-          toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
-          model('extraction_model', 'Extraction model', 'Automatic uses the default model of the first usable provider.', {
-            automatic: true,
-          }),
-          number('extraction_window', 'Message window', undefined, { min: 1 }),
-          number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
-          number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
-        ],
-      },
-      {
-        title: 'Learning and embeddings',
+        title: 'Learned rules',
         fields: [
           toggle('rule_learning_enabled', 'Learn standing rules', undefined, { defaultValue: true }),
           number('max_rule_chars', 'Rule character budget', undefined, { min: 1 }),
           number('learned_max_chars', 'Learned rule size cap', '0 turns the cap off.', { min: 0 }),
-          toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
-          text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
         ],
       },
     ],
     expectedFields: [
+      'local_only',
       'data_dir',
       'default_bank',
       'inject_rules',
@@ -537,13 +586,14 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'decay_half_life_days',
       'retire_expired_after_days',
       'embeddings_enabled',
+      'embedding_provider',
       'embedding_model',
     ],
   },
   {
     id: 'openwiki',
     title: 'OpenWiki',
-    description: 'Generation model, writer concurrency and refresh defaults.',
+    description: 'Wiki generation defaults.',
     sections: [
       {
         title: 'Generation',
@@ -566,13 +616,13 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'pdf',
     title: 'PDF',
-    description: 'Parsing limits and text-versus-scan classification thresholds.',
+    description: 'PDF reading limits.',
     sections: [
       {
         title: 'Extraction',
         fields: [
           number('max_input_bytes', 'Maximum input bytes', undefined, { min: 1 }),
-          number('max_chars', 'Maximum characters', 'Zero disables the returned-text cap.', { min: 0 }),
+          number('max_chars', 'Maximum characters', 'Zero means no limit.', { min: 0 }),
           number('preview_chars', 'Preview characters', undefined, { min: 0 }),
           number('max_items', 'Maximum items', undefined, { min: 1 }),
         ],
@@ -599,7 +649,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'sandbox-code-runner',
     title: 'Sandbox code runner',
-    description: 'Live configuration shared with the Harness prompt.',
+    description: 'Agent guidance.',
     sections: [
       {
         title: 'Agent guidance',
@@ -611,21 +661,21 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'tailscale',
     title: 'Tailscale',
-    description: 'ADE sharing through Tailscale Serve and Funnel.',
+    description: 'Share the ADE over Tailscale.',
     legacyWrapper: 'tailscale',
     sections: [
       {
         title: 'Connection',
         fields: [
           text('tailscale_binary', 'Tailscale executable'),
-          text('console_url', 'ADE URL', "Leave empty to use this project's ADE (ade::status). Otherwise a loopback HTTP(S) ADE root."),
+          text('console_url', 'ADE URL', "Empty uses this project's ADE. Otherwise a loopback HTTP(S) URL."),
           number('default_https_port', 'Default HTTPS port', undefined, { min: 1, max: 65535 }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
         ],
       },
       {
         title: 'Public sharing',
-        fields: [toggle('allow_funnel', 'Allow Funnel', 'Permit public Tailscale Funnel shares.')],
+        fields: [toggle('allow_funnel', 'Allow Funnel', 'Lets you share the ADE publicly with Funnel.')],
       },
     ],
     expectedFields: ['tailscale_binary', 'console_url', 'default_https_port', 'allow_funnel', 'command_timeout_ms'],
@@ -633,7 +683,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'vscode',
     title: 'VS Code',
-    description: 'VS Code Server process paths, listener range and lifecycle timeouts.',
+    description: 'VS Code Server paths, ports and timeouts.',
     sections: [
       {
         title: 'Runtime',
@@ -666,7 +716,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'web',
     title: 'Web fetch',
-    description: 'Network, response and transformation limits for web::fetch.',
+    description: 'Web fetch limits.',
     sections: [
       {
         title: 'Timeouts and responses',
@@ -683,7 +733,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         title: 'Network behavior',
         fields: [
           text('user_agent', 'User agent'),
-          toggle('allow_loopback', 'Allow loopback', 'Other private address ranges remain blocked.', {
+          toggle('allow_loopback', 'Allow loopback', 'Other private addresses stay blocked.', {
             defaultValue: true,
           }),
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
@@ -705,7 +755,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'workflow',
     title: 'Workflow',
-    description: 'Pending-call sweep, dispatch and retry behavior.',
+    description: 'Workflow timeouts and retries.',
     sections: [
       {
         title: 'Execution',

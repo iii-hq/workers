@@ -11,6 +11,50 @@
         ],
         "type": "string"
       },
+      "PathStart": {
+        "description": "Where `session::messages` starts reading: exactly one key.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The latest entry on the path whose `custom_type` is this (e.g. the harness's `compaction` record).",
+            "properties": {
+              "latest_custom_type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "latest_custom_type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The first entry on the path whose `custom_type` is this.",
+            "properties": {
+              "first_custom_type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "first_custom_type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This entry.",
+            "properties": {
+              "entry_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entry_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Role": {
         "description": "Message role discriminator.",
         "enum": [
@@ -100,6 +144,17 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "start_at": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PathStart"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Start the first page at an entry of the requested path instead of its root (inclusive; entries the other filters drop are skipped). Found by walking the path's entry index, with no entry body read, so a reader that needs only the path since its latest compaction record never pages the history before it. `latest_custom_type` / `first_custom_type` with no such entry on the path, and an `entry_id` not on it, start at the root (never an error: the caller tells by the first entry's id). Ignored when `cursor` or `after_entry_id` is set. A session-manager that predates it ignores it and reads from the root: the response's `start_offset` tells the two apart."
       }
     },
     "required": [
@@ -638,6 +693,15 @@
         "description": "Present when more pages remain.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "start_offset": {
+        "description": "With `start_at`, on the page it applied to: how many entries of the requested path (of every kind, before any filter) precede the start; 0 when the read starts at the root. Absent otherwise.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
           "null"
         ]
       }

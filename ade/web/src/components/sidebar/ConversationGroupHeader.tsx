@@ -1,17 +1,26 @@
-import { ChevronRight, Folder, FolderOpen, Plus } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ChevronRight, Plus } from '@iii-workers/icons'
+import type { KeyboardEvent, ReactNode } from 'react'
+import { HarnessMark } from '@/components/chat/HarnessMark'
+import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
-import { Hint } from '@/components/ui/Hint'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
+import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { cn } from '@/lib/utils'
+import type { ReorderHandlers } from './ConversationSidebar'
+import { FolderHoverCard } from './FolderHoverCard'
 
 interface ConversationGroupHeaderProps {
   label: string
@@ -37,8 +46,14 @@ interface ConversationGroupHeaderProps {
   chatProject?: ChatProject
   /** Start a chat in one of the chat project's folders. */
   onCreateIn?: (folder: string) => void
-  /** The chat project's "⋯" menu. */
+  /** The project's "⋯" menu. */
   menu?: ReactNode
+  /** The Archived section, or a project filed in it. */
+  archived?: boolean
+  /** Drag to rearrange the projects. */
+  reorder?: ReorderHandlers
+  /** A harness's section (Group by Harness): its logo leads the label. */
+  harnessId?: string
 }
 
 /**
@@ -59,10 +74,15 @@ export function ConversationGroupHeader({
   chatProject,
   onCreateIn,
   menu,
+  archived = false,
+  reorder,
+  harnessId,
 }: ConversationGroupHeaderProps) {
   if (chatProject) {
     return (
       <ChatProjectHeader
+        reorder={reorder}
+        archived={archived}
         project={chatProject}
         count={count}
         collapsed={collapsed}
@@ -76,6 +96,9 @@ export function ConversationGroupHeader({
   if (project) {
     return (
       <ProjectHeader
+        reorder={reorder}
+        archived={archived}
+        menu={menu}
         label={label}
         title={title}
         count={count}
@@ -86,15 +109,45 @@ export function ConversationGroupHeader({
       />
     )
   }
+  if (harnessId) {
+    // A harness's section: its logo in the rows' glyph column, so it sits
+    // right above the chats' state dots, then its name in full ink.
+    return (
+      <Pressable
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        data-harness-section={harnessId}
+        className={cn(
+          'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover',
+          narrow ? 'min-h-11' : 'min-h-8',
+        )}
+      >
+        <HarnessMark harness={{ id: harnessId, name: label }} />
+        <span className="truncate">{label}</span>
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            'iii-ui-motion-control -ml-1 size-4 shrink-0 text-ink-ghost transition-transform',
+            !collapsed && 'rotate-90',
+          )}
+        />
+        <span
+          aria-hidden
+          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+        >
+          {count}
+        </span>
+      </Pressable>
+    )
+  }
   return (
-    <button
-      type="button"
+    <Pressable
       aria-expanded={!collapsed}
       title={title}
       onClick={onToggle}
       className={cn(
-        'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50',
-        narrow ? 'min-h-11 text-sm' : 'min-h-8 text-sm',
+        'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
+        narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',
       )}
     >
       <span className="truncate">{label}</span>
@@ -111,7 +164,7 @@ export function ConversationGroupHeader({
       >
         {count}
       </span>
-    </button>
+    </Pressable>
   )
 }
 
@@ -130,7 +183,11 @@ function ChatProjectHeader({
   narrow,
   onCreateIn,
   menu,
+  reorder,
+  archived,
 }: {
+  reorder?: ReorderHandlers
+  archived?: boolean
   project: ChatProject
   count: number
   collapsed: boolean
@@ -142,76 +199,107 @@ function ChatProjectHeader({
   const folders = project.folders.length
   // The header shows it with the pointer on the project (conversation-tree.css).
   const plus = (
-    <QuietIconButton data-project-new="" size={narrow ? 'touch' : 'default'} />
+    <Button
+      variant="quiet"
+      size={narrow ? 'icon-touch' : 'icon-sm'}
+      data-project-new=""
+    />
   )
   const plusLabel = `New conversation in ${project.name}`
   return (
     <div
       data-chat-project={project.id}
+      {...dragProps(reorder)}
+      data-archived={archived || undefined}
       className={cn(
-        'conversation-project-header group/project mt-3 flex w-full min-w-0 items-center gap-0.5 rounded-sm pr-1',
-        narrow ? 'min-h-12' : 'min-h-9',
+        'conversation-project-header group/project flex w-full min-w-0 items-center gap-0.5 rounded-sm pr-1',
+        narrow ? 'min-h-12' : 'min-h-8',
       )}
     >
-      <button
-        type="button"
-        aria-expanded={!collapsed}
-        title={project.folders.map(tildePath).join('\n')}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50"
-      >
-        <ProjectDot color={project.color} />
-        <span
-          className={cn(
-            'min-w-0 truncate font-medium text-ink',
-            narrow ? 'text-base' : 'text-sm',
-          )}
-        >
-          {project.name}
-        </span>
-        <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-          {narrow
-            ? count
-            : `${folders} ${folders === 1 ? 'folder' : 'folders'}`}
-        </span>
-        <ChevronRight
-          aria-hidden
-          className={cn(
-            'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
-            !collapsed && 'rotate-90',
-          )}
-        />
-      </button>
-      {onCreateIn && folders === 1 ? (
-        <Hint label={plusLabel} disabled={narrow}>
-          <QuietIconButton
-            data-project-new=""
-            size={narrow ? 'touch' : 'default'}
-            aria-label={plusLabel}
-            onClick={() => onCreateIn(project.folders[0])}
+      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
+      <FolderHoverCard
+        name={project.name}
+        folders={project.folders}
+        color={project.color}
+        count={count}
+        disabled={narrow}
+        trigger={
+          <Pressable
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
           >
-            <Plus className="size-4" aria-hidden />
-          </QuietIconButton>
-        </Hint>
+            <ProjectDot color={project.color} />
+            <span
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                narrow ? 'text-base' : 'text-sm',
+              )}
+            >
+              {project.name}
+            </span>
+            {/* The name gets the width; the folders are in the tooltip. A phone
+                row has room for the chat count. */}
+            {narrow ? (
+              <span className="shrink-0 text-xs text-ink-faint tabular-nums">
+                {count}
+              </span>
+            ) : null}
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
+                !collapsed && 'rotate-90',
+              )}
+            />
+          </Pressable>
+        }
+      />
+      {onCreateIn && folders === 1 ? (
+        <Tooltip disabled={narrow}>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="quiet"
+                data-project-new=""
+                size={narrow ? 'icon-touch' : 'icon-sm'}
+                aria-label={plusLabel}
+                onClick={() => onCreateIn(project.folders[0])}
+              >
+                <Plus className="size-4" aria-hidden />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom" sideOffset={8}>
+            {plusLabel}
+          </TooltipContent>
+        </Tooltip>
       ) : onCreateIn && folders > 1 ? (
         <DropdownMenu>
-          <Hint label={plusLabel} disabled={narrow}>
-            <DropdownMenuTrigger aria-label={plusLabel} render={plus}>
-              <Plus className="size-4" aria-hidden />
-            </DropdownMenuTrigger>
-          </Hint>
+          <Tooltip disabled={narrow}>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger aria-label={plusLabel} render={plus}>
+                  <Plus className="size-4" aria-hidden />
+                </DropdownMenuTrigger>
+              }
+            />
+            <TooltipContent side="bottom" sideOffset={8}>
+              {plusLabel}
+            </TooltipContent>
+          </Tooltip>
           <ChatMenuContent align="end" sideOffset={6} className="min-w-56">
             <DropdownMenuGroup>
               <DropdownMenuLabel>Choose a folder</DropdownMenuLabel>
               {project.folders.map((folder) => (
                 <ChatMenuItem key={folder} onClick={() => onCreateIn(folder)}>
-                  <Folder aria-hidden className="text-ink-faint" />
-                  <span
-                    data-keep-mono=""
-                    className="truncate font-mono text-xs"
-                  >
-                    {tildePath(folder)}
-                  </span>
+                  <FolderGlyph color={project.color} />
+                  <MiddleTruncatePath
+                    keepMono
+                    path={tildePath(folder)}
+                    title={folder}
+                    variant="menu"
+                  />
                 </ChatMenuItem>
               ))}
             </DropdownMenuGroup>
@@ -237,27 +325,29 @@ function ProjectHeader({
   onToggle,
   narrow,
   onCreate,
+  menu,
+  reorder,
+  archived,
 }: Omit<ConversationGroupHeaderProps, 'project'>) {
-  const ProjectIcon = collapsed ? Folder : FolderOpen
   return (
     <div
+      {...dragProps(reorder)}
+      data-archived={archived || undefined}
       className={cn(
-        'conversation-project-header group/project mt-3 flex w-full min-w-0 items-center gap-1 rounded-sm pr-1',
-        narrow ? 'min-h-12' : 'min-h-9',
+        'conversation-project-header group/project flex w-full min-w-0 items-center gap-1 rounded-sm pr-1',
+        narrow ? 'min-h-12' : 'min-h-8',
       )}
     >
-      <button
-        type="button"
+      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
+      <Pressable
         aria-expanded={!collapsed}
         title={title}
         onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-1 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
       >
-        <ProjectIcon
-          aria-hidden
-          className="size-4 shrink-0 text-ink-faint"
-          data-project-icon=""
-        />
+        <span data-project-icon="" className="inline-flex">
+          <FolderGlyph />
+        </span>
         <span
           className={cn(
             'min-w-0 truncate font-medium text-ink',
@@ -272,19 +362,55 @@ function ProjectHeader({
         >
           {count}
         </span>
-      </button>
+      </Pressable>
       {onCreate ? (
-        <Hint label={`New chat in ${label}`} disabled={narrow}>
-          <QuietIconButton
-            data-project-new=""
-            size={narrow ? 'touch' : 'default'}
-            onClick={onCreate}
-            aria-label={`New chat in ${label}`}
-          >
-            <Plus className="size-4" aria-hidden />
-          </QuietIconButton>
-        </Hint>
+        <Tooltip disabled={narrow}>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="quiet"
+                data-project-new=""
+                size={narrow ? 'icon-touch' : 'icon-sm'}
+                onClick={onCreate}
+                aria-label={`New chat in ${label}`}
+              >
+                <Plus className="size-4" aria-hidden />
+              </Button>
+            }
+          />
+          <TooltipContent
+            side="bottom"
+            sideOffset={8}
+          >{`New chat in ${label}`}</TooltipContent>
+        </Tooltip>
       ) : null}
+      {menu}
     </div>
   )
+}
+
+/** A header the reader can drag among the projects. */
+function dragProps(reorder?: ReorderHandlers) {
+  if (!reorder) return {}
+  return {
+    draggable: true,
+    'data-dragging': reorder.dragging || undefined,
+    'data-drop': reorder.dropEdge,
+    onDragStart: reorder.onDragStart,
+    onDragOver: reorder.onDragOver,
+    onDrop: reorder.onDrop,
+    onDragEnd: reorder.onDragEnd,
+    // ⌥↑ / ⌥↓ from the focused header moves the project.
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (!event.altKey) return
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+      event.preventDefault()
+      const step = event.key === 'ArrowUp' ? -1 : 1
+      if (step < 0 ? reorder.canMoveUp : reorder.canMoveDown) {
+        const focused = document.activeElement as HTMLElement | null
+        reorder.onMove(step)
+        requestAnimationFrame(() => focused?.focus())
+      }
+    },
+  }
 }

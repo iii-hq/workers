@@ -90,6 +90,17 @@ describe('setup telemetry', () => {
     ).toBe('explain-this-project')
   })
 
+  it('reports starting the tour as its own step, with where it started', () => {
+    expect(setupStepMessage('tour_started', 3, { entry: 'notice' })).toEqual({
+      tour_id: SETUP_TOUR_ID,
+      tour_title: 'Set up the harness',
+      step_id: 'tour_started',
+      step_title: 'Started the learn-iii tour',
+      step_number: 3,
+      entry: 'notice',
+    })
+  })
+
   it('lets a substep title the step, under the same step id', () => {
     const message = setupStepMessage('finish', 6, finishStep({ kind: 'own' }))
     expect(message).toMatchObject({

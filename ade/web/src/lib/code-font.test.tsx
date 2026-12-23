@@ -14,7 +14,7 @@ describe('code font boundaries', () => {
     )
 
     expect(html).toContain('font-mono text-sm')
-    expect(html).toContain('font-code text-[12.5px]')
+    expect(html).toContain('font-code text-xs')
   })
 
   it('uses font-code in shared highlighted code', () => {

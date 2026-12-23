@@ -18,8 +18,9 @@ pub enum StorageError {
     UnknownBucket { bucket: String },
 
     /// The bucket is configured but its backend could not be built (an
-    /// unresolvable reference, a bad field, rejected credentials). `stage`
-    /// is `config` | `secrets` | `auth`.
+    /// unresolvable reference, a bad field, rejected credentials), or what
+    /// serves it cannot be reached (no worker serves a worker bucket).
+    /// `stage` is `config` | `secrets` | `auth` | `endpoint`.
     #[serde(rename = "BUCKET_UNAVAILABLE")]
     #[error("bucket {bucket} is unavailable ({stage}): {message}")]
     BucketUnavailable {
@@ -81,6 +82,90 @@ pub enum StorageError {
     #[serde(rename = "CF_QUEUE_AUTH_FAILED")]
     #[error("cloudflare queue auth failed: {message}")]
     CfQueueAuthFailed { message: String },
+
+    /// A write with `if_none_match: "*"` found the key taken: nothing was
+    /// written (W1).
+    #[serde(rename = "OBJECT_EXISTS")]
+    #[error("object already exists: {bucket}/{key}")]
+    ObjectExists { bucket: String, key: String },
+
+    /// The bucket is configured `read_only: true`: every write is refused
+    /// before it reaches the provider (W5).
+    #[serde(rename = "BUCKET_READ_ONLY")]
+    #[error("bucket {bucket} is read-only")]
+    BucketReadOnly { bucket: String },
+
+    /// No relay upload session has this id: it never existed, was aborted,
+    /// failed, or expired with no byte received for its idle limit (W2).
+    #[serde(rename = "UPLOAD_NOT_FOUND")]
+    #[error("no upload session {upload_id}")]
+    UploadNotFound { upload_id: String },
+
+    /// A relay upload chunk that does not start where the session ends:
+    /// resend from `received` (W2).
+    #[serde(rename = "UPLOAD_OFFSET_MISMATCH")]
+    #[error("upload {upload_id}: a chunk at {offset}, the session holds {received} bytes")]
+    UploadOffsetMismatch {
+        upload_id: String,
+        offset: u64,
+        received: u64,
+    },
+
+    /// `storage::uploadFinish` before the session holds the size
+    /// `storage::uploadStart` declared (W2). The session stays open.
+    #[serde(rename = "UPLOAD_INCOMPLETE")]
+    #[error("upload {upload_id} holds {received} of {size} bytes")]
+    UploadIncomplete {
+        upload_id: String,
+        received: u64,
+        size: u64,
+    },
+
+    /// The bytes a relay upload received do not have the SHA-256 the
+    /// client stated; nothing was written and the session is gone (W2).
+    #[serde(rename = "CHECKSUM_MISMATCH")]
+    #[error("upload {upload_id}: the received bytes have another SHA-256")]
+    ChecksumMismatch {
+        upload_id: String,
+        /// The stated SHA-256, base64.
+        expected: String,
+        /// The SHA-256 of the bytes received, base64.
+        actual: String,
+    },
+
+    /// The worker already holds its maximum of open relay upload sessions
+    /// (W2): finish or abort one, or retry after `retry_after_seconds`, when
+    /// the first idle one can expire.
+    #[serde(rename = "TOO_MANY_UPLOADS")]
+    #[error("too many open upload sessions (at most {limit}); retry in {retry_after_seconds} s")]
+    TooManyUploads {
+        limit: usize,
+        retry_after_seconds: u64,
+    },
+
+    /// The relay sessions' buffers would exceed the worker's memory budget
+    /// (W2): retry after `retry_after_seconds`.
+    #[serde(rename = "UPLOAD_BUSY")]
+    #[error(
+        "relay uploads hold their memory budget ({budget_bytes} bytes, {needed_bytes} more needed); retry in {retry_after_seconds} s"
+    )]
+    UploadBusy {
+        budget_bytes: u64,
+        needed_bytes: u64,
+        retry_after_seconds: u64,
+    },
+
+    /// A copy or move's source (`bucket`, `key`) was replaced while it was
+    /// being copied: nothing was written. Retry to copy the new object.
+    #[serde(rename = "SOURCE_CHANGED")]
+    #[error("the source {bucket}/{key} changed during the copy; retry")]
+    SourceChanged { bucket: String, key: String },
+
+    /// A relay upload session ended by the worker: its bucket was removed or
+    /// its configuration changed. Start a new one (W2).
+    #[serde(rename = "UPLOAD_ABORTED")]
+    #[error("upload {upload_id} was aborted: {reason}")]
+    UploadAborted { upload_id: String, reason: String },
 }
 
 impl StorageError {
@@ -126,6 +211,22 @@ pub fn backend_error_to_storage(
             cap,
         },
         BackendError::InvalidRange { offset, size } => StorageError::InvalidRange { offset, size },
+        BackendError::AlreadyExists => StorageError::ObjectExists {
+            bucket: bucket.to_string(),
+            key: key.to_string(),
+        },
+        BackendError::ReadOnly => StorageError::BucketReadOnly {
+            bucket: bucket.to_string(),
+        },
+        BackendError::SourceChanged => StorageError::SourceChanged {
+            bucket: bucket.to_string(),
+            key: key.to_string(),
+        },
+        BackendError::Unavailable(message) => StorageError::BucketUnavailable {
+            bucket: bucket.to_string(),
+            stage: crate::material::Stage::Endpoint.as_str().to_string(),
+            message,
+        },
         BackendError::Provider {
             inner_code,
             message,
@@ -216,6 +317,100 @@ mod tests {
             "k",
         );
         assert!(matches!(s, StorageError::InvalidRange { .. }));
+    }
+
+    #[test]
+    fn write_errors_have_stable_codes() {
+        let s = backend_error_to_storage(BackendError::AlreadyExists, "s3", "photos", "a/b.jpg");
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["code"], "OBJECT_EXISTS");
+        assert_eq!(v["bucket"], "photos");
+        assert_eq!(v["key"], "a/b.jpg");
+        let v = serde_json::to_value(StorageError::BucketReadOnly {
+            bucket: "archive".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"code": "BUCKET_READ_ONLY", "bucket": "archive"})
+        );
+        let v = serde_json::to_value(StorageError::UploadOffsetMismatch {
+            upload_id: "u".into(),
+            offset: 4,
+            received: 8,
+        })
+        .unwrap();
+        assert_eq!(v["code"], "UPLOAD_OFFSET_MISMATCH");
+        assert_eq!(v["received"], 8);
+        for (error, code) in [
+            (
+                StorageError::UploadNotFound {
+                    upload_id: "u".into(),
+                },
+                "UPLOAD_NOT_FOUND",
+            ),
+            (
+                StorageError::UploadIncomplete {
+                    upload_id: "u".into(),
+                    received: 1,
+                    size: 2,
+                },
+                "UPLOAD_INCOMPLETE",
+            ),
+            (
+                StorageError::ChecksumMismatch {
+                    upload_id: "u".into(),
+                    expected: "a".into(),
+                    actual: "b".into(),
+                },
+                "CHECKSUM_MISMATCH",
+            ),
+            (
+                StorageError::TooManyUploads {
+                    limit: 32,
+                    retry_after_seconds: 60,
+                },
+                "TOO_MANY_UPLOADS",
+            ),
+            (
+                StorageError::UploadBusy {
+                    budget_bytes: 1,
+                    needed_bytes: 2,
+                    retry_after_seconds: 60,
+                },
+                "UPLOAD_BUSY",
+            ),
+            (
+                StorageError::SourceChanged {
+                    bucket: "b".into(),
+                    key: "k".into(),
+                },
+                "SOURCE_CHANGED",
+            ),
+            (
+                StorageError::UploadAborted {
+                    upload_id: "u".into(),
+                    reason: "r".into(),
+                },
+                "UPLOAD_ABORTED",
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&error).unwrap()["code"], code);
+        }
+    }
+
+    #[test]
+    fn an_unreachable_backend_is_an_unavailable_bucket() {
+        let s = backend_error_to_storage(
+            BackendError::Unavailable("no worker serves `drive::storage::getObject`".into()),
+            "worker",
+            "drive",
+            "k",
+        );
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["code"], "BUCKET_UNAVAILABLE");
+        assert_eq!(v["bucket"], "drive");
+        assert_eq!(v["stage"], "endpoint");
     }
 
     #[test]

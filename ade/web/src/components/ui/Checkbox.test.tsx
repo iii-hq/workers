@@ -10,13 +10,15 @@ describe('Checkbox', () => {
       <Checkbox aria-label="Select all" checked={false} indeterminate />,
     )
     expect(html).toContain('data-indeterminate')
-    expect(html).toContain('lucide-minus')
-    expect(html).toMatch(/lucide-check[^"]*group-data-indeterminate\/indicator:hidden/)
+    expect(html).toContain('data-iii-icon="minus"')
+    expect(html).toMatch(
+      /class="iii-icon [^"]*group-data-indeterminate\/indicator:hidden[^"]*"[^>]*data-iii-icon="check"|data-iii-icon="check"[^>]*class="iii-icon [^"]*group-data-indeterminate\/indicator:hidden/,
+    )
   })
 
   it('draws the tick when checked', () => {
     const html = renderToStaticMarkup(<Checkbox aria-label="Pick" checked />)
     expect(html).toContain('data-checked')
-    expect(html).toContain('lucide-check')
+    expect(html).toContain('data-iii-icon="check"')
   })
 })

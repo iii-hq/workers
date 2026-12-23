@@ -7,14 +7,15 @@ import { byText, click, el, flush, board as mountBoard, text, ui, usePage } from
 
 usePage()
 
-/** The board, with the reads it makes settled, and the history unfolded (it is folded until the person asks). */
+/** The History tab of Secrets & variables. */
+const history = () => [...el.querySelectorAll('[role=tab]')].find((t) => t.textContent?.startsWith('History'))
+/** The board, with the reads it makes settled, and the History tab open. */
 const board = async (...a: Parameters<typeof mountBoard>) => {
   const h = await mountBoard(...a)
   for (let i = 0; i < 5; i++) await flush()
-  if (fold()) await click(fold())
+  await click(history())
   return h
 }
-const fold = () => el.querySelector('[aria-label="Configuration history"] button[aria-expanded]')
 
 const section = () => el.querySelector('[aria-label="Configuration history"]') as HTMLElement
 const reads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
@@ -35,18 +36,18 @@ const changeSelect = async (label: string, value: string) => {
 }
 const links = () => [...section().querySelectorAll('a')].map((a) => a.textContent?.replace(' (opens in a new tab)', ''))
 
-describe('folded', () => {
-  it('is one line until the person asks: what runs now, the link to iii cloud and Show', async () => {
+describe('the tab', () => {
+  it('is the History tab: its count, what runs now and the link to iii cloud; no fold', async () => {
     await mountBoard('config-history')
     for (let i = 0; i < 5; i++) await flush()
+    expect(history()?.textContent).toMatch(/^History\d+$/)
+    expect(section()).toBeNull()
+    await click(history())
     expect(section().textContent).toContain('v2 is in production · applied')
     expect(section().textContent).toContain('by you')
-    expect(links()).toEqual(['In iii cloud'])
-    expect(section().querySelector('.iii-cloud-vrow')).toBeNull()
-    expect(fold()?.textContent).toBe('Show')
-    await click(fold())
-    expect(fold()?.textContent).toBe('Hide')
+    expect(links()[0]).toBe('History in iii cloud')
     expect(section().querySelector('.iii-cloud-vrow')).not.toBeNull()
+    expect(section().querySelector('button[aria-expanded]:not([aria-label])')).toBeNull()
   })
 })
 
@@ -58,7 +59,8 @@ describe('the list', () => {
     expect(el.textContent?.indexOf('v2')).toBeLessThan(el.textContent?.lastIndexOf('v1') ?? 0)
     expect(v2).toMatch(/v2.*Good.*#53.*You.*19 Nov 14:23.*app.*Now in production/)
     expect(v1).toMatch(/v1.*Good.*#46.*You.*17 Nov 11:27.*ui/)
-    expect(rowOf('v2').querySelector('[data-badge]')?.getAttribute('data-variant')).toBe('ok')
+    expect(rowOf('v2').querySelector('[data-badge]')).toBeNull()
+    expect(rowOf('v2').querySelector('.cl-state .cl-dot')?.getAttribute('data-tone')).toBe('ok')
   })
 
   it('names the deploy by its number, as a button to its record', async () => {
@@ -76,11 +78,12 @@ describe('the list', () => {
     expect(section().textContent).not.toMatch(/@|example\.com/)
   })
 
-  it('Failed is alert and Pending is warn', async () => {
+  it('Failed is alert and Pending is warn: a dot and a word', async () => {
     await board('config-history-states')
-    const tone = (v: string) => rowOf(v).querySelector('[data-badge]')
-    expect([tone('v3')?.textContent, tone('v3')?.getAttribute('data-variant')]).toEqual(['Failed', 'alert'])
-    expect([tone('v4')?.textContent, tone('v4')?.getAttribute('data-variant')]).toEqual(['Pending', 'warn'])
+    const tone = (v: string) => rowOf(v).querySelector('.cl-state')
+    const dot = (v: string) => tone(v)?.querySelector('.cl-dot')?.getAttribute('data-tone')
+    expect([tone('v3')?.textContent, dot('v3')]).toEqual(['Failed', 'alert'])
+    expect([tone('v4')?.textContent, dot('v4')]).toEqual(['Pending', 'warn'])
   })
 })
 
@@ -119,17 +122,17 @@ describe('the diff', () => {
 })
 
 describe('restore', () => {
-  it('is a link to iii cloud only on a Good version that is not the current one', async () => {
+  it('is a button only on a Good version that is not the current one', async () => {
     await board('config-history-states')
     // v4 is Pending, v3 Failed: no link; v2 is the current Good one; v1 is Good and older.
     expect(rowOf('v4').textContent).not.toContain('Restore')
     expect(rowOf('v3').textContent).not.toContain('Restore')
     expect(rowOf('v2').textContent).not.toContain('Restore')
     expect(rowOf('v2').textContent).toContain('Now in production')
-    const a = byText('a', 'Restore in iii cloud') as HTMLAnchorElement
-    expect(rowOf('v1').contains(a)).toBe(true)
-    expect(a.href).toBe('https://cloud.iii.dev/iii/activity-report/production/config')
-    expect(links()).toContain('In iii cloud')
+    const b = byText('button', 'Restore') as HTMLButtonElement
+    expect(rowOf('v1').contains(b)).toBe(true)
+    expect(b.getAttribute('aria-label')).toBe('Restore v1')
+    expect(links()).toContain('History in iii cloud')
     expect(section().textContent).toContain("A failed version can't be restored.")
   })
 
@@ -168,10 +171,8 @@ describe('on a phone', () => {
     ui.narrow = true
     await board('config-history-phone')
     expect(rowOf('v2').textContent).toMatch(/Now in production.*#53 · You · 19 Nov 14:23 · restarted app.*Against/)
-    expect(rowOf('v1').textContent).toContain('Restore in iii cloud')
-    expect(section().textContent).toContain(
-      "Restoring applies a Good version's values again as a new version, on iii cloud's website.",
-    )
+    expect(rowOf('v1').textContent).toContain('Restore')
+    expect(section().textContent).toContain("Restoring applies a Good version's values again as a new version.")
   })
 })
 

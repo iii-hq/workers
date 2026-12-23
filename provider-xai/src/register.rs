@@ -35,6 +35,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model: the current
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).
@@ -42,6 +43,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // No static slice: GET /v1/models is the source of truth, and a
         // refresh fires right after registration (see declare_and_refresh),
         // so the catalog fills from the API within seconds of boot.
@@ -145,7 +147,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Streaming uses no total timeout (the router owns stream budgets), but
     // reads are silence-bounded: a stalled upstream otherwise pings the router
     // past its idle guard until the engine kills the call at stream_timeout.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         .build()
@@ -199,7 +201,10 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             invalid_request_from_serde,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,

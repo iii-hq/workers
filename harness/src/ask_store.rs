@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest};
+use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -15,6 +15,78 @@ pub const ANSWER_ID: &str = "harness::ask::answer";
 pub const WITHDRAW_ID: &str = "harness::ask::withdraw";
 pub const DISMISS_ID: &str = "harness::ask::dismiss";
 pub const LIST_ID: &str = "harness::ask::list";
+pub const RELAY_ID: &str = "harness::ask::relay";
+pub const RELAY_DESC: &str = "Internal: the worker a card's answer went to reports how the answer \
+     reached its agent (applying, applied, failed), so every client follows it on the card. Only that \
+     worker may call it, for an answered card; anything else is refused with ask.relay_not_owner.";
+
+/// Longest `choice` or `detail` a relay state or a withdrawal keeps, in
+/// bytes.
+pub const MAX_RELAY_TEXT_BYTES: usize = 2_048;
+/// Longest `attach` command, in bytes: one line, no control characters.
+pub const MAX_ATTACH_BYTES: usize = 512;
+/// How long a relay may stay `applying` with no further state before the
+/// harness calls it `failed` ([`RELAY_STALE_DETAIL`]).
+pub const RELAY_STALE_MS: i64 = 120_000;
+/// The `detail` of a relay the harness failed because its worker went
+/// quiet.
+pub const RELAY_STALE_DETAIL: &str = "no update from the provider";
+
+/// How an answer is reaching the asking worker's agent
+/// (permission-requests D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayState {
+    /// The worker took the answer and is handing it to its agent.
+    Applying,
+    /// The agent took it.
+    Applied,
+    /// The agent still waits: answer it in its terminal (`attach`).
+    Failed,
+}
+
+/// An answered card's relay state, set by the worker its answer went to
+/// through `harness::ask::relay`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Relay {
+    pub state: RelayState,
+    /// When the harness took this state (epoch ms).
+    pub at_ms: i64,
+    /// The option label the answer chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    /// The command that opens the agent's terminal, on `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<String>,
+    /// `allowed`, `denied`, `answered_in_terminal`, or the worker's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Why a worker withdrew its card (permission-requests §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawReason {
+    /// The person answered in the agent's terminal first.
+    AnsweredInTerminal,
+    /// The turn was stopped while the card was open.
+    TurnStopped,
+    /// The agent stopped asking (it exited or restarted).
+    HookGone,
+    /// A reason this harness does not know, kept so the card still closes.
+    #[serde(other)]
+    Other,
+}
+
+/// What a withdrawn entry keeps of its withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Withdrawal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<WithdrawReason>,
+    /// `allowed` or `denied` for `answered_in_terminal`, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +116,12 @@ pub enum Channel {
     ControlPlane,
     Kanban,
     Expiry,
+    // The answer came from a phone or desktop notification's action
+    // (permission-requests D2, D171). A plain comment keeps the schema a flat enum.
+    Notification,
+    // The person's next message answered the iii model's card: set by the
+    // harness only (`settle_by_message`, the boot heal), never by a caller.
+    Message,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -98,6 +176,15 @@ pub struct Entry {
     /// `<namespace>::harness::answer` takes the answer, never a send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_to: Option<String>,
+    /// A worker card's v2 object, as `harness::ask::open` took it.
+    #[serde(flatten)]
+    pub card: CardObjects,
+    /// How the answer is reaching the worker's agent (`harness::ask::relay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<Relay>,
+    /// Why the card was withdrawn, when its worker said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw: Option<Withdrawal>,
 }
 
 impl Entry {
@@ -105,7 +192,9 @@ impl Entry {
         format!("{}/{}", self.session_id, self.question_id)
     }
 
-    fn is_open(&self) -> bool {
+    /// Open, or expired with the blocking notice delivered: the card still
+    /// takes an answer.
+    pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
@@ -118,6 +207,8 @@ impl Entry {
             Channel::ControlPlane => "control-plane",
             Channel::Kanban => "kanban",
             Channel::Expiry => "expiry",
+            Channel::Notification => "notification",
+            Channel::Message => "message",
         });
         HarnessError::InvalidRequest(match channel {
             Some(channel) => format!("already answered by {channel}"),
@@ -145,6 +236,57 @@ pub struct WithdrawRequest {
     #[serde(default)]
     pub session_id: String,
     pub question_id: String,
+    /// Why a harness worker withdraws its card: `answered_in_terminal`,
+    /// `turn_stopped` or `hook_gone`. Kept on the entry as `withdraw`.
+    #[serde(default)]
+    pub reason: Option<WithdrawReason>,
+    /// `allowed` or `denied` with `answered_in_terminal`, when known.
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// `harness::ask::relay`: the worker a card's answer went to says how it
+/// is reaching its agent.
+// No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RelayRequest {
+    pub session_id: String,
+    pub question_id: String,
+    pub state: RelayState,
+    /// The option label the answer chose; else the last relay state's, else
+    /// the answer's first choice.
+    #[serde(default)]
+    pub choice: Option<String>,
+    /// The command that opens the agent's terminal, with `failed`.
+    #[serde(default)]
+    pub attach: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Who calls `harness::ask::relay`, as the engine stamps it from the calling
+/// connection (iii 0.27+: `caller.worker_id` is the connection's id and
+/// `caller.worker_name` its name, whatever the SDK asserted), and whether
+/// the call is an observer's activation rather than the worker's own call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayCaller {
+    pub worker_id: Option<String>,
+    pub worker_name: Option<String>,
+    pub activation: bool,
+}
+
+impl RelayCaller {
+    /// The current invocation's caller.
+    pub fn current() -> Self {
+        let ctx = iii_sdk::current_invocation();
+        let activation = ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some());
+        let caller = ctx.and_then(|ctx| ctx.caller);
+        Self {
+            activation,
+            worker_id: caller.as_ref().and_then(|caller| caller.worker_id.clone()),
+            worker_name: caller.and_then(|caller| caller.worker_name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -185,15 +327,29 @@ async fn get(deps: &Deps, session: &str, question: &str) -> Result<Entry, Harnes
     serde_json::from_value(value).map_err(|e| HarnessError::State(format!("ask entry: {e}")))
 }
 
+/// The entry, or `None` when there is none (purged, or never asked).
+pub(crate) async fn find(
+    deps: &Deps,
+    session: &str,
+    question: &str,
+) -> Result<Option<Entry>, HarnessError> {
+    match get(deps, session, question).await {
+        Ok(entry) => Ok(Some(entry)),
+        Err(HarnessError::InvalidRequest(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.
-async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
+pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     Ok(rows
         .into_iter()
         // Before durable asks, this scope held arrays of the last 32 chat
         // settlements, keyed by session. Those rows still serve old cards.
-        .filter(|row| !row.is_array())
+        // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
+        .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(entry) => Some(entry),
             Err(error) => {
@@ -242,6 +398,31 @@ pub async fn accept_with(
     req: &AskRequest,
     deliver_to: Option<String>,
 ) -> Result<(), HarnessError> {
+    accept_card(
+        deps,
+        session_id,
+        turn_id,
+        question_id,
+        req,
+        &CardObjects::default(),
+        deliver_to,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// [`accept_with`] for a worker card that carries a v2 object. Answers the
+/// stored entry: the one written now, or the one the question id already
+/// had (kept as it is: a second open never replaces it).
+pub async fn accept_card(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: &AskRequest,
+    card: &CardObjects,
+    deliver_to: Option<String>,
+) -> Result<Entry, HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -286,14 +467,47 @@ pub async fn accept_with(
         outcome: None,
         settled_at: None,
         deliver_to,
+        card: card.clone(),
+        relay: None,
+        withdraw: None,
     };
     if cas(deps, None, &entry).await? {
         arm(deps, &entry);
-        deps.events.emit_ask(crate::events::ON_ASK_FN, &entry).await;
-    } else {
-        arm(deps, &get(deps, session_id, question_id).await?);
+        announce(deps, crate::events::ON_ASK_FN, &entry).await;
+        crate::needs_you::note_ask(deps, session_id, question_id).await;
+        return Ok(entry);
     }
-    Ok(())
+    let kept = get(deps, session_id, question_id).await?;
+    arm(deps, &kept);
+    Ok(kept)
+}
+
+/// Whether `entry` is the card a request for it would store: the same turn,
+/// questions, expiry, v2 object and worker, and the same `about` but for the
+/// ticket the session's metadata may have filled in.
+pub(crate) fn same_card(
+    entry: &Entry,
+    turn_id: &str,
+    req: &AskRequest,
+    card: &CardObjects,
+    deliver_to: Option<&str>,
+) -> bool {
+    let about_matches = match &req.about.ticket {
+        Some(_) => entry.about == req.about,
+        None => {
+            AskAbout {
+                ticket: None,
+                ..entry.about.clone()
+            } == req.about
+        }
+    };
+    entry.turn_id == turn_id
+        && entry.questions == req.questions
+        && about_matches
+        && entry.expires_in_min == req.expires_in_min
+        && entry.on_expiry == req.on_expiry
+        && entry.card == *card
+        && entry.deliver_to.as_deref() == deliver_to
 }
 
 /// Exactly the chat card's `formatAnswer`: question/option order, trimmed
@@ -314,6 +528,12 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
             }
             let other = a.other.as_deref().unwrap_or("").trim();
             let picks = a.choices.as_deref().unwrap_or_default();
+            if !q.free_text && !other.is_empty() {
+                return Err(invalid(format!(
+                    "{:?} takes one of its options, not other text",
+                    q.header
+                )));
+            }
             if a.skipped == Some(true) {
                 if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
                     return Err(invalid("skipped cannot be combined with an answer"));
@@ -391,7 +611,7 @@ pub(crate) fn dismiss_text(questions: &[AskQuestion]) -> String {
 /// The question itself, without the context an agent puts after it: up to
 /// the first `?` that more text follows, whitespace collapsed, at most
 /// [`DISMISS_LEAD_MAX`] characters.
-fn question_lead(question: &str) -> String {
+pub(crate) fn question_lead(question: &str) -> String {
     let flat = question.split_whitespace().collect::<Vec<_>>().join(" ");
     let lead = match flat.find("? ") {
         Some(at) => &flat[..=at],
@@ -404,7 +624,19 @@ fn question_lead(question: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// `message` names the person's next message, which only the harness sees
+/// arrive: a caller cannot claim it.
+fn check_caller_channel(by: &AnswerBy) -> Result<(), HarnessError> {
+    if by.channel == Channel::Message {
+        return Err(invalid(
+            "by.channel message is set by the harness only, when the person's next message answers a card",
+        ));
+    }
+    Ok(())
+}
+
 fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
+    check_caller_channel(&req.by)?;
     if !entry.is_open() {
         return Err(entry.already_answered());
     }
@@ -447,6 +679,7 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
         if cas(deps, Some(&before), &next).await? {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
+            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
             return deliver(deps, next).await;
         }
     }
@@ -468,30 +701,51 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
-    let mut closed = entry.clone();
-    closed.state = if block {
-        AskState::Expired
-    } else if entry.outcome == Some(Outcome::Dismissed) {
-        AskState::Dismissed
-    } else {
-        AskState::Answered
-    };
-    if !delivered {
-        closed.outcome = Some(Outcome::NotDelivered);
-    }
-    if !block {
-        closed.settled_at = Some(AgentMessage::now_ms());
-    }
-    if cas(deps, Some(&entry), &closed).await? {
-        if !block {
-            deps.events
-                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
-                .await;
+    let mut before = entry;
+    loop {
+        let mut closed = before.clone();
+        closed.state = if block {
+            AskState::Expired
+        } else if before.outcome == Some(Outcome::Dismissed) {
+            AskState::Dismissed
+        } else {
+            AskState::Answered
+        };
+        if !delivered {
+            closed.outcome = Some(Outcome::NotDelivered);
         }
-        Ok(closed)
-    } else {
-        get(deps, &entry.session_id, &entry.question_id).await
+        if !block {
+            closed.settled_at = Some(AgentMessage::now_ms());
+        }
+        if cas(deps, Some(&before), &closed).await? {
+            if !block {
+                announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
+            }
+            crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            return Ok(closed);
+        }
+        let current = get(deps, &before.session_id, &before.question_id).await?;
+        // The worker reported a relay state while its answer was being
+        // handed over (`applying` from its handler): the same reservation,
+        // closed with that state kept. Anything else closed it already.
+        if !same_reservation(&current, &before) {
+            return Ok(current);
+        }
+        before = current;
     }
+}
+
+/// `current` is still the reservation `before` was, whatever relay state a
+/// worker set on it since.
+fn same_reservation(current: &Entry, before: &Entry) -> bool {
+    current.state == AskState::Answering
+        && Entry {
+            relay: None,
+            ..current.clone()
+        } == Entry {
+            relay: None,
+            ..before.clone()
+        }
 }
 
 /// Deliver an iii card's answer as the session's next message. `false` when
@@ -533,6 +787,9 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
             "answers": entry.answers.clone().unwrap_or_default(),
             "answer_text": entry.answer_text,
             "dismissed": entry.outcome == Some(Outcome::Dismissed),
+            // Who answered (`by.user`, the device label): the worker keeps it
+            // with what it applies (permission-requests §5).
+            "by": entry.by,
         }),
         action: None,
         timeout_ms: Some(WORKER_ANSWER_TIMEOUT_MS),
@@ -552,10 +809,17 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
 }
 
 pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, HarnessError> {
+    if let Some(detail) = &req.detail {
+        check_relay_text("detail", detail)?;
+    }
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
     }
+    let withdraw = (req.reason.is_some() || req.detail.is_some()).then(|| Withdrawal {
+        reason: req.reason,
+        detail: req.detail.clone(),
+    });
     let next = Entry {
         state: AskState::Withdrawn,
         answers: None,
@@ -563,6 +827,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         by: None,
         outcome: Some(Outcome::Withdrawn),
         settled_at: Some(AgentMessage::now_ms()),
+        withdraw,
         ..before.clone()
     };
     if !cas(deps, Some(&before), &next).await? {
@@ -572,10 +837,357 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
-    deps.events
-        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
-        .await;
+    announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
+    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     Ok(next)
+}
+
+/// A relay or withdrawal text: at most [`MAX_RELAY_TEXT_BYTES`].
+fn check_relay_text(field: &str, value: &str) -> Result<(), HarnessError> {
+    if value.len() > MAX_RELAY_TEXT_BYTES {
+        return Err(invalid(format!(
+            "{field} must be at most {MAX_RELAY_TEXT_BYTES} bytes (got {})",
+            value.len()
+        )));
+    }
+    Ok(())
+}
+
+/// A relay's `attach`: one line of at most [`MAX_ATTACH_BYTES`], with no
+/// control characters. The apps run it in a terminal, so nothing else
+/// rides along (and they run only commands shaped like their provider's).
+fn check_attach(value: &str) -> Result<(), HarnessError> {
+    if value.len() > MAX_ATTACH_BYTES {
+        return Err(invalid(format!(
+            "attach must be at most {MAX_ATTACH_BYTES} bytes (got {})",
+            value.len()
+        )));
+    }
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err(invalid(
+            "attach must be one line of text, with no control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// How long the owner lookup of `harness::ask::relay` may take.
+const RELAY_OWNER_TIMEOUT_MS: u64 = 5_000;
+
+/// The refusal of a relay state from anyone but the worker an answered
+/// card's answer went to.
+fn relay_not_owner(req: &RelayRequest, why: impl Into<String>) -> HarnessError {
+    HarnessError::rejected(
+        "ask.relay_not_owner",
+        why,
+        json!({ "session_id": req.session_id, "question_id": req.question_id }),
+    )
+}
+
+/// The engine's record of the worker connected as `name` in this harness's
+/// namespace: its connection id and the functions it registered
+/// (`engine::workers::info`). `None` when no such worker is connected.
+async fn connected_worker(
+    deps: &Deps,
+    name: &str,
+) -> Result<Option<(String, Vec<String>)>, HarnessError> {
+    let namespace = crate::clients::engine::own_namespace();
+    let request = iii_sdk::protocol::CallRequest {
+        function_id: "engine::workers::info".into(),
+        payload: json!({ "name": name, "namespace": namespace }),
+        action: None,
+        timeout_ms: Some(RELAY_OWNER_TIMEOUT_MS),
+    };
+    let timeout = std::time::Duration::from_millis(RELAY_OWNER_TIMEOUT_MS);
+    match tokio::time::timeout(timeout, deps.iii.call(request)).await {
+        Ok(Ok(info)) => {
+            let Some(id) = info["worker"]["id"].as_str() else {
+                return Ok(None);
+            };
+            let functions = info["functions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["namespace"].as_str().is_none_or(|ns| ns == namespace))
+                .filter_map(|f| f["function_id"].as_str().map(str::to_owned))
+                .collect();
+            Ok(Some((id.to_owned(), functions)))
+        }
+        Ok(Err(iii_sdk::errors::Error::Remote { code, .. }))
+            if code.eq_ignore_ascii_case("not_found") =>
+        {
+            Ok(None)
+        }
+        Ok(Err(error)) => Err(HarnessError::Dependency(format!(
+            "engine::workers::info {name}: {error}"
+        ))),
+        Err(_) => Err(HarnessError::Dependency(format!(
+            "engine::workers::info {name} timed out"
+        ))),
+    }
+}
+
+/// Whether `caller` is the connection that registered `answer_fn` in this
+/// harness's namespace: the worker the engine knows by the caller's name
+/// there must be the caller's own connection (same id), and must register
+/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// only, and another namespace's worker may carry the same one.
+async fn is_registrant(
+    deps: &Deps,
+    caller: &RelayCaller,
+    answer_fn: &str,
+) -> Result<bool, HarnessError> {
+    let (Some(id), Some(name), false) = (
+        caller.worker_id.as_deref(),
+        caller.worker_name.as_deref(),
+        caller.activation,
+    ) else {
+        return Ok(false);
+    };
+    Ok(connected_worker(deps, name)
+        .await?
+        .is_some_and(|(worker, functions)| {
+            worker == id && functions.iter().any(|f| f == answer_fn)
+        }))
+}
+
+/// `harness::ask::relay`: keep how an answered card's answer is reaching
+/// the worker's agent, and announce it (`harness::on-ask-relay`), never as
+/// a second settle. Only the worker the answer went to may say: the
+/// engine-stamped caller must be the connection that registered the
+/// entry's `<deliver_to>::harness::answer`, called by itself (not an
+/// observer's activation). The card must be answered, or have its answer in delivery
+/// (a worker reports `applying` from its answer handler). A failed relay
+/// is something that needs the person (the Needs-you index).
+pub async fn relay(
+    deps: &Deps,
+    req: RelayRequest,
+    caller: RelayCaller,
+) -> Result<Entry, HarnessError> {
+    for (field, value) in [("choice", &req.choice), ("detail", &req.detail)] {
+        if let Some(value) = value {
+            check_relay_text(field, value)?;
+        }
+    }
+    if let Some(attach) = &req.attach {
+        check_attach(attach)?;
+    }
+    let first = find(deps, &req.session_id, &req.question_id)
+        .await?
+        .ok_or_else(|| relay_not_owner(&req, "No such question card."))?;
+    let Some(namespace) = first.deliver_to.clone() else {
+        return Err(relay_not_owner(
+            &req,
+            "This card is the iii harness's own: no worker relays its answer.",
+        ));
+    };
+    let answer_fn = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
+    if !is_registrant(deps, &caller, &answer_fn).await? {
+        return Err(relay_not_owner(
+            &req,
+            format!(
+                "Only the worker that registers {answer_fn} may report this card's relay state, by its own call."
+            ),
+        ));
+    }
+    // One relay write and its watch change at a time per card: an older
+    // handler must not cancel or replace the watch a newer state armed.
+    let watch = deps.locks.guard(&relay_watch_id(&first)).await;
+    loop {
+        let before = get(deps, &req.session_id, &req.question_id).await?;
+        let answered = match before.state {
+            AskState::Answered => true,
+            AskState::Answering => before.outcome == Some(Outcome::Answered),
+            _ => false,
+        };
+        if !answered || before.deliver_to.as_deref() != Some(namespace.as_str()) {
+            return Err(relay_not_owner(
+                &req,
+                format!(
+                    "The card is {}: only an answered card takes a relay state.",
+                    serde_json::to_value(before.state)
+                        .ok()
+                        .and_then(|state| state.as_str().map(str::to_owned))
+                        .unwrap_or_default()
+                ),
+            ));
+        }
+        let choice = req
+            .choice
+            .clone()
+            .or_else(|| before.relay.as_ref().and_then(|relay| relay.choice.clone()))
+            .or_else(|| {
+                // A multi-select answer names its picks in `choices`.
+                let answer = before.answers.as_ref()?.first()?;
+                answer
+                    .choice
+                    .clone()
+                    .or_else(|| answer.choices.as_ref()?.first().cloned())
+            });
+        let next = Entry {
+            relay: Some(Relay {
+                state: req.state,
+                at_ms: AgentMessage::now_ms(),
+                choice,
+                attach: req.attach.clone(),
+                detail: req.detail.clone(),
+            }),
+            ..before.clone()
+        };
+        if cas(deps, Some(&before), &next).await? {
+            watch_relay(deps, &next);
+            drop(watch);
+            announce(deps, crate::events::ON_ASK_RELAY_FN, &next).await;
+            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            return Ok(next);
+        }
+    }
+}
+
+/// Call an ask event (`harness::on-ask`, `on-ask-settled`, `on-ask-relay`)
+/// for `entry`, with the root of its session tree when the tree resolves.
+/// Nothing is looked up while nobody observes the event.
+async fn announce(deps: &Deps, function_id: &str, entry: &Entry) {
+    if !deps.events.observed(function_id) {
+        return;
+    }
+    let root = crate::needs_you::ask_root(deps, &entry.session_id, &entry.question_id).await;
+    if function_id == crate::events::ON_ASK_RELAY_FN {
+        deps.events.emit_ask_relay(entry, root).await;
+    } else {
+        deps.events.emit_ask(function_id, entry, root).await;
+    }
+}
+
+fn relay_watch_id(entry: &Entry) -> String {
+    format!("ask-relay:{}", entry.key())
+}
+
+/// Watch an `applying` relay: unless its worker reports another state
+/// within [`RELAY_STALE_MS`], it becomes `failed` ([`relay_went_quiet`]),
+/// so the card stops spinning and the person is told. Any other state
+/// ends the watch. The caller holds the card's relay lock
+/// ([`relay_watch_id`]) from the write `entry` is through this call.
+// ponytail: in-process, armed again from the store at boot (recover).
+fn watch_relay(deps: &Deps, entry: &Entry) {
+    let id = relay_watch_id(entry);
+    let Some(since) = entry
+        .relay
+        .as_ref()
+        .filter(|relay| relay.state == RelayState::Applying)
+        .map(|relay| relay.at_ms)
+    else {
+        deps.ask_timers.cancel(&id);
+        return;
+    };
+    let worker = deps.clone();
+    let (session, question) = (entry.session_id.clone(), entry.question_id.clone());
+    deps.ask_timers
+        .arm(id, since.saturating_add(RELAY_STALE_MS), async move {
+            fail_quiet_relay(&worker, &session, &question, since, RELAY_RETRY_FIRST).await;
+        });
+}
+
+/// [`watch_relay`] for the card as it is now, read again under its relay
+/// lock: a snapshot read before (boot recovery) may be older than a relay
+/// state written since.
+async fn rewatch_relay(deps: &Deps, entry: &Entry) -> Result<(), HarnessError> {
+    let _watch = deps.locks.guard(&relay_watch_id(entry)).await;
+    if let Some(current) = find(deps, &entry.session_id, &entry.question_id).await? {
+        watch_relay(deps, &current);
+    }
+    Ok(())
+}
+
+/// The first wait before [`rewatch_later`] tries again; each next wait
+/// doubles, up to [`RELAY_RETRY_MAX`].
+#[cfg(not(test))]
+const RELAY_REWATCH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const RELAY_REWATCH_FIRST: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// [`rewatch_relay`] in the background, after `wait`, tried again with a
+/// doubled wait after each state error: boot recovery goes on with the
+/// card meanwhile, and each try reads the card as it is then, never the
+/// listed snapshot.
+fn rewatch_later(deps: &Deps, entry: &Entry, wait: std::time::Duration) {
+    let worker = deps.clone();
+    let entry = entry.clone();
+    let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(
+        format!("ask-relay-rewatch:{}", entry.key()),
+        at_ms,
+        async move {
+            if let Err(error) = rewatch_relay(&worker, &entry).await {
+                tracing::warn!(%error, ?wait, "could not watch a relay again; trying again");
+                rewatch_later(&worker, &entry, (wait * 2).min(RELAY_RETRY_MAX));
+            }
+        },
+    );
+}
+
+/// The first wait before [`fail_quiet_relay`] tries again after a state
+/// error; each next wait doubles, up to [`RELAY_RETRY_MAX`].
+const RELAY_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const RELAY_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The watch's work: [`relay_went_quiet`], tried again after a state error
+/// until it answers. Each try reads the card again, so a relay a newer
+/// state replaced meanwhile (or a purged card) ends it with nothing done.
+// ponytail: in-process like the watch, no attempt limit; boot recovery
+// watches a relay still `applying` again.
+pub(crate) async fn fail_quiet_relay(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    since: i64,
+    first_wait: std::time::Duration,
+) {
+    let mut wait = first_wait;
+    while let Err(error) = relay_went_quiet(deps, session_id, question_id, since).await {
+        tracing::warn!(session_id, question_id, %error, ?wait, "could not fail a relay that went quiet; trying again");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(RELAY_RETRY_MAX);
+    }
+}
+
+/// Fail the relay of a card still `applying` since `since`: `failed` with
+/// [`RELAY_STALE_DETAIL`], the choice kept, no `attach` (the harness knows
+/// no terminal). Announced like a worker's relay state. `None` when the
+/// card moved on meanwhile.
+pub(crate) async fn relay_went_quiet(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    since: i64,
+) -> Result<Option<Entry>, HarnessError> {
+    loop {
+        let Some(before) = find(deps, session_id, question_id).await? else {
+            return Ok(None);
+        };
+        let Some(relay) = before
+            .relay
+            .as_ref()
+            .filter(|relay| relay.state == RelayState::Applying && relay.at_ms == since)
+        else {
+            return Ok(None);
+        };
+        let next = Entry {
+            relay: Some(Relay {
+                state: RelayState::Failed,
+                at_ms: AgentMessage::now_ms(),
+                choice: relay.choice.clone(),
+                attach: None,
+                detail: Some(RELAY_STALE_DETAIL.into()),
+            }),
+            ..before.clone()
+        };
+        if cas(deps, Some(&before), &next).await? {
+            announce(deps, crate::events::ON_ASK_RELAY_FN, &next).await;
+            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            return Ok(Some(next));
+        }
+    }
 }
 
 /// Close a question the person knows has gone stale, delivering nothing:
@@ -588,6 +1200,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
 /// ended on one, the turn's ask marker is cleared and the status
 /// re-projected, so the chat stops reading "awaiting answer".
 pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessError> {
+    check_caller_channel(&req.by)?;
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
@@ -608,9 +1221,8 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
-    deps.events
-        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
-        .await;
+    announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
+    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
@@ -645,6 +1257,642 @@ pub(crate) async fn release_awaiting(
     crate::state::put_turn(&deps.iii, &record, timeout).await?;
     crate::session_status::project(&deps.session().await, &record).await;
     Ok(())
+}
+
+/// Longest `answer_text` a card answered by a message keeps, in bytes.
+pub const MESSAGE_ANSWER_MAX_BYTES: usize = 4_096;
+
+/// The `answer_text` of a card `harness::ask::settle` recorded as answered:
+/// the answer went as the person's message, which that call does not carry.
+pub const LEGACY_ANSWER_TEXT: &str = "(answered in the chat)";
+
+/// Whether the person's next message answers `entry`: the iii model's own
+/// `harness::ask` card, whose tool result tells the agent the answer
+/// arrives as the person's next message. A worker's card (a v2 object, or
+/// any `deliver_to`) takes its answer through `harness::ask::answer` only.
+fn answered_by_next_message(entry: &Entry) -> bool {
+    entry.deliver_to.is_none() && entry.card.is_empty()
+}
+
+/// `text` cut to at most [`MESSAGE_ANSWER_MAX_BYTES`] on a character
+/// boundary, with an ellipsis when cut.
+fn message_answer_text(text: &str) -> String {
+    let text = text.trim();
+    if text.len() <= MESSAGE_ANSWER_MAX_BYTES {
+        return text.to_owned();
+    }
+    let cut = text.floor_char_boundary(MESSAGE_ANSWER_MAX_BYTES - '…'.len_utf8());
+    format!("{}…", &text[..cut])
+}
+
+/// Whether `text` is `entry`'s answer as a chat card sends it when the
+/// person picks options: one `Header: answer` line per question, in question
+/// order, each answer one of the question's option labels, or for a
+/// multi-select question several of them in option order joined with `, `
+/// (the apps' `formatAnswer`: Android `ui/agent/Ask.kt`, Apple
+/// `UI/Agent/Ask.swift`). An Other text does not qualify: an agent's prose
+/// can look like one (`Deploy: staging is live`).
+fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
+    let lines: Vec<&str> = text.trim().split('\n').collect();
+    !entry.questions.is_empty()
+        && lines.len() == entry.questions.len()
+        && entry.questions.iter().zip(lines).all(|(question, line)| {
+            line.strip_prefix(question.header.as_str())
+                .and_then(|rest| rest.strip_prefix(": "))
+                .is_some_and(|answer| picks_options(question, answer))
+        })
+}
+
+/// Whether `answer` names options of `question` as its card sends them.
+fn picks_options(question: &AskQuestion, answer: &str) -> bool {
+    let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+    if question.multi_select {
+        joins_in_order(&labels, answer)
+    } else {
+        labels.contains(&answer)
+    }
+}
+
+/// Whether `answer` is one or more of `labels`, in their order, joined with
+/// `, `.
+fn joins_in_order(labels: &[&str], answer: &str) -> bool {
+    labels.iter().enumerate().any(|(at, label)| {
+        answer.strip_prefix(label).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(", ")
+                    .is_some_and(|rest| joins_in_order(&labels[at + 1..], rest))
+        })
+    })
+}
+
+/// `entry` closed as answered by the person's message `text`: no answers
+/// rows (the message is free text), `by.channel` `message`.
+fn closed_by_message(entry: &Entry, text: &str) -> Entry {
+    Entry {
+        state: AskState::Answered,
+        answers: None,
+        answer_text: Some(message_answer_text(text)),
+        by: Some(AnswerBy {
+            channel: Channel::Message,
+            user: None,
+        }),
+        outcome: Some(Outcome::Answered),
+        settled_at: Some(AgentMessage::now_ms()),
+        ..entry.clone()
+    }
+}
+
+/// How many times [`close_quietly`] reads and swaps one card before it
+/// gives up on writers that keep changing it (its caller tries again later).
+const CLOSE_ATTEMPTS: usize = 16;
+
+/// Close one entry with what `close` makes of it as it is now, delivering
+/// nothing; `close` answers `None` to leave it (it moved on meanwhile).
+/// Like every other settle: the expiry is cancelled, `harness::on-ask-settled`
+/// announced and the Needs-you item noted. `None` when it was left.
+async fn close_quietly(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    close: impl Fn(&Entry) -> Option<Entry>,
+) -> Result<Option<Entry>, HarnessError> {
+    for _ in 0..CLOSE_ATTEMPTS {
+        let Some(before) = find(deps, session_id, question_id).await? else {
+            return Ok(None);
+        };
+        let Some(next) = close(&before) else {
+            return Ok(None);
+        };
+        if cas(deps, Some(&before), &next).await? {
+            deps.ask_timers
+                .cancel(&format!("ask-expiry:{}", next.key()));
+            announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
+            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            return Ok(Some(next));
+        }
+    }
+    tracing::warn!(
+        session_id,
+        question_id,
+        attempts = CLOSE_ATTEMPTS,
+        "the card kept changing while it was being closed"
+    );
+    Err(HarnessError::State(format!(
+        "ask entry {session_id}/{question_id} kept changing; not closed after {CLOSE_ATTEMPTS} tries"
+    )))
+}
+
+/// Settle every open card of `session_id` that the person's message `text`,
+/// sent at `sent_at` (epoch ms), answers: the iii model's cards
+/// ([`answered_by_next_message`]) asked before it. Nothing is delivered and
+/// nothing is appended: the message itself is the answer, and it is already
+/// on its way to the agent. A card asked after `sent_at` (the turn the
+/// message steers posed it meanwhile) is not this message's to answer.
+// ponytail: the private state accessors list a whole scope (no key prefix),
+// so this reads every card; it runs after the send has answered.
+pub async fn settle_by_message(
+    deps: &Deps,
+    session_id: &str,
+    sent_at: i64,
+    text: &str,
+) -> Result<Vec<Entry>, HarnessError> {
+    let answers = |entry: &Entry| {
+        entry.session_id == session_id
+            && entry.is_open()
+            && answered_by_next_message(entry)
+            && entry.asked_at < sent_at
+    };
+    let mut settled = Vec::new();
+    for entry in all(deps).await?.into_iter().filter(|entry| answers(entry)) {
+        let closed = close_quietly(deps, session_id, &entry.question_id, |current| {
+            answers(current).then(|| closed_by_message(current, text))
+        })
+        .await?;
+        settled.extend(closed);
+    }
+    Ok(settled)
+}
+
+/// How many times a settle that fails ([`note_message`],
+/// [`note_legacy_settle`]) is tried, 1 s apart doubling to 60 s, before it
+/// is left to the boot heal ([`heal_answered`]).
+const SETTLE_ATTEMPTS: u32 = 10;
+
+/// [`settle_by_message`] for a send that already landed: never an error. A
+/// settle that fails is tried again in the background (1 s doubling to
+/// 60 s, [`SETTLE_ATTEMPTS`] tries in all); a keyed send's stamp lets the
+/// boot heal settle what is still open after that, or after a restart.
+pub async fn note_message(deps: &Deps, session_id: &str, sent_at: i64, text: &str) {
+    if let Err(error) = settle_by_message(deps, session_id, sent_at, text).await {
+        tracing::warn!(session_id, %error, "a message could not settle the cards it answers; trying again");
+        let retry = MessageSettle {
+            session_id: session_id.to_owned(),
+            sent_at,
+            text: text.to_owned(),
+            attempt: 2,
+        };
+        settle_by_message_later(deps, retry, RELAY_RETRY_FIRST);
+    }
+}
+
+/// A [`settle_by_message`] to try again: its `attempt`th try.
+struct MessageSettle {
+    session_id: String,
+    sent_at: i64,
+    text: String,
+    attempt: u32,
+}
+
+impl MessageSettle {
+    /// One timer per message: the session, the send's time and its text.
+    fn timer_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.text.as_bytes());
+        let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        format!("ask-message:{}:{}:{hash}", self.session_id, self.sent_at)
+    }
+}
+
+fn settle_by_message_later(deps: &Deps, retry: MessageSettle, wait: std::time::Duration) {
+    let worker = deps.clone();
+    let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(retry.timer_id(), at_ms, async move {
+        let settled =
+            settle_by_message(&worker, &retry.session_id, retry.sent_at, &retry.text).await;
+        let Err(error) = settled else {
+            return;
+        };
+        if retry.attempt >= SETTLE_ATTEMPTS {
+            tracing::warn!(session_id = %retry.session_id, %error, attempts = retry.attempt, "a message could not settle the cards it answers; leaving them to the boot heal");
+            return;
+        }
+        tracing::warn!(session_id = %retry.session_id, %error, ?wait, "a message could not settle the cards it answers; trying again");
+        let next = MessageSettle {
+            attempt: retry.attempt + 1,
+            ..retry
+        };
+        settle_by_message_later(&worker, next, (wait * 2).min(RELAY_RETRY_MAX));
+    });
+}
+
+/// `current` closed the way `harness::ask::settle` recorded its card:
+/// answered (through the console's own send, whose text that call does not
+/// carry) or dismissed. Only the iii model's open card; `None` otherwise.
+fn closed_by_legacy(current: &Entry, outcome: crate::ask_settlement::AskOutcome) -> Option<Entry> {
+    use crate::ask_settlement::AskOutcome;
+    if !current.is_open() || !answered_by_next_message(current) {
+        return None;
+    }
+    let (state, outcome, answer_text) = match outcome {
+        AskOutcome::Answered => (
+            AskState::Answered,
+            Outcome::Answered,
+            Some(LEGACY_ANSWER_TEXT.to_owned()),
+        ),
+        // As `harness::ask::dismiss`: no answer text.
+        AskOutcome::Dismissed => (AskState::Dismissed, Outcome::Dismissed, None),
+    };
+    Some(Entry {
+        state,
+        answers: None,
+        answer_text,
+        by: Some(AnswerBy {
+            channel: Channel::Chat,
+            user: None,
+        }),
+        outcome: Some(outcome),
+        settled_at: Some(AgentMessage::now_ms()),
+        ..current.clone()
+    })
+}
+
+/// `harness::ask::settle` for a card that has an entry: the console's
+/// record that its card was answered (through its own send) or dismissed
+/// closes the entry too, delivering nothing. Only the iii model's own
+/// card: a worker's card is answered through `harness::ask::answer`.
+/// `None` when no such entry is open.
+pub async fn settle_legacy(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    outcome: crate::ask_settlement::AskOutcome,
+) -> Result<Option<Entry>, HarnessError> {
+    close_quietly(deps, session_id, question_id, |current| {
+        closed_by_legacy(current, outcome)
+    })
+    .await
+}
+
+/// [`settle_legacy`] once the console's record is kept, then, for a
+/// dismissal that names its turn, [`release_awaiting`]: never an error. A
+/// settle that fails is tried again in the background (1 s doubling to
+/// 60 s, [`SETTLE_ATTEMPTS`] tries in all), the release after it; the boot
+/// heal closes what is still open from the record.
+pub async fn note_legacy_settle(
+    deps: &Deps,
+    session_id: &str,
+    question_id: &str,
+    outcome: crate::ask_settlement::AskOutcome,
+    turn_id: Option<&str>,
+) {
+    let settle = LegacySettle {
+        session_id: session_id.to_owned(),
+        question_id: question_id.to_owned(),
+        outcome,
+        turn_id: turn_id.map(str::to_owned),
+        attempt: 1,
+    };
+    if let Err(error) = settle.run(deps).await {
+        tracing::warn!(session_id, question_id, %error, "ask settled; its entry stays open for now");
+        let retry = LegacySettle {
+            attempt: 2,
+            ..settle
+        };
+        settle_legacy_later(deps, retry, RELAY_RETRY_FIRST);
+    }
+}
+
+/// A `harness::ask::settle` whose entry is still to close: its `attempt`th
+/// try.
+struct LegacySettle {
+    session_id: String,
+    question_id: String,
+    outcome: crate::ask_settlement::AskOutcome,
+    turn_id: Option<String>,
+    attempt: u32,
+}
+
+impl LegacySettle {
+    /// Close the entry (`None` when none was open); a dismissal that names
+    /// its turn then releases it.
+    async fn run(&self, deps: &Deps) -> Result<Option<Entry>, HarnessError> {
+        let closed = settle_legacy(deps, &self.session_id, &self.question_id, self.outcome).await?;
+        if self.outcome == crate::ask_settlement::AskOutcome::Dismissed
+            && let Some(turn_id) = self.turn_id.as_deref()
+            && let Err(error) = release_awaiting(deps, &self.session_id, Some(turn_id)).await
+        {
+            tracing::warn!(session_id = %self.session_id, %error, "ask settled; awaiting-answer status not cleared");
+        }
+        Ok(closed)
+    }
+}
+
+fn settle_legacy_later(deps: &Deps, settle: LegacySettle, wait: std::time::Duration) {
+    let worker = deps.clone();
+    let at_ms = AgentMessage::now_ms().saturating_add(wait.as_millis() as i64);
+    deps.ask_timers.arm(
+        format!("ask-legacy:{}/{}", settle.session_id, settle.question_id),
+        at_ms,
+        async move {
+            let Err(error) = settle.run(&worker).await else {
+                return;
+            };
+            if settle.attempt >= SETTLE_ATTEMPTS {
+                tracing::warn!(session_id = %settle.session_id, question_id = %settle.question_id, %error, attempts = settle.attempt, "ask settled; leaving its entry to the boot heal");
+                return;
+            }
+            tracing::warn!(session_id = %settle.session_id, question_id = %settle.question_id, %error, ?wait, "ask settled; its entry stays open for now");
+            let next = LegacySettle {
+                attempt: settle.attempt + 1,
+                ..settle
+            };
+            settle_legacy_later(&worker, next, (wait * 2).min(RELAY_RETRY_MAX));
+        },
+    );
+}
+
+/// Whether a transcript entry id is an answer or expiry notice the harness
+/// delivered for a card (`ask:` / `ask-expiry:` idempotency keys): an answer
+/// to that card, not the person's next message.
+fn is_ask_delivery(entry_id: &str) -> bool {
+    ["ask:", "ask-expiry:"]
+        .iter()
+        .any(|key| entry_id.starts_with(&crate::ids::idem_user_entry_id(key)))
+}
+
+/// The text of `entry` when it may be the message that answered a card
+/// asked at `asked_at`: a user message with no origin (a notification, a
+/// child's report and an agent worker's writes carry one), not a card's
+/// delivered answer, sent after the card was asked, with text. A message
+/// queued before the card was asked lands after it in the transcript but
+/// keeps its earlier timestamp.
+fn message_after(
+    entry: &crate::clients::session::LoadedEntry,
+    asked_at: i64,
+) -> Option<(String, i64)> {
+    let Some(AgentMessage::User(user)) = &entry.message else {
+        return None;
+    };
+    if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
+        return None;
+    }
+    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = text.trim();
+    (!text.is_empty()).then(|| (text.to_owned(), user.timestamp))
+}
+
+/// Where the time person stamps began is kept, in this private scope. No
+/// session id is empty, so the key names no entry and no legacy row.
+const PERSON_STAMPS_KEY: &str = "/person-stamps-since";
+const PERSON_STAMPS_FIELD: &str = "person_stamps_since";
+
+/// When this harness began stamping a person's message
+/// ([`crate::types::turn::IdemRecord::person`]): the first boot that asks
+/// writes its own time, and every later one reads it. A message sent since
+/// answers a card at heal only with its stamp; one sent before may still
+/// answer it with the card's own formatted answer.
+async fn person_stamps_since(deps: &Deps) -> Result<i64, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let since = |value: &Value| value.get(PERSON_STAMPS_FIELD).and_then(Value::as_i64);
+    let stored = crate::state::state_get(&deps.iii, SCOPE, PERSON_STAMPS_KEY, timeout).await?;
+    if let Some(at) = since(&stored) {
+        return Ok(at);
+    }
+    let now = AgentMessage::now_ms();
+    let marker = json!({ PERSON_STAMPS_FIELD: now });
+    let expected = (!stored.is_null()).then_some(stored);
+    match crate::state::cas_value(
+        &deps.iii,
+        SCOPE,
+        PERSON_STAMPS_KEY,
+        expected,
+        marker,
+        timeout,
+    )
+    .await?
+    {
+        None => Ok(now),
+        Some(current) => since(&current).ok_or_else(|| {
+            HarnessError::State(format!("unreadable {SCOPE}/{PERSON_STAMPS_KEY}: {current}"))
+        }),
+    }
+}
+
+/// Whether transcript entry `entry_id` of `session_id` is a person's own
+/// message by the stamp its send left on its idempotency record
+/// ([`crate::types::turn::IdemRecord::person`]); `seen` keeps the answers
+/// of one pass. Nothing else on the row can tell: an agent's send to
+/// another session and a side chat's summary prompt carry no origin either.
+async fn stamped_by_person(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    seen: &mut std::collections::HashMap<String, bool>,
+) -> Result<bool, HarnessError> {
+    if let Some(known) = seen.get(entry_id) {
+        return Ok(*known);
+    }
+    let Some(key) = crate::ids::idem_key_of(entry_id) else {
+        return Ok(false);
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let person = crate::state::get_idem(&deps.iii, &key, timeout)
+        .await?
+        .is_some_and(|record| {
+            record.person && record.session_id == session_id && record.entry_id == entry_id
+        });
+    seen.insert(entry_id.to_owned(), person);
+    Ok(person)
+}
+
+/// The active path of `session_id` after the result entry of `first` (its
+/// earliest open card), or the whole path when that entry left it (an
+/// earlier message edited): one read for every open card of the session.
+async fn rows_after(
+    deps: &Deps,
+    session_id: &str,
+    first: &Entry,
+) -> Result<Vec<crate::clients::session::LoadedEntry>, HarnessError> {
+    let session = deps.session().await;
+    let anchor = crate::ids::function_result_entry_id(&first.turn_id, &first.question_id);
+    match session.messages_after(session_id, &anchor, false).await? {
+        Some(after) => Ok(after),
+        None => session.messages(session_id, false).await,
+    }
+}
+
+/// What one pass of [`heal_answered`] did: the cards it settled, and the
+/// sessions it could not check through (each logged), to try again.
+#[derive(Debug, Default)]
+pub struct HealPass {
+    pub settled: usize,
+    pub failed: std::collections::BTreeSet<String>,
+}
+
+/// Settle the open cards of the iii model that were answered while nothing
+/// settled them: a harness from before a message settled the cards it
+/// answers left them open, and in the Needs-you index, for good; a settle
+/// cut short by a restart leaves one too. A card closes when the console's
+/// `harness::ask::settle` record names it (answered or dismissed), or when a
+/// message after it answers it: one stamped as a person's
+/// ([`stamped_by_person`]), or one sent before stamps began whose text is
+/// the card's own formatted answer ([`is_formatted_answer`]), the way the
+/// apps answer a card. `only` limits the pass to some sessions. A session
+/// that cannot be read is logged and skipped; the others still settle.
+pub async fn heal_answered(
+    deps: &Deps,
+    only: Option<&std::collections::BTreeSet<String>>,
+) -> Result<HealPass, HarnessError> {
+    let since = person_stamps_since(deps).await?;
+    let mut sessions: std::collections::BTreeMap<String, Vec<Entry>> = Default::default();
+    for entry in all(deps).await? {
+        if entry.is_open()
+            && answered_by_next_message(&entry)
+            && only.is_none_or(|only| only.contains(&entry.session_id))
+        {
+            sessions
+                .entry(entry.session_id.clone())
+                .or_default()
+                .push(entry);
+        }
+    }
+    let mut pass = HealPass::default();
+    for (session_id, cards) in sessions {
+        let (settled, failed) = heal_session(deps, &session_id, cards, since).await;
+        pass.settled += settled;
+        if let Some(error) = failed {
+            tracing::warn!(session_id, %error, "could not check whether the open cards of a session were answered");
+            pass.failed.insert(session_id);
+        }
+    }
+    Ok(pass)
+}
+
+/// [`heal_answered`] for one session's open cards: the cards it settled,
+/// and the first error, after trying every card it could. `since`: when
+/// person stamps began ([`person_stamps_since`]).
+async fn heal_session(
+    deps: &Deps,
+    session_id: &str,
+    cards: Vec<Entry>,
+    since: i64,
+) -> (usize, Option<HarnessError>) {
+    let mut settled = 0;
+    let mut failed = None;
+    let records = match crate::ask_settlement::list(deps, session_id).await {
+        Ok(records) => records,
+        Err(error) => return (0, Some(error)),
+    };
+    let mut left = Vec::new();
+    for card in cards {
+        let Some(record) = records.iter().find(|r| r.question_id == card.question_id) else {
+            left.push(card);
+            continue;
+        };
+        let settle = LegacySettle {
+            session_id: session_id.to_owned(),
+            question_id: card.question_id.clone(),
+            outcome: record.outcome,
+            turn_id: Some(card.turn_id.clone()),
+            attempt: 1,
+        };
+        match settle.run(deps).await {
+            Ok(closed) => settled += usize::from(closed.is_some()),
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    left.sort_by_key(|card| card.asked_at);
+    let Some(first) = left.first() else {
+        return (settled, failed);
+    };
+    let rows = match rows_after(deps, session_id, first).await {
+        Ok(rows) => rows,
+        Err(error) => return (settled, failed.or(Some(error))),
+    };
+    let mut seen = std::collections::HashMap::new();
+    for card in &left {
+        let anchor = crate::ids::function_result_entry_id(&card.turn_id, &card.question_id);
+        let after = rows
+            .iter()
+            .position(|row| row.entry_id == anchor)
+            .map_or(0, |at| at + 1);
+        let mut answer = None;
+        for row in &rows[after..] {
+            let Some((text, sent_at)) = message_after(row, card.asked_at) else {
+                continue;
+            };
+            // Only a message from before stamps can go unstamped.
+            let answers = if sent_at < since && is_formatted_answer(card, &text) {
+                Ok(true)
+            } else {
+                stamped_by_person(deps, session_id, &row.entry_id, &mut seen).await
+            };
+            match answers {
+                Ok(true) => {
+                    answer = Some(Ok(text));
+                    break;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    answer = Some(Err(error));
+                    break;
+                }
+            }
+        }
+        let closed = match answer {
+            None => continue,
+            Some(Err(error)) => Err(error),
+            Some(Ok(text)) => {
+                close_quietly(deps, session_id, &card.question_id, |current| {
+                    (current.is_open()
+                        && answered_by_next_message(current)
+                        && current.asked_at == card.asked_at)
+                        .then(|| closed_by_message(current, &text))
+                })
+                .await
+            }
+        };
+        match closed {
+            Ok(closed) => settled += usize::from(closed.is_some()),
+            Err(error) => {
+                tracing::warn!(session_id, question_id = %card.question_id, %error, "could not settle an answered card");
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    (settled, failed)
+}
+
+/// How many times the boot heal ([`heal_answered`]) is tried, 1 s apart
+/// doubling to 60 s, before it waits for the next boot.
+const HEAL_ATTEMPTS: u32 = 10;
+
+/// [`heal_answered`] after boot, in the background: tried again, for the
+/// sessions it could not check through, while the store or a transcript
+/// cannot be read.
+pub async fn heal_answered_at_boot(deps: &Deps) {
+    let mut wait = RELAY_RETRY_FIRST;
+    let mut only = None;
+    for attempt in 1..=HEAL_ATTEMPTS {
+        match heal_answered(deps, only.as_ref()).await {
+            Ok(pass) => {
+                if pass.settled > 0 {
+                    tracing::info!(
+                        settled = pass.settled,
+                        "settled open cards that had been answered"
+                    );
+                }
+                if pass.failed.is_empty() {
+                    return;
+                }
+                only = Some(pass.failed);
+            }
+            Err(error) => {
+                tracing::warn!(attempt, %error, "could not list the open cards");
+            }
+        }
+        if attempt < HEAL_ATTEMPTS {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RELAY_RETRY_MAX);
+        }
+    }
+    tracing::warn!(
+        sessions = only.as_ref().map(|only| only.len()),
+        "could not check every open card; giving up until the next boot"
+    );
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {
@@ -718,6 +1966,7 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             .cancel(&format!("ask-expiry:{}", entry.key()));
         deps.ask_timers
             .cancel(&format!("ask-retry:{}", entry.key()));
+        deps.ask_timers.cancel(&relay_watch_id(&entry));
         // Retry a racing reserve/close so session deletion never leaves a row.
         loop {
             let value = crate::state::state_get(
@@ -753,8 +2002,8 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
                     settled.by = None;
                 }
                 if cas(deps, Some(&current), &settled).await? {
-                    deps.events
-                        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &settled)
+                    announce(deps, crate::events::ON_ASK_SETTLED_FN, &settled).await;
+                    crate::needs_you::note_ask(deps, &settled.session_id, &settled.question_id)
                         .await;
                 }
                 continue;
@@ -770,6 +2019,8 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             .await?
             .is_none()
             {
+                // A failed relay's item goes with its entry.
+                crate::needs_you::note_ask(deps, &entry.session_id, &entry.question_id).await;
                 break;
             }
         }
@@ -875,7 +2126,7 @@ fn retry(deps: &Deps, entry: &Entry, delay_secs: u64) {
                 Err(error) => tracing::warn!(%error, "ask delivery retry failed"),
             }
             // ponytail: retries live in-process, capped at 60s with no attempt limit;
-            // boot recovery re-arms them; use a durable scheduler for worker downtime.
+            // boot recovery arms them again; use a durable scheduler for worker downtime.
             retry(&worker, &entry, (delay_secs * 2).min(60));
         },
     );
@@ -894,7 +2145,7 @@ fn arm(deps: &Deps, entry: &Entry) {
     {
         return;
     }
-    // ponytail: in-process deadlines, re-armed from state at boot; use a
+    // ponytail: in-process deadlines, armed again from state at boot; use a
     // durable scheduler if expiry must run while every harness is down.
     let worker = deps.clone();
     let entry = entry.clone();
@@ -911,12 +2162,24 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
     for entry in all(deps).await? {
         if !deps.session().await.exists(&entry.session_id).await? {
             purge(deps, &entry.session_id).await?;
-        } else if entry.state == AskState::Answering {
-            if let Err(error) = deliver(deps, entry).await {
-                tracing::warn!(%error, "ask recovery delivery failed; retry armed");
-            }
         } else {
-            arm(deps, &entry);
+            // Only a card with a relay can have a watch; a relay state
+            // written since this read sets its own.
+            // A failed read must not stop recovery (nor the boot): the
+            // watch is set again later, from the card as it is then.
+            if entry.relay.is_some()
+                && let Err(error) = rewatch_relay(deps, &entry).await
+            {
+                tracing::warn!(%error, "ask recovery could not read a relay's card; watching it later");
+                rewatch_later(deps, &entry, RELAY_REWATCH_FIRST);
+            }
+            if entry.state == AskState::Answering {
+                if let Err(error) = deliver(deps, entry).await {
+                    tracing::warn!(%error, "ask recovery delivery failed; retry armed");
+                }
+            } else {
+                arm(deps, &entry);
+            }
         }
     }
     Ok(())

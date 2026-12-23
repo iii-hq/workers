@@ -1,0 +1,43 @@
+{
+  "recorded": "Claude Code 2.1.346, claude --bg --permission-mode manual, API key (apiKeyHelper) and ANTHROPIC_BASE_URL on a scripted fake upstream, 2026-12-13; paths normalized to /home/dev",
+  "dialog": [
+    "Yes",
+    "Yes, and don't ask again for this tool in this project",
+    "No"
+  ],
+  "hook": {
+    "session_id": "56ce4ebf-0d1b-4091-813e-5f9137eca728",
+    "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-acme-web/56ce4ebf-0d1b-4091-813e-5f9137eca728.jsonl",
+    "cwd": "/home/dev/acme/acme-web",
+    "prompt_id": "fb041a7a-e92b-4904-be33-e5f3ec392a64",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-opus-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "mcp__tracker__read_all_comments",
+    "tool_input": {
+      "ticket": "ACME-42"
+    },
+    "permission_suggestions": [
+      {
+        "type": "addRules",
+        "rules": [
+          {
+            "toolName": "mcp__tracker__read_all_comments"
+          }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+      }
+    ],
+    "mcp_server": {
+      "name": "tracker",
+      "source": "user"
+    }
+  }
+}

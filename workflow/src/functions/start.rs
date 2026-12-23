@@ -9,8 +9,9 @@ use crate::{
     ids::new_run_id,
     state,
     types::{
-        AgentSpec, CallSpec, FanoutSpec, InputFrom, InputSpec, LoopCondition, LoopSpec, NodeDef,
-        NotifySpec, OnError, OutputFrom, OutputRef, RunStatus, WorkflowDef, WorkflowRunRecord,
+        AcceptSpec, AgentSpec, CallSpec, FanoutSpec, InputFrom, InputSpec, LoopCondition, LoopSpec,
+        NodeDef, NotifySpec, OnError, OutputFrom, OutputRef, RunStatus, WorkflowDef,
+        WorkflowRunRecord,
     },
 };
 
@@ -33,6 +34,7 @@ const MAX_TITLE_CHARS: usize = 80;
 // Each pass of each node of a loop is a new agent session: 100 is far past any
 // loop that converges, and the run-wide 50,000-node cap still bounds the run.
 const MAX_LOOP_REPEATS: u32 = 100;
+const MAX_ACCEPT_CONDITIONS: usize = 16;
 // Declared JSON types each loop operator compares (`check_loop_field`).
 const STRING: &[&str] = &["string"];
 const NUMBER: &[&str] = &["number", "integer"];
@@ -57,7 +59,8 @@ pub struct StartRequest {
     pub title: Option<String>,
     /// Run id to reuse finished nodes from; trimmed, never empty.
     pub from_run: Option<String>,
-    /// Set when the request has `max_total_tokens` or `max_cost_usd`.
+    /// Set when the request has `max_total_tokens`, `max_cost_usd`, `objective`
+    /// or `max_parallel`.
     pub budget: Option<crate::budget::RunBudget>,
 }
 
@@ -114,7 +117,8 @@ struct RequestWire {
     /// to resume: a node it finished (`done`) settles with that result instead of
     /// running again when its id, task, reads, schema, model, provider, profile,
     /// system_prompt, functions, folder, effort, fanout, when and call are
-    /// unchanged, every node it reads was reused, and `input` is unchanged if it
+    /// unchanged, its profile serves what it served at that run's start (when
+    /// that start could read it), every node it reads was reused, and `input` is unchanged if it
     /// receives it. `label`, `phase`, `timeout_ms`, `retries`, `read_only` and
     /// `on_error` may differ. A node its `when` skipped under the same rules is
     /// skipped again; one `workflow::skip` skipped runs again. Nodes of a loop
@@ -132,6 +136,32 @@ struct RequestWire {
     /// its sub-agents, greater than 0; as `max_total_tokens`. A node whose model
     /// has no pricing fails.
     max_cost_usd: Option<f64>,
+    /// A budget across runs: the name (1 to 100 characters of A-Z, a-z, 0-9,
+    /// `.`, `_`, `:` and `-`) of the objective this run counts against. Its
+    /// first run sets `max_total_tokens` and/or `max_cost_usd`; a later run,
+    /// `from_run` included, omits them or repeats them and gets what is left. A
+    /// spent objective refuses the start. Only `workflow::objective::raise`
+    /// raises it, with a person's approval. The reply's `budget` shows what is
+    /// left.
+    objective: Option<String>,
+    /// With `objective` only: at most this many model calls (generations) of
+    /// every run of the objective, sub-agents included, in flight at once; at
+    /// least 1. A limit like the two above: the first run sets it, a later run
+    /// omits or repeats it, `workflow::objective::raise` changes it.
+    max_parallel: Option<u32>,
+    /// What the result must meet, apart from `status`:
+    /// `{"when": [<1 to 16 conditions in when's shape>], "subject": "<id>",
+    /// "reviewer": "<id>"}`. Each condition is read on the last pass of its node,
+    /// and `workflow::status` reports `acceptance`: `accepted` only when the run
+    /// completed, every condition holds, every loop `output` rests on ended on its
+    /// condition, and `reviewer` (a session node that reads `subject` whole and
+    /// that a condition reads) and `subject` both ended done; `conditions_met` the same with no reviewer
+    /// named; else `not_accepted`, with `unmet` saying why. Subject, reviewer and
+    /// each condition's node are read by `output`, directly or through other
+    /// nodes; subject and reviewer are named together and are not function or
+    /// fanout nodes. Name the passing answer (`"equals": "pass"`): a condition
+    /// such as `"not_equals": "fail"` also accepts a reviewer that answered `unsure`.
+    accept: Option<AcceptSpec>,
 }
 
 /// One sub-agent session. Its opening message is `task`, followed by its input
@@ -328,7 +358,8 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an \
     fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, title, max_total_tokens, max_cost_usd, from_run.\n\
+    idempotency_key, title, max_total_tokens, max_cost_usd, objective, max_parallel, from_run, \
+    accept.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -347,6 +378,9 @@ const TOP_KEYS: &[&str] = &[
     "from_run",
     "max_total_tokens",
     "max_cost_usd",
+    "objective",
+    "max_parallel",
+    "accept",
 ];
 const NODE_KEYS: &[&str] = &[
     "task",
@@ -410,7 +444,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
     Some(match key {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
-        | "title" | "effort" => (STRING, "a string"),
+        | "title" | "effort" | "objective" => (STRING, "a string"),
         "from_run" => (STRING, "a run id string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (
@@ -422,9 +456,9 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
             POLICY,
             "an allow-list array, a string, or {\"allow\":[…],\"deny\":[…]}",
         ),
-        "loop" | "notify" | "when" => (OBJECT, "an object"),
+        "loop" | "notify" | "when" | "accept" => (OBJECT, "an object"),
         "timeout_ms" | "retries" | "max_concurrency" => (NUMBER, "a non-negative integer"),
-        "max_total_tokens" => (NUMBER, "a positive integer"),
+        "max_total_tokens" | "max_parallel" => (NUMBER, "a positive integer"),
         "max_cost_usd" => (NUMBER, "a positive number"),
         "on_error" => (STRING, "\"fail\" or \"continue\""),
         "read_only" | "skip_if_read_skipped" => (BOOL, "true or false"),
@@ -1082,6 +1116,7 @@ fn lower(w: RequestWire) -> StartRequest {
         output: OutputRef { from: output },
         default_functions: w.default_functions,
         max_concurrency: w.max_concurrency,
+        accept: w.accept,
     };
     add_read_dependencies(&mut definition);
     StartRequest {
@@ -1106,12 +1141,16 @@ fn lower(w: RequestWire) -> StartRequest {
             .from_run
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty()),
-        budget: (w.max_total_tokens.is_some() || w.max_cost_usd.is_some()).then_some(
-            crate::budget::RunBudget {
-                max_total_tokens: w.max_total_tokens,
-                max_cost_usd: w.max_cost_usd,
-            },
-        ),
+        budget: (w.max_total_tokens.is_some()
+            || w.max_cost_usd.is_some()
+            || w.objective.is_some()
+            || w.max_parallel.is_some())
+        .then_some(crate::budget::RunBudget {
+            max_total_tokens: w.max_total_tokens,
+            max_cost_usd: w.max_cost_usd,
+            objective: w.objective,
+            max_parallel: w.max_parallel,
+        }),
     }
 }
 
@@ -1122,13 +1161,17 @@ pub struct StartResponse {
     /// outcome to this session. Make it exactly as given, then end the turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Value>,
+    /// With an objective that earlier runs already have: its limits and what
+    /// is left, as `workflow::status` `budget` reads them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::BudgetStatus>,
 }
 
-/// How long the `next` wake waits: an hour under the run's retention, so a wake
-/// that expires always finds its run still stored.
+/// How long the `next` observer waits: an hour under the run's retention, so an
+/// observer that expires always finds its run still stored.
 const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
 
-/// What the `next` wake's delivery says to a person: the run's title when it
+/// What the `next` observer's notification says to a person: the run's title when it
 /// has one, never its id (the `label` keeps the id for the agent). Pure.
 fn next_action(title: Option<&str>) -> String {
     match title.map(str::trim).filter(|t| !t.is_empty()) {
@@ -1161,12 +1204,16 @@ fn start_response(
                  for this run. A second notification for this run is a duplicate: ignore it. \
                  If the observe is refused with UNKNOWN_RUN, the run was collected: say so \
                  and do not retry. If this call was never made (an interrupted turn), make it \
-                 now. If the wake expires unfired, make this call again as given instead of \
+                 now. If the observer expires without firing, make this call again as given instead of \
                  reading workflow::status: a finished run replays at once."
             ),
         })
     });
-    StartResponse { run_id, next }
+    StartResponse {
+        run_id,
+        next,
+        budget: None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1597,6 +1644,9 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // Rule 3: no cycles.
     crate::dag::validate_acyclic(def).map_err(WorkflowError::InvalidDef)?;
 
+    // Rule 9, after Rule 3: `required_set` walks the reads.
+    validate_accept(def).map_err(WorkflowError::InvalidDef)?;
+
     // Rule 8: a function node's call skips every session gate, so only pure fp transforms.
     for (node_id, node) in &def.nodes {
         let Some(id) = node.call.as_ref().map(|c| c.function_id.as_str()) else {
@@ -1649,6 +1699,7 @@ const CALLABLE: &[&str] = &[
     "fp::max",
     "fp::groupBy",
     "fp::countBy",
+    "fp::coverage",
 ];
 
 /// A function a function node may call: an fp value transform. Pure.
@@ -1668,6 +1719,16 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
         if !(1..=MAX_LOOP_REPEATS).contains(&spec.max_repeats) {
             return Err(format!(
                 "node '{id}': loop.max_repeats must be between 1 and {MAX_LOOP_REPEATS}"
+            ));
+        }
+        // More quiet passes than passes could never end the loop on its condition.
+        if let Some(quiet) = spec.quiet_passes
+            && !(1..=spec.max_repeats + 1).contains(&quiet)
+        {
+            return Err(format!(
+                "node '{id}': loop.quiet_passes must be between 1 and {} (loop.max_repeats + 1); \
+                 got {quiet}",
+                spec.max_repeats + 1
             ));
         }
         let c = &spec.cond;
@@ -1910,6 +1971,7 @@ fn check_loop_field(
         let without = match key {
             "loop.stall" => "counts as a stalled pass",
             "when" => "skips the node",
+            k if k.starts_with("accept") => "is not accepted",
             _ => "ends the loop after one pass",
         };
         return Err(format!(
@@ -1964,6 +2026,123 @@ fn validate_when(def: &WorkflowDef) -> Result<(), String> {
         let schema = output.get("schema").filter(|s| s.is_object());
         let owner = format!("node '{dep}'s");
         check_loop_field(id, "when", field, path, &owner, op, schema)?;
+    }
+    Ok(())
+}
+
+/// Rule 9: `accept`'s conditions read a JSON node that is not a fanout, as
+/// `when` does, and that `output` reads; `subject` and `reviewer` come
+/// together, are session nodes read by `output`, are two nodes, the reviewer
+/// reads the whole subject, and a condition reads the reviewer. Pure.
+fn validate_accept(def: &WorkflowDef) -> Result<(), String> {
+    let Some(accept) = &def.accept else {
+        return Ok(());
+    };
+    let n = accept.when.len();
+    if !(1..=MAX_ACCEPT_CONDITIONS).contains(&n) {
+        return Err(format!(
+            "accept.when must hold 1 to {MAX_ACCEPT_CONDITIONS} conditions; got {n}"
+        ));
+    }
+    let required = crate::dag::required_set(def);
+    for (i, c) in accept.when.iter().enumerate() {
+        let key = format!("accept.when[{i}]");
+        let field = &c.field;
+        let Some((dep, path)) = field
+            .split_once('.')
+            .filter(|(dep, path)| !dep.is_empty() && !path.split('.').any(str::is_empty))
+        else {
+            return Err(format!(
+                "{key}.field must be \"<node id>.<field>\", a dotted path without empty \
+                 segments; got \"{field}\""
+            ));
+        };
+        let Some(node) = def.nodes.get(dep) else {
+            return Err(format!("{key}.field names '{dep}', which is not a node"));
+        };
+        if node.fanout.is_some() {
+            return Err(format!(
+                "{key}.field \"{field}\" picks a field, but '{dep}' is a fanout node: its \
+                 result is an array"
+            ));
+        }
+        let op = cond_op(dep, &key, c)?;
+        let Some(output) = node.agent.json_output() else {
+            return Err(format!(
+                "{key} reads '{dep}'s result, so '{dep}' needs a `schema`"
+            ));
+        };
+        let schema = output.get("schema").filter(|s| s.is_object());
+        check_loop_field(
+            dep,
+            &key,
+            field,
+            path,
+            &format!("node '{dep}'s"),
+            op,
+            schema,
+        )?;
+        if !required.contains(dep) {
+            return Err(format!(
+                "{key} reads '{dep}', which is not in the closure of `output`, so the run may \
+                 end before it does: add '{dep}' to `output`, or make it a dependency of a node \
+                 there"
+            ));
+        }
+    }
+    let (subject, reviewer) = match (&accept.subject, &accept.reviewer) {
+        (None, None) => return Ok(()),
+        (Some(s), Some(r)) => (s, r),
+        _ => {
+            return Err(
+                "accept.subject and accept.reviewer go together: name both, or neither".into(),
+            );
+        }
+    };
+    for (role, id) in [("subject", subject), ("reviewer", reviewer)] {
+        let Some(node) = def.nodes.get(id) else {
+            return Err(format!("accept.{role} names '{id}', which is not a node"));
+        };
+        if node.call.is_some() {
+            return Err(format!(
+                "accept.{role} '{id}' is a function node: name a session node"
+            ));
+        }
+        if node.fanout.is_some() {
+            return Err(format!(
+                "accept.{role} '{id}' is a fanout node: name one session node"
+            ));
+        }
+        if !required.contains(id) {
+            return Err(format!(
+                "accept.{role} '{id}' is not in the closure of `output`, so it may never \
+                 run: put it, or a node that reads it, in `output`"
+            ));
+        }
+    }
+    if subject == reviewer {
+        return Err(
+            "accept.reviewer must not be accept.subject: a node cannot approve its own result"
+                .into(),
+        );
+    }
+    // `acceptance.reviewed` digests the whole subject, so a field is not enough.
+    let reads = |src: &String| src.strip_prefix("node:") == Some(subject.as_str());
+    if !def.nodes[reviewer].input.from.sources().iter().any(reads) {
+        return Err(format!(
+            "accept.reviewer '{reviewer}' must read accept.subject '{subject}' whole: add \
+             \"{subject}\" to the reviewer's `reads`"
+        ));
+    }
+    if !accept
+        .when
+        .iter()
+        .any(|c| c.field.split('.').next() == Some(reviewer.as_str()))
+    {
+        return Err(format!(
+            "accept.when has no condition on accept.reviewer '{reviewer}': add one, for \
+             example {{\"field\":\"{reviewer}.verdict\",\"equals\":\"pass\"}}"
+        ));
     }
     Ok(())
 }
@@ -2582,13 +2761,18 @@ pub async fn enqueue_tick(
     enqueue_tick_payload(iii, json!({"run_id": run_id, "step": step})).await
 }
 
-/// A wake tick runs even below the run's step floor (see `tick_is_stale`).
-pub async fn enqueue_wake_tick(
+/// An observer tick (from `workflow::advance`) runs even below the run's step floor
+/// (see `tick_is_stale`).
+pub async fn enqueue_observer_tick(
     iii: &iii_sdk::IIIClient,
     run_id: &str,
     step: u64,
 ) -> Result<(), WorkflowError> {
-    enqueue_tick_payload(iii, json!({"run_id": run_id, "step": step, "wake": true})).await
+    enqueue_tick_payload(
+        iii,
+        json!({"run_id": run_id, "step": step, "observer": true}),
+    )
+    .await
 }
 
 async fn enqueue_tick_payload(
@@ -2626,7 +2810,7 @@ fn scoped_idem_key(key: &str, caller_session_id: Option<&str>) -> String {
 
 /// One `WorkflowLocks` key serializes every idempotency check-and-set (start)
 /// and its GC delete (sweep). Run ids start with `r_`, so it never names a run.
-pub(crate) const IDEM_LOCK: &str = "idem";
+pub const IDEM_LOCK: &str = "idem";
 
 #[derive(Debug)]
 enum IdemHit {
@@ -2697,6 +2881,74 @@ fn reuse_source(
     }
 }
 
+/// The digest of what the harness takes from a `directory::agents::get` reply,
+/// the profile resolved through `extends`; `None` for a reply that is not a
+/// profile. Pure.
+// shortcut: the bodies of preloaded skills and function contracts are read by
+// the harness on their own, so an edit there is not seen; digest them too if
+// from_run must catch it.
+fn profile_digest(reply: &Value) -> Option<String> {
+    let profile = reply.as_object()?;
+    let read: Map<String, Value> = [
+        "system_prompt",
+        "skills",
+        "functions",
+        "functions_policy",
+        "model",
+        "reasoning_effort",
+        "skills_index",
+    ]
+    .into_iter()
+    .map(|key| (key.into(), profile.get(key).cloned().unwrap_or(Value::Null)))
+    .collect();
+    Some(crate::ids::digest(&Value::Object(read).to_string()))
+}
+
+/// Profile id → [`profile_digest`] for every distinct profile of `def`, one
+/// read each, [`super::status::LIVE_CONCURRENCY`] at a time. A failed read
+/// leaves its profile out.
+async fn read_profile_digests(deps: &Deps, def: &WorkflowDef) -> BTreeMap<String, String> {
+    let profiles: Vec<&String> = def
+        .nodes
+        .values()
+        .filter_map(|n| n.agent.profile.as_ref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+    let mut digests = BTreeMap::new();
+    for chunk in profiles.chunks(super::status::LIVE_CONCURRENCY) {
+        let mut reads = tokio::task::JoinSet::new();
+        for profile in chunk {
+            let (iii, profile) = (deps.iii.clone(), (*profile).clone());
+            reads.spawn(async move {
+                let reply = iii
+                    .call(iii_sdk::CallRequest {
+                        function_id: "directory::agents::get".into(),
+                        payload: json!({ "id": profile }),
+                        action: None,
+                        timeout_ms: Some(timeout_ms),
+                    })
+                    .await;
+                (profile, reply)
+            });
+        }
+        while let Some(joined) = reads.join_next().await {
+            let Ok((profile, reply)) = joined else {
+                continue;
+            };
+            match reply.map(|r| profile_digest(&r)) {
+                Ok(Some(digest)) => {
+                    digests.insert(profile, digest);
+                }
+                Ok(None) => tracing::warn!(%profile, "directory::agents::get: not a profile"),
+                Err(error) => tracing::warn!(%profile, %error, "directory::agents::get failed"),
+            }
+        }
+    }
+    digests
+}
+
 /// Count the workflow runs in a caller's ancestry, to bound sub-workflow nesting.
 /// Every workflow node session is reverse-indexed to its run (state::put_session_index
 /// in fire_node), and every run records the session that started it
@@ -2764,6 +3016,22 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
                 "max_cost_usd must be greater than 0".into(),
             ));
         }
+        if let Some(objective) = &budget.objective {
+            crate::budget::check_objective(objective).map_err(WorkflowError::InvalidDef)?;
+        }
+        if budget.max_parallel == Some(0) {
+            return Err(WorkflowError::InvalidDef(
+                "max_parallel must be at least 1".into(),
+            ));
+        }
+        // The harness refuses it on a run's own ledger.
+        if budget.max_parallel.is_some() && budget.objective.is_none() {
+            return Err(WorkflowError::InvalidDef(
+                "`max_parallel` needs `objective`: it limits the model calls in flight across \
+                 an objective's runs; max_concurrency limits one run's node sessions"
+                    .into(),
+            ));
+        }
     }
     validate_folders(&req.definition, req.caller_fs_root.as_deref())?;
     // `notify` calls a function at run end outside every node policy and the
@@ -2829,9 +3097,15 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
     check_calls_registered(deps, &req.definition).await?;
-    if req.budget.is_some() {
-        crate::budget::probe(deps).await?;
+    // Read before the lock, which a 5 s ledger read must not hold; its refusal
+    // waits for the locked idempotency check, so a retry still gets its run.
+    let mut joined = Ok(None);
+    if let Some(budget) = req.budget.as_mut() {
+        crate::budget::probe(deps, budget.objective.is_some()).await?;
+        joined = crate::budget::join_objective(deps, budget).await;
     }
+    // Read at every start, so a later `from_run` has something to compare.
+    let profile_digests = read_profile_digests(deps, &req.definition).await;
 
     // A node never gets more than its caller may call (MOT-6005). Read once and
     // written into the stored definition, like the model, so retries, loop passes
@@ -2869,6 +3143,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             title.as_deref(),
         ));
     }
+    let start_budget = joined?;
 
     let run_id = new_run_id();
     let _guard = deps.locks.guard(&run_id).await;
@@ -2904,6 +3179,9 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             complete: true,
             ..Default::default()
         },
+        loop_ends: Vec::new(),
+        acceptance: None,
+        profile_digests,
         created_at: now,
         updated_at: now,
     };
@@ -2947,6 +3225,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     if let Err(e) = enqueue_tick(&deps.iii, &run_id, 0).await {
         record.status = RunStatus::Failed;
         record.result_error = Some(format!("failed to enqueue initial tick: {e}"));
+        super::tick::record_outcome(&req.definition, &mut record, &reused);
         record.updated_at = deps.now_ms();
         if state::put_run(&deps.iii, &record).await.is_ok()
             && let Some(key) = &record.idem_key
@@ -2956,11 +3235,14 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         return Err(e);
     }
 
-    Ok(start_response(
-        run_id,
-        record.caller_session_id.as_deref(),
-        record.title.as_deref(),
-    ))
+    Ok(StartResponse {
+        budget: start_budget,
+        ..start_response(
+            run_id,
+            record.caller_session_id.as_deref(),
+            record.title.as_deref(),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3067,6 +3349,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -3399,7 +3682,7 @@ mod tests {
             "{then}"
         );
         assert!(
-            then.contains("If the wake expires unfired, make this call again as given"),
+            then.contains("If the observer expires without firing, make this call again as given"),
             "{then}"
         );
     }
@@ -3464,6 +3747,7 @@ mod tests {
             Some(crate::budget::RunBudget {
                 max_total_tokens: tokens,
                 max_cost_usd: usd,
+                ..Default::default()
             })
         };
         assert_eq!(req.budget, budget(Some(1000), Some(0.5)));
@@ -3556,6 +3840,219 @@ mod tests {
             let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
             assert!(err.contains(want), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_objective_name_with_other_characters_is_refused() {
+        for bad in ["", "two words", "a/b", "ação", &"x".repeat(101)] {
+            let req = flat(|v| {
+                v["objective"] = json!(bad);
+                v["max_total_tokens"] = json!(1000);
+            })
+            .expect("the shape is fine");
+            // Refused before any call: the client never connects.
+            let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+            assert!(
+                err.contains("`objective` must be 1 to 100 characters of A-Z, a-z, 0-9"),
+                "{bad}: {err}"
+            );
+        }
+        let err = refusal({
+            let mut request = flat_request();
+            request["objective"] = json!(7);
+            request
+        });
+        assert!(
+            err.contains("`objective` must be a string, not a number"),
+            "{err}"
+        );
+        // A name alone is a budget: it joins the objective's ledger.
+        let req = flat(|v| v["objective"] = json!("MOT-6188.kit:0_2")).expect("an objective");
+        assert_eq!(
+            req.budget,
+            Some(crate::budget::RunBudget {
+                objective: Some("MOT-6188.kit:0_2".into()),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_and_a_record_without_an_objective_keep_todays_json() {
+        let req = flat(|v| v["max_total_tokens"] = json!(1000)).expect("a budget");
+        assert_eq!(
+            serde_json::to_string(&req.budget).unwrap(),
+            r#"{"max_total_tokens":1000}"#
+        );
+        // A record stored before objectives reads and writes back the same budget.
+        let stored = json!({"run_id": "r", "step": 0, "status": "running", "def_ref": "r",
+                            "input": {}, "created_at": 0, "updated_at": 0,
+                            "budget": {"max_total_tokens": 1000, "max_cost_usd": 0.5}});
+        let record: WorkflowRunRecord = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap()["budget"],
+            stored["budget"]
+        );
+        // The start response gains nothing.
+        assert_eq!(
+            serde_json::to_string(&start_response("r_1".into(), None, None)).unwrap(),
+            r#"{"run_id":"r_1"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn max_parallel_needs_an_objective() {
+        for (extra, want) in [
+            (
+                json!({"max_parallel": 2}),
+                "`max_parallel` needs `objective`",
+            ),
+            (
+                json!({"max_parallel": 2, "max_total_tokens": 1000}),
+                "`max_parallel` needs `objective`",
+            ),
+            (
+                json!({"max_parallel": 0, "objective": "o"}),
+                "max_parallel must be at least 1",
+            ),
+        ] {
+            let req = flat(|v| {
+                for (key, value) in extra.as_object().unwrap() {
+                    v[key] = value.clone();
+                }
+            })
+            .expect("the shape is fine");
+            // Refused before any call: the client never connects.
+            let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+            assert!(err.contains(want), "{extra}: {err}");
+        }
+        let err = refusal({
+            let mut request = flat_request();
+            request["max_parallel"] = json!("2");
+            request
+        });
+        assert!(
+            err.contains("`max_parallel` must be a positive integer, not a string"),
+            "{err}"
+        );
+        assert!(SHAPE_HINT.contains("max_parallel"));
+        // With an objective it is stored with the run's budget.
+        let req = flat(|v| {
+            v["objective"] = json!("o");
+            v["max_parallel"] = json!(2);
+        })
+        .expect("max_parallel");
+        assert_eq!(
+            req.budget,
+            Some(crate::budget::RunBudget {
+                objective: Some("o".into()),
+                max_parallel: Some(2),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_record_without_the_new_fields_keeps_todays_json() {
+        // Every key today's worker writes: no profile digests, no max_parallel.
+        let stored = json!({"run_id": "r", "step": 0, "status": "completed", "abort": false,
+                            "paused": false, "def_ref": "r", "input": {}, "fanout_src": {},
+                            "nodes": {"a": {"state": "done", "retries": 0, "corrections": 0}},
+                            "budget": {"max_total_tokens": 1000, "objective": "o"},
+                            "usage": {"input_tokens": null, "output_tokens": null,
+                                      "cache_read_tokens": null, "cache_write_tokens": null,
+                                      "reasoning_tokens": null, "cost_usd": null,
+                                      "complete": true},
+                            "created_at": 0, "updated_at": 0});
+        let record: WorkflowRunRecord = serde_json::from_value(stored.clone()).unwrap();
+        assert!(record.profile_digests.is_empty());
+        assert_eq!(serde_json::to_value(&record).unwrap(), stored);
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {"a": {"agent": {"model": "m"}, "input": {"from": "run_input"}}},
+            "output": {"from": "node:a"}
+        }))
+        .unwrap();
+        let status =
+            crate::functions::status::build_status(record, Some(&def), &BTreeMap::new(), false, 1);
+        assert!(
+            serde_json::to_value(&status)
+                .unwrap()
+                .get("counters")
+                .is_none()
+        );
+        // A request without the new key stores the budget it stored before.
+        let req = flat(|v| {
+            v["objective"] = json!("o");
+            v["max_total_tokens"] = json!(1000);
+        })
+        .expect("a budget");
+        assert_eq!(
+            serde_json::to_string(&req.budget).unwrap(),
+            r#"{"max_total_tokens":1000,"objective":"o"}"#
+        );
+        // A ledger read from a harness without max_parallel adds no key.
+        let ledger: crate::budget::Ledger = serde_json::from_value(json!({
+            "id": "wfo:o",
+            "tokens": {"total": 1000, "used": 0, "reserved": 0, "remaining": 1000},
+            "cost_usd": {"total": null, "used": 0.0, "reserved": 0.0, "remaining": null},
+            "stranded": {"tokens": 0, "cost_usd": 0.0}
+        }))
+        .unwrap();
+        let budget = crate::budget::status(req.budget.as_ref().unwrap(), Some(ledger));
+        let budget = serde_json::to_value(budget).unwrap();
+        for key in ["max_parallel", "open"] {
+            assert!(budget.get(key).is_none(), "{key}: {budget}");
+        }
+    }
+
+    /// A `directory::agents::get` reply, every field the directory serves.
+    fn profile_reply() -> Value {
+        json!({"id": "worker", "name": "Worker", "description": "Builds.", "logo": null,
+               "system_prompt": "You build.", "skills": ["s"], "unknown_skills": [],
+               "functions": ["fp::map"], "unknown_functions": [],
+               "functions_policy": {"deny": ["x::*"]}, "model": "m",
+               "reasoning_effort": "high", "skills_index": false, "icon": null, "color": null,
+               "extends": "default", "source": {"kind": "local"},
+               "modified_at": "2026-12-15T00:00:00Z"})
+    }
+
+    #[test]
+    fn the_profile_digest_covers_what_the_harness_reads() {
+        let base = profile_digest(&profile_reply()).expect("a digest");
+        assert_eq!(base.len(), 16);
+        assert!(base.chars().all(|c| c.is_ascii_hexdigit()), "{base}");
+        for (field, value) in [
+            ("system_prompt", json!("You build more.")),
+            ("skills", json!(["s", "t"])),
+            ("functions", json!([])),
+            ("functions_policy", json!(null)),
+            ("model", json!("n")),
+            ("reasoning_effort", json!("low")),
+            ("skills_index", json!(true)),
+        ] {
+            let mut edited = profile_reply();
+            edited[field] = value;
+            assert_ne!(profile_digest(&edited).unwrap(), base, "{field}");
+        }
+        // What the harness does not read leaves it alone.
+        for (field, value) in [
+            ("description", json!("Builds well.")),
+            ("modified_at", json!("2026-12-16T00:00:00Z")),
+            ("unknown_functions", json!(["y"])),
+            ("source", json!({"kind": "kit"})),
+        ] {
+            let mut edited = profile_reply();
+            edited[field] = value;
+            assert_eq!(profile_digest(&edited).unwrap(), base, "{field}");
+        }
+        // An omitted optional field reads as null.
+        let mut omitted = profile_reply();
+        omitted.as_object_mut().unwrap().remove("functions_policy");
+        let mut null = profile_reply();
+        null["functions_policy"] = Value::Null;
+        assert_eq!(profile_digest(&omitted), profile_digest(&null));
+        // A reply that is not a profile is no digest.
+        assert_eq!(profile_digest(&Value::Null), None);
     }
 
     #[tokio::test(start_paused = true)]

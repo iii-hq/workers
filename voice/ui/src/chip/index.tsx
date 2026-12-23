@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react'
 import { doctor } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { truncate } from '../lib/format'
+import { MicHelp } from '../lib/mic-help'
 import { deliverTranscript, MicButton, useMicPointer } from '../lib/mic'
 
 const MESSAGE_DISPLAY_MS = 4000
@@ -60,6 +61,7 @@ export function createVoiceSessionChip(host: Host, controller: DictationControll
         {!pointer.listening && pointer.errorFlash ? (
           <span className="voice-chip-error">{pointer.errorFlash}</span>
         ) : null}
+        {host.overlays ? null : <MicHelp host={host} controller={controller} />}
       </span>
     )
   }

@@ -184,8 +184,10 @@ async function readWorktrees(host: Host, cwd: string): Promise<Worktree[]> {
   return worktrees
 }
 
-/** `dirty: false` skips the dirty marks: a `git status` per worktree. */
-export async function listWorktrees(host: Host, root: string, dirty = true): Promise<WorktreeList> {
+/** `dirty: false` skips the dirty marks: a `git status` per worktree.
+    `refs: false` skips the remote branches, tags and recent checkouts, which
+    in a big repository are thousands of names a plain branch list never shows. */
+export async function listWorktrees(host: Host, root: string, dirty = true, refs = true): Promise<WorktreeList> {
   // Two independent chains: the worktrees, their dirty marks and what a
   // stopped rebase or bisect left in them, and the default branch and the
   // branches counted against it.
@@ -199,9 +201,9 @@ export async function listWorktrees(host: Host, root: string, dirty = true): Pro
       return [list, held] as const
     }),
     findDefaultBranch(host, root).then(async (target) => [target, await readBranches(host, root, target)] as const),
-    readRemoteBranches(host, root),
-    readRecentReflog(host, root),
-    readTags(host, root),
+    refs ? readRemoteBranches(host, root) : [],
+    refs ? readRecentReflog(host, root) : '',
+    refs ? readTags(host, root) : [],
   ])
   const byName = new Map(branches.map((branch) => [branch.name, branch]))
   // Only a local branch is held: a rebase of a detached HEAD names none.

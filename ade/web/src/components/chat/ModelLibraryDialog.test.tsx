@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { PinnedModel } from '@/lib/pinned-models'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
@@ -107,12 +107,22 @@ describe('ModelLibraryDialog', () => {
       expect(groups()).toEqual(['anthropic', 'github-copilot', 'openai'])
       search('opus')
       expect(modelRows()).toEqual(['anthropic::claude-opus-5'])
-      expect(groups()).toEqual(['anthropic'])
+      // Results are one list: no provider headings, each row names its own.
+      expect(groups()).toEqual([])
+      expect(
+        document.querySelector(
+          '[data-model-option="anthropic::claude-opus-5"] [data-model-provider]',
+        )?.textContent,
+      ).toBe('Anthropic')
       search('copilot gpt')
       expect(modelRows()).toEqual(['github-copilot::gpt-4.1'])
-      // A provider still to configure matches by its name.
+      // A provider still to configure matches by its name, as one row.
       search('openai')
-      expect(groups()).toEqual(['openai'])
+      expect(
+        [...document.querySelectorAll('[data-configure-provider]')].map((el) =>
+          el.getAttribute('data-configure-provider'),
+        ),
+      ).toEqual(['openai'])
       search('nothing-like-this')
       await act(async () => {})
       expect(modelRows()).toEqual([])

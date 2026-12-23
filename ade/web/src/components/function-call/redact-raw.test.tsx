@@ -130,7 +130,7 @@ describe('compact activity presentation', () => {
 
     expect(out).toContain('data-timeline-activity-kind="function"')
     expect(out).toContain('>ƒ</div>')
-    expect(out).toContain('lucide-chevron-down')
+    expect(out).toContain('data-iii-icon="chevron-down"')
     expect(out).not.toContain('left-full')
     expect(out).toContain('activity-status-icon')
     expect(out).toContain('data-activity-status-layer="running"')
@@ -138,7 +138,7 @@ describe('compact activity presentation', () => {
     const marker = out.indexOf('data-timeline-activity-kind="function"')
     const title = out.indexOf('chat-tool-row__title')
     const status = out.indexOf('activity-status-icon')
-    const chevron = out.indexOf('lucide-chevron-down')
+    const chevron = out.indexOf('data-iii-icon="chevron-down"')
     expect(marker).toBeLessThan(title)
     expect(title).toBeLessThan(status)
     expect(status).toBeLessThan(chevron)

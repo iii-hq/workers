@@ -1,4 +1,4 @@
-import { Boxes, Layers, Search, X } from 'lucide-react'
+import { Boxes, Layers, Search, X } from '@iii-workers/icons'
 import * as React from 'react'
 import {
   type ReactNode,
@@ -9,8 +9,11 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
+import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
 import {
@@ -148,7 +151,7 @@ export function WorkerSidebar({
           spellCheck={false}
           value={query}
           onChange={(event) => onQueryChange(event.currentTarget.value)}
-          className="wk-search h-8 rounded-lg border-border bg-card pl-8 pr-8 text-body shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
+          className="wk-search h-8 rounded-md border-border bg-card pl-8 pr-8 text-body shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
           onKeyDown={(event) => {
             if (event.key === 'Escape' && query) {
               event.preventDefault()
@@ -170,18 +173,19 @@ export function WorkerSidebar({
           }}
         />
         {query ? (
-          <button
-            type="button"
-            aria-label="Clear"
+          <IconButton
+            label="Clear"
+            tooltip={false}
+            size="xs"
             onClick={clear}
-            className="absolute right-4 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-ghost outline-none transition-colors duration-150 hover:bg-surface-hover/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="absolute right-4 top-1/2 -translate-y-1/2"
           >
             <span
               className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
               aria-hidden="true"
             />
             <X className="size-4" aria-hidden />
-          </button>
+          </IconButton>
         ) : (
           <kbd
             className="pointer-events-none absolute right-5 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
@@ -262,8 +266,7 @@ export function WorkerSidebar({
             <>
               {composed ? (
                 <nav aria-label="Project" className="mb-3">
-                  <button
-                    type="button"
+                  <Pressable
                     aria-current={selection === PROJECT ? 'page' : undefined}
                     onClick={() => onSelect(PROJECT)}
                     className={cn(ROW, selection === PROJECT && ROW_SELECTED)}
@@ -285,7 +288,7 @@ export function WorkerSidebar({
                     {project.failing ? (
                       <Pill tone="alert">{project.failing} failed</Pill>
                     ) : null}
-                  </button>
+                  </Pressable>
                 </nav>
               ) : null}
               {groups.map((group) => (
@@ -393,10 +396,9 @@ const Row = React.forwardRef<
 ) {
   const tone = toneFor(item.state)
   return (
-    <button
+    <Pressable
       ref={ref}
       id={id}
-      type="button"
       {...(id ? { role: 'option', 'aria-selected': !!active } : {})}
       aria-current={selected ? 'page' : undefined}
       data-list-item
@@ -442,7 +444,7 @@ const Row = React.forwardRef<
           </Pill>
         ) : null}
       </span>
-    </button>
+    </Pressable>
   )
 })
 
@@ -464,13 +466,13 @@ function Pill({
 }) {
   return (
     <span
+      data-pill={tone}
       className={cn(
-        'inline-flex h-6 items-center rounded-lg border px-2 font-inter text-xs font-medium tabular-nums',
+        'inline-flex h-6 items-center rounded-sm border px-2 font-inter text-xs font-medium tabular-nums',
         tone === 'default' && 'border-border bg-muted text-muted-foreground',
         // An update: the neutral chip with the version in green, so the
         // list reads calm and the new version still stands out.
-        tone === 'accent' &&
-          'border-border bg-muted text-emerald-700 dark:text-emerald-400',
+        tone === 'accent' && 'border-border bg-muted text-ok',
         tone === 'alert' && 'border-alert/25 bg-alert-muted text-alert-strong',
         className,
       )}
@@ -494,7 +496,7 @@ function Highlight({
           <mark
             // biome-ignore lint/suspicious/noArrayIndexKey: static split of one string
             key={index}
-            className="rounded-[2px] bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2"
+            className="rounded-xs bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2"
           >
             {piece.text}
           </mark>
@@ -528,21 +530,16 @@ function NoMatch({
         Nothing is called “{query.trim()}”.
       </p>
       {suggestion ? (
-        <button
-          type="button"
+        <Pressable
           onClick={() => onSuggest(suggestion)}
           className="mt-1 rounded-md px-2 py-1 text-xs text-muted-foreground underline decoration-ink-ghost underline-offset-2 transition-colors duration-150 hover:text-foreground"
         >
           Did you mean {suggestion}?
-        </button>
+        </Pressable>
       ) : null}
-      <button
-        type="button"
-        onClick={onClear}
-        className="mt-1 h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-hover/70 hover:text-foreground"
-      >
+      <Button variant="quiet" size="sm" onClick={onClear} className="mt-1">
         Clear search
-      </button>
+      </Button>
     </div>
   )
 }

@@ -1,7 +1,7 @@
 // Pieces the attach dialog and the "E2E runs" panel share: the identity-check
 // list, the values that differ, and the Harness-version line.
 import { uiClasses } from '@iii-dev/console-ui'
-import { Check, X } from 'lucide-react'
+import { Check, X } from '@iii-workers/icons'
 import type { ComparabilityCheck, E2eExecution } from '../../../types'
 import { checkLabel, checkValue, harnessNote } from './validation-view'
 

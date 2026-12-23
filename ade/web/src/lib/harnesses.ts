@@ -17,6 +17,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
+import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
 
 /** The harness a session without one runs on (D6), and the catalogue's default. */
@@ -37,7 +38,10 @@ export interface HarnessCapabilities {
   profiles: boolean
   /** Attaching files and images. */
   attachments: boolean
-  /** `/compact`. */
+  /**
+   * `/compact` in the composer: iii runs it as its compaction; another
+   * harness gets it as its turn's message, and its agent compacts (H21).
+   */
   compact: boolean
   /** Stopping a running turn. */
   stop: boolean
@@ -45,6 +49,12 @@ export interface HarnessCapabilities {
   switch_from: boolean
   /** A chat can enter this harness. */
   switch_to: boolean
+  /**
+   * It reports a conversation's background shells and monitors through
+   * `<id>::background::{list, read, stop, on-changed}` (H26): the tray, the
+   * chips and the monitor cards, when the engine has those four functions.
+   */
+  background: boolean
 }
 
 export interface HarnessEntry {
@@ -56,6 +66,14 @@ export interface HarnessEntry {
   state: HarnessState
   /** What to do about the state ("Run claude login on this computer"). */
   detail?: string
+  /**
+   * The provider mark that stands for the harness (`claude-code`): it runs
+   * that provider's agent. Drawn in its brand colour when this console
+   * carries it.
+   */
+  mark?: string
+  /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
+  icon_svg?: string
   capabilities: HarnessCapabilities
 }
 
@@ -75,6 +93,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   // A worker that omits them cannot switch.
   switch_from: false,
   switch_to: false,
+  // Only a harness that declares it has background work to show (H26).
+  background: false,
 }
 
 /**
@@ -84,7 +104,7 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
 export const BUILT_IN_HARNESS: HarnessEntry = {
   id: DEFAULT_HARNESS_ID,
   name: 'iii',
-  description: 'Built in: any model, this engine’s functions, profiles',
+  description: 'Built in: any model, your functions and agents',
   worker: 'harness',
   state: 'ready',
   capabilities: ALL_HARNESS_CAPABILITIES,
@@ -101,6 +121,20 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/** A provider id, shaped like a worker name (H3). */
+const MARK_ID = /^[a-z][a-z0-9-]{0,63}$/
+
+function markOf(value: unknown): string | undefined {
+  const mark = text(value)
+  return mark && MARK_ID.test(mark) ? mark : undefined
+}
+
+function iconSvgOf(value: unknown): string | undefined {
+  return typeof value === 'string' && normalizeProviderIconSvg(value)
+    ? value.trim()
+    : undefined
+}
+
 function capabilitiesOf(value: unknown): HarnessCapabilities {
   const row =
     value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -113,14 +147,16 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
+    background: row.background === true,
   }
 }
 
 /**
  * The rows of a `harness::harnesses::list` answer. A row without an id is
  * left out, an unknown state reads as `soon` (a newer harness's state this
- * console can't act on), a missing control as unsupported. The default is
- * the answer's, else iii.
+ * console can't act on), a missing control as unsupported, and a `mark` or
+ * `icon_svg` this console can't use as absent. The default is the answer's,
+ * else iii.
  */
 export function parseHarnessCatalog(response: unknown): HarnessCatalog {
   const body =
@@ -137,6 +173,8 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
       if (!id || seen.has(id)) continue
       seen.add(id)
       const state = text(row.state)
+      const mark = markOf(row.mark)
+      const iconSvg = iconSvgOf(row.icon_svg)
       harnesses.push({
         id,
         name: text(row.name) ?? id,
@@ -147,6 +185,8 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
             ? (state as HarnessState)
             : 'soon',
         ...(text(row.detail) ? { detail: text(row.detail) } : {}),
+        ...(mark ? { mark } : {}),
+        ...(iconSvg ? { icon_svg: iconSvg } : {}),
         capabilities: capabilitiesOf(row.capabilities),
       })
     }
@@ -196,6 +236,20 @@ export function harnessEntry(
 /** Whether the selector lets a person start a conversation on it. */
 export function harnessPickable(entry: HarnessEntry): boolean {
   return entry.state === 'ready'
+}
+
+/**
+ * Whether `/compact` typed in a conversation on `harnessId` is iii's
+ * compaction command: a `command` row, no turn, never queued. Only on iii:
+ * another harness that takes it (`capabilities.compact`) gets it as its
+ * turn's message like any prompt, so it shows, queues and runs as one
+ * (chat harnesses H21).
+ */
+export function compactIsCommand(
+  harnessId: string,
+  capabilities: HarnessCapabilities,
+): boolean {
+  return harnessId === DEFAULT_HARNESS_ID && capabilities.compact
 }
 
 /**
@@ -266,10 +320,15 @@ function set(next: HarnessCatalog): void {
   for (const listener of listeners) listener()
 }
 
-/** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
-export function refreshHarnessCatalog(): Promise<HarnessCatalog> {
+/**
+ * Read the catalogue now; a newer read wins and a failed one keeps the last
+ * answer. A read in flight is shared, unless `fresh`: then a read starts
+ * after it, for an answer newer than a change just made.
+ */
+export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
   if (frozen) return Promise.resolve(current)
-  if (inflight) return inflight
+  if (inflight)
+    return fresh ? inflight.then(() => refreshHarnessCatalog()) : inflight
   const seq = ++readSeq
   inflight = (async () => {
     try {

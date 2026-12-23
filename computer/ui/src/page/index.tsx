@@ -13,9 +13,12 @@
  * navigation column beside the desktop workspace, which shows the open
  * desktop or, with none open, the launcher. Under 720px (useContainerNarrow)
  * it becomes a drill-in flow: the session list fills the width, and opening a
- * session (or +) swaps it for the full-width stage with a ← back button. The
- * screencast and its frame observer only run while the viewport is actually
- * visible, so a narrow pane parked on the list streams nothing.
+ * session (or New desktop, at the foot of the list) swaps it for the
+ * full-width stage with a ← back button. The screencast and its frame
+ * observer live in the viewport, so they run only while it is shown (a
+ * narrow pane parked on the list streams nothing) and a new frame repaints
+ * the viewport alone. Stop sits in the open desktop's header at every width,
+ * and asks first for a sandbox, whose desktop it throws away.
  */
 
 import {
@@ -28,12 +31,21 @@ import {
   PageShell,
   PageSidebar,
   StatusBar,
-  StatusDot,
+  LiveBadge,
   StatusPanel,
+  useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Monitor, Plus } from 'lucide-react'
+import {
+  ChevronLeft,
+  Hand,
+  ImageOff,
+  Keyboard,
+  Monitor,
+  MousePointerClick,
+  Plus,
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ActPayload,
@@ -47,12 +59,53 @@ import {
   startSession,
   stopSession,
 } from '../lib/computer'
-import { describeEndpoint, formatAge } from '../lib/format'
+import {
+  asSentence,
+  describeEndpoint,
+  formatAge,
+  isSandbox,
+} from '../lib/format'
+import { createActQueue } from '../lib/actQueue'
 import { claimOnPage } from '../overlay/store'
+import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
-import { useLiveFrames } from './useLiveFrames'
-import { Viewport } from './Viewport'
+import { type PointerMode, Viewport, type ViewportHandle } from './Viewport'
+
+/** Where the person's own choice of pointer mode is kept (this browser). */
+const POINTER_MODE_KEY = 'iii.computer.pointer-mode'
+/**
+ * Without a choice, a picture drawn under half its real size starts in
+ * Trackpad (its targets are too small to hit with a finger), a larger one in
+ * Touch.
+ */
+const TRACKPAD_BELOW_SCALE = 0.5
+
+/** A mouse (or trackpad) is the main pointer: the same test the stylesheet uses. */
+const MOUSE_FIRST = '(hover: hover) and (pointer: fine)'
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
+  )
+  useEffect(() => {
+    const list = window.matchMedia(query)
+    const update = () => setMatches(list.matches)
+    update()
+    list.addEventListener('change', update)
+    return () => list.removeEventListener('change', update)
+  }, [query])
+  return matches
+}
+
+function readPointerMode(): PointerMode | null {
+  try {
+    const kept = window.localStorage.getItem(POINTER_MODE_KEY)
+    return kept === 'touch' || kept === 'trackpad' ? kept : null
+  } catch {
+    return null
+  }
+}
 
 const NO_SESSIONS: ComputerSessionInfo[] = []
 
@@ -77,6 +130,7 @@ export function ComputerPage({
   const [starting, setStarting] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [startError, setStartError] = useState<string | null>(null)
 
   const { ref: rootRef, narrow } = useContainerNarrow()
   // Narrow-mode drill-in: true once a session was explicitly opened (row
@@ -144,11 +198,6 @@ export function ComputerPage({
   const stageVisible = !narrow || (drilled && (launching || selected !== null))
   const railVisible = !narrow || !stageVisible
 
-  const {
-    frame,
-    loading: frameLoading,
-    error: frameError,
-  } = useLiveFrames(host, selectedId, stageVisible && !showLauncher)
   // The desktop shown here gets no corner preview in this window, even when
   // its own viewport input calls computer::on-activity.
   useEffect(() => {
@@ -156,12 +205,49 @@ export function ComputerPage({
       return claimOnPage(selectedId)
   }, [stageVisible, showLauncher, selectedId])
 
+  const viewportRef = useRef<ViewportHandle>(null)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const [zoomLevel, setZoomLevel] = useState(1)
+  // Touch or Trackpad: the person's choice, else picked by how small the
+  // picture is drawn (unknown until the first frame: a narrow pane guesses).
+  const [pointerChoice, setPointerChoice] = useState<PointerMode | null>(
+    readPointerMode,
+  )
+  const [fitScale, setFitScale] = useState(0)
+  // With a mouse first there is no choice to make: the picture is the
+  // desktop, and the switch is not shown.
+  const mouseFirst = useMediaQuery(MOUSE_FIRST)
+  const pointerMode: PointerMode = mouseFirst
+    ? 'touch'
+    : (pointerChoice ??
+      ((fitScale > 0 ? fitScale < TRACKPAD_BELOW_SCALE : narrow)
+        ? 'trackpad'
+        : 'touch'))
+  const choosePointerMode = useCallback((mode: PointerMode) => {
+    setPointerChoice(mode)
+    try {
+      window.localStorage.setItem(POINTER_MODE_KEY, mode)
+    } catch {
+      // Not kept past this page: the choice still holds while it is open.
+    }
+  }, [])
+
+  // One queue per desktop: acts go out in order, one at a time (see
+  // lib/actQueue), and a desktop that stops answering holds up only itself.
+  const actQueuesRef = useRef(new Map<string, (payload: ActPayload) => void>())
   const runAct = useCallback(
     (payload: ActPayload) => {
       if (!selectedId) return
-      void act(host.iii, selectedId, payload).catch((err) => {
-        setActionError(errorMessage(err))
-      })
+      const sessionId = selectedId
+      let queue = actQueuesRef.current.get(sessionId)
+      if (!queue) {
+        queue = createActQueue(
+          (next) => act(host.iii, sessionId, next),
+          (err) => setActionError(errorMessage(err)),
+        )
+        actQueuesRef.current.set(sessionId, queue)
+      }
+      queue(payload)
     },
     [host, selectedId],
   )
@@ -180,6 +266,7 @@ export function ComputerPage({
   const handleStart = async (input: StartSessionInput) => {
     setStarting(true)
     setActionError(null)
+    setStartError(null)
     try {
       const started = await startSession(host.iii, input)
       pendingIdRef.current = started.session_id
@@ -187,7 +274,8 @@ export function ComputerPage({
       setLaunching(false)
       setDrilled(true)
     } catch (err) {
-      setActionError(errorMessage(err))
+      // Said in the launcher, under the button that was pressed.
+      setStartError(errorMessage(err))
     } finally {
       setStarting(false)
       refresh()
@@ -207,6 +295,24 @@ export function ComputerPage({
       setBusyId(null)
       refresh()
     }
+  }
+
+  // Stopping a sandbox throws its desktop away, so it asks first; a desktop
+  // on this machine or a remote one only disconnects, and stops at once.
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  const requestStop = async (session: ComputerSessionInfo) => {
+    if (isSandbox(session.endpoint)) {
+      const stop = await confirm({
+        title: `Stop ${session.session_id}?`,
+        description:
+          'It is a sandbox: the desktop and everything in it are thrown away.',
+        confirmLabel: 'Stop and throw away',
+        cancelLabel: 'Keep it running',
+        tone: 'danger',
+      })
+      if (!stop) return
+    }
+    await handleStop(session.session_id)
   }
 
   // The launcher owns its own mode/fields; a page-level command submits
@@ -247,8 +353,7 @@ export function ComputerPage({
           keywords: ['close', 'end'],
           enabled: () => selected !== null && busyId === null,
           run: () => {
-            if (selected && busyId === null)
-              void handleStop(selected.session_id)
+            if (selected && busyId === null) void requestStop(selected)
           },
         },
       ]),
@@ -262,46 +367,45 @@ export function ComputerPage({
         title="Computer"
         description="Live desktops you can watch and drive"
         actions={
-          <span
-            className="cp-ui-live"
+          <LiveBadge
+            live={live}
             title={
               live
                 ? 'live — observing the session lifecycle functions; the rail updates as sessions start and stop'
                 : 'not live — the session lifecycle observers are unavailable; the session list refreshes when this tab is focused'
             }
-          >
-            <StatusDot tone={live ? 'ok' : 'ink'} pulse={live} aria-hidden />
-            {live ? 'live' : 'polling'}
-          </span>
+          />
         }
         onClose={onRequestClose}
       />
-
-      {problem ? (
-        <StatusPanel
-          variant="alert"
-          role="alert"
-          className="cp-ui-problem"
-          headline={problem}
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setActionError(null)
-                refresh()
-              }}
-            >
-              Dismiss
-            </Button>
-          }
-        />
-      ) : null}
 
       <div
         className={`cp-ui-browser${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
         ref={rootRef}
       >
+        {problem ? (
+          // Floats over the top of the area: an error that lands late must
+          // not push the rail and the stage down under the pointer.
+          <StatusPanel
+            variant="alert"
+            role="alert"
+            className="cp-ui-problem"
+            headline={explainError(problem).headline}
+            detail={explainError(problem).detail}
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setActionError(null)
+                  refresh()
+                }}
+              >
+                Dismiss
+              </Button>
+            }
+          />
+        ) : null}
         {railVisible ? (
           <PageSidebar
             label="sessions"
@@ -317,9 +421,11 @@ export function ComputerPage({
                 {loading && sessions.length === 0 ? null : (
                   <span className="count">{sessions.length}</span>
                 )}
-                <IconButton label="New desktop" onClick={openLauncher}>
-                  <Plus size={16} aria-hidden />
-                </IconButton>
+                {narrow ? null : (
+                  <IconButton label="New desktop" onClick={openLauncher}>
+                    <Plus size={16} aria-hidden />
+                  </IconButton>
+                )}
               </div>
             }
           >
@@ -330,10 +436,24 @@ export function ComputerPage({
                 loading={loading}
                 busyId={busyId}
                 onSelect={openSession}
-                onStop={(id) => void handleStop(id)}
+                onStop={narrow ? undefined : (s) => void requestStop(s)}
                 onNew={narrow ? openLauncher : undefined}
               />
             </div>
+            {narrow && sessions.length > 0 ? (
+              // In thumb reach, under the list (the empty list has its own).
+              <div className="cp-ui-rail-foot">
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  className="cp-ui-rail-new"
+                  onClick={openLauncher}
+                >
+                  <Plus size={16} aria-hidden />
+                  New desktop
+                </Button>
+              </div>
+            ) : null}
           </PageSidebar>
         ) : null}
 
@@ -357,54 +477,173 @@ export function ComputerPage({
                     >
                       <span className="txt">{selected.session_id}</span>
                     </span>
-                    {!narrow ? (
-                      <span
-                        className="cp-ui-doc-crumb"
-                        title={selected.endpoint}
-                      >
-                        {describeEndpoint(selected.endpoint)} · {selected.os}
-                      </span>
-                    ) : null}
+                    <span className="cp-ui-doc-crumb" title={selected.endpoint}>
+                      {describeEndpoint(selected.endpoint)} · {selected.os}
+                    </span>
                   </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="cp-ui-doc-stop"
+                    disabled={busyId === selected.session_id}
+                    onClick={() => void requestStop(selected)}
+                  >
+                    Stop
+                  </Button>
                 </header>
                 <div className="cp-ui-stage-body">
-                  <Viewport
-                    frame={frame}
-                    loading={frameLoading}
-                    error={frameError}
-                    interactive
-                    onClickAt={(x, y, button) =>
-                      runAct({
-                        action: button === 'right' ? 'right_click' : 'click',
-                        x,
-                        y,
-                      })
-                    }
-                    onDoubleClickAt={(x, y) =>
-                      runAct({ action: 'double_click', x, y })
-                    }
-                    onScrollAt={(x, y, notches) =>
-                      runAct({ action: 'scroll', x, y, scroll_y: notches })
-                    }
-                    onTextInput={(text) => runAct({ action: 'type', text })}
-                    onPressKeys={(keys) => runAct({ action: 'press', keys })}
-                  />
+                  {selected.coordinates?.supported === false ? (
+                    // No screenshots and no coordinate input here (a
+                    // Wayland desktop): say so, rather than wait for a
+                    // picture that never comes.
+                    <div className="cp-ui-nopic">
+                      <StatusPanel
+                        variant="info"
+                        icon={<ImageOff size={16} aria-hidden />}
+                        headline="This desktop has no live picture"
+                        detail={
+                          <>
+                            {asSentence(
+                              selected.coordinates.reason ??
+                                'it takes no screenshots or clicks by position',
+                            )}{' '}
+                            Agents can still read and use its apps through
+                            accessibility (computer::observe, computer::find).
+                            To watch and drive it from here, use a sandbox
+                            desktop or an X11 session.
+                          </>
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <Viewport
+                      // One per desktop: a gesture still held when the page
+                      // switches must not land on the next one.
+                      key={selected.session_id}
+                      ref={viewportRef}
+                      host={host}
+                      sessionId={selected.session_id}
+                      interactive
+                      onClickAt={(x, y, button, repeat) =>
+                        runAct({
+                          action:
+                            button === 'right'
+                              ? 'right_click'
+                              : // A macOS desktop reads a double click off the
+                                // count each posted click carries, never off
+                                // their timing: a double tap says so there.
+                                repeat && selected.os === 'macos'
+                                ? 'double_click'
+                                : 'click',
+                          x,
+                          y,
+                        })
+                      }
+                      onDoubleClickAt={(x, y) =>
+                        runAct({ action: 'double_click', x, y })
+                      }
+                      onScrollAt={(x, y, notches) =>
+                        runAct({ action: 'scroll', x, y, scroll_y: notches })
+                      }
+                      onDrag={(from, to) =>
+                        runAct({
+                          action: 'drag',
+                          x: from.x,
+                          y: from.y,
+                          to_x: to.x,
+                          to_y: to.y,
+                        })
+                      }
+                      onTextInput={(text) => runAct({ action: 'type', text })}
+                      onPressKeys={(keys) => runAct({ action: 'press', keys })}
+                      onKeyboardChange={setKeyboardOpen}
+                      onZoomChange={setZoomLevel}
+                      pointerMode={pointerMode}
+                      onFitScaleChange={setFitScale}
+                    />
+                  )}
                 </div>
                 <StatusBar
                   as="footer"
                   className="cp-ui-status"
                   end={
-                    <>
-                      <span className="cp-ui-hint">
-                        Click the desktop to control it
-                      </span>
-                      <span className="cp-ui-hint">Shift+Esc releases it</span>
-                    </>
+                    selected.coordinates?.supported === false ? null : (
+                      <>
+                        <span className="cp-ui-hint cp-ui-hint-mouse">
+                          Click the desktop to control it
+                        </span>
+                        <span className="cp-ui-hint cp-ui-hint-mouse">
+                          Shift+Esc releases it
+                        </span>
+                        {pointerMode === 'touch' ? (
+                          <span className="cp-ui-hint cp-ui-hint-touch">
+                            Hold to right-click · two fingers scroll · pinch to
+                            zoom
+                          </span>
+                        ) : null}
+                        {zoomLevel > 1 ? (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="cp-ui-zoom"
+                            aria-label={`Zoomed ${zoomLevel}×: back to fit`}
+                            // Keeps focus where it is (the soft keyboard's
+                            // field, or the desktop for a hardware keyboard).
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => viewportRef.current?.fitZoom()}
+                          >
+                            {zoomLevel}× · Fit
+                          </Button>
+                        ) : null}
+                        <fieldset
+                          className="cp-ui-mode"
+                          aria-label="How touch drives the desktop"
+                        >
+                          {(
+                            [
+                              ['touch', 'Touch', Hand],
+                              ['trackpad', 'Trackpad', MousePointerClick],
+                            ] as const
+                          ).map(([mode, label, Icon]) => (
+                            <Button
+                              key={mode}
+                              variant={
+                                pointerMode === mode ? 'secondary' : 'ghost'
+                              }
+                              size="sm"
+                              aria-pressed={pointerMode === mode}
+                              // Keeps focus where it is (the soft keyboard).
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => choosePointerMode(mode)}
+                            >
+                              <Icon size={16} aria-hidden />
+                              {label}
+                            </Button>
+                          ))}
+                        </fieldset>
+                        <IconButton
+                          className="cp-ui-keyboard"
+                          size="sm"
+                          label={
+                            keyboardOpen ? 'Hide keyboard' : 'Show keyboard'
+                          }
+                          aria-pressed={keyboardOpen}
+                          // Keeps focus in the hidden field, so a tap here
+                          // closes the keyboard instead of reopening it.
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => viewportRef.current?.toggleKeyboard()}
+                        >
+                          <Keyboard size={16} aria-hidden />
+                        </IconButton>
+                      </>
+                    )
                   }
                 >
-                  <span className="cp-ui-fact">
-                    {selected.screen.width}x{selected.screen.height}
-                  </span>
+                  {selected.screen.width > 0 ? (
+                    <span className="cp-ui-fact">
+                      {selected.screen.width}x{selected.screen.height}
+                    </span>
+                  ) : null}
                   <span className="cp-ui-fact">
                     {formatAge(selected.last_used_ms)}
                   </span>
@@ -435,6 +674,8 @@ export function ComputerPage({
                     displays={displays}
                     starting={starting}
                     onStart={(input) => void handleStart(input)}
+                    error={startError}
+                    onDismissError={() => setStartError(null)}
                   />
                 </div>
               </>
@@ -442,6 +683,7 @@ export function ComputerPage({
           </section>
         ) : null}
       </div>
+      {confirmDialog}
     </PageShell>
   )
 }

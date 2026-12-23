@@ -274,3 +274,63 @@ Feature: session::messages — load the active path, oldest first
       { "session_id": "s_001", "from_entry_id": "ghost" }
       """
     Then the call fails with code "session/entry_not_found"
+
+  # Prevents: a context builder paging a long chat's whole history to find
+  # its latest compaction record — start_at opens the read at it, and the
+  # cursor carries the position from there.
+  Scenario: start_at latest_custom_type opens the read at the latest such entry
+    Given a user message "one" appended to "s_001"
+    And a custom entry of type "compaction" appended to "s_001"
+    And a user message "two" appended to "s_001"
+    And a custom entry of type "compaction" appended to "s_001"
+    And a user message "three" appended to "s_001"
+    And a user message "four" appended to "s_001"
+    When I call "session::messages" with:
+      """
+      { "session_id": "s_001", "include_custom": true, "limit": 2,
+        "start_at": { "latest_custom_type": "compaction" } }
+      """
+    Then the response field "messages" has length 2
+    And the response field "messages.0.entry_id" is "e_004"
+    And the response field "messages.1.entry_id" is "e_005"
+    And the response field "start_offset" is 3
+    And I alias the response field "next_cursor" as "C1"
+    When I call "session::messages" with:
+      """
+      { "session_id": "s_001", "include_custom": true, "limit": 2,
+        "start_at": { "latest_custom_type": "compaction" }, "cursor": "${C1}" }
+      """
+    Then the response field "messages" has length 1
+    And the response field "messages.0.entry_id" is "e_006"
+    And the response has no field "start_offset"
+
+  # Prevents: a session never compacted reading nothing, a kept tail that
+  # starts before the record being unreachable, or a boundary that left
+  # the path failing the read (and erroring its trace span) instead of
+  # giving the whole path its reader falls back to.
+  Scenario: start_at falls back to the root, and entry_id opens at that entry
+    Given a user message "one" appended to "s_001"
+    And a user message "two" appended to "s_001"
+    And a custom entry of type "compaction" appended to "s_001"
+    When I call "session::messages" with:
+      """
+      { "session_id": "s_001", "start_at": { "latest_custom_type": "never_written" } }
+      """
+    Then the response field "messages" has length 2
+    And the response field "start_offset" is 0
+    When I call "session::messages" with:
+      """
+      { "session_id": "s_001", "include_custom": true, "start_at": { "entry_id": "e_002" } }
+      """
+    Then the response field "messages" has length 2
+    And the response field "messages.0.entry_id" is "e_002"
+    And the response field "messages.1.custom.custom_type" is "compaction"
+    And the response field "start_offset" is 1
+    When I call "session::messages" with:
+      """
+      { "session_id": "s_001", "start_at": { "entry_id": "ghost" } }
+      """
+    Then the call succeeds
+    And the response field "messages" has length 2
+    And the response field "messages.0.entry_id" is "e_001"
+    And the response field "start_offset" is 0

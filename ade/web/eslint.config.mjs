@@ -77,6 +77,10 @@ export default defineConfig([
     settings: {
       shadcn: {
         componentImports: ['^@/components/(shadcn|ui)(/|$)'],
+        /* Pressable is the unstyled control (a <button> with the shared
+           focus ring): the caller paints it, exactly as it would a raw
+           element, so the token rules apply but no-restyle does not. */
+        ignoreImports: ['^@/components/ui/Pressable$'],
         note,
       },
     },
@@ -91,7 +95,24 @@ export default defineConfig([
         'error',
         { allow: [...ownClasses, ...hookClasses] },
       ],
-      'shadcn/no-restyle': ['error', { allow: ['layout'] }],
+      'shadcn/no-restyle': [
+        'error',
+        {
+          allow: ['layout'],
+          contracts: [
+            /* Hook classes carry no look: the icon hover motion and the
+               tour anchors. */
+            {
+              pattern: '^(Button|IconButton)$',
+              allow: ['layout', 'icon-host', 'learn-iii-*'],
+            },
+            /* The shadcn tooltip trigger draws nothing: it hands its hover
+               and focus listeners to the control in `render`, and that
+               control's classes are its own. */
+            { pattern: '^TooltipTrigger$', allow: ['*'] },
+          ],
+        },
+      ],
       'shadcn/no-inline-styles': 'error',
       'shadcn/require-static-classes': 'error',
     },

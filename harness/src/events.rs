@@ -34,10 +34,57 @@ use crate::types::turn::ParentLink;
 
 pub const ON_ASK_FN: &str = "harness::on-ask";
 pub const ON_ASK_SETTLED_FN: &str = "harness::on-ask-settled";
+pub const ON_ASK_RELAY_FN: &str = "harness::on-ask-relay";
+pub const ON_NEEDS_YOU_FN: &str = "harness::on-needs-you";
+
+/// `harness::on-ask` and `harness::on-ask-settled`: the whole entry, and
+/// the root of its conversation tree.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AskEvent {
+    #[serde(flatten)]
+    pub entry: crate::ask_store::Entry,
+    /// The root session of the asking session's tree (itself for a root
+    /// session), for an observer's `input.root_session_id` filter. Absent
+    /// when the harness could not resolve the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
+}
+
+/// `harness::on-ask-relay`: the worker an answered card's answer went to
+/// reported how it is reaching its agent (`harness::ask::relay`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AskRelayEvent {
+    pub session_id: String,
+    pub question_id: String,
+    pub relay: crate::ask_store::Relay,
+    /// As on [`AskEvent`]: absent when the tree could not be resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
+}
+
+/// Whether a Needs-you item appeared or changed (`set`), or went (`clear`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedsYouOp {
+    Set,
+    Clear,
+}
+
+/// `harness::on-needs-you`: ids and the index revision only; consumers read
+/// `harness::needs-you::list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NeedsYouEvent {
+    pub item_id: String,
+    pub root_session_id: String,
+    pub op: NeedsYouOp,
+    pub revision: u64,
+}
 
 pub const ON_TURN_STARTED_FN: &str = "harness::on-turn-started";
 pub const ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const ON_MESSAGE_QUEUED_FN: &str = "harness::on-message-queued";
+pub const ON_MESSAGE_RETURNED_FN: &str = "harness::on-message-returned";
 pub const ON_OBSERVERS_CHANGED_FN: &str = "harness::on-observers-changed";
 pub const ON_READY_FN: &str = "harness::on-ready";
 pub const ON_COMPACTION_FN: &str = "harness::on-compaction";
@@ -75,8 +122,8 @@ pub struct TurnStartedEvent {
 }
 
 /// `harness::on-turn-completed`: a turn reached a terminal status. A turn that ended
-/// with a wake armed and was then stopped completes twice: `terminal: false`, then
-/// `terminal: true` when its last wake is gone.
+/// while its session was observing and was then stopped completes twice:
+/// `terminal: false`, then `terminal: true` when its last observer is gone.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
     #[serde(default)]
@@ -85,7 +132,7 @@ pub struct TurnCompletedEvent {
     pub turn_id: String,
     /// `completed`, `cancelled` or `failed`.
     pub status: String,
-    /// `false` while the session still owns an armed wake (claimed or not), or
+    /// `false` while the session is still observing (an active observer, fired or not), or
     /// when this turn drained a queued message and reseeds the session: the
     /// run continues and a later turn carries the real outcome.
     pub terminal: bool,
@@ -116,6 +163,16 @@ pub struct MessageQueuedEvent {
     pub session_id: String,
     pub entry_id: String,
     pub queued_at: i64,
+    pub timestamp: i64,
+}
+
+/// `harness::on-message-returned`: words said aloud left the queue unread:
+/// something began to wait for the person's tap before the agent got to them.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MessageReturnedEvent {
+    pub session_id: String,
+    /// The transcript entry the message would have become.
+    pub entry_id: String,
     pub timestamp: i64,
 }
 
@@ -294,8 +351,8 @@ impl TurnEvents {
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
              agents cannot observe it. A sub-agent's end reaches its spawning session \
-             as a `[notification] child …` wake, except a cancelled child, and a successful \
-             one when the spawn result says only failures report.",
+             as a `[notification] child …` notification, except a cancelled child, and a \
+             successful one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
@@ -303,8 +360,8 @@ impl TurnEvents {
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
              infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
-             session as a `[notification] child …` wake, except a cancelled child, and a \
-             successful one when the spawn result says only failures report.",
+             session as a `[notification] child …` notification, except a cancelled child, and \
+             a successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
@@ -312,10 +369,31 @@ impl TurnEvents {
             register_event(
                 iii,
                 id,
-                "A durable ask was accepted or changed state. Carries the whole entry. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
-                schema_value::<crate::ask_store::Entry>(),
+                "A durable ask was accepted or changed state. Carries the whole entry, and root_session_id when the session tree resolved. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.",
+                schema_value::<AskEvent>(),
             );
         }
+        iii.on_observer_added_for(ON_ASK_RELAY_FN, refuse_spawn_target);
+        register_event(
+            iii,
+            ON_ASK_RELAY_FN,
+            "The worker an answered card's answer went to reported how it is reaching its agent: \
+             relay.state applying, applied or failed (with attach, the command that opens the \
+             agent's terminal). Not a second settle: harness::on-ask-settled stays once per card. \
+             For UIs and infrastructure only (filter on input.root_session_id or input.session_id): \
+             agents cannot observe it.",
+            schema_value::<AskRelayEvent>(),
+        );
+        iii.on_observer_added_for(ON_NEEDS_YOU_FN, refuse_spawn_target);
+        register_event(
+            iii,
+            ON_NEEDS_YOU_FN,
+            "An item of the Needs-you index appeared or changed (op set) or went (op clear): a \
+             card, a failed answer relay or a held approval that waits on a person. Ids and the \
+             index revision only: read harness::needs-you::list (filter on input.root_session_id). \
+             For UIs and infrastructure only: agents cannot observe it.",
+            schema_value::<NeedsYouEvent>(),
+        );
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
@@ -323,6 +401,15 @@ impl TurnEvents {
              and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<MessageQueuedEvent>(),
         );
+        let returned = event_registration(
+            "Words said aloud (harness::send with options.voice.returnable) left a session's \
+             queue unread, because something began to wait for the person's tap before the agent \
+             got to them. The agent never sees them. For UIs and infrastructure only (filter on \
+             input.session_id): agents cannot observe it.",
+            schema_value::<MessageReturnedEvent>(),
+        );
+        let title = serde_json::json!({ "title": "Words said aloud were given back" });
+        iii.register_function(ON_MESSAGE_RETURNED_FN, returned.metadata(title));
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
@@ -368,7 +455,7 @@ impl TurnEvents {
         );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
-             on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction / \
+             on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
              projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
@@ -400,6 +487,19 @@ impl TurnEvents {
             "timestamp": now_ms(),
         });
         self.emit(ON_MESSAGE_QUEUED_FN, payload).await;
+    }
+
+    pub async fn emit_returned(&self, session_id: &str, entry_id: &str) {
+        tracing::info!(session_id, entry_id, "words given back");
+        if !self.iii.is_observed(ON_MESSAGE_RETURNED_FN) {
+            return;
+        }
+        let payload = serde_json::json!({
+            "session_id": session_id,
+            "entry_id": entry_id,
+            "timestamp": now_ms(),
+        });
+        self.emit(ON_MESSAGE_RETURNED_FN, payload).await;
     }
 
     /// Doorbell only — a session's observer set or fires count changed;
@@ -491,8 +591,8 @@ impl TurnEvents {
         if !self.iii.is_observed(ON_TURN_COMPLETED_FN) {
             return;
         }
-        // `terminal: false` marks a turn whose session still owns an armed
-        // wake (a one-shot notify) — the run continues and a later turn in the
+        // `terminal: false` marks a turn whose session is still observing (an
+        // active one-shot observer that notifies it) — the run continues and a later turn in the
         // same session carries the real outcome. Consumers should treat
         // non-terminal completions as progress and finalize only on
         // `terminal: true`.
@@ -523,10 +623,55 @@ impl TurnEvents {
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 
-    pub async fn emit_ask(&self, function_id: &str, entry: &crate::ask_store::Entry) {
+    /// Whether something observes `function_id`: an event's payload is
+    /// worth building.
+    pub fn observed(&self, function_id: &str) -> bool {
+        self.iii.is_observed(function_id)
+    }
+
+    pub async fn emit_ask(
+        &self,
+        function_id: &str,
+        entry: &crate::ask_store::Entry,
+        root_session_id: Option<String>,
+    ) {
+        let event = AskEvent {
+            entry: entry.clone(),
+            root_session_id,
+        };
         self.emit(
             function_id,
-            serde_json::to_value(entry).expect("ask entry serializes"),
+            serde_json::to_value(event).expect("ask entry serializes"),
+        )
+        .await;
+    }
+
+    /// `harness::on-ask-relay` for an entry that just took a relay state.
+    pub async fn emit_ask_relay(
+        &self,
+        entry: &crate::ask_store::Entry,
+        root_session_id: Option<String>,
+    ) {
+        let Some(relay) = entry.relay.clone() else {
+            return;
+        };
+        let event = AskRelayEvent {
+            session_id: entry.session_id.clone(),
+            question_id: entry.question_id.clone(),
+            relay,
+            root_session_id,
+        };
+        self.emit(
+            ON_ASK_RELAY_FN,
+            serde_json::to_value(event).expect("relay event serializes"),
+        )
+        .await;
+    }
+
+    pub async fn emit_needs_you(&self, event: &NeedsYouEvent) {
+        self.emit(
+            ON_NEEDS_YOU_FN,
+            serde_json::to_value(event).expect("needs-you event serializes"),
         )
         .await;
     }
@@ -726,6 +871,9 @@ mod tests {
             id: "work".into(),
             source: crate::accounts::AccountSource::Project,
             project_id: Some("prj_1".into()),
+            family: None,
+            name: None,
+            why: None,
         };
         let mut started = json!({ "session_id": "s_1", "turn_id": "t_1", "timestamp": 1,
             "depth": 0 });
@@ -755,6 +903,7 @@ mod tests {
             ON_TURN_STARTED_FN,
             ON_TURN_COMPLETED_FN,
             ON_MESSAGE_QUEUED_FN,
+            ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
             ON_COMPACTION_FN,
         ] {

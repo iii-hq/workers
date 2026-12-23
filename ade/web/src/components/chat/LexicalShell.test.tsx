@@ -591,7 +591,7 @@ describe('composer keyboard submission with a typeahead', () => {
 
     it("offers the agent's own /compact where iii's is not", async () => {
       await renderComposer({
-        slashHarness: 'acp-claude',
+        slashHarness: 'acp-opencode',
         slashCompact: false,
         content: () => $paragraph('/comp'),
       })
@@ -615,7 +615,7 @@ describe('composer keyboard submission with a typeahead', () => {
     it('leaves the skills another composer offered expandable', async () => {
       setDynamicSlashEntries([{ command: '/skill:foo', description: 'Foo' }])
       await renderComposer({
-        slashHarness: 'acp-claude',
+        slashHarness: 'acp-opencode',
         content: () => $paragraph('/rev'),
       })
       await settle()

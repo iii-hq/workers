@@ -5,9 +5,9 @@ import { board, el, flush, usePage } from './util'
 usePage()
 const boom = vi.hoisted(() => ({ on: '' }))
 
-vi.mock('../EnvSide', async (orig) => ({
-  ...(await orig<typeof import('../EnvSide')>()),
-  DataPanel: () => {
+vi.mock('../OverviewPanels', async (orig) => ({
+  ...(await orig<typeof import('../OverviewPanels')>()),
+  DataList: () => {
     if (boom.on === 'panel') throw new Error('boom')
     return <p>data panel</p>
   },

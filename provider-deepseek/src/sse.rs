@@ -253,7 +253,7 @@ pub fn map_finish_reason(s: &str) -> StopReason {
 /// directly (`prompt_cache_miss_tokens + prompt_cache_hit_tokens =
 /// prompt_tokens`), so no arithmetic is needed on the happy path. Feeding the
 /// total instead would bill the cached prefix twice, and DeepSeek's cache
-/// discount is ~120x (0.435 vs 0.003625 USD/MTok on v4-pro) — on an agent
+/// discount is 50x (0.30 vs 0.006 USD/MTok on flash) — on an agent
 /// loop that resends a large cached prefix every turn, that roughly doubles
 /// the reported cost.
 ///

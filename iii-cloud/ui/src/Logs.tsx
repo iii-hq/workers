@@ -1,24 +1,30 @@
-import { Button, EmptyState, Panel, PanelHeader, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
+import { Button, type Host, Kbd, Skeleton } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { CalendarDays, ChevronDown, ChevronRight, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
-import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Bot, Clock, Copy, Download, Workflow, WrapText } from '@iii-workers/icons'
+import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { type Cloud, useCloud } from './api'
 import { clock } from './asked'
+import { useChatPick } from './chatContext'
+import * as cl from './cloud'
+import { useLogFacets } from './cloudData'
 import { servingOf, useDeployments } from './EnvOverview'
-import { FilterSelect, FilterToggle, FindField } from './Find'
 import { ENDED, follow, type LogEvent, type LogLine } from './follow'
+import { askAgent, canOpenChat } from './handoff'
 import { useStale } from './hub'
 import { kindsOf, LogsChart } from './LogsChart'
+import { LogsExplore, referenceOf } from './LogsExplore'
+import { QueryBar, type Token } from './LogsQuery'
 import {
+  aroundWindow,
+  compact,
   dayOf,
   keeps,
   type Lane,
   lanesOf,
   lineKey,
+  linesText,
   logsQuery,
   offsetOf,
-  PERIOD_MS,
-  PERIOD_WORDS,
   periodWords,
   plain,
   rangeWords,
@@ -32,10 +38,10 @@ import {
   windowOf,
   zoneName,
 } from './loglines'
-import { envPageUrl, plural, type Tone } from './model'
-import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, PlaceTitle, SectionCard, StatePill } from './parts'
-import { type AreaProps, LOG_LEVELS, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
-import type { CloudLogPage, Health, LogHistogram } from './types'
+import { envPageUrl, plural } from './model'
+import { ErrorPanel, InShell, NewTabHint, Notice, PathBar } from './parts'
+import { type AreaProps, LOG_SOURCES, type LogsFilter, type LogsView, pathOf, type RouteAt } from './route'
+import type { CloudLogPage, Health, LogHistogram, Status } from './types'
 
 type Props = AreaProps<RouteAt<'logs'>> & {
   /** What stands in for the page while the environment is not ready to read (switching, deleted). */
@@ -59,9 +65,8 @@ function useHeld<T>(read: Cloud<T>, key: string): Cloud<T> {
 type Live = { id: number; line?: LogLine; missed?: number }
 type Row = { key: string; line?: LogLine; missed?: number }
 
-const LEVEL_LABEL = { debug: 'All levels', info: 'Info and above', warn: 'Warning and above', error: 'Error only' }
-const LEVEL_WORD: Record<string, string> = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
-const LEVEL_TONE: Record<string, Tone> = { debug: 'ghost', info: 'ghost', warn: 'warn', error: 'alert' }
+const LEVEL_WORD: Record<string, string> = { debug: 'debug', info: 'info', warn: 'warn', error: 'error' }
+const LEVELS = ['error', 'warn', 'info', 'debug'] as const
 /** What iii cloud calls the places a line comes from, in the words its Logs page uses. */
 const SOURCE_LABEL: Record<(typeof LOG_SOURCES)[number], string> = {
   build: 'Build',
@@ -71,7 +76,7 @@ const SOURCE_LABEL: Record<(typeof LOG_SOURCES)[number], string> = {
   worker: 'Workers',
 }
 const strip = (route: RouteAt<'logs'>): LogsFilter => {
-  const { at: _at, env: _env, ...f } = route
+  const { at: _at, env: _env, view: _view, ...f } = route
   return f
 }
 
@@ -106,6 +111,17 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     same,
   )
   const health = useCloud<Health>(host, status, envId, blocked ? null : '/health')
+  // How many lines each level, source, worker and deployment would leave: each counts with every filter but its own.
+  const facets = useLogFacets(host, status, blocked ? null : envId, {
+    deployment_id: f.deploy,
+    source: f.source,
+    worker: f.worker,
+    level: f.level,
+    since: win.since,
+    until: win.until,
+    q: f.q,
+    trace_id: f.trace,
+  })
 
   // Older pages: one cursor at a time, each page kept (they reset with the query).
   const [more, setMore] = useState<{ key: string; pages: CloudLogPage[]; asking: string | null }>({
@@ -205,54 +221,21 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const limit = trace ? rows.length : cap.key === query ? cap.n : PAGE
   const shownRows = rows.slice(0, limit)
   const shownLines = shownRows.filter((r) => r.line).length
+  // The open line is what "this" is for the agent: its worker, its deployment and its words, quoted.
+  const picked = rows.find((r) => r.key === open)?.line
+  useChatPick(
+    picked
+      ? {
+          place: 'logs',
+          worker: picked.worker ?? undefined,
+          deployment_id: picked.deployment_id ?? undefined,
+          excerpt: [plain(picked.message)],
+        }
+      : null,
+  )
   const lastPushed = kept.find((i) => i.line?.time)?.line?.time
 
-  const followButton = following ? (
-    <button
-      type="button"
-      className="iii-cloud-ovlink"
-      aria-pressed
-      title="Stop following"
-      onClick={() => setFollowing(false)}
-    >
-      <Dot tone={stale ? 'warn' : opened ? 'ok' : 'ghost'} />
-      {stale ? 'Following, not live' : opened ? 'Following live' : 'Starting…'}
-    </button>
-  ) : (
-    <button
-      type="button"
-      className="iii-cloud-ovlink"
-      disabled={!!win.until}
-      title={win.until ? PAST_WHY : undefined}
-      onClick={start}
-    >
-      <Play />
-      Follow
-    </button>
-  )
-
-  const deployOptions = useMemo(() => {
-    const seen = new Map<string, number>()
-    for (const d of status.deploys) if (d.environment_id === envId) seen.set(d.id, d.number)
-    for (const d of feed.data?.deployments ?? []) seen.set(d.id, d.number)
-    if (f.deploy && !seen.has(f.deploy)) seen.set(f.deploy, -1)
-    return [...seen].sort((a, b) => b[1] - a[1]).slice(0, 20)
-  }, [status.deploys, feed.data, envId, f.deploy])
-  // The workers iii cloud's filter can name: the ones that run now (health), the ones whose lines this page has
-  // read, and the one it is on.
-  const running = health.data?.workers
-  const workers = useMemo(
-    () =>
-      [
-        ...new Set([
-          ...(f.worker ? [f.worker] : []),
-          ...(running ?? []).map((w) => w.worker),
-          ...read.flatMap((l) => (l.worker ? [l.worker] : [])),
-        ]),
-      ].sort(),
-    [read, f.worker, running],
-  )
-
+  const [wrap, setWrap] = useState(false)
   const period = f.period ?? '7d'
   const custom = !!(f.since || f.until)
   const url = env ? envPageUrl(status, 'logs', env.name) : null
@@ -261,117 +244,227 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const filtered = !!(f.q || f.level || f.source || f.worker || f.deploy)
   // Nothing set and nothing came: the environment has no logs, not a filter that hides them.
   const none = !filtered && !custom && !trace && !f.period
-  const on = [f.deploy, f.source, f.worker, f.level].filter(Boolean).length
-  const [filtersOpen, setFiltersOpen] = useState(on > 0)
-  // A filter that comes on (a link into this page, a bar of the chart) is never hidden behind a closed row.
-  useEffect(() => {
-    if (on > 0) setFiltersOpen(true)
-  }, [on])
 
-  // ---- the search and the filters ----
-  const chips: ReactNode[] = []
-  const chip = (key: string, label: string, remove: string, onRemove: () => void) =>
-    chips.push(
-      <span key={key} className="iii-cloud-logs-chip iii-cloud-logs-drop">
-        {label}
-        <button type="button" aria-label={remove} onClick={onRemove}>
-          <X />
-        </button>
-      </span>,
-    )
-  if (trace) chip('trace', `trace ${trace.slice(0, 8)}`, 'Remove the trace filter', () => set({ trace: undefined }))
+  const deployOptions = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const d of status.deploys) if (d.environment_id === envId) seen.set(d.id, d.number)
+    for (const d of feed.data?.deployments ?? []) seen.set(d.id, d.number)
+    if (f.deploy && !seen.has(f.deploy)) seen.set(f.deploy, -1)
+    return [...seen].sort((a, b) => b[1] - a[1]).slice(0, 20)
+  }, [status.deploys, feed.data, envId, f.deploy])
+  // `deploy:29` or `deploy:#29` in the query bar: the deployment of that number, or of that id.
+  const deployId = (v: string) => {
+    const n = Number(v.replace(/^#/, ''))
+    return deployOptions.find(([id, num]) => id === v || (Number.isInteger(n) && num === n))?.[0]
+  }
+  // The workers iii cloud's filter can name: the ones that run now (health), the ones with lines in the facets, the
+  // ones whose lines this page has read, and the one it is on.
+  const running = health.data?.workers
+  const counted = facets.data
+  const workers = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...(f.worker ? [f.worker] : []),
+          ...(running ?? []).map((w) => w.worker),
+          ...(counted?.workers.values ?? []).map((w) => w.value),
+          ...read.flatMap((l) => (l.worker ? [l.worker] : [])),
+        ]),
+      ].sort(),
+    [read, f.worker, running, counted],
+  )
+
+  // ---- the counts: from the facets (the whole window), else from the histogram ----
+  const countsOf = (xs?: { value: string; count: number }[]) => new Map((xs ?? []).map((x) => [x.value, x.count]))
+  const sourceCount = countsOf(counted?.sources)
+  const workerCount = countsOf(counted?.workers.values)
+  const deployCount = countsOf(counted?.deployments.values)
+  const withCount = (label: string, n?: number) => (n === undefined ? label : `${label} · ${compact(n)}`)
+  const levelCount = (l: (typeof LEVELS)[number]) =>
+    counted
+      ? counted.levels.find((x) => x.value === l)?.count
+      : buckets && kindsOf(f.level).includes(l)
+        ? sum(buckets, l)
+        : undefined
+  const errors = levelCount('error')
+  const words = periodWords(f, period, serving?.number ?? null)
+  const when = trace
+    ? 'in this trace'
+    : custom
+      ? `in ${words}`
+      : words.startsWith('Since')
+        ? `s${words.slice(1)}`
+        : `in the ${words.toLowerCase()}`
+  const otherWorkers = counted?.workers.other.values
+  const note =
+    errors === undefined
+      ? null
+      : `${errors === 0 ? 'No errors' : plural(errors, 'error')} ${when}${otherWorkers ? ` · ${plural(otherWorkers, 'more worker')} not listed` : ''}`
+
+  // ---- the query bar: the filters on are tokens at its start ----
+  const tokens: Token[] = []
+  const tok = (key: string, name: string, value: string, remove: string, onRemove: () => void) =>
+    tokens.push({ key, name, value, remove, onRemove })
+  if (trace) tok('trace', 'trace', trace.slice(0, 8), 'Remove the trace filter', () => set({ trace: undefined }))
   if (custom)
-    chip('window', rangeWords(f.since, f.until), 'Remove the time window', () =>
+    tok('window', 'window', rangeWords(f.since, f.until), 'Remove the time window', () =>
       set({ since: undefined, until: undefined }),
     )
+  if (f.deploy) {
+    const n = numberOf(f.deploy)
+    tok('deploy', 'deployment', n ? `#${n}` : 'a deployment', 'Remove the deployment filter', () =>
+      set({ deploy: undefined }),
+    )
+  }
+  if (f.source) tok('source', 'source', f.source, 'Remove the source filter', () => set({ source: undefined }))
+  if (f.worker) tok('worker', 'worker', f.worker, 'Remove the worker filter', () => set({ worker: undefined }))
+  if (f.level) tok('level', 'level', f.level, 'Remove the level filter', () => set({ level: undefined }))
 
-  const periods = [
-    ...(serving ? [{ value: 'live', label: `Since #${serving.number} went live` }] : []),
-    ...(Object.keys(PERIOD_MS) as (keyof typeof PERIOD_MS)[]).map((p) => ({ value: p, label: PERIOD_WORDS[p] })),
-  ]
-  const filters = (
-    <div className="iii-cloud-logs-filters">
-      <div className="iii-cloud-logs-find">
-        <FindField
-          label="Search the lines"
-          placeholder={trace ? 'Search this trace' : 'Search the lines'}
-          value={f.q ?? ''}
-          onCommit={(q) => set({ q: q || undefined })}
+  const ranges = serving ? ['live', '1h', '24h', '3d', '7d'] : ['1h', '24h', '3d', '7d']
+  const save = () => {
+    const href = URL.createObjectURL(new Blob([linesText(shownRows.flatMap((r) => (r.line ? [r.line] : [])))]))
+    const a = document.createElement('a')
+    a.href = href
+    a.download = `${env?.name ?? 'environment'}-logs.txt`
+    a.click()
+    URL.revokeObjectURL(href)
+  }
+  const followButton = (
+    <button
+      type="button"
+      className="lg-follow"
+      aria-pressed={following}
+      disabled={!following && !!win.until}
+      title={following ? 'Stop following' : win.until ? PAST_WHY : 'Add new lines on top as they arrive'}
+      onClick={() => (following ? setFollowing(false) : start())}
+    >
+      <span
+        className={following && !stale && opened ? 'lg-pulse iii-ui-pulse' : 'lg-pulse'}
+        data-state={following ? (stale ? 'warn' : opened ? 'live' : 'wait') : undefined}
+      />
+      {following ? (stale ? 'Following, not live' : opened ? 'Following live' : 'Starting…') : 'Follow'}
+    </button>
+  )
+  const controls = (
+    <div className="lg-controls">
+      <cl.ViewToggle<LogsView | 'console'>
+        value={route.view ?? 'console'}
+        onChange={(v) => {
+          const { view: _view, ...rest } = route
+          go(v === 'explore' ? { ...rest, view: 'explore' } : rest)
+        }}
+        options={[
+          { value: 'console', label: 'Console' },
+          { value: 'explore', label: 'Explore' },
+        ]}
+      />
+      {trace ? null : (
+        <cl.RangeToggle
+          ranges={ranges}
+          value={custom ? '' : period}
+          onChange={(v) => set({ period: v as LogsFilter['period'], since: undefined, until: undefined })}
         />
-        {trace ? null : (
-          <FilterSelect
-            label="Time range"
-            bare
-            icon={<CalendarDays aria-hidden />}
-            value={custom ? 'window' : period}
-            options={custom ? [{ value: 'window', label: periodWords(f, period, null) }, ...periods] : periods}
-            on={!custom}
-            onChange={(v) =>
-              v !== 'window' && set({ period: v as LogsFilter['period'], since: undefined, until: undefined })
-            }
-          />
-        )}
-        <FilterToggle open={filtersOpen} n={on} onClick={() => setFiltersOpen(!filtersOpen)} />
-        {chips}
-      </div>
-      {filtersOpen ? (
-        <div className="iii-cloud-logs-row">
-          <FilterSelect
-            label="Deployment"
-            value={f.deploy ?? ALL}
-            options={[
-              { value: ALL, label: 'All' },
-              ...deployOptions.map(([id, n]) => ({
-                value: id,
-                label: n > 0 ? `#${n}${serving && n === serving.number ? ' · Current' : ''}` : 'A deployment',
-              })),
-            ]}
-            on={!!f.deploy}
-            onChange={(v) => set({ deploy: v === ALL ? undefined : v })}
-          />
-          <SegmentedControl
-            variant="radio"
-            className="iii-cloud-track"
-            aria-label="Source"
-            value={f.source ?? ALL}
-            options={[
-              { value: ALL, label: 'All', icon: false as const },
-              ...LOG_SOURCES.map((s) => ({ value: s, label: SOURCE_LABEL[s], icon: false as const })),
-            ]}
-            onChange={(v) => set({ source: v === ALL ? undefined : (v as LogsFilter['source']) })}
-          />
-          <FilterSelect
-            label="Worker"
-            value={f.worker ?? ALL}
-            options={[{ value: ALL, label: 'All' }, ...workers.map((w) => ({ value: w, label: w }))]}
-            on={!!f.worker}
-            onChange={(v) => set({ worker: v === ALL ? undefined : v })}
-          />
-          <FilterSelect
-            label="Level"
-            value={f.level ?? ALL}
-            options={[
-              { value: ALL, label: 'All levels' },
-              ...LOG_LEVELS.slice(1).map((l) => ({ value: l, label: LEVEL_LABEL[l] })),
-            ]}
-            on={!!f.level}
-            onChange={(v) => set({ level: v === ALL ? undefined : (v as LogsFilter['level']) })}
-          />
-        </div>
-      ) : null}
-      {following || trace ? null : (
-        <p className="iii-cloud-desc">
-          {win.until
-            ? `Paused: ${PAST_WHY.toLowerCase()}. Pick a window that reaches now to follow.`
-            : narrow
-              ? null
-              : 'Paused: new lines are not added. Follow adds them on top as they arrive.'}
-        </p>
       )}
+      {followButton}
+      <button
+        type="button"
+        className="lg-tool"
+        aria-label="Wrap long lines"
+        aria-pressed={wrap}
+        title="Wrap long lines"
+        onClick={() => setWrap(!wrap)}
+      >
+        <WrapText aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="lg-tool"
+        aria-label="Download the lines shown"
+        title="Download the lines shown"
+        disabled={!shownLines}
+        onClick={save}
+      >
+        <Download aria-hidden />
+      </button>
+    </div>
+  )
+  const queryRow = (
+    <div className="lg-bar">
+      <QueryBar
+        tokens={tokens}
+        text={f.q ?? ''}
+        placeholder={trace ? 'Search this trace' : 'Search lines, or worker: level: source: trace: deployment:'}
+        deployId={deployId}
+        onText={(q) => set({ q: q || undefined })}
+        onToken={(patch) => set(patch)}
+      />
+      {controls}
+    </div>
+  )
+  const filters = (
+    <div className="lg-filters">
+      <fieldset className="lg-levels" aria-label="Level">
+        {LEVELS.map((l) => {
+          const n = levelCount(l)
+          return (
+            <button
+              key={l}
+              type="button"
+              className="lg-level"
+              data-level={l}
+              aria-pressed={f.level === l}
+              title={l === 'error' ? 'Errors' : `${LEVEL_WORD[l]} and above`}
+              onClick={() => set({ level: f.level === l ? undefined : l })}
+            >
+              <span className="lg-ldot" aria-hidden />
+              {l}
+              {n === undefined ? null : <span className="lg-lcount">{compact(n)}</span>}
+            </button>
+          )
+        })}
+      </fieldset>
+      <span className="lg-sep" aria-hidden />
+      <cl.FilterSelect
+        label="Worker"
+        value={f.worker ?? ALL}
+        options={[
+          { value: ALL, label: 'All' },
+          ...workers.map((w) => ({ value: w, label: withCount(w, workerCount.get(w)) })),
+        ]}
+        on={!!f.worker}
+        onChange={(v) => set({ worker: v === ALL ? undefined : v })}
+      />
+      <cl.FilterSelect
+        label="Source"
+        value={f.source ?? ALL}
+        options={[
+          { value: ALL, label: 'All' },
+          ...LOG_SOURCES.map((s) => ({ value: s, label: withCount(SOURCE_LABEL[s], sourceCount.get(s)) })),
+        ]}
+        on={!!f.source}
+        onChange={(v) => set({ source: v === ALL ? undefined : (v as LogsFilter['source']) })}
+      />
+      <cl.FilterSelect
+        label="Deployment"
+        value={f.deploy ?? ALL}
+        options={[
+          { value: ALL, label: 'All' },
+          ...deployOptions.map(([id, n]) => ({
+            value: id,
+            label: withCount(
+              n > 0 ? `#${n}${serving && n === serving.number ? ' · live' : ''}` : 'A deployment',
+              deployCount.get(id),
+            ),
+          })),
+        ]}
+        on={!!f.deploy}
+        onChange={(v) => set({ deploy: v === ALL ? undefined : v })}
+      />
+      {note ? <span className="lg-note">{note}</span> : null}
     </div>
   )
 
-  // ---- the page's cards ----
+  // ---- the page's panels ----
   // A failed read says so once, with a way to read again.
   const retry = (
     <Button
@@ -379,6 +472,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       onClick={() => {
         first.refetch()
         hist.refetch()
+        facets.refetch()
       }}
     >
       Try again
@@ -389,14 +483,13 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       data={hist.data}
       loading={hist.loading}
       failed={hist.error ? <ErrorPanel error={hist.error} action={retry} /> : null}
-      title={periodWords(f, period, serving?.number ?? null)}
       level={f.level}
       narrow={narrow}
-      onLevel={(level) => set({ level })}
       onRange={(since, until) => set({ since, until, period: undefined })}
     />
   )
 
+  const explore = route.view === 'explore' && !trace
   const lanes =
     trace && lines.length ? (
       <TraceCard trace={trace} lines={lines} more={!!next} onBack={() => set({ trace: undefined })} />
@@ -417,76 +510,94 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     const l = r.line as LogLine
     const t = l.time ? Date.parse(l.time) : 0
     const isOpen = open === r.key
-    const dep = numberOf(l.deployment_id)
     const heading = l.time && dayOf(l.time) !== day ? (day = dayOf(l.time)) : null
+    const who = l.worker ?? SOURCE_LABEL[l.source as keyof typeof SOURCE_LABEL] ?? l.source
     return (
       <Fragment key={r.key}>
         {heading ? <li className="iii-cloud-logs-day">{heading}</li> : null}
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: the row's message is the button a keyboard reaches; a click anywhere on the row is the same */}
         <li
           className="iii-cloud-lrow"
           data-open={isOpen || undefined}
           data-level={l.level}
           data-trace={trace ? '' : undefined}
-          onClick={() => setOpen(isOpen ? null : r.key)}
         >
-          <span className="iii-cloud-lrow-time iii-cloud-mono">{l.time ? timeOf(l.time, !!trace) : ''}</span>
-          <span className="iii-cloud-lrow-lvl">
-            <StatePill
-              state={{
-                label: LEVEL_WORD[l.level ?? 'info'] ?? l.level ?? '',
-                tone: LEVEL_TONE[l.level ?? 'info'] ?? 'ghost',
-              }}
-            />
-          </span>
-          <span className="iii-cloud-lrow-src">
-            {SOURCE_LABEL[l.source as keyof typeof SOURCE_LABEL] ?? l.source ?? ''}
-          </span>
-          <span className="iii-cloud-lrow-worker iii-cloud-mono">{l.worker ?? ''}</span>
-          <span className="iii-cloud-lrow-msg">
-            <button type="button" className="iii-cloud-lrow-btn iii-cloud-mono" aria-expanded={isOpen}>
-              {plain(l.message)}
-            </button>
-          </span>
-          <span className="iii-cloud-lrow-dep iii-cloud-mono">
-            {trace ? offsetOf(t - t0) : isOpen ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-          </span>
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: the row's message is the button a keyboard reaches; a click anywhere on the row is the same */}
+          <div className="lg-line" onClick={() => setOpen(isOpen ? null : r.key)}>
+            <span className="lg-time">{l.time ? timeOf(l.time, !!trace) : ''}</span>
+            <span className="lg-lvl" data-level={l.level}>
+              {LEVEL_WORD[l.level ?? 'info'] ?? l.level ?? ''}
+            </span>
+            <span className="lg-who">{who ? <cl.Chip>{who}</cl.Chip> : null}</span>
+            <span className="lg-msg">
+              <button type="button" className="iii-cloud-lrow-btn" aria-expanded={isOpen}>
+                {plain(l.message)}
+              </button>
+            </span>
+            {trace ? <span className="lg-off">{offsetOf(t - t0)}</span> : null}
+          </div>
           {isOpen ? (
-            <LineDetail
+            <Peek
+              host={host}
+              status={status}
               line={l}
-              number={dep}
+              number={numberOf(l.deployment_id)}
               sha={status.deploys.find((d) => d.id === l.deployment_id)?.commit.sha}
               restart={health.data}
               onTrace={trace ? undefined : () => go({ at: 'logs', env: envId, trace: l.trace_id as string })}
+              onAround={() => l.time && go({ at: 'logs', env: envId, ...aroundWindow(l.time) })}
             />
           ) : null}
         </li>
       </Fragment>
     )
   })
+  // j and k move between the lines, Enter opens one (the message is a button).
+  const move = (e: KeyboardEvent<HTMLUListElement>) => {
+    if ((e.key !== 'j' && e.key !== 'k') || !(e.target as HTMLElement).classList.contains('iii-cloud-lrow-btn')) return
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.iii-cloud-lrow-btn')]
+    const i = rows.indexOf(e.target as HTMLElement)
+    rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'j' ? 1 : -1)))]?.focus()
+  }
 
-  const endedNote =
-    ended && !narrow ? (
-      <Notice
-        variant={ended === 'stream_ended' || ended === 'time_limit' ? 'info' : 'alert'}
-        headline="Following stopped"
-        detail={endedWhy ?? ENDED[ended] ?? `iii cloud ended the stream (${ended}).`}
-        action={
-          <Button size="sm" variant="secondary" onClick={start}>
-            Follow again
-          </Button>
-        }
-      />
+  // What the page says about following: while it follows, and why it cannot on a window that ended.
+  const status_ =
+    !trace && following ? (
+      <p className="lg-status" role="status">
+        {stale
+          ? `Not live · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'no line yet'}`
+          : `${opened ? 'Live from iii cloud' : 'Starting'} · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'waiting for a line'}`}
+      </p>
+    ) : !trace && win.until ? (
+      <p className="lg-status" role="status">
+        {`Paused: ${PAST_WHY.toLowerCase()}. Pick a window that reaches now to follow.`}
+      </p>
     ) : null
 
+  const endedNote = ended ? (
+    <Notice
+      variant={ended === 'stream_ended' || ended === 'time_limit' ? 'info' : 'alert'}
+      headline="Following stopped"
+      detail={endedWhy ?? ENDED[ended] ?? `iii cloud ended the stream (${ended}).`}
+      action={
+        <Button size="sm" variant="secondary" onClick={start}>
+          Follow again
+        </Button>
+      }
+    />
+  ) : null
+
   const foot = (
-    <div className="iii-cloud-depfoot iii-cloud-logs-foot">
+    <div className="lg-foot">
       <span className="iii-cloud-grow">
         {trace
-          ? `${plural(lines.length, 'line')}${next ? ' so far' : filtered ? ' of this trace' : ': all of this trace'}`
-          : total !== null && shownLines < total
-            ? `Showing ${shownLines} of ${total}`
-            : `${plural(shownLines, 'line')}${next && shownLines === lines.length ? ' so far' : ''}`}
+          ? `${plural(lines.length, 'line')}${next ? ' so far' : filtered ? ' of this trace' : ': all of this trace'} · Oldest first`
+          : `${
+              total !== null && shownLines < total
+                ? `Showing ${shownLines} of ${total}`
+                : `${plural(shownLines, 'line')}${next && shownLines === lines.length ? ' so far' : ''}`
+            } · Newest first`}
+        {` · times in ${zoneName()}`}
+        {!trace && !following && !win.until && !narrow ? ' · Paused: new lines are not added' : ''}
         {live.length >= MAX_LIVE ? ` · only the newest ${MAX_LIVE} followed lines are kept` : ''}
       </span>
       {trace ? (
@@ -512,104 +623,63 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           Show older
         </Button>
       ) : null}
+      {url ? (
+        <a className="iii-cloud-linkbtn" href={url} target="_blank" rel="noreferrer">
+          Open in iii cloud
+          <NewTabHint />
+        </a>
+      ) : null}
+      {narrow ? null : (
+        <span className="lg-keys" aria-hidden>
+          <Kbd>j</Kbd>
+          <Kbd>k</Kbd> move · <Kbd>Enter</Kbd> open
+        </span>
+      )}
     </div>
   )
 
+  const empty = (
+    <div className="lg-empty">
+      <h3>{none ? 'No logs yet' : 'No lines match'}</h3>
+      <p>
+        {following
+          ? 'New lines that match come in here.'
+          : none
+            ? 'This environment has no logs yet.'
+            : 'Nothing in this window passes these filters.'}
+      </p>
+      {filtered || custom || trace ? (
+        <Button size="sm" variant="secondary" onClick={() => go({ at: 'logs', env: envId })}>
+          Show every line
+        </Button>
+      ) : null}
+    </div>
+  )
+
+  // Nothing in the window and nothing to draw: the empty panel below says it once.
+  const noLines = !loading && !first.error && !rows.length && total === 0
   const linesCard = (
-    <SectionCard
-      title={trace ? 'Lines' : (firstDay ?? 'Lines')}
-      label="Lines"
-      className="iii-cloud-logs-lines"
-      count={narrow || (total === null && !rows.length) ? undefined : trace ? lines.length : (total ?? lines.length)}
-      sub={
-        trace
-          ? 'the whole trace, oldest first · every level'
-          : narrow
-            ? `Newest first · times in ${zoneName()}`
-            : 'Newest first'
-      }
-      flush
-    >
+    <cl.Panel flush className="iii-cloud-logs-lines" aria-label="Lines" role="region">
       {first.error ? (
         <div className="iii-cloud-logs-note">
           <ErrorPanel error={first.error} action={retry} />
         </div>
       ) : loading ? (
-        <div className="iii-cloud-logs-note">
-          <Skeleton className="iii-cloud-skeleton-row" />
+        <div className="iii-cloud-logs-skel" aria-busy>
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <Skeleton key={i} className="iii-cloud-logs-skel-line" />
+          ))}
         </div>
       ) : rows.length ? (
-        <>
-          <div className="iii-cloud-lhead" data-trace={trace ? '' : undefined} aria-hidden>
-            <span>{`Time (${zoneName()})`}</span>
-            <span>Level</span>
-            <span>Source</span>
-            <span>Origin</span>
-            <span>Message</span>
-            <span>{trace ? 'Offset' : ''}</span>
-          </div>
-          <ul className="iii-cloud-lrows">{list}</ul>
-        </>
+        <ul className="iii-cloud-lrows" data-wrap={wrap || undefined} onKeyDown={move}>
+          {list}
+        </ul>
       ) : (
-        <EmptyState
-          compact
-          title={none ? 'No logs yet' : 'No lines match'}
-          description={
-            following
-              ? 'New lines that match come in here.'
-              : none
-                ? 'This environment has no logs yet.'
-                : 'Nothing in this window passes these filters.'
-          }
-          action={
-            filtered || custom || trace
-              ? { label: 'Show every line', onClick: () => go({ at: 'logs', env: envId }) }
-              : undefined
-          }
-        />
+        empty
       )}
       {first.error || loading ? null : foot}
-    </SectionCard>
+    </cl.Panel>
   )
-
-  const bar = narrow ? (
-    <div className="iii-cloud-logs-bar" role="status">
-      <Dot tone={following && !stale ? 'ok' : stale ? 'warn' : 'ghost'} />
-      <span className="iii-cloud-logs-bartext">
-        <span className="iii-cloud-logs-barhead">
-          {following ? (stale ? 'Following, not live' : 'Following') : ended ? 'Stopped' : 'Not following'}
-        </span>
-        <span className="iii-cloud-desc">
-          {following && stale
-            ? `not live · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'no line yet'}`
-            : following
-              ? `${opened ? 'live from iii cloud' : 'starting'} · ${lastPushed ? `last line ${timeOf(lastPushed)}` : 'waiting for a line'}`
-              : ended
-                ? (endedWhy ?? ENDED[ended] ?? 'iii cloud ended the stream.')
-                : win.until
-                  ? PAST_WHY.toLowerCase()
-                  : 'new lines come in at the top'}
-        </span>
-      </span>
-      {following ? (
-        <Button size="lg" variant="secondary" className="iii-cloud-logs-barbtn" onClick={() => setFollowing(false)}>
-          <Pause />
-          Stop
-        </Button>
-      ) : (
-        <Button size="lg" variant="secondary" className="iii-cloud-logs-barbtn" disabled={!!win.until} onClick={start}>
-          {ended ? (
-            'Follow again'
-          ) : (
-            <>
-              <Play />
-              Follow
-            </>
-          )}
-        </Button>
-      )}
-    </div>
-  ) : null
 
   return (
     <>
@@ -629,46 +699,62 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       <div className="iii-cloud-body iii-cloud-place iii-cloud-mng iii-cloud-scroll" data-page="logs">
         {blocked ?? (
           <>
-            <PlaceTitle
-              className="iii-cloud-placetitle"
-              title="Logs"
-              line={`What ${env?.name ?? 'the environment'}'s workers wrote, newest first`}
-            >
-              {narrow ? null : followButton}
-              {url && !narrow ? (
-                <a className="iii-cloud-ovlink" href={url} target="_blank" rel="noreferrer">
-                  Open in iii cloud
-                  <ExternalLink aria-hidden />
-                  <NewTabHint />
-                </a>
-              ) : null}
-            </PlaceTitle>
+            <h1 className="iii-cloud-sr" tabIndex={-1}>
+              Logs
+            </h1>
+            {queryRow}
             {filters}
+            {status_}
             {endedNote}
-            {trace ? lanes : first.error && hist.error ? null : chart}
-            {linesCard}
+            {explore ? (
+              <LogsExplore
+                host={host}
+                status={status}
+                envId={envId}
+                filter={f}
+                lines={lines}
+                total={total}
+                more={!!next}
+                loading={first.loading && !first.data}
+                failed={first.error ? <ErrorPanel error={first.error} action={retry} /> : null}
+                reference={referenceOf(f, serving, feed.data?.deployments)}
+                narrow={narrow}
+                onAround={(l) => l.time && go({ at: 'logs', env: envId, ...aroundWindow(l.time) })}
+                onTrace={(l) => go({ at: 'logs', env: envId, trace: l.trace_id as string })}
+              />
+            ) : (
+              <>
+                {trace ? lanes : (first.error && hist.error) || noLines ? null : chart}
+                {linesCard}
+              </>
+            )}
           </>
         )}
-        {bar}
       </div>
     </>
   )
 }
 
-/** A line opened: all of it, where it came from, and what to do next. */
-function LineDetail({
+/** A line opened: all of it, where it came from (Facts), and what to do next (PeekActions). */
+function Peek({
+  host,
+  status,
   line,
   number,
   sha,
   restart,
   onTrace,
+  onAround,
 }: {
+  host: Host
+  status: Status
   line: LogLine
   number: number | null
   sha?: string
   restart: Health | null
   /** Absent while a trace is the page: it is already read. */
   onTrace?: () => void
+  onAround: () => void
 }) {
   const copy = useCopyFlash(line.message)
   const at = line.time ? Date.parse(line.time) : 0
@@ -676,57 +762,82 @@ function LineDetail({
   const hit = restart?.events
     ?.filter((e) => e.type === 'engine_restart' && Date.parse(e.at) <= at && at - Date.parse(e.at) <= 60_000)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
+  // A question about the line: read-only, with the line as quoted data (never a fix of some other deployment).
+  const ask = () =>
+    askAgent(
+      host,
+      status,
+      `What does this ${line.level ?? 'log'} line${line.worker ? ` from ${line.worker}` : ''}${line.time ? ` at ${stamp(line.time, true)}` : ''} mean, and what should I change?`,
+      'ask',
+      {
+        place: 'logs',
+        worker: line.worker ?? undefined,
+        deployment_id: line.deployment_id ?? undefined,
+        excerpt: [plain(line.message)],
+      },
+    )
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: it only keeps a click inside it from closing the row
-    <div className="iii-cloud-ldetail" onClick={(e) => e.stopPropagation()}>
-      <pre className="iii-cloud-mono iii-cloud-ldetail-text">{plain(line.message)}</pre>
-      <div className="iii-cloud-ldetail-foot">
-        <span className="iii-cloud-ldetail-acts">
-          {line.trace_id && onTrace ? (
-            <Button size="sm" variant="secondary" onClick={onTrace}>
-              Read this trace
-            </Button>
-          ) : null}
-          <Button size="sm" variant="secondary" onClick={copy.copy}>
-            <Copy aria-hidden />
-            {copy.state === 'copied' ? 'Copied' : 'Copy the line'}
-          </Button>
-        </span>
-        <span className="iii-cloud-ldetail-kv">
+    <div className="lg-peek" onClick={(e) => e.stopPropagation()}>
+      <cl.PeekColumns>
+        <div className="lg-peek-msg">
+          <pre className="iii-cloud-ldetail-text">{plain(line.message)}</pre>
+        </div>
+        <cl.PeekColumn label="Trace">
+          {line.trace_id ? <span className="iii-cloud-mono">{line.trace_id.slice(0, 8)}</span> : 'No trace'}
+        </cl.PeekColumn>
+        <cl.PeekColumn label="Deployment">
           {number ? (
             <span>
-              Deploy <b>#{number}</b>
-              {sha ? (
-                <>
-                  {' · '}
-                  <span className="iii-cloud-mono">{sha.slice(0, 7)}</span>
-                </>
-              ) : null}
+              {`#${number}`}
+              {sha ? <span className="iii-cloud-mono">{` · ${sha.slice(0, 7)}`}</span> : null}
             </span>
-          ) : null}
+          ) : (
+            'Not known'
+          )}
+        </cl.PeekColumn>
+        <cl.PeekColumn label="Worker">
           {line.worker ? (
-            <span>
-              Worker <b>{line.worker}</b>
-              {line.group ? `, group ${line.group}` : ''}
-            </span>
+            <span className="iii-cloud-mono">{`${line.worker}${line.group ? `, group ${line.group}` : ''}`}</span>
           ) : (
-            <span>Source {line.source}</span>
+            `Source ${line.source}`
           )}
-          {line.time ? <span>{`${stamp(line.time, true)} · ${utcOf(line.time)}`}</span> : null}
-          {line.trace_id ? (
-            <span>
-              Trace <span className="iii-cloud-mono">{line.trace_id.slice(0, 8)}</span>
-            </span>
-          ) : (
-            <span>No trace</span>
-          )}
-          {hit && line.time ? (
-            <span>
-              {`The engine restarted at ${timeOf(hit.at)}, ${at - Date.parse(hit.at) < 1000 ? 'under 1 s' : `${Math.floor((at - Date.parse(hit.at)) / 1000)} s`} before this line (health).`}
-            </span>
-          ) : null}
-        </span>
-      </div>
+        </cl.PeekColumn>
+        {line.time ? (
+          <cl.PeekColumn label="Time">
+            <span className="iii-cloud-mono">{`${stamp(line.time, true)} · ${utcOf(line.time)}`}</span>
+          </cl.PeekColumn>
+        ) : null}
+        {hit && line.time ? (
+          <p className="lg-peek-note">
+            {`The engine restarted at ${timeOf(hit.at)}, ${at - Date.parse(hit.at) < 1000 ? 'under 1 s' : `${Math.floor((at - Date.parse(hit.at)) / 1000)} s`} before this line (health).`}
+          </p>
+        ) : null}
+      </cl.PeekColumns>
+      <cl.PeekActions>
+        {line.trace_id && onTrace ? (
+          <Button size="sm" variant="secondary" onClick={onTrace}>
+            <Workflow aria-hidden />
+            Lines of this trace
+          </Button>
+        ) : null}
+        {line.time ? (
+          <Button size="sm" variant="secondary" onClick={onAround}>
+            <Clock aria-hidden />
+            Around this line
+          </Button>
+        ) : null}
+        {canOpenChat(host) ? (
+          <Button size="sm" variant="secondary" onClick={() => void ask()}>
+            <Bot aria-hidden />
+            Ask your agent about it
+          </Button>
+        ) : null}
+        <Button size="sm" variant="secondary" onClick={copy.copy}>
+          <Copy aria-hidden />
+          {copy.state === 'copied' ? 'Copied' : 'Copy line'}
+        </Button>
+      </cl.PeekActions>
     </div>
   )
 }
@@ -748,17 +859,22 @@ function TraceCard({
   const at = (t: number) => (span ? (t / span) * 100 : 0)
   const same = dayOf(new Date(start).toISOString()) === dayOf(new Date(end).toISOString())
   return (
-    <Panel className="iii-cloud-panel iii-cloud-trace" aria-label="The trace" role="region">
-      <PanelHeader className="iii-cloud-panel-head iii-cloud-logs-head">
-        <span>{`Trace ${trace.slice(0, 8)}`}</span>
-        <span className="iii-cloud-desc">
-          {`${stamp(new Date(start).toISOString(), true)} → ${same ? timeOf(new Date(end).toISOString(), true) : stamp(new Date(end).toISOString(), true)} · ${spanOf(span)} · ${plural(lanes.length, 'worker')} · ${plural(lines.length, 'line')}${more ? ' so far' : ''}`}
-        </span>
-        <span className="iii-cloud-grow" />
-        <button type="button" className="iii-cloud-linkbtn" onClick={onBack}>
-          Back to every line
-        </button>
-      </PanelHeader>
+    <cl.Panel
+      className="iii-cloud-trace"
+      title={`Trace ${trace.slice(0, 8)}`}
+      aria-label="The trace"
+      role="region"
+      end={
+        <>
+          <span className="iii-cloud-desc">
+            {`${stamp(new Date(start).toISOString(), true)} → ${same ? timeOf(new Date(end).toISOString(), true) : stamp(new Date(end).toISOString(), true)} · ${spanOf(span)} · ${plural(lanes.length, 'worker')} · ${plural(lines.length, 'line')}${more ? ' so far' : ''}`}
+          </span>
+          <button type="button" className="iii-cloud-linkbtn" onClick={onBack}>
+            Back to every line
+          </button>
+        </>
+      }
+    >
       <div className="iii-cloud-lanes">
         {lanes.map((l: Lane) => (
           <div key={l.name} className="iii-cloud-lane">
@@ -792,6 +908,6 @@ function TraceCard({
       <p className="iii-cloud-desc iii-cloud-lane-note">
         From the lines alone: each bar runs from the first to the last line a worker wrote with this trace id.
       </p>
-    </Panel>
+    </cl.Panel>
   )
 }

@@ -3,6 +3,12 @@
 //! (`IIIClient::call` / `IIIClient::observe`), the same path every other
 //! worker uses.
 //!
+//! It writes to the engine it runs on, so it runs only against the one
+//! `III_ENGINE_WS_URL` names, never a default, and not on port 49134 unless
+//! `III_E2E_ALLOW_DEFAULT_PORT=1` (see `common::engine`). A test that writes
+//! configuration writes an entry of its own (`e2e-state-*`), never `state`,
+//! and each test deletes the keys of its public scopes at the end.
+//!
 //! Connect-or-skip like every e2e suite (see `common::engine`). Every test
 //! uses a DEDICATED connection (`engine::connect_fresh`), never the shared
 //! one: `boot::start` registers fixed function ids (`state::set`,
@@ -57,6 +63,55 @@ async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Valu
 
 /// Register `target` as a sink that forwards the event of every call it
 /// receives: the envelope's `output`.
+/// A configuration entry of the test's own. Never `state` (nor `default-state`):
+/// that is the entry an engine's own State worker reads, and a compose adopts
+/// a bare `state` entry as its `default-state`. The configuration worker has
+/// no delete, so the entry stays in the engine the test ran on; under this
+/// name nothing reads it.
+fn own_config_entry(what: &str) -> String {
+    unique(&format!("e2e-state-{what}"))
+}
+
+/// Deletes every key the test left in `scopes`, so the engine it ran on keeps
+/// none of them (a scope with no keys is not listed). Best effort, at the end
+/// of a test: a failure is said, not raised.
+async fn forget(iii: &IIIClient, scopes: &[&str]) {
+    for scope in scopes {
+        loop {
+            let page = match call(
+                iii,
+                "state::entries",
+                json!({"scope": scope, "limit": 1000}),
+            )
+            .await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    eprintln!("[cleanup] could not list {scope}: {error}");
+                    break;
+                }
+            };
+            let keys: Vec<String> = page["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["key"].as_str().map(str::to_string))
+                .collect();
+            if keys.is_empty() {
+                break;
+            }
+            for key in keys {
+                if let Err(error) =
+                    call(iii, "state::delete", json!({"scope": scope, "key": key})).await
+                {
+                    eprintln!("[cleanup] could not delete {scope}/{key}: {error}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn event_sink(iii: &IIIClient, target: &str) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     iii.register_function(
@@ -158,6 +213,7 @@ async fn set_then_get_roundtrip_with_old_value_parity() {
     .expect("get missing");
     assert_eq!(missing, Value::Null);
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -186,6 +242,7 @@ async fn set_accepts_data_alias() {
         .expect("get");
     assert_eq!(got, json!("hello"));
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -224,6 +281,7 @@ async fn delete_returns_old_value_and_missing_is_null() {
         .expect("delete of missing key must not error");
     assert_eq!(deleted_again, Value::Null);
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -282,6 +340,7 @@ async fn update_applies_ops_and_reports_errors() {
     // The failed op leaves the value untouched.
     assert_eq!(failed["new_value"]["count"], "not-a-number");
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -363,6 +422,161 @@ async fn list_and_list_groups() {
     groups.sort();
     assert_eq!(groups, expected, "expected sorted, deduped groups");
 
+    forget(&iii, &[&main_scope, &alpha, &beta, &gamma]).await;
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn entries_page_a_scope_and_scopes_count_it() {
+    let Some(iii) = engine::connect_fresh().await else {
+        return;
+    };
+    let boot = iii_state::boot::start(iii.clone(), in_memory_config())
+        .await
+        .expect("state worker should boot");
+
+    let scope = unique("entries");
+    let other = unique("other");
+    for (scope, key, value) in [
+        (&scope, "order/2", json!({"total": 2})),
+        (&scope, "order/1", json!({"total": 1})),
+        (&scope, "note", Value::Null),
+        (&other, "only", json!(true)),
+    ] {
+        call(
+            &iii,
+            "state::set",
+            json!({"scope": scope, "key": key, "value": value}),
+        )
+        .await
+        .expect("seed");
+    }
+
+    // The place of the read is this moment's: every page says one.
+    let timeless = |mut page: Value| {
+        let order = page.as_object_mut().and_then(|page| page.remove("order"));
+        assert!(order.is_some_and(|order| order.is_u64()), "{page}");
+        page
+    };
+    let first = call(&iii, "state::entries", json!({"scope": scope, "limit": 2}))
+        .await
+        .map(timeless)
+        .expect("first page");
+    assert_eq!(
+        first,
+        json!({
+            "entries": [
+                {"key": "note", "value": null},
+                {"key": "order/1", "value": {"total": 1}},
+            ],
+            "next_cursor": "order/1",
+            "total": 3,
+        })
+    );
+    let last = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "limit": 2, "cursor": first["next_cursor"]}),
+    )
+    .await
+    .map(timeless)
+    .expect("last page");
+    assert_eq!(
+        last,
+        json!({"entries": [{"key": "order/2", "value": {"total": 2}}], "total": 3})
+    );
+    let newest = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "limit": 2, "reverse": true}),
+    )
+    .await
+    .map(timeless)
+    .expect("the greatest keys first");
+    assert_eq!(
+        newest,
+        json!({
+            "entries": [
+                {"key": "order/2", "value": {"total": 2}},
+                {"key": "order/1", "value": {"total": 1}},
+            ],
+            "next_cursor": "order/1",
+            "total": 3,
+        })
+    );
+    let oldest = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "reverse": true, "cursor": newest["next_cursor"]}),
+    )
+    .await
+    .map(timeless)
+    .expect("the page below");
+    assert_eq!(
+        oldest,
+        json!({"entries": [{"key": "note", "value": null}], "total": 3})
+    );
+    let by_prefix = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "prefix": "order/", "limit": 0}),
+    )
+    .await
+    .expect("a page has at least one entry");
+    assert_eq!(by_prefix["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(by_prefix["total"], 2);
+
+    let named = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "keys": ["order/2", "gone", "note"], "prefix": "x", "limit": 1}),
+    )
+    .await
+    .map(timeless)
+    .expect("keys by name");
+    assert_eq!(
+        named,
+        json!({
+            "entries": [{"key": "note", "value": null}, {"key": "order/2", "value": {"total": 2}}],
+            "total": 3,
+        })
+    );
+    let many: Vec<String> = (0..501).map(|n| n.to_string()).collect();
+    let err = call(
+        &iii,
+        "state::entries",
+        json!({"scope": scope, "keys": many}),
+    )
+    .await
+    .expect_err("more keys than a page holds")
+    .to_string();
+    assert!(err.contains("INVALID_KEYS"), "{err}");
+
+    let scopes = call(&iii, "state::scopes", json!({}))
+        .await
+        .expect("scopes");
+    assert_eq!(
+        scopes,
+        json!({"scopes": [{"name": scope, "keys": 3}, {"name": other, "keys": 1}]}),
+        "sorted by name"
+    );
+    let options = call(&iii, "state::scope-options", json!({}))
+        .await
+        .expect("scope options");
+    assert_eq!(
+        options,
+        json!({"options": [
+            {"value": scope, "label": scope, "detail": "3 keys"},
+            {"value": other, "label": other, "detail": "1 key"},
+        ]}),
+        "the most keys first"
+    );
+    let ledger = iii_state::functions::CLAIMS_SCOPE;
+    expect_reserved(&iii, "state::entries", json!({"scope": ledger})).await;
+
+    forget(&iii, &[&scope, &other]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -406,15 +620,50 @@ async fn observers_receive_each_change_event() {
         .await
         .expect("delete");
 
+    // Written from inside a function: the event names it as the writer.
+    let name = unique("e2e-writer");
+    let Some(writer) = engine::connect_fresh_named(&name).await else {
+        return;
+    };
+    let write_id = format!("{name}::write");
+    writer.register_function(
+        &write_id,
+        RegisterFunction::new_async({
+            let client = writer.clone();
+            move |payload: Value| {
+                let client = client.clone();
+                async move { call(&client, "state::set", payload).await }
+            }
+        }),
+    );
+    // Called on its own connection, which registered it first.
+    call(
+        &writer,
+        &write_id,
+        json!({"scope": scope, "key": "nested", "value": 1}),
+    )
+    .await
+    .expect("write from a function");
+    writer.shutdown_async().await;
+
     let mut by_type = std::collections::HashMap::new();
-    for _ in 0..3 {
+    let mut nested = None;
+    for _ in 0..4 {
         let payload = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("event delivery timed out")
             .expect("channel closed");
+        if payload["key"] == "nested" {
+            nested = Some(payload);
+            continue;
+        }
         let event_type = payload["event_type"].as_str().unwrap().to_string();
         by_type.insert(event_type, payload);
     }
+    assert_eq!(
+        nested.expect("the function's write")["writer"],
+        json!({"function_id": write_id, "worker_name": name})
+    );
 
     let created = &by_type["state:created"];
     assert_eq!(created["type"], "state");
@@ -422,6 +671,9 @@ async fn observers_receive_each_change_event() {
     assert_eq!(created["key"], key);
     assert_eq!(created["old_value"], Value::Null);
     assert_eq!(created["new_value"], Value::Null);
+    // This test writes from no function: only its worker has a name.
+    assert!(created["writer"]["worker_name"].is_string(), "{created}");
+    assert_eq!(created["writer"].get("function_id"), None);
 
     let updated = &by_type["state:updated"];
     assert_eq!(updated["old_value"], Value::Null);
@@ -432,9 +684,7 @@ async fn observers_receive_each_change_event() {
     assert_eq!(deleted["new_value"], Value::Null);
 
     // `state::on-changed` is private: another worker cannot forge a change.
-    // The other worker has its own name: the engine refuses a second live
-    // worker under this process's default name.
-    if let Some(other) = engine::connect_fresh_named(&unique("e2e-forger")).await {
+    if let Some(other) = engine::connect_fresh().await {
         let err = call(
             &other,
             ON_CHANGED_FN,
@@ -451,8 +701,106 @@ async fn observers_receive_each_change_event() {
     assert!(forged.is_err(), "a refused call reaches no observer");
 
     observer.dispose().await.expect("dispose observer");
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
+}
+
+/// Writes awaited one after the other are delivered in any order: `order` is
+/// what tells which came last, on every adapter.
+#[tokio::test]
+#[serial]
+async fn the_order_of_an_event_tells_which_write_came_last() {
+    let redis = match common::redis::connect().await {
+        Some(_) => vec![json!({
+            "name": "redis", "config": {"redis_url": common::redis::redis_url()}
+        })],
+        None => vec![],
+    };
+    let kv = json!({"name": "kv", "config": {"store_method": "in_memory"}});
+    for adapter in std::iter::once(kv).chain(redis) {
+        let Some(iii) = engine::connect_fresh().await else {
+            return;
+        };
+        let config = StateConfig {
+            adapter: Some(serde_json::from_value(adapter.clone()).expect("adapter config")),
+            ..StateConfig::default()
+        };
+        let boot = iii_state::boot::start(iii.clone(), config)
+            .await
+            .expect("state worker should boot");
+        let scope = unique("order");
+        let mut rx = event_sink(&iii, "e2e::on_order");
+        let observer = observe_changes(
+            &iii,
+            json!({"input.scope": {"$eq": scope}}),
+            "e2e::on_order",
+        )
+        .await;
+
+        // Every way to write, each awaited before the next, over two keys.
+        let key = |n: usize| format!("k{}", n % 2);
+        let mut wrote = Vec::new();
+        for n in 0..60 {
+            let (function, payload) = match n % 10 {
+                // The key is there by now, also after its deletion.
+                8 | 9 => ("state::delete", json!({})),
+                3 | 6 => (
+                    "state::update",
+                    json!({"ops": [{"type": "set", "path": "", "value": n}]}),
+                ),
+                4 | 5 => (
+                    "state::compare-and-set",
+                    json!({"value": n, "expected": wrote[n - 2]}),
+                ),
+                _ => ("state::set", json!({"value": n})),
+            };
+            let mut payload = payload;
+            payload["scope"] = json!(scope);
+            payload["key"] = json!(key(n));
+            let answer = call(&iii, function, payload).await.expect(function);
+            if function == "state::compare-and-set" {
+                assert_eq!(answer["swapped"], true, "{n}: {answer}");
+            }
+            wrote.push(if n % 10 > 7 { Value::Null } else { json!(n) });
+        }
+        // A read after them has them all, and says up to where.
+        let read = call(&iii, "state::entries", json!({"scope": scope}))
+            .await
+            .expect("entries");
+
+        let mut heard = Vec::new();
+        for _ in 0..wrote.len() {
+            let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("event delivery timed out")
+                .expect("channel closed");
+            heard.push(event);
+        }
+        let place = |event: &Value| {
+            event["order"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("no order on {}: {event}", adapter["name"]))
+        };
+        heard.sort_by_key(place);
+        let values: Vec<Value> = heard.iter().map(|e| e["new_value"].clone()).collect();
+        assert_eq!(values, wrote, "{}", adapter["name"]);
+        let places: Vec<u64> = heard.iter().map(place).collect();
+        assert!(places.windows(2).all(|two| two[0] < two[1]), "{places:?}");
+        // Microseconds since the epoch, which JavaScript holds exactly.
+        assert!(places[0] > 1_767_225_600_000_000 && places[59] < (1 << 53) - 1);
+        assert!(read["order"].as_u64().expect("the read's order") >= places[59]);
+
+        // What each change begins from is where the one before it ended.
+        for n in 2..heard.len() {
+            assert_eq!(heard[n]["old_value"], wrote[n - 2], "{n}: {}", heard[n]);
+        }
+
+        observer.dispose().await.expect("dispose observer");
+        forget(&iii, &[&scope]).await;
+        boot.shutdown().await;
+        iii.shutdown_async().await;
+    }
 }
 
 #[tokio::test]
@@ -526,6 +874,225 @@ async fn filters_select_events_by_key_and_event_type() {
 
     by_key.dispose().await.expect("dispose observer");
     by_type.dispose().await.expect("dispose observer");
+    forget(&iii, &[&scope]).await;
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+}
+
+/// The rows of `state::watchers` whose target is this test's, as
+/// `(target without the prefix, exact)`: the engine may hold observers of
+/// others, which an unfiltered one makes everybody's.
+async fn watchers_of(iii: &IIIClient, prefix: &str, payload: Value) -> Vec<(String, bool)> {
+    let answer = call(iii, "state::watchers", payload)
+        .await
+        .expect("state::watchers");
+    let rows = answer["watchers"].as_array().expect("watchers array");
+    assert_eq!(answer["total"], rows.len(), "{answer}");
+    rows.iter()
+        .filter_map(|row| {
+            let target = row["target"].as_str()?.strip_prefix(prefix)?;
+            Some((target.to_string(), row["exact"].as_bool()?))
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[serial]
+async fn watchers_tell_who_a_write_reaches() {
+    let Some(iii) = engine::connect_fresh().await else {
+        return;
+    };
+    let boot = iii_state::boot::start(iii.clone(), in_memory_config())
+        .await
+        .expect("state worker should boot");
+    // Somebody else's worker, whose functions observe the store.
+    let shop = unique("e2e-shop");
+    let Some(other) = engine::connect_fresh_named(&shop).await else {
+        return;
+    };
+    let scope = unique("orders");
+    let prefix = format!("{shop}::");
+    let here = json!({"$eq": scope});
+
+    let mut sinks = Vec::new();
+    let mut observers = Vec::new();
+    for (name, filters) in [
+        ("every", json!({"input.scope": here})),
+        (
+            "key",
+            json!({"input.scope": here, "input.key": {"$eq": "4821"}}),
+        ),
+        (
+            "paid",
+            json!({"input.scope": here, "input.new_value.status": {"$eq": "paid"}}),
+        ),
+        (
+            "deleted",
+            json!({"input.scope": here, "input.event_type": {"$eq": "state:deleted"}}),
+        ),
+        (
+            "elsewhere",
+            json!({"input.scope": {"$eq": format!("{scope}-not")}}),
+        ),
+    ] {
+        let target = format!("{prefix}{name}");
+        sinks.push((name, event_sink(&other, &target)));
+        observers.push((name, observe_changes(&other, filters, &target).await));
+    }
+    // Functions that observe not the changes but a function that writes.
+    for (name, function, filters) in [
+        ("set", "state::set", json!({"input.scope": here})),
+        ("update", "state::update", json!({})),
+        (
+            "delete",
+            "state::delete",
+            json!({"input.scope": here, "input.key": {"$eq": "9"}}),
+        ),
+        (
+            "swap",
+            "state::compare-and-set",
+            json!({"input.scope": here, "output.swapped": {"$eq": true}}),
+        ),
+    ] {
+        let target = format!("{prefix}{name}");
+        sinks.push((name, event_sink(&other, &target)));
+        let handle = other.observe(Source::function(function).filters(filters), &target);
+        tokio::time::timeout(Duration::from_secs(5), handle.ready())
+            .await
+            .expect("observer never became active")
+            .expect(function);
+        observers.push((name, handle));
+    }
+    // A terminal running `iii observe`.
+    let terminal = format!("cli::observe::{shop}");
+    let _terminal_rx = event_sink(&other, &terminal);
+    let _terminal = observe_changes(&other, json!({"input.scope": here}), &terminal).await;
+    // An open page of the ADE, and an agent.
+    let screen = format!("iii::state-ui::events::{shop}");
+    let _screen_rx = event_sink(&other, &screen);
+    let _screen = observe_changes(&other, json!({"input.scope": here}), &screen).await;
+    let agent = "harness::observer::deliver";
+    let _agent_rx = event_sink(&other, agent);
+    let _agent = observe_changes(&other, json!({"input.scope": here}), agent).await;
+
+    let answer = call(
+        &iii,
+        "state::watchers",
+        json!({"scope": scope, "key": "4821"}),
+    )
+    .await
+    .expect("state::watchers");
+    let row = |target: &str| {
+        answer["watchers"]
+            .as_array()
+            .expect("watchers array")
+            .iter()
+            .find(|row| row["target"] == target)
+            .cloned()
+    };
+    assert_eq!(
+        row(&format!("{prefix}key")),
+        Some(json!({"target": format!("{prefix}key"), "worker": shop, "exact": true}))
+    );
+    assert_eq!(
+        row(agent),
+        Some(json!({
+            "target": agent, "worker": shop, "label": "An agent in a chat", "exact": false,
+        }))
+    );
+    assert_eq!(row(&screen), None, "an open screen reacts to nothing");
+    assert_eq!(row(&terminal), None, "nor does a terminal");
+
+    let rows = |rows: &[(&str, bool)]| -> Vec<(String, bool)> {
+        rows.iter()
+            .map(|(name, exact)| (name.to_string(), *exact))
+            .collect()
+    };
+    let ask = |key: &str| json!({"scope": scope, "key": key});
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("4821")).await,
+        rows(&[
+            ("every", true),
+            ("key", true),
+            ("deleted", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
+    );
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("9")).await,
+        rows(&[
+            ("every", true),
+            ("delete", false),
+            ("deleted", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
+    );
+    assert_eq!(
+        watchers_of(&iii, &prefix, json!({"scope": scope})).await,
+        rows(&[
+            ("every", true),
+            ("delete", false),
+            ("deleted", false),
+            ("key", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
+        "without a key, the one of a single key only may react"
+    );
+
+    // What was said is what iii delivers.
+    call(
+        &iii,
+        "state::set",
+        json!({"scope": scope, "key": "4821", "value": {"status": "paid"}}),
+    )
+    .await
+    .expect("set");
+    for (name, rx) in &mut sinks {
+        let delivered = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .is_ok();
+        let reached = ["every", "key", "paid", "set"].contains(name);
+        assert_eq!(delivered, reached, "{name}");
+    }
+
+    // Disposed, it listens no more; and neither does a worker that left.
+    let (_, every) = observers.remove(0);
+    every.dispose().await.expect("dispose");
+    assert_eq!(
+        watchers_of(&iii, &prefix, ask("4821")).await,
+        rows(&[
+            ("key", true),
+            ("deleted", false),
+            ("paid", false),
+            ("set", false),
+            ("swap", false),
+            ("update", false),
+        ]),
+    );
+    other.shutdown_async().await;
+    let mut left = Vec::new();
+    for _ in 0..40 {
+        left = watchers_of(&iii, &prefix, ask("4821")).await;
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(left, rows(&[]), "a worker that left reacts to nothing");
+
+    let ledger = iii_state::functions::CLAIMS_SCOPE;
+    expect_reserved(&iii, "state::watchers", json!({"scope": ledger})).await;
+
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -540,11 +1107,17 @@ async fn max_value_bytes_rejects_oversized_set() {
         .await
         .expect("state worker should boot");
 
-    configuration::register_config(&iii, None)
+    // Its own entry, which the worker under test reads and reloads.
+    let entry = own_config_entry("limits");
+    configuration::register_config_as(&iii, &entry, None)
         .await
         .expect("register state configuration schema");
-    let config_observer =
-        configuration::observe_config_changes(&iii, boot.ctx.clone(), boot.apply_lock.clone());
+    let config_observer = configuration::observe_config_changes_of(
+        &iii,
+        boot.ctx.clone(),
+        boot.apply_lock.clone(),
+        &entry,
+    );
     tokio::time::timeout(Duration::from_secs(5), config_observer.ready())
         .await
         .expect("configuration observer never became active")
@@ -568,7 +1141,7 @@ async fn max_value_bytes_rejects_oversized_set() {
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": {"max_value_bytes": 10}}),
+        json!({"id": entry, "value": {"max_value_bytes": 10}}),
     )
     .await
     .expect("configuration::set max_value_bytes");
@@ -610,11 +1183,19 @@ async fn max_value_bytes_rejects_oversized_set() {
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": {"events_enabled": false}}),
+        json!({"id": entry, "value": {"events_enabled": false}}),
     )
     .await
     .expect("configuration::set events_enabled=false");
     wait_for_events_enabled(&boot.config, Some(false)).await;
+    let watchers = call(&iii, "state::watchers", json!({"scope": scope}))
+        .await
+        .expect("watchers while events are disabled");
+    assert_eq!(
+        watchers,
+        json!({"watchers": [], "total": 0}),
+        "a change that is never told reaches nobody"
+    );
 
     call(
         &iii,
@@ -629,12 +1210,12 @@ async fn max_value_bytes_rejects_oversized_set() {
         "no event should be emitted while events_enabled=false"
     );
 
-    // Restore defaults so a subsequent run against the same engine process
-    // starts from a clean slate.
+    // Back to the defaults, applied live too; the entry stays (there is no
+    // delete), holding what a fresh one would.
     call(
         &iii,
         "configuration::set",
-        json!({"id": configuration::config_id(), "value": in_memory_config().to_json()}),
+        json!({"id": entry, "value": in_memory_config().to_json()}),
     )
     .await
     .expect("restore default configuration");
@@ -646,6 +1227,7 @@ async fn max_value_bytes_rejects_oversized_set() {
         .dispose()
         .await
         .expect("dispose configuration observer");
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }
@@ -676,7 +1258,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     };
 
     // The knob under its earlier name only: it becomes `events_enabled`.
-    let id = unique("state-upgrade");
+    let id = own_config_entry("upgrade");
     store_earlier_release_entry(
         &iii,
         &id,
@@ -709,7 +1291,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     );
 
     // Both names: `events_enabled` wins and the earlier key goes.
-    let both = unique("state-upgrade-both");
+    let both = own_config_entry("upgrade-both");
     store_earlier_release_entry(
         &iii,
         &both,
@@ -725,7 +1307,7 @@ async fn an_entry_stored_by_an_earlier_release_loads_through_the_configuration_w
     assert_eq!(loaded.events_enabled, Some(false));
 
     // A current entry stays as stored.
-    let current = unique("state-current");
+    let current = own_config_entry("current");
     store_earlier_release_entry(&iii, &current, json!({"events_enabled": false})).await;
     configuration::register_config_as(&iii, &current, None)
         .await
@@ -765,8 +1347,12 @@ async fn the_readme_lists_every_function_the_worker_registers() {
     let boot = iii_state::boot::start(iii.clone(), in_memory_config())
         .await
         .expect("state worker should boot");
-    let config_observer =
-        configuration::observe_config_changes(&iii, boot.ctx.clone(), boot.apply_lock.clone());
+    let config_observer = configuration::observe_config_changes_of(
+        &iii,
+        boot.ctx.clone(),
+        boot.apply_lock.clone(),
+        &own_config_entry("readme"),
+    );
     // A claim registers the namespace's accessors.
     call(
         &iii,
@@ -962,6 +1548,9 @@ async fn claim_namespace_lifecycle() {
     )
     .await;
     expect_reserved(&iii, "state::list", json!({"scope": private_scope})).await;
+    expect_reserved(&iii, "state::entries", json!({"scope": private_scope})).await;
+    // Nor is it told that somebody tried to listen to it.
+    expect_reserved(&iii, "state::watchers", json!({"scope": private_scope})).await;
     expect_reserved(
         &iii,
         "state::compare-and-set",
@@ -979,6 +1568,19 @@ async fn claim_namespace_lifecycle() {
     .await
     .expect("accessor set-if-absent");
     assert_eq!(swap["swapped"], json!(true));
+
+    // It holds a key now, and the public counts still leave it out.
+    let scopes = call(&iii, "state::scopes", json!({}))
+        .await
+        .expect("scopes");
+    assert!(
+        !scopes["scopes"]
+            .as_array()
+            .expect("scopes array")
+            .iter()
+            .any(|scope| scope["name"] == json!(private_scope)),
+        "{scopes}"
+    );
 
     let miss = call(
         &iii,
@@ -1068,8 +1670,99 @@ async fn claim_namespace_lifecycle() {
     );
 
     observer.dispose().await.expect("dispose observer");
+    forget(&iii, &[&visible_scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
+}
+
+/// A claimant reads `durable` and `volatile` apart: the first acknowledges the
+/// flush it asked for, whatever the adapter; the second says the adapter keeps
+/// nothing past the process.
+#[tokio::test]
+#[serial]
+async fn a_private_write_is_acknowledged_by_every_adapter_and_only_memory_is_volatile() {
+    let dir = std::env::temp_dir().join(unique("state-e2e-volatile"));
+    let mut adapters = vec![
+        (
+            json!({"name": "kv", "config": {"store_method": "in_memory"}}),
+            true,
+        ),
+        (
+            json!({"name": "kv", "config": {"store_method": "file_based", "file_path": dir}}),
+            false,
+        ),
+    ];
+    // Redis only where one is named for the tests (`III_REDIS_URL`).
+    if common::redis::connect().await.is_some() {
+        adapters.push((
+            json!({"name": "redis", "config": {"redis_url": common::redis::redis_url()}}),
+            false,
+        ));
+    }
+    for (adapter, volatile) in adapters {
+        let name = unique("e2e-volatile");
+        let Some(iii) = engine::connect_fresh_named(&name).await else {
+            return;
+        };
+        let config = serde_json::from_value(json!({ "adapter": adapter })).expect("config");
+        let boot = iii_state::boot::start(iii.clone(), config)
+            .await
+            .expect("state worker should boot");
+        let scope = unique("volatile");
+        for (key, value) in [("deleted", Value::Null), ("kept", json!(1))] {
+            let seed = json!({"scope": scope, "key": key, "value": value});
+            call(&iii, "state::set", seed).await.expect("seed");
+        }
+        call(
+            &iii,
+            "state::claim-namespace",
+            json!({"functions_prefix": name, "scopes": [scope]}),
+        )
+        .await
+        .expect("claim");
+
+        let answer = call(
+            &iii,
+            &format!("{name}::state::compare-and-set"),
+            json!({"scope": scope, "key": "k", "value": 1, "durable": true}),
+        )
+        .await
+        .expect("durable write");
+        let expected = if volatile {
+            json!({"swapped": true, "durable": true, "volatile": true})
+        } else {
+            json!({"swapped": true, "durable": true})
+        };
+        assert_eq!(answer, expected, "{adapter}");
+
+        // The accessor has no delete: a swap to `null` is one. A null stored
+        // before the claim is gone as well.
+        let listed = async || {
+            let id = format!("{name}::state::list");
+            call(&iii, &id, json!({"scope": scope}))
+                .await
+                .expect("list")
+        };
+        assert_eq!(listed().await, json!([1, 1]), "{adapter}");
+        for key in ["k", "kept"] {
+            let answer = call(
+                &iii,
+                &format!("{name}::state::compare-and-set"),
+                json!({"scope": scope, "key": key, "expected": 1, "value": null, "durable": true}),
+            )
+            .await
+            .expect("durable removal");
+            assert_eq!(answer, expected, "{adapter}");
+        }
+        assert_eq!(listed().await, json!([]), "{adapter}");
+        let read = json!({"scope": scope, "key": "k"});
+        let got = call(&iii, &format!("{name}::state::get"), read).await;
+        assert_eq!(got.expect("get"), Value::Null, "{adapter}");
+
+        boot.shutdown().await;
+        iii.shutdown_async().await;
+    }
+    std::fs::remove_dir_all(dir).expect("remove the store");
 }
 
 #[tokio::test]
@@ -1170,6 +1863,33 @@ async fn cas_misses_and_barrier_fan_in_via_bus() {
     .expect("set-if-absent");
     assert_eq!(created["swapped"], json!(true));
 
+    // …a `null` is as good as absent to it, and not to `create`, which refuses
+    // to be told what to expect…
+    let null = json!({"scope": scope, "key": "null", "value": null});
+    call(&iii, "state::set", null).await.expect("set null");
+    for (input, swapped) in [
+        (
+            json!({"scope": scope, "key": "null", "value": 1, "create": true}),
+            false,
+        ),
+        (json!({"scope": scope, "key": "null", "value": 1}), true),
+        (
+            json!({"scope": scope, "key": "new", "value": 1, "create": true}),
+            true,
+        ),
+    ] {
+        let answer = call(&iii, "state::compare-and-set", input.clone())
+            .await
+            .expect("create");
+        assert_eq!(answer["swapped"], json!(swapped), "{input}");
+    }
+    let both = json!({"scope": scope, "key": "n", "expected": 1, "value": 2, "create": true});
+    let err = call(&iii, "state::compare-and-set", both)
+        .await
+        .expect_err("`create` takes no `expected`")
+        .to_string();
+    assert!(err.contains("INVALID_INPUT"), "{err}");
+
     // …a stale expectation misses and returns the truth to retry against…
     let miss = call(
         &iii,
@@ -1249,6 +1969,7 @@ async fn cas_misses_and_barrier_fan_in_via_bus() {
         "{late}"
     );
 
+    forget(&iii, &[&scope]).await;
     boot.shutdown().await;
     iii.shutdown_async().await;
 }

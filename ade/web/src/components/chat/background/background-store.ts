@@ -9,12 +9,10 @@ import { errText, isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   appendEvents,
-  BACKGROUND_LIST_FN,
-  BACKGROUND_ON_CHANGED_FN,
-  BACKGROUND_READ_FN,
-  BACKGROUND_STOP_FN,
+  type BackgroundFunctions,
   type BackgroundItem,
   type BackgroundNotice,
+  backgroundFunctions,
   isEnded,
   isLive,
   type MonitorEvent,
@@ -30,7 +28,7 @@ import {
 } from './background-items'
 
 /** `iii::`, so the delivery spans read as internal and stay out of Traces. */
-export const BACKGROUND_HANDLER = 'iii::console::acp_background'
+export const BACKGROUND_HANDLER = 'iii::console::harness_background'
 
 export type BackgroundClient = Pick<
   IiiClient,
@@ -38,9 +36,9 @@ export type BackgroundClient = Pick<
 >
 
 /**
- * How long after a stop the tray lists again if nothing ended it: acp-client
+ * How long after a stop the tray lists again if nothing ended it: the harness
  * gives a stop nothing answered back as `running` after 120 s, and a lost
- * notice must not leave "Stopping…" on screen.
+ * notice must not leave "Stopping" on screen.
  */
 export const STOP_CHECK_MS = 125_000
 /** A failing `list` is tried this many times, then waits for a reconnect. */
@@ -55,7 +53,7 @@ const SKEW_SLACK_MS = 500
 const READ_PAGES = 20
 
 export interface BackgroundSnapshot {
-  /** acp-client follows this conversation's background work. */
+  /** The conversation's harness follows its background work. */
   available: boolean
   /** Every item this tab knows, the old ones too (for the chips), oldest first. */
   items: readonly BackgroundItem[]
@@ -162,6 +160,10 @@ function comesBefore(stamp: Stamp, applied: Stamp | undefined): boolean {
 
 export class BackgroundStore {
   readonly sessionId: string
+  /** The harness that runs the conversation and reports its items (H26). */
+  readonly harness: string
+  /** Its `<harness>::background::*` functions. */
+  readonly functions: BackgroundFunctions
   /** Follows a sub-agent's transcript (see `BackgroundStoreOptions`). */
   readonly transcript: boolean
   private snapshot: BackgroundSnapshot = EMPTY
@@ -186,7 +188,7 @@ export class BackgroundStore {
   /** Stops whose call is still out. */
   private readonly stopsOut = new Set<string>()
   /**
-   * Stops this tab asked for: "Stopping…" holds against a `list` that says
+   * Stops this tab asked for: "Stopping" holds against a `list` that says
    * running until a `state` notice with another state, the stop's refusal,
    * a `list` that tells its outcome, or the check two minutes on.
    */
@@ -203,8 +205,14 @@ export class BackgroundStore {
   private listAgain = false
   private listFailures = 0
 
-  constructor(sessionId: string, options: BackgroundStoreOptions = {}) {
+  constructor(
+    sessionId: string,
+    harness: string,
+    options: BackgroundStoreOptions = {},
+  ) {
     this.sessionId = sessionId
+    this.harness = harness
+    this.functions = backgroundFunctions(harness)
     this.transcript = options.transcript === true
     this.getClient = options.getClient ?? getIiiClient
     this.clock = options.now ?? Date.now
@@ -288,7 +296,7 @@ export class BackgroundStore {
       this.cleanups.push(off)
       const offObserver = client.observe(
         {
-          function_id: BACKGROUND_ON_CHANGED_FN,
+          function_id: this.functions.onChanged,
           filters: {
             [this.transcript
               ? 'input.transcript_session_id'
@@ -406,15 +414,15 @@ export class BackgroundStore {
     let answer: ReturnType<typeof parseBackgroundListAnswer>
     try {
       answer = parseBackgroundListAnswer(
-        await client.call(BACKGROUND_LIST_FN, {
+        await client.call(this.functions.list, {
           session_id: this.sessionId,
           all: true,
         }),
       )
     } catch (err) {
       if (isFunctionNotFound(err)) {
-        // acp-client is not there (removed, or not up yet): no tray and no
-        // chips until a reconnect or a refresh lists again.
+        // The harness's functions are not there (removed, or not up yet): no
+        // tray and no chips until a reconnect or a refresh lists again.
         this.set({ available: false, items: [] })
         return false
       }
@@ -447,7 +455,7 @@ export class BackgroundStore {
       else this.applied.set(item.id, { rev: item.rev, nowMs: listedAt })
     }
     let items = mergeListed(this.snapshot.items, answer.items, kept)
-    // A stop this tab asked for keeps its "Stopping…" over a list that
+    // A stop this tab asked for keeps its "Stopping" over a list that
     // still says running (answered before the worker took it); an ending
     // ends the hold, and so does a list asked after the worker took it that
     // has the item running with a stop error: the stop failed (the worker
@@ -468,7 +476,7 @@ export class BackgroundStore {
         items = upsertItem(items, { ...item, state: 'stopping' })
     }
     let stopErrors = this.snapshot.stopErrors
-    // acp-client keeps a failed stop's error on the item until its state
+    // The harness keeps a failed stop's error on the item until its state
     // changes: `list` says which items have one.
     for (const item of answer.items) {
       if (kept.has(item.id) || this.stopHolds.has(item.id)) continue
@@ -587,7 +595,7 @@ export class BackgroundStore {
       try {
         for (let page = 0; page < READ_PAGES; page++) {
           const answer = parseMonitorRead(
-            await client.call(BACKGROUND_READ_FN, {
+            await client.call(this.functions.read, {
               session_id: this.sessionId,
               id,
               after: sync.synced,
@@ -631,7 +639,7 @@ export class BackgroundStore {
   /* ── what the person does ─────────────────────────────────────────── */
 
   /**
-   * Asks the agent to stop `id` (D7). "Stopping…" shows before the call goes
+   * Asks the agent to stop `id` (D7). "Stopping" shows before the call goes
    * out, so a second click finds it stopping and asks nothing; the end comes
    * as a notice, and a list two minutes on catches one that never came.
    */
@@ -647,7 +655,7 @@ export class BackgroundStore {
       stopErrors: without(this.snapshot.stopErrors, id),
     })
     try {
-      await client.call(BACKGROUND_STOP_FN, {
+      await client.call(this.functions.stop, {
         session_id: this.sessionId,
         id,
       })
@@ -687,7 +695,7 @@ export class BackgroundStore {
       payload.limit = 262_144
     }
     const answer = parseShellRead(
-      await client.call(BACKGROUND_READ_FN, payload),
+      await client.call(this.functions.read, payload),
     )
     if (!answer) throw new Error('The output could not be read.')
     return answer
@@ -697,30 +705,33 @@ export class BackgroundStore {
 /* ── hooks ───────────────────────────────────────────────────────────── */
 
 /**
- * The store of one conversation, connected while mounted: `null` unless
- * `enabled` (the caller turns it on for an `acp-<key>` conversation when the
- * engine's catalogue has acp-client's background functions,
- * `useChatCapabilities().acpBackground`). The caller holds a stable object
- * and never redraws on a notice.
+ * The store of one conversation, connected while mounted: `null` without a
+ * `harness` (the caller names the conversation's harness when its catalogue
+ * row declares `capabilities.background` and the engine has its four
+ * functions, `backgroundHarness`). The caller holds a stable object and
+ * never redraws on a notice.
  */
 export function useBackgroundStore({
   sessionId,
-  enabled,
+  harness,
   transcript = false,
   options,
 }: {
   sessionId: string | null | undefined
-  enabled: boolean
+  /** The harness whose `<harness>::background::*` it reads; null: none. */
+  harness: string | null
   /** A sub-agent's transcript (its session's parent is the conversation). */
   transcript?: boolean
   options?: Omit<BackgroundStoreOptions, 'transcript'>
 }): BackgroundStore | null {
-  const session = enabled && sessionId ? sessionId : null
-  // biome-ignore lint/correctness/useExhaustiveDependencies: one store per conversation and mode; the options are read when it is made.
+  const session = harness && sessionId ? sessionId : null
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one store per conversation, harness and mode; the options are read when it is made.
   const store = useMemo(
     () =>
-      session ? new BackgroundStore(session, { ...options, transcript }) : null,
-    [session, transcript],
+      session && harness
+        ? new BackgroundStore(session, harness, { ...options, transcript })
+        : null,
+    [session, harness, transcript],
   )
   useEffect(() => {
     if (!store) return
@@ -755,7 +766,7 @@ export function useBackgroundSnapshot(
 /**
  * What the transcript reads of a conversation's background work: the chip
  * on a call that started a shell, the live card under a Monitor call. Null
- * outside a conversation acp-client follows, so a call row draws nothing
+ * outside a conversation whose harness follows it, so a call row draws nothing
  * extra there.
  */
 export const BackgroundStoreContext = createContext<BackgroundStore | null>(

@@ -21,7 +21,7 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
-    /// The writer-supplied origin: absent on a person's message, `notification: true` on a wake or child report, `{turn_id}` on an agent worker's own writes.
+    /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
 }
@@ -190,6 +190,27 @@ impl SessionSummary {
             .get(key)?
             .as_str()
             .filter(|value| !value.is_empty())
+    }
+
+    /// A sub-agent's name: the title it was given since it started, by
+    /// itself or by a person, else the display name it was spawned with,
+    /// else its title.
+    pub fn subagent_name(&self) -> Option<String> {
+        let title = Some(self.title.trim()).filter(|title| !title.is_empty());
+        let metadata = self.metadata.as_ref();
+        let get = |key: &str| metadata.and_then(|m| m.get(key));
+        let renamed = get("title_manual").and_then(Value::as_bool) == Some(true)
+            || get("title_by").and_then(Value::as_str) == Some("agent");
+        let display = get("subagent_display")
+            .and_then(|display| display.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        title
+            .filter(|_| renamed)
+            .or(display)
+            .or(title)
+            .map(str::to_string)
     }
 }
 
@@ -493,17 +514,35 @@ impl SessionClient {
         }))
     }
 
-    /// Whether a session exists and, for one `session::fork` created, when:
-    /// `Ok(None)` when it does not exist, `Ok(Some(None))` for one the fork
-    /// did not create. One `session::get`, like [`Self::exists`].
-    pub async fn existing_forked_at(
+    /// What `harness::metrics` reads of a session, in one `session::get`: when
+    /// `session::fork` created it (`None` for one it did not create), and
+    /// whether another agent worker owns its status and wrote that it ended.
+    /// `Ok(None)` when the session does not exist.
+    pub async fn forked_at_and_agent_ended(
         &self,
         session_id: &str,
-    ) -> Result<Option<Option<i64>>, HarnessError> {
+    ) -> Result<Option<(Option<i64>, bool)>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| {
+            let agent_ended = matches!(meta.status.as_deref(), Some("done" | "error"))
+                && meta
+                    .metadata
+                    .as_ref()
+                    .is_some_and(crate::session_status::run_by_another_agent);
+            let forked_at = meta.forked_from.is_some().then_some(meta.created_at);
+            (forked_at, agent_ended)
+        }))
+    }
+
+    /// The session `session::fork` copied this one from, when it did, and this
+    /// one's metadata: `Ok(None)` when it does not exist.
+    pub async fn origin(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(Option<String>, serde_json::Map<String, Value>)>, HarnessError> {
         Ok(self
             .meta(session_id)
             .await?
-            .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
+            .map(|meta| (meta.forked_from, meta.metadata.unwrap_or_default())))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session
@@ -793,6 +832,8 @@ impl SessionClient {
     /// `timestamp` sets the message's own time; only the final write of a
     /// reply passes it, so the reply ends when it finished, not when its
     /// placeholder was appended.
+    /// `provider` records who served a reply whose placeholder did not know
+    /// (a turn that named only a model): only its final write passes it.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
@@ -809,6 +850,7 @@ impl SessionClient {
         streaming: bool,
         timestamp: Option<i64>,
         origin: Option<&Value>,
+        provider: Option<&str>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
@@ -831,6 +873,9 @@ impl SessionClient {
         }
         if let Some(o) = origin {
             payload["origin"] = o.clone();
+        }
+        if let Some(p) = provider.filter(|p| !p.is_empty()) {
+            payload["provider"] = json!(p);
         }
         let resp = crate::trace_tags::run_hidden(
             "session updates",
@@ -855,6 +900,26 @@ impl SessionClient {
             )
             .await?;
         Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
+    }
+
+    /// The message stored as `entry_id`, image bytes included: `None` when
+    /// the session or the entry is unknown, or the entry is not a message.
+    pub async fn message(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<AgentMessage>, HarnessError> {
+        let resp = self
+            .call(
+                "session::get-message",
+                json!({ "session_id": session_id, "entry_id": entry_id }),
+            )
+            .await?;
+        Ok(resp
+            .get("entry")
+            .and_then(|entry| entry.get("message"))
+            .filter(|message| !message.is_null())
+            .and_then(|message| serde_json::from_value(message.clone()).ok()))
     }
 
     /// An entry's revision (0 when it is gone): every `update_message` moves it.
@@ -894,6 +959,58 @@ impl SessionClient {
         session_id: &str,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
         self.read_path(session_id, true, true).await
+    }
+
+    /// Whether the active path holds a non-error result of `function_id`:
+    /// only function results, without their content (`content: "usage"`
+    /// keeps `function_id` and `is_error`).
+    /// `from_entry_id` reads the path that ends there (the entries the step
+    /// read) instead of the active path, which a branch switch may have
+    /// moved since.
+    pub async fn path_holds_successful_result(
+        &self,
+        session_id: &str,
+        function_id: &str,
+        from_entry_id: Option<&str>,
+    ) -> Result<bool, HarnessError> {
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        loop {
+            let mut payload = json!({
+                "session_id": session_id,
+                "roles": ["function_result"],
+                "content": "usage",
+                "limit": 500,
+            });
+            if let Some(from) = from_entry_id {
+                payload["from_entry_id"] = json!(from);
+            }
+            if let Some(cursor) = &cursor {
+                payload["cursor"] = json!(cursor);
+            }
+            let resp = self.call("session::messages", payload).await?;
+            let page: Vec<LoadedEntry> = resp
+                .get("messages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect();
+            if crate::window::log_holds_successful_result(&page, function_id) {
+                return Ok(true);
+            }
+            match resp.get("next_cursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => {
+                    if !seen_cursors.insert(next.to_string()) {
+                        return Err(HarnessError::Dependency(format!(
+                            "session::messages repeated cursor while loading {session_id}"
+                        )));
+                    }
+                    cursor = Some(next.to_string());
+                }
+                _ => return Ok(false),
+            }
+        }
     }
 
     async fn read_path(
@@ -1093,6 +1210,16 @@ fn init_payload(
 
 /// One `session::messages` page request of [`SessionClient::messages`] and
 /// [`SessionClient::messages_without_images`].
+impl crate::context_path::PathSource for SessionClient {
+    fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> impl std::future::Future<Output = Result<Value, HarnessError>> + Send {
+        SessionClient::call(self, function_id, payload)
+    }
+}
+
 fn path_page_payload(
     session_id: &str,
     include_custom: bool,

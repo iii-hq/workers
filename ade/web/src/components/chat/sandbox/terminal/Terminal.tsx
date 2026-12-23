@@ -16,7 +16,7 @@ export function Chip({ label, children, className }: ChipProps) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 border border-border bg-paper-2 px-1.5 py-0.5',
+        'inline-flex items-center gap-1.5 border border-border px-1.5 py-0.5',
         'font-mono text-meta text-ink',
         className,
       )}
@@ -58,8 +58,8 @@ export function Terminal({
   return (
     <div className={cn('border-t border-border', className)} data-keep-mono>
       {command !== undefined ? (
-        <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <span className="font-mono text-[12.5px] text-ink whitespace-pre-wrap break-all">
+        <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span className="font-mono text-body text-ink whitespace-pre-wrap break-all">
             <Prompt symbol="$" className={running ? 'animate-pulse' : ''} />
             <span className="ml-2">{command}</span>
           </span>
@@ -70,13 +70,13 @@ export function Terminal({
           ) : null}
         </div>
       ) : chips ? (
-        <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+        <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
           {chips}
         </div>
       ) : null}
 
       {running ? (
-        <div className="bg-bg px-3 py-3 font-mono text-[12.5px] leading-[1.55] text-ink-faint italic">
+        <div className="bg-muted px-3 py-3 font-mono text-body leading-[1.55] text-ink-faint italic">
           calling…
         </div>
       ) : (
@@ -84,7 +84,7 @@ export function Terminal({
       )}
 
       {footer ? (
-        <div className="bg-paper-2 border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-2">
+        <div className=" border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-2">
           {footer}
         </div>
       ) : null}

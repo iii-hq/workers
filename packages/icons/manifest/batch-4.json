@@ -1,0 +1,253 @@
+{
+ "Files": {
+  "file": "files",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Document",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Film": {
+  "file": "film",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Video",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Filter": {
+  "file": "filter",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Filter",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Fish": {
+  "file": "fish",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Flag": {
+  "file": "flag",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Flag"
+ },
+ "Flame": {
+  "file": "flame",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "fire 1"
+ },
+ "FlaskConical": {
+  "file": "flask-conical",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Chemistry flask"
+ },
+ "Folder": {
+  "file": "folder",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Folder",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "FolderGit2": {
+  "file": "folder-git-2",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Folder code"
+ },
+ "FolderInput": {
+  "file": "folder-input",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FolderKanban": {
+  "file": "folder-kanban",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FolderOpen": {
+  "file": "folder-open",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Folder File"
+ },
+ "FolderPlus": {
+  "file": "folder-plus",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Folder File Add Plus"
+ },
+ "FolderTree": {
+  "file": "folder-tree",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FolderX": {
+  "file": "folder-x",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Folders": {
+  "file": "folders",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "FunctionSquare": {
+  "file": "function-square",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Gamepad2": {
+  "file": "gamepad-2",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Game"
+ },
+ "Gauge": {
+  "file": "gauge",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Dashboard 1"
+ },
+ "Gem": {
+  "file": "gem",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Gem"
+ },
+ "Ghost": {
+  "file": "ghost",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "GitBranch": {
+  "file": "git-branch",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Branch",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "GitBranchPlus": {
+  "file": "git-branch-plus",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git branch"
+ },
+ "GitCommitHorizontal": {
+  "file": "git-commit-horizontal",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Commit",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "GitCompareArrows": {
+  "file": "git-compare-arrows",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git branch"
+ },
+ "GitFork": {
+  "file": "git-fork",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git fork"
+ },
+ "GitGraph": {
+  "file": "git-graph",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git github"
+ },
+ "GitMerge": {
+  "file": "git-merge",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git merge"
+ },
+ "GitPullRequest": {
+  "file": "git-pull-request",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git Pull request"
+ },
+ "GitPullRequestCreate": {
+  "file": "git-pull-request-create",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git Pull request"
+ },
+ "GitPullRequestDraft": {
+  "file": "git-pull-request-draft",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Git Pull"
+ },
+ "Globe": {
+  "file": "globe",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "GripHorizontal": {
+  "file": "grip-horizontal",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "GripVertical": {
+  "file": "grip-vertical",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Hammer": {
+  "file": "hammer",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Tools"
+ },
+ "HardDrive": {
+  "file": "hard-drive",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Server"
+ },
+ "Hash": {
+  "file": "hash",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Hashtag"
+ },
+ "HatGlasses": {
+  "file": "hat-glasses",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Heart": {
+  "file": "heart",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Heart"
+ },
+ "HeartPulse": {
+  "file": "heart-pulse",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Hexagon": {
+  "file": "hexagon",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Hexagonal"
+ },
+ "History": {
+  "file": "history",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "counter clockwise undo"
+ },
+ "Hourglass": {
+  "file": "hourglass",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Hourglass"
+ }
+}

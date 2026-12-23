@@ -6,7 +6,7 @@
 .chat-code-block {
   margin: 14px 0;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--code-surface);
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
@@ -22,15 +22,17 @@
   font-family: var(--font-inter);
   font-size: 12px;
   line-height: 16px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
 }
 
-/* Dark: a black card on a neutral-900 line, the header split off by the
-   same line rather than a grey band. */
+/* Dark: the card on the preset edge with its lit top, the header split off
+   by the same line rather than a grey band. */
 [data-theme="dark"] .chat-code-block {
   background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow:
+    inset 0 0 0 1px var(--color-card-edge),
+    var(--inset-highlight);
 }
 
 /* Transparent, not black: a filled header would paint over the card's
@@ -55,10 +57,10 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px 0 6px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-inter);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink-faint);
   cursor: pointer;
   transition:
@@ -68,9 +70,15 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* Light: the header rests on the muted fill, so hover steps up once;
+     dark: the header is transparent on the card, so it is the plain hover. */
   .chat-code-block__copy:hover {
-    background: var(--color-surface-hover);
+    background: var(--color-surface-active);
     color: var(--color-ink);
+  }
+
+  [data-theme="dark"] .chat-code-block__copy:hover {
+    background: var(--color-surface-hover);
   }
 }
 

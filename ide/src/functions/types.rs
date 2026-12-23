@@ -4,7 +4,7 @@
 //! unchanged from prior versions.
 //!
 //! `ExecRequest` and `ExecBgRequest` use per-field custom deserializers so the
-//! published JSON schema (visible in the engine's tool listing) tells the
+//! published JSON schema (visible in the engine's function listing) tells the
 //! caller `command: string` while keeping the loose `timeout_ms` semantic
 //! and the actionable error texts on type mismatches.
 
@@ -84,7 +84,7 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
 }
 
 /// Wire request for `shell::exec`.
-// The schema is published to the engine's tool listing so callers see field
+// The schema is published to the engine's function listing so callers see field
 // types up front instead of guessing from the description.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecRequest {
@@ -194,10 +194,21 @@ pub struct ExecResponse {
     pub timed_out: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// True when the command exited while a process it left running still
+    /// held its output. Each stream is then read until it closes, has been
+    /// quiet for about a second, or is still being written at timeout_ms (and
+    /// for at least a second after the exit, so a command that exits just
+    /// before timeout_ms is read up to a second past it). The call returns
+    /// when both reads have stopped. A stream holds what was written
+    /// to it until its own read stopped: one that went quiet first misses
+    /// what came later, and later output of that process is not captured. A
+    /// process that must stay up belongs in shell::exec_bg.
+    /// Host target only: a sandbox target does not report it (always false).
+    pub output_open: bool,
 }
 
 // `ExecOutcome` (backend-side) and `ExecResponse` (wire-side) hold the
-// same 7 fields; the conversion is a structural copy. Going through
+// same 8 fields; the conversion is a structural copy. Going through
 // `From` instead of an inline manual copy in handlers means a future
 // field added to one but not the other surfaces as a compile error
 // rather than a silent drop.
@@ -211,6 +222,7 @@ impl From<ExecOutcome> for ExecResponse {
             timed_out: o.timed_out,
             stdout_truncated: o.stdout_truncated,
             stderr_truncated: o.stderr_truncated,
+            output_open: o.output_open,
         }
     }
 }

@@ -34,6 +34,12 @@ import {
   registerChatDraftRetirer,
 } from '@/lib/chat-draft-seeds'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  withPaneTabActivated,
+  withPaneTabClosed,
+  withPaneTabMoved,
+  withScreenInPaneTabs,
+} from '@/lib/pane-tabs'
 import { moveItem } from '@/lib/reorder'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
@@ -43,6 +49,7 @@ import {
   isUnfollowedFunctionActivation,
   type LocalActivation,
   liveChatDrafts,
+  newPaneId,
   newTabId,
   parseActivation,
   parseActiveTabId,
@@ -308,6 +315,13 @@ export interface UseWorkspaceTabsReturn {
     screen: TabScreen,
     placement?: ScreenPlacement,
   ) => void
+  /** Bring one of a pane's tabs to the front. */
+  activatePaneTab: (id: string, paneId: string, paneTabId: string) => void
+  /** Close one of a pane's tabs; its nearest neighbour comes to the front.
+      The pane's last tab is the pane itself: close that through the pane. */
+  closePaneTab: (id: string, paneId: string, paneTabId: string) => void
+  /** Move one of a pane's tabs from `from` to `to` (indexes into its tabs). */
+  movePaneTab: (id: string, paneId: string, from: number, to: number) => void
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -714,6 +728,7 @@ export function useWorkspaceTabs({
   const openScreen = useCallback(
     (screen: TabScreen, placement: ScreenPlacement = {}) => {
       const newScreenTabId = newTabId()
+      const newPaneTabId = newPaneId()
       const stablePaneId = { current: null as string | null }
       // The tab this browser shows, which may not be the layout's shared pointer: a swap happens where the caller is.
       const requestTabId = activeTabId
@@ -723,6 +738,16 @@ export function useWorkspaceTabs({
           : state.activeTabId
         const swapped = withSwapIn(state, target, screen, placement)
         if (swapped) return withDraftSeed(swapped, screen, placement)
+        // A page opened from a chat joins the pane beside it as a tab, and
+        // one already behind a tab comes to the front.
+        const tabbed = withScreenInPaneTabs(
+          state.tabs,
+          target,
+          screen,
+          placement,
+          () => newPaneTabId,
+        )
+        if (tabbed) return { ...state, ...tabbed }
         const next = withWorkspaceScreenOpened(
           state.tabs,
           state.activeTabId,
@@ -757,6 +782,7 @@ export function useWorkspaceTabs({
   const openScreenInTab = useCallback(
     (id: string, screen: TabScreen, placement: ScreenPlacement = {}) => {
       const newScreenTabId = newTabId()
+      const newPaneTabId = newPaneId()
       const stablePaneId = { current: null as string | null }
       persist((state) => {
         const requestedTabExists = state.tabs.some((tab) => tab.id === id)
@@ -768,6 +794,21 @@ export function useWorkspaceTabs({
           placement,
         )
         if (swapped) return withDraftSeed(swapped, screen, placement)
+        const tabbed = withScreenInPaneTabs(
+          state.tabs,
+          requestedTabExists ? id : state.activeTabId,
+          screen,
+          placement,
+          () => newPaneTabId,
+        )
+        if (tabbed)
+          return {
+            ...state,
+            tabs: tabbed.tabs,
+            activeTabId: requestedTabExists
+              ? state.activeTabId
+              : tabbed.activeTabId,
+          }
         const next = withWorkspaceScreenOpened(
           state.tabs,
           requestedTabExists ? id : state.activeTabId,
@@ -798,6 +839,34 @@ export function useWorkspaceTabs({
     [persist],
   )
 
+  const editTab = useCallback(
+    (id: string, edit: (tab: WorkspaceTab) => WorkspaceTab) => {
+      persist((state) => ({
+        ...state,
+        tabs: state.tabs.map((tab) => (tab.id === id ? edit(tab) : tab)),
+      }))
+    },
+    [persist],
+  )
+
+  const activatePaneTab = useCallback(
+    (id: string, paneId: string, paneTabId: string) =>
+      editTab(id, (tab) => withPaneTabActivated(tab, paneId, paneTabId)),
+    [editTab],
+  )
+
+  const closePaneTab = useCallback(
+    (id: string, paneId: string, paneTabId: string) =>
+      editTab(id, (tab) => withPaneTabClosed(tab, paneId, paneTabId) ?? tab),
+    [editTab],
+  )
+
+  const movePaneTab = useCallback(
+    (id: string, paneId: string, from: number, to: number) =>
+      editTab(id, (tab) => withPaneTabMoved(tab, paneId, from, to)),
+    [editTab],
+  )
+
   return {
     layoutSource,
     tabs,
@@ -820,5 +889,8 @@ export function useWorkspaceTabs({
     resizeColumns,
     openScreen,
     openScreenInTab,
+    activatePaneTab,
+    closePaneTab,
+    movePaneTab,
   }
 }

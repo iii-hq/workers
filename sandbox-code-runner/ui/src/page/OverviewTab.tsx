@@ -9,7 +9,7 @@
 import { Badge, Button, type Host, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { formatCallCommand } from './exec'
 import {

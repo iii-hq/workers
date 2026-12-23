@@ -149,6 +149,30 @@ pub struct WorkflowDef {
     /// unset (no cap) only remains in a definition stored before that default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// What the run's final results must meet, apart from `status`; finalize
+    /// writes the verdict as the record's `acceptance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<AcceptSpec>,
+}
+
+/// The request's `accept`: conditions on final results and, optionally, the node
+/// whose result another node reviews.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptSpec {
+    /// 1 to 16 conditions in `when`'s shape, `{"field": "<node id>.<path>", <one
+    /// operator>}`, each read on the last pass of its node; a missing result or
+    /// field does not hold. The node must not be a fanout, and `output` reads it.
+    pub when: Vec<LoopCondition>,
+    /// The session node whose result `reviewer` checks; named with `reviewer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The session node that reads `subject` whole and that a `when` condition
+    /// reads; never the subject itself. Only with a reviewer can the run be
+    /// `accepted`, and an `unsure` answer is refused only by a condition that
+    /// names the passing answer (`equals`, not `not_equals`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 fn default_def_version() -> u32 {
@@ -308,6 +332,13 @@ pub struct LoopSpec {
     /// Passes after the first, 1 to 100: `2` means at most 3 passes. The loop also
     /// ends quietly at the run's materialized-node cap.
     pub max_repeats: u32,
+    /// The condition must be false in this many passes in a row before the loop
+    /// ends on it, 1 (the default) to `max_repeats + 1`; a pass where it holds
+    /// starts the count again. Set, a copy of a body fanout with `on_error:
+    /// continue` that failed no longer ends the loop while another copy is done:
+    /// it reads `null`, and the condition decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_passes: Option<u32>,
     /// Ends the loop early when a number in the loop node's result stops going down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall: Option<StallSpec>,
@@ -594,8 +625,87 @@ pub struct WorkflowRunRecord {
     /// reads incomplete.
     #[serde(default)]
     pub usage: Usage,
+    /// Why each loop of the definition ended, written by finalize.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loop_ends: Vec<LoopEnd>,
+    /// Whether the final results meet the definition's `accept`, written by
+    /// finalize; only when the definition has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    /// Profile id → digest of what `directory::agents::get` served it at start;
+    /// a profile whose read failed has none. `from_run` compares them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_digests: BTreeMap<String, String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Why a loop ended, read on its last materialized pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LoopEnd {
+    /// The loop node.
+    pub node: String,
+    /// Materialized passes, the last one included; 0 when the run ended before
+    /// the loop started (`run_ended`).
+    pub passes: u32,
+    pub reason: LoopEndReason,
+    /// Uid of the loop node's newest `done` pass; omitted when none is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_done: Option<String>,
+}
+
+/// The first that holds on the last pass: a node of the pass is not `done`
+/// (`pass_failed` in a completed run, else `run_ended`); `while` no longer holds,
+/// for `quiet_passes` passes in a row (`condition`, the only end that passed);
+/// the repeats ran out (`max_repeats`);
+/// `stall` fired; else the run-wide node cap (`node_cap`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopEndReason {
+    Condition,
+    MaxRepeats,
+    Stall,
+    NodeCap,
+    PassFailed,
+    RunEnded,
+}
+
+/// The verdict on the definition's `accept`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Acceptance {
+    pub state: AcceptanceState,
+    /// With `not_accepted` only: each rule that failed, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<String>,
+    /// With `subject` and `reviewer`, when both last passes are done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<Reviewed>,
+}
+
+/// `accepted`: the run completed, every condition holds, every loop ended on
+/// its condition, and a declared reviewer and its subject both ended done.
+/// `conditions_met`: the same with no reviewer declared. `not_accepted`: otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcceptanceState {
+    Accepted,
+    ConditionsMet,
+    NotAccepted,
+}
+
+/// The passes the last verdict is about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Reviewed {
+    /// Uid of the subject's last pass.
+    pub subject: String,
+    /// Uid of the reviewer's last pass.
+    pub reviewer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_session: Option<String>,
+    /// 16 hex digits of FNV-1a 64 over the JSON text of the subject's last result.
+    pub subject_digest: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -809,6 +919,18 @@ mod tests {
             from_run: Some("r_src".to_string()),
             idem_key: None,
             usage: Default::default(),
+            loop_ends: vec![LoopEnd {
+                node: "plan".into(),
+                passes: 2,
+                reason: LoopEndReason::MaxRepeats,
+                last_done: Some("plan#it1".into()),
+            }],
+            acceptance: Some(Acceptance {
+                state: AcceptanceState::NotAccepted,
+                unmet: vec!["loop plan ended at max_repeats".into()],
+                reviewed: None,
+            }),
+            profile_digests: BTreeMap::from([("worker".into(), "0123456789abcdef".into())]),
             created_at: 1_700_000_000,
             updated_at: 1_700_000_001,
         };

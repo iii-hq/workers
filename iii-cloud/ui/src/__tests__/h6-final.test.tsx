@@ -8,7 +8,7 @@ import { applyChange } from '../hub'
 import { focusPlaceHeading } from '../parts'
 import { placesOf } from '../Start'
 import type { AgentRun, Status } from '../types'
-import { btn, click, cloudAnswers, ctx, el, flush, homeGroup, mount, text, ui, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, el, flush, homeGroup, homeOpen, mount, text, ui, usePage } from './util'
 
 // This environment has no working storage: a stand-in the page reads and writes as the console's hook does.
 // Vite stubs a stylesheet import in tests: read the file itself.
@@ -43,8 +43,15 @@ const show = async (s: Status | (() => Status), cloud: Record<string, unknown> =
   return h
 }
 const needs = () => el.querySelector('[role=region][aria-label="Needs you"]')
-const items = () => [...(needs()?.querySelectorAll('.iii-cloud-listrow') ?? [])].map((x) => x.textContent ?? '')
-const bar = () => el.querySelector('[role=toolbar]')?.textContent ?? ''
+// A row's words as the person reads where it is first: "billing · dev · asked 3 h ago", the sentence, the action.
+const items = () =>
+  [...(needs()?.querySelectorAll('.cl-row') ?? [])].map(
+    (x) =>
+      `${x.querySelector('.cl-row-sub')?.textContent ?? ''}${x.querySelector('.cl-row-title')?.textContent ?? ''}${x.querySelector('.cl-row-act')?.textContent ?? ''}`,
+  )
+// The page head and the KPI strip say how many projects and environments, and how they are.
+const bar = () =>
+  `${el.querySelector('.cl-pagehead')?.textContent ?? ''}${el.querySelector('.cl-kpis')?.textContent ?? ''}`
 const unreachable = { code: 'CLOUD_UNREACHABLE', message: 'iii cloud did not answer' }
 const rcTest = `/teams/${TEAM.id}/environments/e-rc-test/deployments`
 const rcProd = `/teams/${TEAM.id}/environments/e-rc-prod/deployments`
@@ -61,7 +68,8 @@ describe('rr-final-01: Refresh says it when iii cloud cannot be reached', () => 
     expect(said()?.getAttribute('title')).toContain("Couldn't reach iii cloud")
     ui.narrow = true
     await show(s)
-    expect(said()).toBeTruthy()
+    // A phone keeps Refresh alone; the stale notice says the rest.
+    expect(said()).toBeUndefined()
   })
 
   it('is not drawn when iii cloud answered', async () => {
@@ -154,7 +162,7 @@ describe('rr-final-05: a folder that is gone and whose project is gone too is no
     await show(quiet({ recent_projects: recent }), cloud)
     expect(homeGroup('billing')?.textContent).toContain('Folder not found')
     expect(text()).not.toContain("Couldn't read")
-    expect(bar()).toContain('environments live')
+    expect(bar()).toMatch(/of \d+ live/)
   })
 })
 
@@ -176,10 +184,10 @@ describe('rr-final-06: an abandoned open that ends late keeps the newest refusal
     // The page's own 20 s wait is the one faked (the mount above needs the real timers).
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     vi.setSystemTime(AS_OF)
-    await click(el.querySelector('button[aria-label^="Open registry-2 · dev"]'))
+    await click(homeOpen('registry-2', 'dev'))
     await act(async () => void (await vi.advanceTimersByTimeAsync(21_000)))
     await click(btn('Stop waiting'))
-    await click(el.querySelector('button[aria-label^="Open billing · dev"]'))
+    await click(homeOpen('billing', 'dev'))
     await later()
     expect(text()).toContain('The newest refusal.')
     await act(async () => late(Object.assign(new Error('The old one.'), { code: 'INVALID_REQUEST' })))
@@ -202,8 +210,8 @@ describe('rr-final-07: a need and a recent deployment stay focusable while a pro
         },
       },
     )
-    await click(el.querySelector('button[aria-label^="Open registry-2 · dev"]'))
-    const side = [...el.querySelectorAll('.iii-cloud-start-cols button.iii-cloud-listrow')] as HTMLButtonElement[]
+    await click(homeOpen('registry-2', 'dev'))
+    const side = [...(needs()?.querySelectorAll('button.cl-row') ?? [])] as HTMLButtonElement[]
     expect(side.every((b) => !b.disabled && b.getAttribute('aria-disabled') === 'true')).toBe(true)
     await click(side[0])
     expect(uses).toBe(1)
@@ -239,7 +247,7 @@ describe('rr-final-09: a refused browser sign-in is not drawn once connected', (
     await click(btn('Refresh'))
     await settle()
     expect(text()).not.toContain("Browser sign-in isn't available")
-    expect(text()).toContain('Signed in as')
+    // Connected: the Account tab says who.
   })
 })
 
@@ -323,7 +331,8 @@ describe('the account is named name first, in Home, the header and the dialog', 
         user: { id: 'u1', email: 'ana@example.com', name: 'Ana Souza' },
       } as never,
     })
-    await show(s)
+    await mount(s, ctx({ at: 'start', tab: 'account' }), cloudAnswers(home.cloud))
+    await settle()
     expect(text()).toContain('Signed in as Ana Souza')
     expect(text()).not.toContain('Signed in as ana@example.com')
   })
@@ -334,15 +343,15 @@ describe('the Projects head says how the environments are', () => {
     const cloud = { ...home.cloud, [rcTest]: home.cloud[rcProd] }
     // The project in use alone: its two environments, both serving.
     await show(quiet({ recent_projects: [] }), cloud)
-    expect(bar()).toContain('All 2 environments live')
+    expect(bar()).toContain('2of 2 live0 failed')
     ui.narrow = true
     await show(quiet({ recent_projects: [] }), cloud)
-    expect(bar()).toContain('All 2 environments live')
+    expect(bar()).toContain('2of 2 live0 failed')
   })
 
   it('some held or failed: x of n, with the rest', async () => {
     await show(quiet())
-    expect(bar()).toMatch(/\d+ of \d+ (environments )?live( · \d+ [a-z ]+)+/)
+    expect(bar()).toMatch(/\d+of \d+ live\d+ failed · \d+ not deployed/)
   })
 
   it('is left out while a project is still read', async () => {
@@ -352,7 +361,7 @@ describe('the Projects head says how the environments are', () => {
         String(q.path).includes('p-billing/environments') ? never : cloudAnswers(home.cloud)['iii-cloud::api'](q),
     })
     await settle()
-    expect(bar()).not.toMatch(/live/)
+    expect(bar()).not.toMatch(/of \d+ live/)
     expect(text()).toContain('Reading 1 more project')
   })
 })

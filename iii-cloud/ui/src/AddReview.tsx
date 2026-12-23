@@ -3,11 +3,11 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, List, ListItem } from '@iii-dev/console-ui'
-import { Circle, CircleDot } from 'lucide-react'
+import { Circle, CircleDot } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { bestFile, COMPOSE_ISSUE, composeFile, liveOf, looksLikeTest, plural, sha7 } from './model'
-import { ActionBar, Spinner, StepList } from './parts'
+import { Spinner, StepList } from './parts'
 import type { ComposeFile, DeploymentList, Status } from './types'
 
 /** The compose files to pick from: the repository's on GitHub before it is imported, else the worktree's. */
@@ -170,14 +170,13 @@ export function NextSteps({ steps }: { steps: { title: ReactNode; detail: ReactN
   )
 }
 
-/** The bar at the bottom: what the button does, why it waits, Back and the one action (a phone: the line, then the button). */
+/** The sheet's footer band: what the choices add up to and why the button waits, then Back and the one action. */
 export function AddFoot({
   what,
   note,
   busy,
   working,
   disabled,
-  narrow,
   onBack,
   onGo,
   children,
@@ -187,29 +186,27 @@ export function AddFoot({
   busy: boolean
   working: boolean
   disabled: boolean
-  narrow: boolean
+  /** Kept for the callers: the band is the same on a phone, its text above the buttons. */
+  narrow?: boolean
   onBack: () => void
   onGo: () => void
   children: ReactNode
 }) {
-  const go = (
-    <Button variant="primary" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onGo}>
-      {working ? <Spinner /> : null}
-      {children}
-    </Button>
-  )
-  // A phone: the one action in the pane's bar, its line above it.
-  if (narrow) return <ActionBar narrow action={go} note={<span role={working ? 'status' : undefined}>{note}</span>} />
   return (
-    <div className="iii-cloud-add-foot">
+    <footer className="iii-cloud-add-foot">
       <span className="iii-cloud-add-foottext" role={working ? 'status' : undefined}>
-        <span className="iii-cloud-listrow-name">{what}</span>
-        <span className="iii-cloud-desc iii-cloud-listrow-sub">{note}</span>
+        <span className="iii-cloud-add-what">{what}</span>
+        <span className="iii-cloud-add-whynot">{note}</span>
       </span>
-      <Button variant="secondary" disabled={busy} onClick={onBack}>
-        Back
-      </Button>
-      {go}
-    </div>
+      <span className="iii-cloud-add-footacts">
+        <Button variant="ghost" disabled={busy} onClick={onBack}>
+          Back
+        </Button>
+        <Button variant="primary" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onGo}>
+          {working ? <Spinner /> : null}
+          {children}
+        </Button>
+      </span>
+    </footer>
   )
 }

@@ -39,7 +39,7 @@ export const Closed: Story = {}
 /** Open: the rows, each with its command, its clock and its last line. */
 export const Open: Story = { args: { defaultOpen: true } }
 
-/** One asked to stop: "Stopping…" until the agent ends it. */
+/** One asked to stop: "Stopping" until the agent ends it. */
 export const Stopping: Story = {
   args: {
     defaultOpen: true,

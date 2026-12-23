@@ -143,7 +143,7 @@ register(
 // until the first scan that listed successfully.
 startStatusRecovery(iii, ranSinceStart, startupScanDone);
 // Run records left `working` by the previous process get their settle, so an
-// observer waiting on one of those turns is woken.
+// observer waiting on one of those turns fires.
 void settleStaleTurns(iii, ranSinceStart);
 
 // The terminal half: the hook sink, the session inventory (which reads the

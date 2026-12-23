@@ -24,10 +24,11 @@ use crate::events::{
     SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
 };
 use crate::functions::{
-    append, append_many, attachment_mention, create, delete, delete_attachment, ensure, fork, get,
-    get_attachment, get_message, list, list_attachments, mention, messages, messages_range,
-    messages_tail, patch_meta, put_attachment, read_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, store_protocol, update_message,
+    append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
+    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
+    messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
+    set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
+    unarchive, update_message,
 };
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
@@ -88,6 +89,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::PutEntryRequest, sp::OkResponse>(sp::PUT_ENTRY),
         spec::<sp::CommitAppendRequest, sp::CommitAppendResponse>(sp::COMMIT_APPEND),
         spec::<sp::SessionIdRequest, sp::ListEntriesResponse>(sp::LIST_ENTRIES),
+        spec::<sp::SessionIdRequest, sp::ListEntrySummariesResponse>(sp::LIST_ENTRY_SUMMARIES),
+        spec::<sp::EntryIdsRequest, sp::ListEntriesResponse>(sp::GET_ENTRIES),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ENTRIES),
         spec::<sp::SessionIdRequest, sp::ActiveLeafResponse>(sp::GET_ACTIVE_LEAF),
         spec::<sp::EntryIdRequest, sp::OkResponse>(sp::SET_ACTIVE_LEAF),
@@ -97,6 +100,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::SessionIdRequest, sp::ListAttachmentsResponse>(sp::LIST_ATTACHMENTS),
         spec::<sp::AttachmentIdRequest, sp::DeletedResponse>(sp::DELETE_ATTACHMENT),
         spec::<sp::SessionIdRequest, sp::OkResponse>(sp::DELETE_ATTACHMENTS),
+        spec::<sp::StoredSizesRequest, sp::StoredSizesResponse>(sp::STORED_SIZES),
         spec::<sp::PublishEventsRequest, sp::PublishEventsResponse>(sp::PUBLISH_EVENTS),
         // 2. agent-facing session::* functions (register_all order)
         spec::<create::CreateRequest, create::CreateResponse>("session::create"),
@@ -105,6 +109,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<list::ListRequest, list::ListResponse>("session::list"),
         spec::<set_meta::SetMetaRequest, set_meta::SetMetaResponse>("session::set-meta"),
         spec::<patch_meta::PatchMetaRequest, patch_meta::PatchMetaResponse>("session::patch-meta"),
+        spec::<archive::ArchiveRequest, archive::ArchiveResponse>(archive::FUNCTION_ID),
+        spec::<unarchive::UnarchiveRequest, unarchive::UnarchiveResponse>(unarchive::FUNCTION_ID),
         spec::<set_harness::SetHarnessRequest, set_harness::SetHarnessResponse>(
             "session::set-harness",
         ),
@@ -150,6 +156,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             Option<read_attachment::ReadAttachmentResponse>,
         >(read_attachment::FUNCTION_ID),
         spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
+        spec::<sizes::SizesRequest, sizes::SizesResponse>(sizes::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
         spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),

@@ -10,17 +10,19 @@ use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::events::ItemEvent;
 use crate::extract::source::{self, Line};
+use crate::journal::{By, Cause};
 use crate::types::{Memory, Provenance, fingerprint, now_ms};
 
 pub const TRANSCRIPT_ID: &str = "memory::transcript";
 pub const TRANSCRIPT_DESC: &str = "Internal: the source transcript of one live memory, as redacted lines, a long line as its \
      head and tail (its recorded span, or the turn it was saved from). `missing` says why there \
-     is none.";
+     is none; `title` is the conversation's, when it still exists and has one.";
 
 pub const CORRECT_ID: &str = "memory::correct";
 pub const CORRECT_DESC: &str = "Internal: replace a memory its source transcript contradicts. One append writes the new \
      record (the old provenance and statement date, plus the reason) and retires the old one \
-     into it; `expected_memory` must still match the old record.";
+     into it; `expected_memory` must still match the old record. `keep_count` is a person \
+     rewording their own memory: the count, the pin and the date it was learnt stay.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TranscriptRequest {
@@ -38,6 +40,10 @@ pub struct TranscriptResponse {
     /// `too_long`, `unreadable` or `empty`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
+    /// The title of the conversation it came from. Absent when it has none,
+    /// was deleted, or session-manager did not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 pub async fn transcript(
@@ -47,24 +53,30 @@ pub async fn transcript(
     crate::scope::human_only(TRANSCRIPT_ID)?;
     let bank_name = crate::scope::request_bank(deps, req.bank).await?;
     let bank = deps.store().await.bank(&bank_name).await?;
-    let missing = |missing: &str| TranscriptResponse {
+    let missing = |missing: &str, title: Option<String>| TranscriptResponse {
         lines: Vec::new(),
         missing: Some(missing.into()),
+        title,
     };
     let Some(memory) = bank.get(&req.id).await.filter(Memory::is_live) else {
-        return Ok(missing("not_found"));
+        return Ok(missing("not_found", None));
+    };
+    let source = memory.source.unwrap_or_default();
+    let title = match source.session_id.as_deref() {
+        Some(session) => crate::titles::title(&deps.iii, session).await,
+        None => None,
     };
     // Its text no longer matches the span it was read from.
     if fingerprint(&memory.text) != memory.id {
-        return Ok(missing("edited"));
+        return Ok(missing("edited", title));
     }
-    let source = memory.source.unwrap_or_default();
     Ok(match source::read(&deps.iii, &source).await? {
         Ok(lines) => TranscriptResponse {
             lines,
             missing: None,
+            title,
         },
-        Err(why) => missing(why),
+        Err(why) => missing(why, title),
     })
 }
 
@@ -82,6 +94,13 @@ pub struct CorrectRequest {
     /// The snapshot of the memory the correction was judged on, as
     /// `memory::supersede` takes it.
     pub expected_memory: serde_json::Value,
+    /// A person rewording their own memory: the new record keeps how many
+    /// times it was said, its pin and the date it was learnt, and is stated
+    /// now. A pinned memory is accepted, and so are words forgotten or
+    /// replaced before. Default false: a model's rewording starts its own
+    /// count and never touches a pinned memory.
+    #[serde(default)]
+    pub keep_count: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -118,7 +137,7 @@ pub async fn correct(deps: &Deps, req: CorrectRequest) -> Result<CorrectResponse
     if !crate::store::snapshot_matches(&old, &req.expected_memory)? {
         return Ok(skipped("changed"));
     }
-    if old.pinned {
+    if old.pinned && !req.keep_count {
         return Ok(skipped("pinned"));
     }
     if fingerprint(&old.text) != old.id {
@@ -143,6 +162,9 @@ pub async fn correct(deps: &Deps, req: CorrectRequest) -> Result<CorrectResponse
     if id == old.id {
         return Ok(skipped("no_change"));
     }
+    if req.keep_count {
+        return reword(deps, &bank, old, text, &reason).await;
+    }
     match bank.get(&id).await {
         // The right text is already a live memory (a torn earlier attempt,
         // or a fact stated elsewhere): the wrong one retires into it. Its
@@ -162,8 +184,9 @@ pub async fn correct(deps: &Deps, req: CorrectRequest) -> Result<CorrectResponse
                 Err(MemoryError::InvalidInput(_)) => return Ok(skipped("changed")),
                 Err(e) => return Err(e),
             };
+            let cause = Cause::by(By::Nightly).why(Some(&reason));
             deps.emitter
-                .item_with(ItemEvent::Superseded, &bank_name, &retired, Some(&reason))
+                .item(ItemEvent::Superseded, &bank, &retired, cause)
                 .await;
             return Ok(CorrectResponse {
                 corrected: true,
@@ -210,16 +233,76 @@ pub async fn correct(deps: &Deps, req: CorrectRequest) -> Result<CorrectResponse
     else {
         return Ok(skipped("changed"));
     };
+    let cause = Cause::by(By::Nightly).why(Some(&reason));
     deps.emitter
-        .item_with(ItemEvent::Created, &bank_name, &replacement, Some(&reason))
+        .item(ItemEvent::Created, &bank, &replacement, cause)
         .await;
     deps.emitter
-        .item_with(ItemEvent::Superseded, &bank_name, &retired, Some(&reason))
+        .item(ItemEvent::Superseded, &bank, &retired, cause)
         .await;
     crate::embed_client::spawn_backfill(deps, &bank_name);
     Ok(CorrectResponse {
         corrected: true,
         memory: Some(replacement),
+        superseded: Some(retired),
+        skipped: None,
+    })
+}
+
+/// A person's new words for `old`, which they keep count of: the same
+/// memory, said now. Words already told as another memory are left to the
+/// caller (`text_exists`): joining two is `memory::supersede`'s.
+async fn reword(
+    deps: &Deps,
+    bank: &crate::store::Bank,
+    old: Memory,
+    text: String,
+    reason: &str,
+) -> Result<CorrectResponse, MemoryError> {
+    let id = fingerprint(&text);
+    let before = bank.get(&id).await;
+    if before.as_ref().is_some_and(Memory::is_live) {
+        return Ok(skipped("text_exists"));
+    }
+    let now = crate::types::stated_now_ms();
+    let mut memory = Memory {
+        id: id.clone(),
+        text,
+        source: Some(Provenance {
+            correction_reason: Some(reason.into()),
+            ..old.source.clone().unwrap_or_default()
+        }),
+        updated_at: now,
+        stated_at: Some(now),
+        // Over the tombstone of words told before, which replay would keep.
+        revision: before.as_ref().map_or(0, |m| m.revision + 1),
+        ..old.clone()
+    };
+    memory.make_theirs();
+    let retired = Memory {
+        invalid_at: Some(now),
+        superseded_by: Some(id),
+        updated_at: now,
+        revision: old.revision + 1,
+        ..old.clone()
+    };
+    if !bank
+        .commit_all(vec![(memory.clone(), before), (retired.clone(), Some(old))])
+        .await?
+    {
+        return Ok(skipped("changed"));
+    }
+    let cause = Cause::by(By::You).why(Some(reason));
+    deps.emitter
+        .item(ItemEvent::Created, bank, &memory, cause)
+        .await;
+    deps.emitter
+        .item(ItemEvent::Superseded, bank, &retired, cause)
+        .await;
+    crate::embed_client::spawn_backfill(deps, &bank.name);
+    Ok(CorrectResponse {
+        corrected: true,
+        memory: Some(memory),
         superseded: Some(retired),
         skipped: None,
     })

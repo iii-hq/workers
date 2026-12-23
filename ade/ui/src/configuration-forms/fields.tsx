@@ -12,7 +12,7 @@ import {
   StatusPanel,
   Switch,
 } from '@iii-dev/console-ui'
-import { LoaderCircle, Trash2 } from 'lucide-react'
+import { LoaderCircle, Trash2 } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { HUB_WORKER, type JudgeSetup, judgeOptions, useJudgeProviders, useJudgeSetup } from './judge-providers'
 import { ConfigurationHostContext, modelFieldState, useModelCatalog } from './model-catalog'
@@ -50,6 +50,9 @@ import {
   isRawTypedValue,
   type JsonObject,
   joinPath,
+  jsonChoice,
+  jsonChoiceValue,
+  jsonSelectLiteralForRawValue,
   numberLiteralForRawValue,
   pointerFor,
   selectLiteralForRawValue,
@@ -191,28 +194,32 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
       )
     }
   } else if (field.kind === 'select') {
+    // A `json` select shows the stored value's JSON text and stores a choice's parsed value.
+    const shown = field.json ? jsonChoice(value, field.defaultValue) : value
+    const store = (next: string) => setFieldValue(context, path, field.json ? jsonChoiceValue(next) : next)
     // An optional select stored as "" is unset, not an unknown literal.
-    const selected = typeof value === 'string' && !(field.optional && value === '') ? value : undefined
+    const selected = typeof shown === 'string' && !(field.optional && shown === '') ? shown : undefined
     const choices = field.optionsFrom ? mergeChoices(field.options, remote, selected) : field.options
     const knownSelection = choices.some((option) => option.value === selected)
     if (selected !== undefined && !knownSelection) {
-      const fallback = choices[0]?.value ?? ''
-      const replacement = selectLiteralForRawValue(
-        selected,
-        choices.map((option) => option.value),
-        fallback,
-      )
+      const fallback = field.rawFallback ?? choices[0]?.value ?? ''
+      const values = choices.map((option) => option.value)
+      // A `json` select's raw value is the stored string, not its JSON text.
+      const replacement =
+        field.json && typeof value === 'string'
+          ? jsonSelectLiteralForRawValue(value, values, fallback)
+          : selectLiteralForRawValue(selected, values, fallback)
       const replacementLabel = choices.find((option) => option.value === replacement)?.label ?? replacement
       control = (
         <RawScalarControl
           id={id}
           label={field.label}
-          value={selected}
+          value={field.json && typeof value === 'string' ? value : selected}
           replacementLabel={replacementLabel}
           error={error}
           errorId={errorId}
           onChange={(next) => setFieldValue(context, path, next)}
-          onUseLiteral={() => setFieldValue(context, path, replacement)}
+          onUseLiteral={() => store(replacement)}
         />
       )
     } else {
@@ -224,9 +231,9 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
             label,
             title: description,
           }))}
-          onChange={(next) => setFieldValue(context, path, next)}
+          onChange={store}
           allowEmpty={field.optional}
-          emptyLabel="Not set"
+          emptyLabel={field.emptyLabel ?? 'Not set'}
           onClear={field.optional ? () => context.onChange(deleteAtPath(context.root, path)) : undefined}
           placeholder={field.placeholder}
           aria-label={field.label}
@@ -343,7 +350,11 @@ function ModelField({
   const stored = atPath(context.root, path)
   const model = typeof stored === 'string' && stored !== '' ? stored : null
   const automatic = field.automatic === true
-  const state = modelFieldState({ ...catalog, stored: model, automatic })
+  const localOnly = field.localOnlyKey
+    ? atPath(context.root, [...path.slice(0, -1), field.localOnlyKey]) === true
+    : false
+  const providers = localOnly ? catalog.providers.filter((provider) => provider.local) : catalog.providers
+  const state = modelFieldState({ ...catalog, providers, stored: model, automatic })
   const storedLevel = thinkingPath ? atPath(context.root, thinkingPath) : undefined
   const thinkingLevel =
     typeof storedLevel === 'string' && storedLevel !== '' ? storedLevel : (field.thinkingDefault ?? 'default')
@@ -393,7 +404,7 @@ function ModelField({
             }}
           >
             {catalog.loading ? <LoaderCircle className="iii-ui-spin" aria-hidden /> : null}
-            {catalog.loading ? 'Retrying…' : 'Retry'}
+            {catalog.loading ? 'Retrying' : 'Retry'}
           </Button>
         }
       />
@@ -401,8 +412,10 @@ function ModelField({
       <StatusPanel
         id={noticeId}
         variant="warn"
-        headline="No provider can serve this call"
-        detail="It fails until a provider is signed in or a model is chosen."
+        headline={localOnly ? 'No chat model runs on this machine' : 'No provider can serve this call'}
+        detail={
+          localOnly ? 'Start a local provider or turn Local only off.' : 'Sign in to a provider or choose a model.'
+        }
       />
     ) : null
 
@@ -498,21 +511,19 @@ function setupCopy(setup: JudgeSetup) {
     headline: starting
       ? `${names} ${setup.start.length > 1 ? 'are' : 'is'} not running`
       : hub
-        ? 'No judge installed'
-        : 'No judge provider installed',
+        ? 'No decision model installed'
+        : 'No decision model to ask',
     detail: starting
-      ? 'computer::run asks the judge to pick each step, so runs answer judge_unavailable until it is back.'
+      ? 'Computer runs use it to pick each step. They fail until it is back.'
       : hub
-        ? 'computer::run asks a judge to pick each step. Installing adds the judge hub with TypeSafe, which needs a TYPESAFE_API_KEY.'
-        : 'The judge hub is running but has no judge-<provider> worker to ask. TypeSafe needs a TYPESAFE_API_KEY.',
+        ? 'Computer runs use one to pick each step. This adds TypeSafe, which needs a TYPESAFE_API_KEY.'
+        : 'Add a judge-<provider> worker. TypeSafe needs a TYPESAFE_API_KEY.',
     action: starting ? `Start ${names}` : `Install ${names}`,
-    busy: starting ? `Starting ${names}…` : `Installing ${names}…`,
+    busy: starting ? `Starting ${names}` : `Installing ${names}`,
     failed: starting ? `Could not start ${names}` : `Could not install ${names}`,
     command: [
       ...setup.start.map((name) => `iii call compose::restart container=${name}`),
-      ...(setup.add.length > 0
-        ? [`iii call compose::add ${setup.add.map((name) => `worker=${name}`).join(' ')}`]
-        : []),
+      ...(setup.add.length > 0 ? [`iii call compose::add ${setup.add.map((name) => `worker=${name}`).join(' ')}`] : []),
     ].join('\n'),
   }
 }
@@ -543,7 +554,7 @@ function JudgeProviderControl({
     notice = (
       <StatusPanel
         variant="warn"
-        headline="Could not list judge providers"
+        headline="Could not list decision models"
         detail={judges.error}
         action={
           <Button type="button" variant="ghost" size="sm" onClick={judges.reload}>
@@ -587,7 +598,7 @@ function JudgeProviderControl({
         headline={`judge-${selected} is not installed`}
         detail={
           <>
-            computer::run answers judge_unavailable until it is. Pick an installed provider, or add it:
+            Computer runs fail until it is. Pick another, or add it:
             <span className="console-worker-config-command">iii call compose::add worker=judge-{selected}</span>
           </>
         }
@@ -601,12 +612,10 @@ function JudgeProviderControl({
     notice = (
       <StatusPanel
         variant="warn"
-        headline="No judge provider is ready"
+        headline="No decision model is ready"
         detail={`${judges.providers
           .map((provider) => `judge-${provider.key}: ${provider.problem}`)
-          .join(
-            '. ',
-          )}. Set the key in that worker's settings, or add a local provider such as judge-decider, which needs no key.`}
+          .join('. ')}. Set a key in that worker's settings, or add judge-decider, which needs none.`}
       />
     )
   }
@@ -631,9 +640,9 @@ function JudgeProviderControl({
           options={options}
           onChange={(next) => context.onChange(setAtPath(context.root, path, next))}
           allowEmpty
-          emptyLabel="Judge default"
+          emptyLabel="Default decision model"
           onClear={() => context.onChange(deleteAtPath(context.root, path))}
-          placeholder={loading ? 'Looking for judges…' : 'Judge default'}
+          placeholder={loading ? 'Looking for decision models' : 'Default decision model'}
           disabled={loading || options.length === 0}
           aria-busy={loading}
           aria-label={field.label}
@@ -865,7 +874,7 @@ function DynamicMapField({
         <SettingsRow
           label={field.label}
           description={field.description}
-          meta={`Existing ${kind} value is preserved unchanged.`}
+          meta={`Keeps the existing ${kind} value.`}
           action={
             <Button
               type="button"
@@ -1582,7 +1591,7 @@ function PermissionRuleEditor({
         {!structured ? (
           <SettingsRow
             label="Function pattern"
-            description="Prefix with ! to deny. Globs such as shell::* are supported."
+            description="Start with ! to deny. Globs like shell::* work."
             control={
               <Input
                 value={typeof rule === 'string' ? rule : ''}
@@ -1624,7 +1633,7 @@ function PermissionRuleEditor({
             />
             <SettingsRow
               label="Rule ID"
-              description="Optional identifier shown when this rule makes a decision."
+              description="Optional. Shown when this rule decides."
               control={
                 <Input
                   value={typeof object.rule_id === 'string' ? object.rule_id : ''}
@@ -1636,7 +1645,7 @@ function PermissionRuleEditor({
             />
             <SettingsRow
               label="Permission modes"
-              description="No selected modes means the rule applies in every mode."
+              description="None selected means every mode."
               layout="stacked"
               control={
                 <div className="console-worker-config-rule-modes">
@@ -1685,7 +1694,7 @@ function PermissionArguments({ value, onChange }: { value: JsonObject; onChange(
     <div className="console-worker-config-composite" role="listitem">
       <SettingsRow
         label="Argument constraints"
-        description="Match a payload field by exact value or regular expression."
+        description="Match a payload field by value or regex."
         action={
           <Button
             type="button"
@@ -1940,7 +1949,7 @@ function VariantField({
     selectOptions.unshift({
       value: selected,
       label: `Unrecognized: ${selected}`,
-      title: 'This adapter is not recognized by this ADE version.',
+      title: 'This ADE version doesn’t know this adapter.',
     })
   }
 
@@ -1958,9 +1967,7 @@ function VariantField({
           label="Type"
           description={
             option?.description ??
-            (unknownOption
-              ? `“${selected}” is not recognized by this ADE version. Its saved value is preserved.`
-              : undefined)
+            (unknownOption ? 'This ADE version doesn’t know this adapter. Its saved value is kept.' : undefined)
           }
           meta={
             error ? (
@@ -2007,8 +2014,8 @@ function VariantField({
               label="Adapter settings"
               description={
                 unknownOption
-                  ? 'These settings belong to an adapter this ADE does not recognize. You can edit them without changing their JSON shape.'
-                  : `This saved value is not an object, so ${option?.label ?? 'the adapter'} fields cannot be shown. Edit it below or replace it explicitly.`
+                  ? 'This ADE version doesn’t know this adapter. You can still edit its settings.'
+                  : `This saved value isn’t an object, so ${option?.label ?? 'the adapter'} fields can’t show. Edit it below or replace it.`
               }
               action={
                 option ? (
@@ -2017,9 +2024,7 @@ function VariantField({
                     variant="ghost"
                     size="sm"
                     onClick={() => {
-                      const defaultContent = Object.hasOwn(optionDefaults, contentKey)
-                        ? optionDefaults[contentKey]
-                        : {}
+                      const defaultContent = Object.hasOwn(optionDefaults, contentKey) ? optionDefaults[contentKey] : {}
                       context.onChange(setAtPath(context.root, [...path, contentKey], defaultContent))
                     }}
                   >

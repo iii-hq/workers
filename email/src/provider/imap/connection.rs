@@ -15,20 +15,40 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::config::{ImapConfig, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
+use crate::provider::credential::{Credential, LoginError, XOAuth2, login_with_refresh};
 
 use super::Session;
+
+/// A logged-in session with `folder` selected.
+pub struct Opened {
+    pub session: Session,
+    /// Unix seconds the access token it logged in with stops being valid,
+    /// when it logged in with one whose store said.
+    pub expires_at: Option<i64>,
+}
 
 pub async fn open_and_select(
     account: &str,
     folder: &str,
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
-) -> Result<Session, Error> {
-    let cred = match cfg.credential() {
-        Some(cred) => cred,
-        None => fetch_credential(account).await?,
-    };
-    open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await
+) -> Result<Opened, Error> {
+    login_with_refresh(
+        account,
+        "E616",
+        cfg.credential(),
+        cfg.username.as_deref(),
+        || fetch_credential(account),
+        |cred| async move {
+            let session =
+                open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await?;
+            Ok(Opened {
+                session,
+                expires_at: cred.expires_at(),
+            })
+        },
+    )
+    .await
 }
 
 pub async fn open_and_select_with_cred(
@@ -36,17 +56,8 @@ pub async fn open_and_select_with_cred(
     folder: &str,
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
-    cred: &Value,
-) -> Result<Session, Error> {
-    let user = cred
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| handler_err("E608", "credential missing `username`"))?;
-    let pass = cred
-        .get("password")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| handler_err("E608", "credential missing `password`"))?;
-
+    cred: &Credential,
+) -> Result<Session, LoginError> {
     let tcp = tokio::time::timeout(
         Duration::from_millis(connect_timeout_ms),
         TcpStream::connect((cfg.host.as_str(), cfg.port)),
@@ -64,7 +75,8 @@ pub async fn open_and_select_with_cred(
         return Err(handler_err(
             "E615",
             "plain (non-TLS) imap is refused; set imap.tls: true",
-        ));
+        )
+        .into());
     }
 
     let tls = build_tls_connector()?;
@@ -77,10 +89,7 @@ pub async fn open_and_select_with_cred(
         .map_err(|e| handler_err("E614", &format!("imap TLS handshake failed: {e}")))?;
 
     let client = async_imap::Client::new(stream);
-    let mut session = tokio::time::timeout(timeout, client.login(user, pass))
-        .await
-        .map_err(|_| handler_err("E616", &format!("imap login timed out for {account}")))?
-        .map_err(|(e, _)| handler_err("E616", &format!("imap login failed for {account}: {e}")))?;
+    let mut session = login(client, cred, account, timeout).await?;
 
     let caps = tokio::time::timeout(timeout, session.capabilities())
         .await
@@ -100,7 +109,8 @@ pub async fn open_and_select_with_cred(
                 "imap server {} does not advertise IDLE; refusing to fall back to polling",
                 cfg.host
             ),
-        ));
+        )
+        .into());
     }
 
     tokio::time::timeout(timeout, session.select(folder))
@@ -152,10 +162,10 @@ pub async fn run_until_shutdown(
         )
         .await
         {
-            Ok(s) => {
+            Ok(opened) => {
                 let mut g = attempts.lock().await;
                 *g = 0;
-                s
+                opened.session
             }
             Err(e) => {
                 tracing::warn!(
@@ -181,6 +191,71 @@ pub async fn run_until_shutdown(
 
         let mut g = attempts.lock().await;
         *g = (*g).saturating_add(1);
+    }
+}
+
+/// Logs `client` in with `cred`: `LOGIN` for a password, `AUTHENTICATE
+/// XOAUTH2` for an OAuth token.
+pub async fn login<T>(
+    mut client: async_imap::Client<T>,
+    cred: &Credential,
+    account: &str,
+    timeout: Duration,
+) -> Result<async_imap::Session<T>, LoginError>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let timed_out = || handler_err("E616", &format!("imap login timed out for {account}"));
+    match cred {
+        Credential::Password { username, password } => {
+            tokio::time::timeout(timeout, client.login(username, password))
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(|(e, _)| {
+                    LoginError::Failed(handler_err(
+                        "E616",
+                        &format!("imap login failed for {account}: {e}"),
+                    ))
+                })
+        }
+        Credential::OAuth {
+            username,
+            access_token,
+            ..
+        } => {
+            // AUTHENTICATE reads the first response as its continuation, so
+            // the server greeting has to be consumed first.
+            match tokio::time::timeout(timeout, client.read_response()).await {
+                Err(_) => return Err(handler_err("E614", "imap greeting timed out").into()),
+                Ok(Some(Ok(_))) => {}
+                Ok(Some(Err(e))) => {
+                    return Err(handler_err("E614", &format!("imap greeting failed: {e}")).into());
+                }
+                Ok(None) => {
+                    return Err(
+                        handler_err("E614", "imap server closed before its greeting").into(),
+                    );
+                }
+            }
+            tokio::time::timeout(
+                timeout,
+                client.authenticate("XOAUTH2", XOAuth2::new(username, access_token)),
+            )
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|(e, _)| {
+                let err = handler_err(
+                    "E616",
+                    &format!("imap XOAUTH2 login failed for {account}: {e}"),
+                );
+                // `NO` is the server turning the token down; anything else
+                // (`BAD`, a dropped socket) is not fixed by a new token.
+                match e {
+                    async_imap::error::Error::No(_) => LoginError::Refused(err),
+                    _ => LoginError::Failed(err),
+                }
+            })
+        }
     }
 }
 

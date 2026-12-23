@@ -45,7 +45,6 @@ const humanFacingPrimitives = [
   'Selector.tsx',
   'StatusPanel.tsx',
   'Tabs.tsx',
-  'Tooltip.tsx',
 ]
 
 const globalSelectorChrome = [
@@ -103,7 +102,9 @@ describe('Console typography contract', () => {
 
     expect(css).not.toMatch(/font-family:\s*var\(--font-mono\)/)
     expect(css).not.toMatch(/text-transform:\s*(?:lowercase|uppercase)/)
-    expect(css).toMatch(/\.iii-ui-tab\s*\{[^}]*font-weight:\s*600;/s)
+    expect(css).toMatch(
+      /\.iii-ui-tab\s*\{[^}]*font-weight:\s*var\(--font-weight-semibold\);/s,
+    )
   })
 
   it('keeps global selector chrome sans and naturally cased', () => {

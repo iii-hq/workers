@@ -35,7 +35,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&JudgeConfig>) -> Res
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "Judge",
-        description: "Default judge provider: the judge-<provider> worker forwarded calls go to.",
+        description: "Which decision model answers by default.",
         schema: JudgeConfig::json_schema(),
         default_value: JudgeConfig::default().to_json(),
     };

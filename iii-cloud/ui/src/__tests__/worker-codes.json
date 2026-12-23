@@ -444,6 +444,10 @@
     "message": "A deploy of {} is already being sent."
   },
   {
+    "code": "VALUES_CHANGED",
+    "message": "Values were saved for {} after this check, and iii cloud's plan reads them. Check again, then deploy."
+  },
+  {
     "code": "SOURCE_CHANGED",
     "message": "{}'s source or compose file changed after this check. Check again."
   },
@@ -674,6 +678,18 @@
   {
     "code": "NAME_NOT_ALLOWED",
     "message": "Names that start with III_ or IIICLOUD_ are iii cloud's own."
+  },
+  {
+    "code": "NOT_AUTHORIZED",
+    "message": "The person asked a question: nothing is changed, checked or deployed until they authorize a fix on the page (Fix, or words that say to fix it). Answer, and say what you would change."
+  },
+  {
+    "code": "WRONG_CHAT",
+    "message": "This chat is not the selected environment's any more. Look again before you send."
+  },
+  {
+    "code": "ALREADY_BOUND",
+    "message": "This hand-off already has its chat."
   },
   {
     "code": "NOT_ANSWERABLE",

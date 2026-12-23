@@ -1,0 +1,142 @@
+{
+  "function_id": "browser::auto-fetch",
+  "description": "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which one the result came from.",
+  "request_schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      },
+      "selectors": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "css": {
+              "type": "string"
+            },
+            "xpath": {
+              "type": "string"
+            },
+            "regex": {
+              "type": "string"
+            },
+            "attr": {
+              "type": "string",
+              "description": "extract this attribute instead of text"
+            },
+            "html": {
+              "type": "boolean",
+              "description": "extract inner HTML instead of text"
+            },
+            "all": {
+              "type": "boolean",
+              "description": "return every match as a list"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "include_html": {
+        "type": "boolean"
+      },
+      "include_metadata": {
+        "type": "boolean",
+        "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"
+      },
+      "include_links": {
+        "type": "boolean",
+        "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "markdown",
+          "text"
+        ],
+        "description": "render page body to this format"
+      },
+      "main_content_only": {
+        "type": "boolean",
+        "description": "strip nav/scripts/hidden before rendering"
+      },
+      "css_selector": {
+        "type": "string",
+        "description": "scope the render to this CSS subtree (e.g. a page's content div)"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "response_schema": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "url": {
+        "type": "string"
+      },
+      "headers": {
+        "type": "object"
+      },
+      "cookies": {
+        "type": "object"
+      },
+      "encoding": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "extracted": {
+        "type": "object"
+      },
+      "html": {
+        "type": "string"
+      },
+      "content": {
+        "type": "string",
+        "description": "markdown/text render when `format` requested"
+      },
+      "format": {
+        "type": "string"
+      },
+      "metadata": {
+        "type": "object",
+        "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null"
+      },
+      "links": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit"
+      },
+      "tier": {
+        "type": "string",
+        "enum": [
+          "http",
+          "dynamic"
+        ],
+        "description": "which tier produced the page"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "present when the page needed Chromium but the HTTP page was kept, saying why"
+      }
+    }
+  }
+}

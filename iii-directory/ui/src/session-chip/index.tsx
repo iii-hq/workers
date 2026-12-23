@@ -36,7 +36,7 @@ import {
   TooltipTrigger,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { ArrowLeftRight, ChevronDown, Plus } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
 
 /** Namespaced so the per-session function ids can't collide with another
@@ -312,37 +312,39 @@ export function createSystemPromptChip(host: Host) {
     return (
       <>
         <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="dir-ui-sysprompt-chip"
-              onClick={openDialog}
-              aria-haspopup="dialog"
-            >
-              {/* A prompt name is a filename, not a label: the row's uppercase is
-              a style rule and would misreport `pt-BR` as `PT-BR`, so print it
-              as authored. `default` is not a filename — it is a state word,
-              and it keeps the row's casing like CTX / EXPORT / READY. */}
-              {active ? (
-                <span className="dir-ui-sysprompt-name">{active.name}</span>
-              ) : (
-                'default'
-              )}
-              {/* The strategy as a glyph rather than a word. `+` is "the built-in
-              AND this one"; the swap arrows are "this one INSTEAD of it" —
-              the two silhouettes differ enough to tell apart at a glance,
-              which a pair of same-length uppercase words did not. The word
-              itself survives in the tooltip and in the dialog's opening
-              sentence, so nothing depends on reading the icon cold. */}
-              {strategy === 'enrich' ? (
-                <Plus aria-hidden className="dir-ui-sysprompt-strategy" />
-              ) : strategy === 'replace' ? (
-                <ArrowLeftRight aria-hidden className="dir-ui-sysprompt-strategy" />
-              ) : null}
-              {/* Says "this opens something" — the row is otherwise all read-outs. */}
-              <ChevronDown aria-hidden className="dir-ui-sysprompt-caret" />
-            </button>
-          </TooltipTrigger>
+          <TooltipTrigger
+            render={
+                <button
+                  type="button"
+                  className="dir-ui-sysprompt-chip"
+                  onClick={openDialog}
+                  aria-haspopup="dialog"
+                >
+                  {/* A prompt name is a filename, not a label: the row's uppercase is
+                  a style rule and would misreport `pt-BR` as `PT-BR`, so print it
+                  as authored. `default` is not a filename — it is a state word,
+                  and it keeps the row's casing like CTX / EXPORT / READY. */}
+                  {active ? (
+                    <span className="dir-ui-sysprompt-name">{active.name}</span>
+                  ) : (
+                    'default'
+                  )}
+                  {/* The strategy as a glyph rather than a word. `+` is "the built-in
+                  AND this one"; the swap arrows are "this one INSTEAD of it" —
+                  the two silhouettes differ enough to tell apart at a glance,
+                  which a pair of same-length uppercase words did not. The word
+                  itself survives in the tooltip and in the dialog's opening
+                  sentence, so nothing depends on reading the icon cold. */}
+                  {strategy === 'enrich' ? (
+                    <Plus aria-hidden className="dir-ui-sysprompt-strategy" />
+                  ) : strategy === 'replace' ? (
+                    <ArrowLeftRight aria-hidden className="dir-ui-sysprompt-strategy" />
+                  ) : null}
+                  {/* Says "this opens something" — the row is otherwise all read-outs. */}
+                  <ChevronDown aria-hidden className="dir-ui-sysprompt-caret" />
+                </button>
+            }
+          />
           <TooltipContent>
             {active
               ? `system prompt: ${active.name} (${active.strategy}) — click to read it`

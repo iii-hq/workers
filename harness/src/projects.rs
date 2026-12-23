@@ -14,6 +14,7 @@
 //! folder may sit in only one project; a folder nested inside another
 //! project's folder is allowed.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,8 +30,23 @@ use crate::types::message::AgentMessage;
 const STORE_VERSION: u32 = 2;
 /// Project ids are `prj_` + a ULID.
 pub const ID_PREFIX: &str = "prj_";
-/// The project colours (the clients' six hues).
-pub const COLORS: [&str; 6] = ["blue", "purple", "teal", "green", "amber", "rose"];
+/// The project colours (the clients' twelve swatches). The first six are
+/// the original hues, kept by id so stored projects stay valid; the clients
+/// paint them as Sky, Lavender, Aqua, Mint, Honey and Rose.
+pub const COLORS: [&str; 12] = [
+    "blue",
+    "purple",
+    "teal",
+    "green",
+    "amber",
+    "rose",
+    "peach",
+    "periwinkle",
+    "coral",
+    "matcha",
+    "orchid",
+    "titanium",
+];
 pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_FOLDERS: usize = 20;
 /// `metadata.project_id` value for a conversation kept out of every project
@@ -46,7 +62,8 @@ pub struct Project {
     pub id: String,
     /// 1-40 characters, trimmed, unique on the engine without regard to case.
     pub name: String,
-    /// One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.
+    /// One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`,
+    /// `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.
     pub color: String,
     /// 1-20 absolute, normalised folders on the engine's computer.
     pub folders: Vec<String>,
@@ -55,11 +72,26 @@ pub struct Project {
     #[serde(default = "default_account")]
     #[schemars(with = "Map<String, Value>")]
     pub account: Value,
+    /// Its account in every other family that pins it, by family id, as
+    /// `account` (harness-hub D112): `{codex: {mode: "pinned", account_id}}`.
+    /// Absent while it follows each one's default account.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub accounts: Value,
     /// The project's autocompact setting (phase 3); `{mode: "inherit"}`
     /// until then. Kept whole, whatever fields it carries.
     #[serde(default = "default_autocompact")]
     #[schemars(with = "Map<String, Value>")]
     pub autocompact: Value,
+    /// Whether the project's Claude Code conversations skip permission
+    /// prompts (claude-code-skip-permissions §2): `{mode: "inherit"}` (the
+    /// default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`.
+    /// A record stored before it reads as inherit; a stored value this
+    /// harness cannot read is kept as written, and counts (and lists) as
+    /// off (D10).
+    #[serde(default = "crate::skip_permissions::default_project_setting")]
+    #[schemars(with = "Map<String, Value>")]
+    pub skip_permissions: Value,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -273,6 +305,41 @@ pub fn validate_account(account: &Value) -> Result<Value, HarnessError> {
     }
 }
 
+/// The accounts of other families, by family id, each as [`validate_account`]
+/// has it. Claude Code's is the project's `account`.
+pub fn validate_accounts(
+    accounts: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, HarnessError> {
+    let checked = |(family, account): (&String, &Value)| {
+        if family == crate::accounts::PROVIDER || !crate::accounts_facade::is_family(family) {
+            return Err(HarnessError::rejected(
+                "invalid_account",
+                "`accounts` goes by account family; Claude Code's account is `account`.",
+                json!({ "family": family }),
+            ));
+        }
+        Ok((family.clone(), validate_account(account)?))
+    };
+    accounts.iter().map(checked).collect()
+}
+
+/// `stored` with the accounts in `patch`: following the default account is
+/// having none.
+fn with_accounts(stored: &Value, patch: BTreeMap<String, Value>) -> Value {
+    let mut accounts = stored.as_object().cloned().unwrap_or_default();
+    for (family, account) in patch {
+        if account == default_account() {
+            accounts.remove(&family);
+        } else {
+            accounts.insert(family, account);
+        }
+    }
+    if accounts.is_empty() {
+        return Value::Null;
+    }
+    Value::Object(accounts)
+}
+
 /// Refuse `name` when another project (not `own_id`) has it, whatever the case.
 pub fn check_name_free(
     name: &str,
@@ -407,6 +474,9 @@ pub struct NewProject {
     /// `{mode: "inherit"}` (the default), `{mode: "off"}` or
     /// `{mode: "tokens", tokens}` (chat-projects phase 3).
     pub autocompact: Option<Value>,
+    /// `{mode: "inherit"}` (the default), `{mode: "on"}` or `{mode: "off"}`
+    /// (claude-code-skip-permissions §2).
+    pub skip_permissions: Option<Value>,
 }
 
 /// The fields an update changes; `None` keeps the stored value.
@@ -416,7 +486,9 @@ pub struct ProjectPatch {
     pub color: Option<String>,
     pub folders: Option<Vec<String>>,
     pub account: Option<Value>,
+    pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
+    pub skip_permissions: Option<Value>,
 }
 
 /// What a write did.
@@ -463,6 +535,12 @@ impl ProjectsStore {
             .map(crate::autocompact::validate_override)
             .transpose()?
             .unwrap_or_else(default_autocompact);
+        let skip_permissions = input
+            .skip_permissions
+            .as_ref()
+            .map(crate::skip_permissions::validate_project_setting)
+            .transpose()?
+            .unwrap_or_else(crate::skip_permissions::default_project_setting);
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -475,7 +553,9 @@ impl ProjectsStore {
             color,
             folders: folders.clone(),
             account,
+            accounts: Value::Null,
             autocompact,
+            skip_permissions,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -508,10 +588,16 @@ impl ProjectsStore {
             .map(|folders| normalize_folders(folders, home))
             .transpose()?;
         let account = patch.account.as_ref().map(validate_account).transpose()?;
+        let accounts = patch.accounts.as_ref().map(validate_accounts).transpose()?;
         let autocompact = patch
             .autocompact
             .as_ref()
             .map(crate::autocompact::validate_override)
+            .transpose()?;
+        let skip_permissions = patch
+            .skip_permissions
+            .as_ref()
+            .map(crate::skip_permissions::validate_project_setting)
             .transpose()?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
@@ -547,8 +633,14 @@ impl ProjectsStore {
         if let Some(account) = account {
             project.account = account;
         }
+        if let Some(accounts) = accounts {
+            project.accounts = with_accounts(&project.accounts, accounts);
+        }
         if let Some(autocompact) = autocompact {
             project.autocompact = autocompact;
+        }
+        if let Some(skip_permissions) = skip_permissions {
+            project.skip_permissions = skip_permissions;
         }
         if *project == before {
             let project = project.clone();
@@ -607,7 +699,9 @@ mod tests {
             color: "blue".into(),
             folders: folders.iter().map(|f| f.to_string()).collect(),
             account: default_account(),
+            accounts: Value::Null,
             autocompact: default_autocompact(),
+            skip_permissions: crate::skip_permissions::default_project_setting(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -757,6 +851,38 @@ mod tests {
         .unwrap();
     }
 
+    // Prevents: the pin of one family lost with another's, Claude Code's
+    // written where released clients don't look, or a stored field this
+    // harness can't read taken for a project's end.
+    #[test]
+    fn each_family_keeps_its_own_account() {
+        let patch = |value: Value| {
+            validate_accounts(&serde_json::from_value(value).unwrap()).map_err(|e| e.to_string())
+        };
+        let pinned = |id: &str| json!({ "mode": "pinned", "account_id": id });
+        let two = patch(json!({ "codex": pinned("work"), "acme": pinned("team") })).unwrap();
+        let stored = with_accounts(&Value::Null, two);
+        let one = patch(json!({ "codex": { "mode": "global" } })).unwrap();
+        let stored = with_accounts(&stored, one);
+        assert_eq!(stored, json!({ "acme": pinned("team") }));
+        let last = patch(json!({ "acme": { "mode": "global" } })).unwrap();
+        assert_eq!(with_accounts(&stored, last), Value::Null);
+        for refused in [
+            json!({ "claude-code": pinned("work") }),
+            json!({ "Codex ": pinned("work") }),
+            json!({ "codex": { "mode": "pinned" } }),
+        ] {
+            assert!(patch(refused).unwrap_err().contains("invalid_account"));
+        }
+
+        let mut project = project("p", "p", &["/w"]);
+        assert_eq!(json!(project).get("accounts"), None);
+        project.accounts = json!("later");
+        let read: Project = serde_json::from_value(json!(project)).unwrap();
+        assert_eq!(read, project);
+        assert_eq!(crate::accounts::pinned_in(&read, "codex"), None);
+    }
+
     #[test]
     fn an_account_is_the_global_or_one_pinned_account() {
         assert_eq!(
@@ -801,6 +927,7 @@ mod tests {
                     folders: vec!["/w/acme".into()],
                     account: Some(pinned.clone()),
                     autocompact: None,
+                    skip_permissions: None,
                 },
                 None,
             )
@@ -816,6 +943,7 @@ mod tests {
                     folders: vec!["/w/other".into()],
                     account: Some(json!({ "mode": "pinned" })),
                     autocompact: None,
+                    skip_permissions: None,
                 },
                 None,
             )
@@ -877,6 +1005,7 @@ mod tests {
                     folders: vec!["/w/acme/web".into(), "/w/acme/api/".into()],
                     account: None,
                     autocompact: None,
+                    skip_permissions: None,
                 },
                 None,
             )
@@ -955,6 +1084,7 @@ mod tests {
             folders: vec![folder.into()],
             account: None,
             autocompact,
+            skip_permissions: None,
         };
         let created = store
             .create(
@@ -1044,6 +1174,190 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(inherit.project.autocompact, json!({ "mode": "inherit" }));
+    }
+
+    /// claude-code-skip-permissions §2: create and update take
+    /// `skip_permissions`, refuse any other shape with `bad_setting`
+    /// (`field: "skip_permissions"`), an update without it keeps it, and
+    /// `list` carries it on every project, a record stored before it
+    /// included.
+    #[tokio::test]
+    async fn create_update_and_list_carry_the_skip_permissions_setting() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("harness-projects.json");
+        let file_str = file.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let input = |name: &str, folder: &str, skip_permissions: Option<Value>| NewProject {
+            name: name.into(),
+            color: "teal".into(),
+            folders: vec![folder.into()],
+            account: None,
+            autocompact: None,
+            skip_permissions,
+        };
+        let plain = store
+            .create(file_str, input("plain", "/w/plain", None), None)
+            .await
+            .unwrap();
+        assert_eq!(plain.project.skip_permissions, json!({ "mode": "inherit" }));
+        let skips = store
+            .create(
+                file_str,
+                input("acme-web", "/w/acme", Some(json!({ "mode": "on" }))),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(skips.project.skip_permissions, json!({ "mode": "on" }));
+
+        let field = |error: &HarnessError| -> Option<String> {
+            let HarnessError::Rejected(wire) = error else {
+                return None;
+            };
+            serde_json::from_str::<Value>(wire).ok()?["field"]
+                .as_str()
+                .map(str::to_string)
+        };
+        for bad in [
+            json!({ "mode": "always" }),
+            json!({ "mode": true }),
+            json!({ "mode": "on", "until": 5 }),
+            json!({}),
+            json!("on"),
+            json!(true),
+            json!([]),
+        ] {
+            let refused = store
+                .create(
+                    file_str,
+                    input("other", "/w/other", Some(bad.clone())),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+            assert_eq!(
+                field(&refused).as_deref(),
+                Some("skip_permissions"),
+                "{bad}"
+            );
+            let refused = store
+                .update(
+                    file_str,
+                    &skips.project.id,
+                    ProjectPatch {
+                        skip_permissions: Some(bad.clone()),
+                        ..ProjectPatch::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+            assert_eq!(
+                field(&refused).as_deref(),
+                Some("skip_permissions"),
+                "{bad}"
+            );
+        }
+        // Nothing refused was written.
+        assert_eq!(store.list(file_str).await.unwrap().revision, 2);
+
+        // An update without the key keeps it.
+        let renamed = store
+            .update(
+                file_str,
+                &skips.project.id,
+                ProjectPatch {
+                    name: Some("acme".into()),
+                    ..ProjectPatch::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.project.skip_permissions, json!({ "mode": "on" }));
+        let asks = store
+            .update(
+                file_str,
+                &skips.project.id,
+                ProjectPatch {
+                    skip_permissions: Some(json!({ "mode": "off" })),
+                    ..ProjectPatch::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(asks.project.skip_permissions, json!({ "mode": "off" }));
+        assert_eq!(asks.revision, 4);
+        // The same value again is a no-op.
+        let same = store
+            .update(
+                file_str,
+                &skips.project.id,
+                ProjectPatch {
+                    skip_permissions: Some(json!({ "mode": "off" })),
+                    ..ProjectPatch::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(same.revision, 4);
+
+        // A record stored before this feature reads as inherit, and the
+        // value is written on the record from then on.
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        raw["projects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("skip_permissions");
+        std::fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let listed = store.list(file_str).await.unwrap();
+        let by_id = |id: &str| {
+            listed
+                .projects
+                .iter()
+                .find(|project| project.id == id)
+                .unwrap()
+                .skip_permissions
+                .clone()
+        };
+        assert_eq!(by_id(&plain.project.id), json!({ "mode": "inherit" }));
+        assert_eq!(by_id(&skips.project.id), json!({ "mode": "off" }));
+        let wire = serde_json::to_value(&listed.projects).unwrap();
+        assert!(
+            wire.as_array()
+                .unwrap()
+                .iter()
+                .all(|project| project["skip_permissions"]["mode"].is_string()),
+            "{wire}"
+        );
+        let back_to_default = store
+            .update(
+                file_str,
+                &skips.project.id,
+                ProjectPatch {
+                    skip_permissions: Some(json!({ "mode": "inherit" })),
+                    ..ProjectPatch::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            back_to_default.project.skip_permissions,
+            json!({ "mode": "inherit" })
+        );
     }
 
     #[tokio::test]

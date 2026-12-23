@@ -25,7 +25,7 @@ export const PAGE_ID = 'iii-cloud'
 export const EVENTS_FN = 'iii::iii-cloud-ui::events'
 export const CALL_IDS = ['connect', 'check', 'secret', 'deploy', 'watch', 'propose'].map((n) => `iii-cloud::${n}`)
 
-export const sha7 = (sha: string) => sha.slice(0, 7)
+export const sha7 = (sha: string | null | undefined) => sha?.slice(0, 7) ?? ''
 
 /**
  * What a deploy takes from, in running text: the branch the person works on, else the folder's, else the commit.
@@ -77,6 +77,17 @@ export const isConnected = (c: Connection) => c.status === 'connected'
 
 export const needsConnect = (s: Status) => !isConnected(s.connection)
 export const needsProject = (s: Status) => !s.project?.workspace
+
+/** The selected cloud project is safe to talk about here: every local and cloud record names the same environment. */
+export function hasAgentContext(s: Status, environmentId?: string): boolean {
+  const p = s.project
+  const env = p?.environment
+  if (!isConnected(s.connection) || !p?.workspace || !p.cloud_project || !env) return false
+  if (environmentId && environmentId !== env.id) return false
+  if (s.check && s.check.environment_id !== env.id) return false
+  if (s.agent?.environment_id && s.agent.environment_id !== env.id) return false
+  return !s.agent?.cloud_project_id || s.agent.cloud_project_id === p.cloud_project.id
+}
 
 export function envName(s: Status): string {
   const p = s.project
@@ -203,6 +214,7 @@ const PLAIN: Record<string, string> = {
   MAIN_MOVED: 'The base branch moved after the check. Check again before you deploy.',
   PLAN_CHANGED: 'The plan changed after the check. Check again before you deploy.',
   SOURCE_CHANGED: 'The source or the compose file changed after the check. Check again before you deploy.',
+  VALUES_CHANGED: 'Values were saved after the check, and iii cloud reads them. Check again before you deploy.',
   NOT_READY: 'The check no longer holds for this deploy. Check again before you deploy.',
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
@@ -263,6 +275,9 @@ const PLAIN: Record<string, string> = {
   NO_AGENT: 'No agent has a chat for this environment.',
   NOT_SENT: "Your agent's chat didn't take the message. Try again, or open the full chat.",
   NOT_OPEN: 'Your agent is not waiting for that answer any more.',
+  NOT_AUTHORIZED: 'You asked a question, so your agent changes nothing. Let it fix, or continue the fix, to go on.',
+  WRONG_CHAT: 'This chat is for another environment now. Look at the page again before you send.',
+  ALREADY_BOUND: 'This hand-off already has its chat.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
   WORKTREE_PATH_TAKEN: 'Remove or rename that folder, then try again.',
@@ -458,7 +473,7 @@ const localEngineFix = (title: string) => {
 }
 
 const AGENT_SENTENCE =
-  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
+  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|\bcall's input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
 /** An UPPER_CASE word that is not a variable's name is a code (`MISSING_WORKER_DIRECTORY`): no person's word. */
 const CODE_WORD = /\b(?!\w*_(?:URL|KEY|SECRET|TOKEN|ID|NAME|PASSWORD|HOST|PORT)\b)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 /** A fix's sentences that a person can read: the agent's instructions, checks and warnings are dropped. */
@@ -670,7 +685,7 @@ export function servingNamed(
   const c = cloud.find((d) => d.id === id)
   const l = s.deploys.find((d) => d.id === id)
   const number = c?.number ?? l?.number
-  const sha = l?.commit.sha ?? c?.commit.sha
+  const sha = l?.commit.sha ?? c?.commit?.sha
   return id && number != null && sha ? { number, sha } : null
 }
 
@@ -706,10 +721,10 @@ export function liveOf(list: CloudDeployment[] | null | undefined, nextCursor?: 
     return {
       label: newest.status === 'failed' ? 'Last deployment failed' : st.label,
       tone: st.tone,
-      sha: newest.commit.sha,
+      sha: newest.commit?.sha ?? null,
     }
   }
-  if (current) return { label: 'Live', tone: 'ok', sha: current.commit.sha }
+  if (current) return { label: 'Live', tone: 'ok', sha: current.commit?.sha ?? null }
   // No current row, but something may be live (a rollback to a deployment beyond the list's first page): the one rule
   // of `listMayHideServing`, so this and the footer cannot disagree; it is live, and the list can't say which.
   if (listMayHideServing({ deployments: list, next_cursor: nextCursor }))
@@ -874,7 +889,7 @@ export function chatDidntStart(s: Status): boolean {
   )
 }
 
-/** The agent is actually working: `starting` or `working`. Not `waiting` (a wake), `stalled` (no progress) or `waiting_for_you` (its question). */
+/** The agent is actually working: `starting` or `working`. Not `waiting` (observing), `stalled` (no progress) or `waiting_for_you` (its question). */
 export const agentWorking = (s: Status) =>
   !!s.agent && ['starting', 'working'].includes(s.agent.state) && !unsent(s.agent)
 
@@ -885,13 +900,13 @@ export const UNSENT = 'Your agent starts when you send it. Choose its model ther
 export const unsent = (a: { state: string; draft?: boolean; session_id?: string | null } | null | undefined) =>
   !!a && a.state === 'starting' && !!a.draft && !a.session_id
 
-const WORKER_WAKES = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
+const WORKER_OBSERVED_ENDS = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
 /** What the agent waits for, after "waits": " for the check to end" for the worker's own texts, else the agent's label quoted (cut at 80). */
 export const waitsFor = (a: { waiting_for?: string | null }) => {
   const w = a.waiting_for?.trim()
   if (!w) return ''
   const cut = w.length > 80 ? `${w.slice(0, 79)}…` : w
-  return WORKER_WAKES.has(w) ? ` for ${w}` : `: "${cut}"`
+  return WORKER_OBSERVED_ENDS.has(w) ? ` for ${w}` : `: "${cut}"`
 }
 
 /** The agent is mid-run on another kind of hand-off: a new request goes to it as a follow-up, not into a new chat. */
@@ -1158,6 +1173,10 @@ export function stageRows(d: Deploy): StageRow[] {
 
 /** First letter upper-cased. */
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** A percentage as the cloud writes it, everywhere: 0%, 0.01%, 0.23%, 4.1%, 5%, 100%. */
+export const percent = (p: number) =>
+  `${p === 0 ? 0 : p < 1 ? Math.max(0.01, Math.round(p * 100) / 100) : Math.round(p * 10) / 10}%`
 
 /** The agent states that count as the agent being at work. */
 export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
@@ -1520,7 +1539,14 @@ export function postgresNote(s: Status): string | null {
 }
 
 /** Deploy refusals that mean the check no longer holds: the only way on is to check again. */
-export const CHECK_AGAIN = new Set(['NOT_READY', 'MAIN_MOVED', 'PLAN_CHANGED', 'PR_HEAD_CHANGED', 'SOURCE_CHANGED'])
+export const CHECK_AGAIN = new Set([
+  'NOT_READY',
+  'MAIN_MOVED',
+  'PLAN_CHANGED',
+  'PR_HEAD_CHANGED',
+  'SOURCE_CHANGED',
+  'VALUES_CHANGED',
+])
 
 /** How a plan's resource kinds read. */
 export const RESOURCE_KIND: Record<string, string> = { postgres: 'Postgres', redis: 'Redis', rabbitmq: 'RabbitMQ' }
@@ -1601,7 +1627,7 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
   }
   const taken = new Map<string, number>()
   const rows: CheckRow[] = [
-    ...brief.agent_problems.map((b) => ({ b, owner: 'agent' })),
+    ...(s.check_baseline ?? brief.agent_problems).map((b) => ({ b, owner: 'agent' })),
     ...brief.person_problems.map((b) => ({ b, owner: 'person' })),
   ]
     // The person's values are the values card's, whatever became of them since: not rows to match, never "fixed".

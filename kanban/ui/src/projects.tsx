@@ -24,7 +24,7 @@ import {
   ArrowUpRight,
   ChevronRight,
   Columns3,
-  FolderOpen,
+  Folder,
   ListFilter,
   Milestone,
   MoreHorizontal,
@@ -32,7 +32,7 @@ import {
   Plus,
   RotateCcw,
   Tag,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Callout, Crumbs, FolderGlyph, LeadPicker, Prop, Section, TonePicker } from './plan/parts'
 import { TicketRows } from './plan/ticket-rows'
@@ -59,7 +59,7 @@ import {
   RELEASES_PAGE_ID,
   type TicketSummary,
 } from './shared'
-import { AssigneeAvatar, assigneeName } from './ui/avatar'
+import { assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { IconAction } from './ui/icon-action'
 import { LabelBadge } from './ui/label-badge'
@@ -111,7 +111,12 @@ export function ProjectsOverview({
   let body: ReactNode
   if (!data) {
     body = error ? (
-      <Notice actionLabel="Retry" detail={error} onAction={() => void reload()} title="The projects could not be read" />
+      <Notice
+        actionLabel="Retry"
+        detail={error}
+        onAction={() => void reload()}
+        title="The projects could not be read"
+      />
     ) : (
       <div aria-busy={loading} aria-label="Loading projects" className="kb-plan-list">
         {[0, 1, 2].map((index) => (
@@ -167,7 +172,7 @@ export function ProjectsOverview({
           </div>
         }
         description="Group tickets by what they belong to. You can start from a label like iii-cloud."
-        icon={FolderOpen}
+        icon={Folder}
         title="No projects yet"
       />
     )
@@ -189,7 +194,13 @@ export function ProjectsOverview({
               <ul className="kb-plan-rows">
                 {items.map((item) => (
                   <li key={item.id}>
-                    <ProjectRow agents={agents} data={data} onOpen={() => onSelect(item.id)} project={item} tickets={tickets} />
+                    <ProjectRow
+                      agents={agents}
+                      data={data}
+                      onOpen={() => onSelect(item.id)}
+                      project={item}
+                      tickets={tickets}
+                    />
                   </li>
                 ))}
               </ul>
@@ -271,7 +282,6 @@ function ProjectRow({
         {project.description ? <span className="kb-plan-row__desc">{project.description}</span> : null}
       </span>
       <span className="kb-plan-row__lead">
-        <AssigneeAvatar agents={agents} id={project.lead} />
         <span className="kb-plan-row__lead-name">{project.lead ? assigneeName(project.lead, agents) : 'No lead'}</span>
       </span>
       <span className="kb-plan-row__badges">
@@ -443,7 +453,10 @@ function ProjectDetail({
           <span className="kb-plan-head__icon">
             <FolderGlyph color={project.color} />
           </span>
-          <StatusBadge title={archived ? 'Derived: archived' : 'Derived: not archived'} tone={archived ? 'ghost' : 'ink'}>
+          <StatusBadge
+            title={archived ? 'Derived: archived' : 'Derived: not archived'}
+            tone={archived ? 'ghost' : 'ink'}
+          >
             {archived ? 'Archived' : 'Active'}
           </StatusBadge>
           {project.source_label ? (
@@ -459,7 +472,14 @@ function ProjectDetail({
             </ShadcnButton>
             <ShadcnDropdownMenu>
               <ShadcnDropdownMenuTrigger
-                render={<ShadcnButton aria-label="More actions for this project" size="icon-sm" type="button" variant="ghost" />}
+                render={
+                  <ShadcnButton
+                    aria-label="More actions for this project"
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  />
+                }
               >
                 <MoreHorizontal size={16} />
               </ShadcnDropdownMenuTrigger>
@@ -537,10 +557,7 @@ function ProjectDetail({
               doneStatus={data.done_status}
               extra={
                 <div className="kb-plan-tile" data-zero={unassigned === 0 ? 'true' : undefined}>
-                  <span className="kb-plan-tile__label">
-                    <AssigneeAvatar agents={agents} id={null} />
-                    Unassigned
-                  </span>
+                  <span className="kb-plan-tile__label">Unassigned</span>
                   <span className="kb-plan-tile__n">{unassigned}</span>
                 </div>
               }
@@ -549,7 +566,15 @@ function ProjectDetail({
 
           {open.length > 0 ? (
             <Section count={open.length} flush title="Not done">
-              <TicketRows agents={agents} canOpenPane={canOpenPane} data={data} host={host} label="Not done" onOpen={onOpenTicket} tickets={open} />
+              <TicketRows
+                agents={agents}
+                canOpenPane={canOpenPane}
+                data={data}
+                host={host}
+                label="Not done"
+                onOpen={onOpenTicket}
+                tickets={open}
+              />
             </Section>
           ) : null}
           {done.length > 0 ? (
@@ -570,7 +595,15 @@ function ProjectDetail({
               title={doneHeading}
             >
               {showDone ? (
-                <TicketRows agents={agents} canOpenPane={canOpenPane} data={data} host={host} label={doneHeading} onOpen={onOpenTicket} tickets={done} />
+                <TicketRows
+                  agents={agents}
+                  canOpenPane={canOpenPane}
+                  data={data}
+                  host={host}
+                  label={doneHeading}
+                  onOpen={onOpenTicket}
+                  tickets={done}
+                />
               ) : null}
             </Section>
           ) : null}
@@ -580,10 +613,20 @@ function ProjectDetail({
         <aside aria-label="Project details" className="kb-plan-detail__aside">
           <Section title="Details">
             <Prop label="Lead">
-              <LeadPicker agents={agents} onChange={(next) => void patchQuietly({ lead: next })} quiet value={project.lead} />
+              <LeadPicker
+                agents={agents}
+                onChange={(next) => void patchQuietly({ lead: next })}
+                quiet
+                value={project.lead}
+              />
             </Prop>
             <Prop label="Color">
-              <TonePicker allowNone onChange={(next) => void patchQuietly({ color: next })} quiet value={project.color} />
+              <TonePicker
+                allowNone
+                onChange={(next) => void patchQuietly({ color: next })}
+                quiet
+                value={project.color}
+              />
             </Prop>
             <Prop label="Tickets">
               <span className="kb-plan-value">{plural(mine.length, 'ticket')}</span>

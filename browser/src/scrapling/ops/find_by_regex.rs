@@ -18,7 +18,7 @@ pub fn op(payload: &Value) -> Result<Value, String> {
         .unwrap_or(true);
 
     let re = text::compile(pattern, !case_sensitive)?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let mut matches = Vec::new();
     for el in dom::descendant_elements(doc.root()) {
         if !dom::first_text_run_nonblank(el) {

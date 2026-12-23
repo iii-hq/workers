@@ -12,7 +12,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Download, MessageSquarePlus, X } from 'lucide-react'
+import { Download, MessageSquarePlus, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BROWSER_ON_DOWNLOAD_CHANGED_FUNCTION_ID,

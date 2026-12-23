@@ -7,7 +7,7 @@
 
 import { Button } from '@iii-dev/console-ui'
 import { useState } from 'react'
-import { Download } from 'lucide-react'
+import { Download } from '@iii-workers/icons'
 
 export interface ExportOptions {
   format: 'svg' | 'png'

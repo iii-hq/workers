@@ -141,7 +141,7 @@ pub async fn status(deps: &Deps, req: StatusRequest) -> Result<Option<Snapshot>,
 }
 
 /// The deletion owner tombstoning `session_id` or one of its durable
-/// ancestors, for regular session work (steps, dispatch, send, spawn, wake).
+/// ancestors, for regular session work (steps, dispatch, send, spawn, notification).
 /// A "live" answer is memoized per session until this process writes or
 /// releases any tombstone (see [`crate::liveness`]); an owner is always read
 /// from state.
@@ -486,7 +486,7 @@ pub async fn run(deps: &Deps, req: StatusRequest) -> Result<Option<Snapshot>, Ha
 
 async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    // Only creation/append admission holds topology, never a running tool or
+    // Only creation/append admission holds topology, never a running function call or
     // a wait on the session lock. Existing spawns finish their metadata write
     // before this enumeration; subsequent spawns see the ancestor guard.
     let topology = deps.topology.lock().await;
@@ -534,7 +534,19 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
     drop(topology);
 
     // Signal EVERY member first, even when the selected root is terminal.
-    // Never interpret a stop acknowledgement as terminality.
+    // Never interpret a stop acknowledgement as terminality. A member another
+    // harness runs (a sub-agent there, chat-harnesses H32) is told to stop
+    // too; its record goes, and its agent is cancelled again, when the
+    // session is deleted (`ext_turn::forget`).
+    for id in &op.members {
+        let stop = super::stop::StopRequest {
+            session_id: id.clone(),
+            ..Default::default()
+        };
+        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+            tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
+        }
+    }
     let mut records = Vec::new();
     for id in &op.members {
         if let Some(record) = state::get_turn_unhydrated(&deps.iii, id, timeout).await? {
@@ -573,7 +585,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         return Err(failure(cancellation_errors.join("; ")));
     }
     loop {
-        // Arm before reading terminal state: covers completion racing the read.
+        // Register the waiter before reading terminal state: covers completion racing the read.
         let notified = deps.deletion_changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -591,7 +603,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
                     .any(|c| c.state == CallState::Dispatched)
                 {
                     return Err(failure(format!(
-                        "{id} has a tool with unknown completion; data retained"
+                        "{id} has a function call with unknown completion; data retained"
                     )));
                 }
             }
@@ -721,6 +733,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::filesystem_grants::purge(&deps.iii, id, timeout).await?;
     crate::budget::purge(deps, id, timeout).await?;
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
+    crate::todo::delete(&deps.iii, id, timeout).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
@@ -904,7 +917,9 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
+        written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -912,7 +927,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     let latest = state::get_turn(&deps.iii, parent, cfg.session_timeout_ms).await?;
     if latest.as_ref().is_some_and(|r| !r.status.is_terminal()) {
         // The active parent keeps its execution and consumes the durable queue.
-        // Do not wait behind its in-flight tools merely to park a notification.
+        // Do not wait behind its in-flight function calls merely to park a notification.
         if let Some(latest) =
             latest.filter(|r| r.status != crate::types::turn::TurnStatus::AwaitingFunctions)
         {
@@ -952,7 +967,10 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                 parent,
                 prior.options.clone(),
                 Some(prior),
-                Some("User cancelled a child subtree".into()),
+                super::send::Opening {
+                    preview: Some("User cancelled a child subtree".into()),
+                    ..Default::default()
+                },
                 &super::send::TurnLineage::continuing(prior),
             )
             .await?;
@@ -1072,6 +1090,45 @@ mod tests {
                 .attempt,
             1
         );
+    }
+
+    // Prevents: a deleted tree whose sub-agent in another harness keeps
+    // working (chat-harnesses H32).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleting_a_tree_stops_a_member_another_harness_runs() {
+        use crate::functions::ext_turn::tests::{Stack, foreign_session, start};
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let turn = start(&stack, "work").await;
+        let mut op = Operation {
+            snapshot: Snapshot {
+                operation_id: "op".into(),
+                attempt: 1,
+                session_id: "parent".into(),
+                status: DeletionStatus::Deleting,
+                deleted_session_ids: vec![],
+                error: None,
+            },
+            deadline: AgentMessage::now_ms() + DEADLINE_MS,
+            members: vec!["parent".into(), "s1".into()],
+            parent: None,
+            name: "parent".into(),
+            planned: true,
+            notified: false,
+        };
+        // What follows the stop (the iii records, the erase) is not this test's.
+        let _ = prepare(&stack.deps, &mut op).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while stack.calls("acp-fake::harness::cancel").is_empty()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            stack.calls("acp-fake::harness::cancel"),
+            vec![json!({ "session_id": "s1", "turn_id": turn })]
+        );
+        assert!(stack.record("s1").await.stopping);
     }
 
     #[test]

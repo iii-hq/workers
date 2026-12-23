@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Skeleton } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowRight, Lock, RotateCcw } from 'lucide-react'
+import { ArrowRight, Lock, RotateCcw } from '@iii-workers/icons'
 import { useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { TypedConfirm } from './CheckStage'
@@ -153,9 +153,9 @@ export function RollbackDialog({
               <span className="iii-cloud-desc">Comes back</span>
               <span className="iii-cloud-rb-id">
                 <span className="iii-cloud-mono iii-cloud-rb-num">#{target.number}</span>
-                <span className="iii-cloud-mono iii-cloud-rb-sha">{sha7(target.commit.sha)}</span>
+                <span className="iii-cloud-mono iii-cloud-rb-sha">{sha7(target.commit?.sha)}</span>
               </span>
-              <span className="iii-cloud-rb-msg">{message(target.commit.message ?? targetLocal?.commit.message)}</span>
+              <span className="iii-cloud-rb-msg">{message(target.commit?.message ?? targetLocal?.commit.message)}</span>
               <span className="iii-cloud-rb-state">
                 <Dot tone="ok" />
                 {wentLive > 0

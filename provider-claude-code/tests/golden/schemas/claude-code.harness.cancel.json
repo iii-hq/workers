@@ -1,0 +1,36 @@
+{
+  "description": "Internal: stops the running turn (Escape in the session).",
+  "function_id": "claude-code::harness::cancel",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The turn to stop.",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "turn_id"
+    ],
+    "title": "CancelRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "cancelling": {
+        "description": "The turn was running and Escape was sent.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "cancelling"
+    ],
+    "title": "CancelResponse",
+    "type": "object"
+  }
+}

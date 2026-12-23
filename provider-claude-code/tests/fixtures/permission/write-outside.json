@@ -1,0 +1,42 @@
+{
+  "recorded": "Claude Code 2.1.346, claude --bg --permission-mode manual, API key (apiKeyHelper) and ANTHROPIC_BASE_URL on a scripted fake upstream, 2026-12-13; paths normalized to /home/dev",
+  "dialog": [
+    "Yes",
+    "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session; Yes, and always allow access to /home/dev/acme/acme-api/src for this session (shift+tab)",
+    "No"
+  ],
+  "hook": {
+    "session_id": "56ce4ebf-0d1b-4091-813e-5f9137eca728",
+    "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-acme-web/56ce4ebf-0d1b-4091-813e-5f9137eca728.jsonl",
+    "cwd": "/home/dev/acme/acme-web",
+    "prompt_id": "962c1556-8538-4883-a737-9ea635da3156",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-opus-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/home/dev/acme/acme-api/src/retry.ts",
+      "content": "export function retry() {\n  return 5;\n}\n"
+    },
+    "permission_suggestions": [
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      },
+      {
+        "type": "addDirectories",
+        "directories": [
+          "/home/dev/acme/acme-api/src"
+        ],
+        "destination": "session"
+      }
+    ]
+  }
+}

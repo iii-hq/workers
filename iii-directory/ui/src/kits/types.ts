@@ -68,10 +68,20 @@ export interface AgentChanges {
   skills_removed?: string[]
 }
 
+/**
+ * Whose skills folder a copy goes to: Claude Code's (`claude-skills/<name>/…`), or the one the other coding agents
+ * read (`agents-skills/<name>/…`).
+ */
+export type SkillTarget = 'claude_code' | 'agents_skills'
+
 export interface PlanFile {
   path: string
   source: string
   kind: 'agent' | 'skill'
+  /** Set for a coding agent's own copy of a skill's file; absent for what iii itself reads. */
+  target?: SkillTarget
+  /** The Claude Code skill (folder name) the file belongs to. */
+  claude_skill?: string
   id: string
   change: Change
   local: LocalState
@@ -166,9 +176,26 @@ export interface Plan {
   warnings: Issue[]
   blocking: Issue[]
   counts: PlanCounts
+  /** Where native Claude Code skills are copied, when the plan was made. */
+  claude_code?: TargetFolder
+  /** Where the other coding agents' copies go, when the plan was made. */
+  agents_skills?: TargetFolder
   created_at: string
   expires_at: string
   review: string
+}
+
+/** A coding agents' skills folder (`claude_skills_folder`, `kit_agents_skills_folder`). */
+export interface TargetFolder {
+  enabled: boolean
+  /** Absolute folder, `null` when disabled. */
+  folder: string | null
+  /** `folder` with the home directory written as `~`. */
+  display: string | null
+  /** The folder, or its parent, exists: the agent has run here. */
+  detected: boolean
+  /** The agents found on this machine that read the folder. */
+  readers?: string[]
 }
 
 export interface PlanContents {
@@ -278,6 +305,7 @@ export interface KitsListing {
 export interface InstalledFile {
   path: string
   kind: 'agent' | 'skill'
+  target?: SkillTarget
   id: string
   state: FileState
   sha256: string

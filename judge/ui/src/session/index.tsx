@@ -10,7 +10,7 @@ import {
   WorkerConfigurationDialog,
   type WorkerConfigurationPanelProps,
 } from '@iii-dev/console-ui'
-import { ArrowLeft, ChevronDown, CircleOff, Info, MousePointerClick, SearchCode, Wrench } from 'lucide-react'
+import { ArrowLeft, ChevronDown, CircleOff, Info, MousePointerClick, SearchCode, Wrench } from '@iii-workers/icons'
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -95,7 +95,7 @@ function JudgeHelp() {
   return (
     <span className="judge-ui-session-help">
       <strong className="judge-ui-session-help-title">Decision model</strong>
-      <span>
+      <span className="judge-ui-session-help-lead">
         A small, fast model that answers the agent’s typed questions (yes or no, pick one, a score) instead of the chat
         model. In this chat it:
       </span>
@@ -104,21 +104,21 @@ function JudgeHelp() {
           <SearchCode size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Function search</span>
-            <span>Picks the right function for a call</span>
+            <span className="judge-ui-session-help-item-description">Picks the right function for a call</span>
           </span>
         </li>
         <li className="judge-ui-session-help-item">
           <Wrench size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Argument repair</span>
-            <span>Fixes a broken function call before it fails</span>
+            <span className="judge-ui-session-help-item-description">Fixes a broken function call before it fails</span>
           </span>
         </li>
         <li className="judge-ui-session-help-item">
           <MousePointerClick size={16} aria-hidden />
           <span className="judge-ui-session-help-item-copy">
             <span className="judge-ui-session-help-item-title">Browser actions</span>
-            <span>Chooses what to click on a page</span>
+            <span className="judge-ui-session-help-item-description">Chooses what to click on a page</span>
           </span>
         </li>
       </ul>
@@ -149,15 +149,18 @@ function SubpageHeader({
   description,
   onBack,
   backRef,
+  backLabel = 'Back to decision models',
 }: {
   title: string
   description: string
   onBack(): void
   backRef: RefObject<HTMLButtonElement | null>
+  /** Where Back goes, said: the list, or the add page that opened these settings. */
+  backLabel?: string
 }) {
   return (
     <div className="judge-ui-session-subheader">
-      <IconButton ref={backRef} label="Back to decision models" tooltip={false} variant="ghost" onClick={onBack}>
+      <IconButton ref={backRef} label={backLabel} tooltip={false} variant="ghost" onClick={onBack}>
         <ArrowLeft size={16} aria-hidden />
       </IconButton>
       <div className="judge-ui-session-subheader-copy">
@@ -225,7 +228,16 @@ export function JudgeSessionPicker({
   const promoted = useRef(new Set<string>())
   const addBackRef = useRef<HTMLButtonElement>(null)
   const configureBackRef = useRef<HTMLButtonElement>(null)
+  const pagesRef = useRef<HTMLDivElement>(null)
+  // The control on the judges page that left it, to return to.
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  // The settings page opened from the add page (a row's Configure or Add
+  // key): Back returns there, to that button.
+  const [configureFrom, setConfigureFrom] = useState<'judges' | 'add'>('judges')
+  const addReturnFocusRef = useRef<{ element: HTMLElement; row: string | undefined } | null>(null)
+  // Judges already added when the add page opened: one added since is what
+  // focus lands on back on the list.
+  const addedBefore = useRef<ReadonlySet<string>>(new Set())
 
   // Also settles adds: one is done once its judge registers (read again on
   // the engine's own change events), stuck after ADD_GIVE_UP_MS.
@@ -394,21 +406,52 @@ export function JudgeSessionPicker({
     const timer = setTimeout(() => setShownConfiguring(null), PAGE_TRANSITION_MS)
     return () => clearTimeout(timer)
   }, [configuring, shownConfiguring])
+  // The add page also stays while the settings page it opened is in front,
+  // so Back finds its rows (and their progress) as they were.
+  const keepAdd = page === 'add' || (page === 'configure' && configureFrom === 'add')
   useEffect(() => {
-    if (page === 'add' || !addShown) return
+    if (keepAdd || !addShown) return
     const timer = setTimeout(() => setAddShown(false), PAGE_TRANSITION_MS)
     return () => clearTimeout(timer)
-  }, [page, addShown])
+  }, [keepAdd, addShown])
 
   // Focus follows the page: a subpage starts on its back button, and coming
-  // back returns to the control that left.
+  // back returns to the control that left. A judge added on the add page is
+  // what the list returns to: the new row, not the button that went to add
+  // it (which the empty state's add button no longer is, once one answers).
+  // Focus never falls to the page behind the menu.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `adds` is read when the page changes, not followed
   useEffect(() => {
     if (!open) return
     if (page === 'judges') {
       const origin = returnFocusRef.current
       returnFocusRef.current = null
-      origin?.focus()
+      const list = pagesRef.current?.querySelector<HTMLElement>('[data-page="judges"]')
+      const added = [...adds].find(([worker, add]) => add.kind === 'done' && !addedBefore.current.has(worker))?.[0]
+      addedBefore.current = new Set()
+      const target =
+        (added
+          ? list?.querySelector<HTMLElement>(`[data-judge-option="${CSS.escape(added.slice('judge-'.length))}"]`)
+          : null) ??
+        (origin?.isConnected ? origin : null) ??
+        list?.querySelector<HTMLElement>('[data-judge-add]') ??
+        list?.querySelector<HTMLElement>('[data-judge-option]')
+      target?.focus()
       return
+    }
+    if (page === 'add' && addReturnFocusRef.current) {
+      const { element, row } = addReturnFocusRef.current
+      addReturnFocusRef.current = null
+      // The row's button, or the row when its button has changed since.
+      const target = element.isConnected
+        ? element
+        : row
+          ? pagesRef.current?.querySelector<HTMLElement>(`[data-page="add"] [data-judge-row="${CSS.escape(row)}"]`)
+          : null
+      if (target) {
+        target.focus()
+        return
+      }
     }
     const back = (page === 'add' ? addBackRef : configureBackRef).current
     back?.focus()
@@ -430,6 +473,19 @@ export function JudgeSessionPicker({
     setConfiguring(null)
     setPage('judges')
   }
+  /** One page back: the settings page to the page that opened it, the add page to the list. */
+  const back = () => {
+    if (page === 'configure' && configureFrom === 'add') {
+      guard(() => {
+        setLeaving(null)
+        setDirty(false)
+        setConfiguring(null)
+        setPage('add')
+      })
+      return
+    }
+    guard(leaveSubpage)
+  }
 
   const onOpenChange = (next: boolean) => {
     if (next) {
@@ -441,6 +497,7 @@ export function JudgeSessionPicker({
     guard(() => {
       leaveSubpage()
       returnFocusRef.current = null
+      addReturnFocusRef.current = null
       setOpen(false)
     })
   }
@@ -452,6 +509,13 @@ export function JudgeSessionPicker({
       return
     }
     if (page === 'judges') remember()
+    if (page === 'add') {
+      const element = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      addReturnFocusRef.current = element
+        ? { element, row: element.closest<HTMLElement>('[data-judge-row]')?.dataset.judgeRow }
+        : null
+    }
+    setConfigureFrom(page === 'add' ? 'add' : 'judges')
     setLeaving(null)
     setDirty(false)
     setConfiguring(target)
@@ -460,6 +524,7 @@ export function JudgeSessionPicker({
   }
   const openAdd = () => {
     remember()
+    addedBefore.current = new Set([...adds].flatMap(([worker, add]) => (add.kind === 'done' ? [worker] : [])))
     setAddShown(true)
     setPage('add')
   }
@@ -559,7 +624,7 @@ export function JudgeSessionPicker({
   const choiceLabel = off
     ? 'No decision model'
     : notRunning
-      ? 'Add a decision model'
+      ? 'Decision model'
       : shown.current
         ? judgeName(shown.current)
         : settings?.provider
@@ -578,7 +643,7 @@ export function JudgeSessionPicker({
       : noneAnswers
         ? 'No decision model can answer yet. Add one'
         : !effectiveEntry
-          ? `judge-${effective} is not running`
+          ? `${judgeName(effective)} is not running`
           : effectiveEntry.problem
             ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
             : null
@@ -595,8 +660,9 @@ export function JudgeSessionPicker({
   )
 
   // The menu keeps Tab and typed keys for its own navigation; the pages are
-  // forms and lists, so their keys stay theirs. Escape closes one layer: a
-  // detail page goes back to the list, the list closes the menu.
+  // forms and lists, so their keys stay theirs. Escape closes one layer, as
+  // Back does: settings go back to the page that opened them, the add page
+  // to the list, the list closes the menu.
   const keepKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') {
       event.stopPropagation()
@@ -611,7 +677,7 @@ export function JudgeSessionPicker({
     const row = origin?.closest<HTMLElement>('.judge-ui-session-row')
     const option = row?.querySelector<HTMLElement>('[data-judge-option]')
     if (option) returnFocusRef.current = option
-    setPage('judges')
+    back()
   }
 
   return (
@@ -645,7 +711,7 @@ export function JudgeSessionPicker({
           aria-label="Decision model for this session"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps keys from the menu's own navigation */}
-          <div className="judge-ui-session-pages" onKeyDown={keepKeys}>
+          <div ref={pagesRef} className="judge-ui-session-pages" onKeyDown={keepKeys}>
             <PickerPage page="judges" active={page === 'judges'}>
               <JudgesPanel
                 providers={providers}
@@ -658,6 +724,16 @@ export function JudgeSessionPicker({
                 onRemove={askRemove}
                 onAdd={openAdd}
                 empty={noneAnswers}
+                help={
+                  <IconButton
+                    label="What is the decision model?"
+                    tooltip={<JudgeHelp />}
+                    tooltipSide="right"
+                    className="judge-ui-session-help-button"
+                  >
+                    <Info size={16} strokeWidth={1.5} aria-hidden />
+                  </IconButton>
+                }
               />
             </PickerPage>
             <PickerPage page="add" active={page === 'add'}>
@@ -665,7 +741,7 @@ export function JudgeSessionPicker({
                 title="Add a decision model"
                 description="Decision workers from the workers registry."
                 backRef={addBackRef}
-                onBack={() => setPage('judges')}
+                onBack={back}
               />
               {addShown ? (
                 <AddJudgePanel
@@ -687,7 +763,8 @@ export function JudgeSessionPicker({
                     title={shownConfiguring.title}
                     description={shownConfiguring.description}
                     backRef={configureBackRef}
-                    onBack={() => guard(leaveSubpage)}
+                    backLabel={configureFrom === 'add' ? 'Back to Add a decision model' : undefined}
+                    onBack={back}
                   />
                   {leaving ? (
                     <div className="judge-ui-session-discard" role="alert">
@@ -717,14 +794,6 @@ export function JudgeSessionPicker({
           </div>
         </DropdownMenuContent>
       </DropdownMenu>
-      <IconButton
-        label="What is the decision model?"
-        tooltip={<JudgeHelp />}
-        tooltipSide="top"
-        className="judge-ui-session-help-button"
-      >
-        <Info size={16} strokeWidth={1.5} aria-hidden />
-      </IconButton>
       <WorkerConfigurationDialog configurationId={settingsDialog} onClose={() => setSettingsDialog(null)} />
       <ConfirmDialog
         open={removing !== null}

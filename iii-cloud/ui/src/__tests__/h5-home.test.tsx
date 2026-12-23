@@ -6,7 +6,7 @@ import { agentRun, heldNoOrigin, home, minAgo, quiet } from '../fixtures/home-h2
 import { ACME, AS_OF } from '../fixtures/start'
 import { hubOf } from '../hub'
 import type { Status } from '../types'
-import { btn, click, cloudAnswers, ctx, el, flush, homeCell, homeGroup, mount, text, usePage, where } from './util'
+import { btn, click, cloudAnswers, ctx, el, flush, homeGroup, homeOpen, mount, text, usePage, where } from './util'
 
 usePage()
 beforeEach(() => {
@@ -23,7 +23,12 @@ const show = async (s: Status | (() => Status), cloud: Record<string, unknown> =
   return h
 }
 const needs = () => el.querySelector('[role=region][aria-label="Needs you"]')
-const items = () => [...(needs()?.querySelectorAll('.iii-cloud-listrow') ?? [])].map((x) => x.textContent ?? '')
+// A row's words as the person reads where it is first: "billing · dev · asked 3 h ago", the sentence, the action.
+const items = () =>
+  [...(needs()?.querySelectorAll('.cl-row') ?? [])].map(
+    (x) =>
+      `${x.querySelector('.cl-row-sub')?.textContent ?? ''}${x.querySelector('.cl-row-title')?.textContent ?? ''}${x.querySelector('.cl-row-act')?.textContent ?? ''}`,
+  )
 const item = (start: string) => items().find((i) => i.startsWith(start)) ?? ''
 const devBilling = `/teams/${ACME.id}/environments/e-billing-dev/deployments`
 const rcTest = `/teams/${TEAM.id}/environments/e-rc-test/deployments`
@@ -91,7 +96,7 @@ describe('Read failures name the projects and dim what is held', () => {
     await settle()
     expect(text()).toContain("Couldn't read billing from iii cloud")
     expect(homeGroup('billing')?.hasAttribute('data-held')).toBe(true)
-    expect(homeCell('billing', 'dev', 'last')).toMatch(/as of \d\d:\d\d$/)
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-prow-envs')?.textContent).toMatch(/as of \d\d:\d\d$/)
     expect(homeGroup('release-control')?.hasAttribute('data-held')).toBe(false)
 
     const two = broken([devBilling, rcTest])
@@ -146,7 +151,7 @@ describe('focus stays where it is while a call runs', () => {
     vi.useRealTimers()
     vi.useFakeTimers({ shouldAdvanceTime: true })
     await show(quiet(), home.cloud, { 'iii-cloud::project::use': () => new Promise(() => undefined) })
-    const open = el.querySelector<HTMLButtonElement>('button[aria-label^="Open billing · dev"]')
+    const open = homeOpen('billing', 'dev')
     open?.focus()
     await click(open)
     expect(open?.disabled).toBe(false)
@@ -195,8 +200,8 @@ describe('words', () => {
 
   it("the needs panel row's whole sentence is the title of the element that clamps", async () => {
     await show(quiet({ agents: [agentRun('waiting_for_you', { question: 'Q?', question_source: 'agent' })] }))
-    const sub = needs()?.querySelector('.iii-cloud-listrow-sub')
-    expect(sub?.getAttribute('title')).toContain('Your agent asks: Q?')
+    // Not clamped at all: the row has the whole sentence.
+    expect(needs()?.querySelector('.cl-row-title')?.textContent).toContain('Your agent asks: Q?')
   })
 })
 

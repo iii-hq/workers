@@ -21,7 +21,7 @@ import {
   Select,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { ChevronLeft, ChevronRight, CircleAlert, KeyRound, Link2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CircleAlert, KeyRound, Link2 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
 import { errText } from '../lib/errors'
 import { cellText } from '../lib/grid-cursor'

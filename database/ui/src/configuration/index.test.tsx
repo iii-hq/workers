@@ -362,7 +362,7 @@ describe('DatabaseConfigForm', () => {
       const html = renderDatabaseValue(shop(), SHOP_FOCUS)
 
       expect(html).toContain('secret://DATABASE_SHOP_PASSWORD')
-      expect(html).toContain('Reading the secrets store…')
+      expect(html).toContain('Reading the secrets store')
       expect(html).toContain('>Replace</button>')
     })
 
@@ -433,7 +433,7 @@ describe('DatabaseConfigForm', () => {
     it('explains the TLS mode and takes client certificates', () => {
       const html = renderDatabaseValue(shop({ tls: { mode: 'verify-ca', client_key: 'secret://K' } }), SHOP_FOCUS)
 
-      expect(html).toContain('TLS required and the chain validated against the trusted CAs')
+      expect(html).toContain('Also checks your trusted CAs, not the host name.')
       expect(html).toContain('Client certificate')
       expect(html).toContain('secret://K')
       expect(html).toContain('Paste PEM')
@@ -489,7 +489,7 @@ describe('DatabaseConfigForm', () => {
       )
 
       expect(html).toContain('/home/me/.ssh/id_ed25519')
-      expect(html).toContain('A file on the engine host')
+      expect(html).toContain('Key file on the engine host')
       expect(html).not.toContain('Move to secrets')
     })
 

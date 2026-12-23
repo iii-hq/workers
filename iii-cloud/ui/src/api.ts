@@ -5,6 +5,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { hubOf } from './hub'
 import { plainMessage, workerError } from './model'
 import type { DeploymentList, Status, WorkerError } from './types'
 
@@ -159,11 +160,20 @@ export function cloudWrite<T = unknown>(
   path: string,
   body?: unknown,
   key: string = crypto.randomUUID(),
+  /** The plan's fingerprint when the change approves one (`deployments.create` with a confirmation): `If-Match`. */
+  ifMatch?: string,
 ): Promise<T> {
   const full = cloudPath(status, envId, path)
   if (!full) return Promise.reject(fail({ code: 'NO_TEAM', message: 'Choose a project first.' }))
-  return send<T>(host, 'iii-cloud::api::write', {
+  const sent = send<T>(host, 'iii-cloud::api::write', {
     ...payload(method, full, body),
     idempotency_key: key,
+    ...(ifMatch === undefined ? {} : { if_match: ifMatch }),
   })
+  // A variable set or deleted makes the checks before it stale (the worker marks it, an outcome it can't know
+  // included): once the write settles, the page reads the status again, so Deploy locks and Check asks for another.
+  if ((method === 'PUT' || method === 'DELETE') && /^\/variables\/[^/?]+/.test(path)) {
+    sent.finally(() => void hubOf(host).refresh(false)).catch(() => {})
+  }
+  return sent
 }

@@ -1,0 +1,74 @@
+{
+  "description": "Internal: ends a background shell or monitor of the conversation: the worker signals the task's own process group (SIGTERM, then SIGKILL), never another process, with no model step. session_id is the conversation's or the sub-agent's whose transcript holds the item. Answers { id, state: stopping, via: signal | pending } at once; the item reads stopping until it ends (stopped, stopped_by user; on-changed tells), and running again, with stop_error on the item, when no process of the task could be found or stopped.",
+  "function_id": "claude-code::background::stop",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::background::stop`'s request.",
+    "properties": {
+      "id": {
+        "description": "Claude Code's task id.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "The conversation's iii session, or the sub-agent's whose transcript holds the item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "session_id"
+    ],
+    "title": "BackgroundStopRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Stopping": {
+        "description": "The answer of a stop is always `stopping`.",
+        "enum": [
+          "stopping"
+        ],
+        "type": "string"
+      },
+      "Via": {
+        "description": "How the stop went out.",
+        "oneOf": [
+          {
+            "description": "The worker signalled the task's process group.",
+            "enum": [
+              "signal"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A stop asked before is still on its way.",
+            "enum": [
+              "pending"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`claude-code::background::stop`'s answer.",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "state": {
+        "$ref": "#/definitions/Stopping"
+      },
+      "via": {
+        "$ref": "#/definitions/Via"
+      }
+    },
+    "required": [
+      "id",
+      "state",
+      "via"
+    ],
+    "title": "StopAnswer",
+    "type": "object"
+  }
+}

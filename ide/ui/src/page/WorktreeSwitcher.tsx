@@ -1,14 +1,13 @@
-/* The branch chip and its menu, beside a folder: the chat's, in the
-   composer's project strip, and the IDE's, in its header. The chip names
-   the branch the folder is on (● with uncommitted changes), with a worktree
-   icon when the folder is a linked worktree. The menu lists the
-   repository's worktrees, to switch into, then its branches without one,
-   each opening its own (worktrunk's `wt switch`), and makes a worktree for a
-   new branch from what is typed (`wt switch -c`). A row's actions open in
-   a menu beside the list. Whatever moves, the chat and the IDE beside it
-   follow. */
+/* The IDE header's branch chip and its menu (the composer's is
+   `BranchPicker`). The chip names the branch the folder is on (● with
+   uncommitted changes), with a worktree icon when the folder is a linked
+   worktree. The menu lists the repository's worktrees, to switch into, then
+   its branches without one, each opening its own (worktrunk's `wt switch`),
+   and makes a worktree for a new branch from what is typed (`wt switch -c`).
+   A row's actions open in a menu beside the list. Whatever moves, the chat
+   and the IDE beside it follow. */
 
-import type { ComposerControlProps, Host, LiveAnnouncement } from '@iii-dev/console-ui'
+import type { Host, LiveAnnouncement } from '@iii-dev/console-ui'
 import {
   ConfirmDialog,
   IconButton,
@@ -43,7 +42,7 @@ import {
   RefreshCw,
   Tag,
   Trash2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -59,7 +58,6 @@ import {
 import { BranchName } from './BranchName'
 import { BranchPage } from './BranchPage'
 import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
-import { workspaceValidate } from './coder'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
 import { basename } from './paths'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
@@ -86,56 +84,6 @@ import {
   worktreeAt,
   worktreePathFor,
 } from './worktrees'
-
-/** The chat as the page the worktree operations move: its folder is the
-    page's root, and moving the page asks the chat to take a folder the
-    worker validated, as the folder picker does. */
-function useChatPage(
-  host: Host,
-  sessionId: string,
-  dir: string | null,
-  streaming: boolean,
-  locked: boolean,
-): WorktreesPage {
-  const live = useRef({ sessionId, dir, streaming, locked, mounted: false })
-  live.current.sessionId = sessionId
-  live.current.dir = dir
-  live.current.streaming = streaming
-  live.current.locked = locked
-  useEffect(() => {
-    live.current.mounted = true
-    return () => {
-      live.current.mounted = false
-    }
-  }, [])
-  return useMemo<WorktreesPage>(() => {
-    const request = (path: string): boolean =>
-      live.current.mounted &&
-      // The folder stays put while the composer is locked (a turn runs, the
-      // harness is away), even for an operation that started before: that
-      // one keeps its worktree and says so.
-      !live.current.locked &&
-      (host.chat?.requestWorkingDirectoryChange?.({ sessionId: live.current.sessionId, path }) ?? false)
-    return {
-      mounted: () => live.current.mounted,
-      root: () => live.current.dir,
-      chatDir: () => live.current.dir,
-      sessionId: () => live.current.sessionId,
-      unsaved: () => [],
-      turnActive: () => live.current.streaming,
-      changed: () => {},
-      moveIde: async (path) => {
-        const valid = await workspaceValidate(host, path).then(
-          (result) => result.path,
-          () => null,
-        )
-        const moved = valid !== null && request(valid)
-        return { moved, chatDir: moved ? valid : live.current.dir }
-      },
-      moveChat: request,
-    }
-  }, [host])
-}
 
 function describe(head: Head): string {
   const parts = [head.branch ? `branch ${head.branch}` : 'detached HEAD']
@@ -166,8 +114,8 @@ function Tip({
   if (off || (!title && lines.length === 0)) return children
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side={side} sideOffset={8} className="shui-tip">
+      <TooltipTrigger render={children} />
+      <TooltipContent side={side}>
         <span className="shui-tip-body">
           {title ? <span className="shui-tip-title">{title}</span> : null}
           {lines.map((line, index) => (
@@ -254,17 +202,6 @@ export function pushDescription(push: { branch: string; target: PushTarget } | n
   if (target.ahead === null) return undefined
   if (target.ahead === 0) return `${target.name} already has every commit of ${push.branch}.`
   return `${target.ahead} ${target.ahead === 1 ? 'commit' : 'commits'} to push.`
-}
-
-/** The composer control: the menu for the chat's own folder. */
-export function createWorktreeSwitcher(host: Host) {
-  return function WorktreeSwitcher({ sessionId, isStreaming, workingDir, locked }: ComposerControlProps) {
-    const dir = workingDir ?? null
-    // Like the folder beside it: no moving the chat while the composer is locked.
-    const frozen = locked ?? isStreaming
-    const page = useChatPage(host, sessionId, dir, isStreaming, frozen)
-    return <WorktreeMenu host={host} dir={dir} page={page} frozen={frozen} rereadKey={String(isStreaming)} side="top" />
-  }
 }
 
 export interface WorktreeMenuProps {
@@ -1274,7 +1211,12 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                       <div className={`${uiClasses.treeItem} shui-wt-row`} style={depthOf(0)}>
                         <Tip
                           title={`New branch ${needle}`}
-                          lines={[`From ${target ?? 'HEAD'}, in a worktree of its own:`, <span key="path" className="shui-tip-path">{newFolder}</span>]}
+                          lines={[
+                            `From ${target ?? 'HEAD'}, in a worktree of its own:`,
+                            <span key="path" className="shui-tip-path">
+                              {newFolder}
+                            </span>,
+                          ]}
                         >
                           <button
                             type="button"

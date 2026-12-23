@@ -1,4 +1,4 @@
-import { Activity } from 'lucide-react'
+import { Activity } from '@iii-workers/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { Badge } from './Badge'
@@ -7,7 +7,7 @@ describe('Badge', () => {
   it.each([
     ['default', 'bg-surface', 'text-ink-faint'],
     ['ok', 'bg-ok-muted', 'text-ok'],
-    ['accent', 'bg-accent-muted', 'text-accent'],
+    ['accent', 'bg-accent-muted', 'text-accent-ink'],
     ['warn', 'bg-warn-muted', 'text-warn'],
     ['alert', 'bg-alert-muted', 'text-alert'],
   ] as const)('renders the %s semantic treatment', (variant, fill, ink) => {
@@ -28,7 +28,7 @@ describe('Badge', () => {
       </Badge>,
     )
 
-    expect(html).toContain('rounded-full')
+    expect(html).toContain('rounded-sm')
     expect(html).toContain('px-2.5')
     expect(html).toContain('py-1')
     expect(html).toContain('text-base')

@@ -1,0 +1,37 @@
+{
+  "description": "Remove a device from the tailnet. It must sign in again to come back; anything reaching it, or through it, stops.",
+  "function_id": "tailscale::devices::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "device": {
+        "description": "Device id from devices::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "device"
+    ],
+    "title": "DeviceInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "deleted": {
+        "description": "Always true when the call succeeds.",
+        "type": "boolean"
+      },
+      "device": {
+        "description": "Device id that was removed.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "deleted",
+      "device"
+    ],
+    "title": "DeleteOutput",
+    "type": "object"
+  }
+}

@@ -1,0 +1,157 @@
+# Lines scripts/check-terminology.sh lets keep a retired observer word.
+#
+# Format: <path>:<regex>, one entry per line. <path> is a file, or a
+# directory ending in `/`, relative to the repo root. <regex> (ripgrep,
+# case-insensitive, unanchored) must match the line's text; leave it empty
+# to allow every hit under <path>. Put the reason above each entry. Add an
+# entry only when the word does not name an iii observer, or must stay for
+# compatibility (a deprecated wire alias, a parser for stored transcripts,
+# a historical changelog line).
+
+# --- Not iii observers -------------------------------------------------------
+
+# browser: a sleeping tab is woken by the next call, and its idle timer
+# re-arms on use or on a setting change (tab lifecycle, not observers).
+browser/src/configuration.rs:re-arm on the new value
+browser/src/deadline.rs:re-arms? on
+browser/src/main.rs:idle timers re-arm|\brearm\b
+browser/src/session.rs:a tab woken|re-arms (on|it)|Re-arm auto-attach
+browser/tests/adversarial_native_viewer.rs:woken
+browser/tests/integration.rs:re-arms? (it|the idle)|the woken page
+browser/tests/native_viewer.rs:task woken last
+
+# queue: consumers parked on an empty queue are woken by an enqueue; a
+# subscription re-armed under the same id resumes its backlog.
+queue/src/adapters/builtin.rs:woken|Re-arming under the same id
+queue/src/store.rs:a woken consumer
+queue/tests/e2e_rabbitmq.rs:rearm
+
+# ui-runtime: the VM thread's host queue wake flag.
+ui-runtime/src/queue.rs:woken
+
+# system: a suspended GPU is not woken by the monitor.
+system/src/linux/gpu_amd.rs:is not woken
+
+# Timers and file descriptors.
+crates/python-core/src/runner.rs:epoch deadline is re-armed
+llm-router/src/registry/refresh.rs:re-armed the flush
+sandbox-libkrun/src/daemon_exit.rs:re-arm CLOEXEC
+
+# tmux: Claude Code's own background sessions, resumed ("woken") by
+# `claude attach`; not iii sessions or observers.
+tmux/src/accounts/background.rs:woken|wakes the session after the swap
+tmux/README.md:woken by `claude attach`|wake the session after the
+tmux/CHANGELOG.md:woken by `claude attach`
+
+# --- Compatibility and history -----------------------------------------------
+
+# The 2026-06 harness design record: `harness::status` still emits the
+# deprecated `expects_wake` / `armed_wakes` mirrors, and `join.rearm` is the
+# recorded name of a `harness::react` option in that design.
+tech-specs/2026-06-agentic/harness.md:expects_wake: boolean; +// deprecated alias|armed_wakes\?: ActiveObserver\[\]; +// deprecated alias|`join\.rearm`
+
+# The check's own documentation quotes the retired words it rejects.
+README.md:retired observer wording \("arm a wake",|"re-arm", `expects_wake`, \.\.\.\); say observe
+DOCUMENTATION_GUIDELINES.md:Never "arm a wake", "armed wake", "re-arm"
+.github/workflows/ci.yml:retired observer vocabulary \("arm a wake", "re-arm", `expects_wake`\)
+
+# --- Async wakers and process signals (not iii observers) --------------------
+
+# acp-client: a oneshot named `wake`/`woken` that hands the agent process to a turn.
+acp-client/src/between.rs:wake|woken|woke
+# ade: a pending sign-in promise woken by the dialog; ide: a tokio drain task woken after notify.
+ade/web/src/components/chat/AcpSignInDialog.tsx:woken
+ide/src/functions/kill.rs:woken drain task
+# mesh: a test channel that counts retry passes; telegram-bot: per-chat waiters woken by a lock.
+mesh/internal/hub/proxy_runtime_test.go:woken
+telegram-bot/architecture/internals.md:are woken by a per-chat
+
+# --- Compatibility with harnesses and transcripts from before the rename ------
+
+# The harness still sends `expects_wake` / `armed_wakes` as deprecated mirrors
+# of `observing` / `observers` (declared on StatusReport so the response
+# schema keeps listing them), and reads `took_wakes` from stored turns.
+harness/src/functions/status.rs:expects_wake|armed_wakes
+harness/src/functions/ext_turn.rs:expects_wake|armed_wakes
+harness/tests/e2e/src/context.rs:expects_wake|armed_wakes
+harness/src/types/turn.rs:took_wakes
+
+# cron reads `expects_wake` from a harness older than the rename (and a test
+# covers that fallback); its native UI reads the `wakes` key of saved drafts.
+cron/src/fire.rs:expects_wake
+cron/native-ui/src/model/draft.ts:wakes
+
+# Default (kits/base) has no harness floor, so it names the field an older
+# harness reports instead of `observing`.
+kits/base/agents/default.md:expects_wake
+kits/base/tests/test_base.py:expects_wake
+harness/tests/golden/schemas/harness.status.json:expects_wake|armed_wakes
+harness/tests/quickstart/run-ci.sh:expects_wake
+harness/README.md:expects_wake|armed_wakes?|took_wakes|wake expired unfired|wake removed
+harness/architecture/observer-bindings.md:expects_wake|armed_wakes|took_wakes|wake expired unfired|wake removed
+harness/architecture/reactive-observers.md:expects_wake|armed_wakes|wake expired unfired|wake removed
+# Captured live data (MOT-4636 corpus); rewriting it would falsify the capture.
+harness/tests/support/function_contracts_corpus.json:
+# Consumers read `observing` and fall back to the deprecated key of an older harness.
+ade/web/src/lib/backend/harness-send.ts:expects_wake|armed_wakes
+ade/web/src/lib/backend/real-harness.test.ts:armed_wake
+control-plane/src/model.ts:expects_wake|armed_wakes
+control-plane/src/model.test.ts:expects_wake|armed_wakes
+control-plane/tests/read-model.test.ts:expects_wake|armed_wakes
+eval/IMPLEMENTATION.md:expects_wake
+eval/src/runtime.rs:expects_wake
+eval/tests/flow.rs:expects_wake
+kanban/src/dispatch.rs:expects_wake
+kanban/tests/e2e_events.rs:expects_wake
+security-scan/src/iii_runtime/wire.rs:expects_wake
+security-scan/src/iii_runtime/tests.rs:expects_wake
+sentinel/src/iii_runtime/harness.rs:expects_wake
+workflow/README.md:expects_wake
+workflow/src/functions/status.rs:expects_wake
+workflow/src/reconcile.rs:expects_wake
+workflow/ui/src/lib/run-view.ts:expects_wake
+workflow/ui/src/lib/__tests__/run-view.test.ts:expects_wake
+# Kit manifests name the old key to explain the harness floor.
+kits/workflow/iii.kit.yaml:expects_wake
+kits/deepwork/iii.kit.yaml:expects_wake
+# Stored transcripts keep the old notice prefixes; the ADE still parses them.
+ade/web/src/lib/observer-notice.ts:wake expired unfired|wake removed
+ade/web/src/lib/observer-notice.test.ts:wake expired unfired|wake removed
+ade/web/src/lib/sessions/entry-mapper.test.ts:wake expired unfired
+# Models still write "Arming the wake …" in call descriptions; the ADE
+# normalises that prose to "Observing …". These are fixtures of model output.
+ade/web/src/components/function-call/observe-row-title.test.tsx:
+ade/web/src/components/chat/FunctionCallMessage.stories.tsx:
+# The kit test that forbids the old words has to spell them.
+kits/workflow/tests/test_profile_contract.py:expects_wake
+
+# --- Changelogs (history, and the entries that record this rename) -----------
+harness/CHANGELOG.md:
+kits/base/CHANGELOG.md:
+kits/deepwork/CHANGELOG.md:
+kits/workflow/CHANGELOG.md:
+
+# --- Prose check: "wake" that is not an iii observer -------------------------
+
+# The browser's Screen Wake Lock API.
+ade/web/README.md:screen wake lock
+# Browser tabs sleep when idle and wake on the next call (tab lifecycle).
+browser/README.md:a tab woke|a wake joins afresh|slept wakes
+browser/skills/SKILL.md:wakes on the next call
+# The database worker's filesystem watcher wakes up on a change.
+database/README.md:filesystem wake-up
+# Queue consumers parked on an empty queue wake on an enqueue.
+queue/README.md:consumers wake on enqueue|queue wakes it
+security-scan/README.md:queue wake
+# Prompt-cache TTL advice for agents that sleep between turns.
+provider-anthropic/README.md:wak(e|es|ing)\b
+# Claude Code's own background-session wording (its wake line, its sessions waking).
+provider-claude-code/README.md:a wake or any text|wakes after more than five minutes
+tech-specs/2026-12-chat-harnesses/README.md:wake
+# A tokio sweep task waking on a timer; terminal mouse events waking the TUI.
+tech-specs/2026-11-mcp-gateway/README.md:wakes every 60 s
+workers-dev/README.md:which wakes the
+# Vendored sherpa-onnx docs: "wake word" is a speech-recognition term.
+voice/vendor/:wake
+# Old transcripts carry the pre-rename notice prefix (split across two lines).
+harness/architecture/observer-bindings.md:carry `wake

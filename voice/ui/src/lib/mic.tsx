@@ -2,18 +2,22 @@
  * The mic control shared by the composer action and the chat-header chip:
  * `useMicPointer` turns pointer events into click-to-toggle and
  * hold-to-talk (pointer held past 400 ms starts, release stops and hands
- * the transcript to `onFinish`), and `MicButton` is the `IconButton` it
+ * the transcript to `onFinish`; a release within 600 ms of the start is a
+ * slow tap and keeps listening), and `MicButton` is the `IconButton` it
  * drives, with the accessible name, the listening state and the inline
  * error tooltip.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Mic } from 'lucide-react'
+import { Mic } from '@iii-workers/icons'
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DictationController } from './dictation'
+import { DEFAULT_DICTATION_KEY, type DictationKeyId, dictationKeyLabel } from './dictation-key'
 import { useDictation } from './dictation'
+import { startOrExplain } from './mic-help'
+import { releaseEndsPushToTalk } from './press'
 import {
   deepActiveElement,
   editableTarget,
@@ -50,12 +54,18 @@ export async function toggleDictation(
   }
 }
 
+/** Whether this browser runs on an Apple platform, for key names. */
+export function isApplePlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent)
+}
+
 /** The one key that dictates, for tooltips: fn on a Mac whose worker hears
-    it (see `voice::on-hotkey`), else the right Option/Alt key. */
-export function dictationShortcutLabel(fnKey = false): string {
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent)
+    it (see `voice::on-hotkey`), else the chosen dictation key; none when
+    the key is off and fn is not heard. */
+export function dictationShortcutLabel(fnKey = false, keyId: DictationKeyId = DEFAULT_DICTATION_KEY): string | undefined {
+  const mac = isApplePlatform()
   if (mac && fnKey) return 'Hold fn'
-  return mac ? 'Right ⌥' : 'Right Alt'
+  return keyId === 'off' ? undefined : dictationKeyLabel(keyId, mac)
 }
 
 export interface MicPointer {
@@ -69,11 +79,13 @@ export interface MicPointer {
 }
 
 export function useMicPointer(controller: DictationController, onFinish: (text: string) => void): MicPointer {
-  const { state, start, stop, cancel } = useDictation(controller)
+  const { state, stop, cancel } = useDictation(controller)
   const [errorFlash, setErrorFlash] = useState<string | null>(null)
   const [holding, setHolding] = useState(false)
   const holdTimerRef = useRef<number | null>(null)
   const heldRef = useRef(false)
+  /** When the held press started this dictation; null when it found one running. */
+  const heldStartedAtRef = useRef<number | null>(null)
   const messageTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -116,7 +128,12 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
         heldRef.current = true
         setHolding(true)
         const status = controller.getState().status
-        if (status === 'idle' || status === 'error') void start()
+        const starts = status === 'idle' || status === 'error'
+        // Only a press that starts dictation can be a slow tap; a long press
+        // on a running dictation (the chat-header chip has no bar over the
+        // mic) still stops it on release.
+        heldStartedAtRef.current = starts ? Date.now() : null
+        if (starts) startOrExplain(controller)
       }, HOLD_THRESHOLD_MS)
     },
     onPointerUp() {
@@ -124,10 +141,14 @@ export function useMicPointer(controller: DictationController, onFinish: (text: 
       const status = controller.getState().status
       if (heldRef.current) {
         heldRef.current = false
+        const startedAt = heldStartedAtRef.current
+        heldStartedAtRef.current = null
+        // A slow tap leaves dictation listening; the next tap finishes it.
+        if (startedAt !== null && !releaseEndsPushToTalk(Date.now() - startedAt)) return
         if (status === 'listening' || status === 'starting') void finish()
         return
       }
-      if (status === 'idle' || status === 'error') void start()
+      if (status === 'idle' || status === 'error') startOrExplain(controller)
       else if (status === 'listening' || status === 'starting') void finish()
     },
     onPointerCancel() {
@@ -195,7 +216,6 @@ export function MicButton({
   )
 }
 
-/** Hand dictated text to the composer, or the clipboard when no composer slot exists. */
 /**
  * Hand finished dictation over. Like Wispr Flow it is typed into the field
  * you were in (`target`, captured when dictation began, else whatever has
@@ -207,14 +227,20 @@ export async function deliverTranscript(
   host: { chat?: { compose?: (draft: { text?: string }) => void } },
   text: string,
   target?: HTMLElement | null,
+  /** Told where the text stands now, for what may still be done with it there. */
+  onTyped?: (where: 'field' | 'composer', field: HTMLElement | null) => void,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
   const field = target?.isConnected ? target : editableTarget(deepActiveElement())
-  if (field && !isChatComposer(field) && typeInto(field, text)) return 'field'
+  if (field && !isChatComposer(field) && typeInto(field, text)) {
+    onTyped?.('field', field)
+    return 'field'
+  }
   if (host.chat?.compose) {
     host.chat.compose({ text: `${text} ` })
+    onTyped?.('composer', null)
     if (touch) releaseComposerFocus()
     return 'composer'
   }

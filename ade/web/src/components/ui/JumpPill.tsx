@@ -31,7 +31,7 @@ export function JumpPill({
       data-tone={tone}
       className={cn(
         buttonVariants({ variant: 'pill', size: 'sm' }),
-        'iii-ui-motion-overlay relative h-9 shrink-0 rounded-full bg-panel-raised/80 pr-3 pl-2.5 font-medium text-base shadow-raised ring-1 ring-border backdrop-blur-md sm:h-8 sm:text-body',
+        'iii-ui-motion-overlay relative h-9 shrink-0 rounded-lg bg-panel-raised/80 pr-3 pl-2.5 font-medium text-base shadow-raised ring-1 ring-border backdrop-blur-md sm:h-8 sm:text-body',
         tone === 'warn' && 'text-warn',
         className,
       )}

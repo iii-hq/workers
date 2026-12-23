@@ -7,7 +7,7 @@
  * responses populate only `results` (request order). `total_lines`
  * ABSENT means "not fully traversed" — distinct from 0.
  */
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import {
   formatBytes,
   formatMode,
@@ -276,7 +276,7 @@ function ContentBody({ entry }: { entry: ReadEntryModel }) {
   const content = typeof r.content === 'string' ? r.content : null
   if (content === null) {
     return (
-      <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+      <div className="px-3 py-3 font-mono text-body text-ink-ghost">
         · no content
       </div>
     )
@@ -284,7 +284,7 @@ function ContentBody({ entry }: { entry: ReadEntryModel }) {
   if (content === '') {
     // Window past EOF / empty file — both succeed with empty content.
     return (
-      <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost">
+      <div className="px-3 py-3 font-mono text-body text-ink-ghost">
         · empty
       </div>
     )
@@ -294,7 +294,7 @@ function ContentBody({ entry }: { entry: ReadEntryModel }) {
     : inferLangFromPath(entry.requested.path)
   if (lang) return <CodeHighlight code={content} language={lang} wrap />
   return (
-    <pre className="bg-bg overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words">
+    <pre className="overflow-x-auto px-3 py-2 font-mono text-body leading-[1.55] text-ink whitespace-pre-wrap break-words">
       <code>{content}</code>
     </pre>
   )
@@ -323,8 +323,8 @@ function SingleRead({
       r.more_lines === true)
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <span className="iii-ui-eyebrow">file</span>
         <code className="font-mono text-xs text-ink">
           {entry.requested.path}
@@ -344,7 +344,7 @@ function SingleRead({
       <ContentBody entry={entry} />
 
       {hasFooter && r ? (
-        <div className="bg-paper-2 border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+        <div className=" border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
           <MetaChips entry={entry} />
           {r.mode != null ? (
             <Chip label="mode">{formatNumericMode(r.mode)}</Chip>
@@ -372,7 +372,7 @@ function BatchEntry({
   const failed = result != null && !result.success
   return (
     <div className="border-b border-border last:border-b-0">
-      <div className="bg-paper-2 border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+      <div className=" border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-xs text-ink">{requested.path}</span>
         <RequestChips t={requested} />
         <MetaChips entry={entry} />
@@ -392,7 +392,7 @@ function BatchEntry({
         <ContentBody entry={entry} />
       )}
       {entry.result?.more_lines === true ? (
-        <div className="bg-paper-2 border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+        <div className=" border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
           <MoreLinesPill entry={entry} />
         </div>
       ) : null}
@@ -408,8 +408,8 @@ function BatchRead({
   running?: boolean
 }) {
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{entries.length}</Chip>
         {running ? (
           <span className="font-mono text-meta text-ink-ghost animate-pulse">

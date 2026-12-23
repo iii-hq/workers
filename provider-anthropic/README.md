@@ -134,23 +134,54 @@ research preview with the `fast-mode-2026-02-01` beta header (an account
 without fast-mode access is refused and falls back to standard). The catalog
 advertises it as a `speeds` tier with its card (2x the standard price on
 every token class). A response that reports `usage.speed: "fast"` is
-priced on that card. A 429 (fast mode has its own rate limit) or a 400/403
-about the speed is retried once without `speed`, with a warning; the log line
-carries Anthropic's reason. Any other model runs at standard speed with a
-warning.
+priced on that card. A 429 (fast mode has its own rate limit; a usage limit
+is not retried, see Notes) or a 400/403 about the speed is retried once
+without `speed`, with a warning; the log line carries Anthropic's reason.
+Any other model runs at standard speed with a warning.
 
 ## Notes
 
 - **Token counting:** `provider::anthropic::count_tokens` (behind
   `router::count_tokens`) posts the assembled prompt to the messages
   endpoint's `count_tokens` sibling for an exact provider-metered count;
-  it never runs the model and costs nothing.
-- **Structured output:** the Messages API has no native JSON mode; every
-  catalog record declares `supports_structured_output: false`, and a
-  forwarded `response_format` is reported in `warnings` and ignored.
+  it never runs the model and costs nothing. A `response_format` schema is
+  counted too, since structured outputs add a system prompt the turn bills.
+- **Structured output:** `response_format: {type: "json", schema}` is sent
+  as [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+  (`output_config.format: {type: "json_schema", schema}`, GA, no beta
+  header), so the reply's text is JSON that matches the schema. The API
+  requires `additionalProperties: false` on every object, so an object
+  schema without it, or with `true`, gets `false`; an object schema with no (or empty)
+  `properties` that does not itself say `additionalProperties: false` could only be
+  answered with `{}`, so it is refused as `provider/invalid_request` naming
+  its path. Limits the API does not support (`minimum`, `maximum`,
+  `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`,
+  `maxLength`, `maxItems`, `minItems` above 1) move into the field's
+  `description`, as Anthropic's SDKs do for such limits, and the caller
+  checks the reply against its full schema (the harness validates a JSON
+  result and re-prompts). Other
+  keywords the API does not support (`oneOf`, `not`, a schema as
+  `additionalProperties`, a recursive schema) come back as its 400, as does
+  a schema past the API's complexity limits (24 optional and 16
+  union-typed parameters per request). A catalog record's
+  `supports_structured_output` is the model's `capabilities.structured_outputs` from `GET /v1/models`; a gateway
+  that lists models without capabilities leaves it unset, and the router
+  then refuses `response_format` for them. The API has no schema-less JSON
+  mode, so a `response_format` without a schema is refused as
+  `provider/invalid_request` (stream and `count_tokens`); the harness asks
+  for a schema-less JSON result through its `submit_result` tool instead.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited`, 413/context →
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`.
   The worker never retries — the router owns retry policy.
+- **Usage limits:** Anthropic answers a subscription account's used-up plan
+  with a 429 whose `anthropic-ratelimit-unified-status` header is `rejected`;
+  this provider sees it when `api_url` points at a gateway that passes those
+  `anthropic-ratelimit-unified-*` headers through. That 429 stays
+  `rate_limited` but carries `error_details {usage_limit, window?,
+  resets_at_ms?}` from the unified headers, so the router does not retry it
+  (see llm-router's README). On a fast-mode request it is not retried at
+  standard speed either. Any other 429 stays a plain, retried
+  `rate_limited`.
 - **Credentials:** resolved per request via `router::provider::resolve`
   (config slice → `ANTHROPIC_API_KEY` on the router → none). Both `api_key`
   (x-api-key) and `oauth` (Bearer) shapes work; v1 performs no OAuth refresh.

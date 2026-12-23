@@ -554,7 +554,7 @@
 
 .nui-root .nui-button[data-kind="primary"] .nui-t-strong,
 .nui-root .nui-button[data-kind="primary"] .nui-t-smallStrong {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .nui-root .nui-button[data-kind="outline"] {
@@ -1072,7 +1072,7 @@
 }
 
 .nui-root .nui-lane-title {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--nui-text);
 }
 

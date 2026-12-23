@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resampleTo16kMonoInt16 } from './capture'
+import { applyAutoGain, resampleTo16kMonoInt16 } from './capture'
 
 describe('resampleTo16kMonoInt16', () => {
   it('keeps length unchanged when already 16kHz', () => {
@@ -36,5 +36,37 @@ describe('resampleTo16kMonoInt16', () => {
     const b = resampleTo16kMonoInt16(input, 44100)
     expect(Array.from(a)).toEqual(Array.from(b))
     expect(input).toEqual(new Float32Array([0.1, -0.4, 0.9, -0.9, 0.02]))
+  })
+})
+
+describe('applyAutoGain', () => {
+  const tone = (amplitude: number, n = 1600) =>
+    Float32Array.from({ length: n }, (_, i) => amplitude * Math.sin((2 * Math.PI * 220 * i) / 16000))
+  const rms = (a: Float32Array) => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length)
+
+  it('lifts a quiet voice toward speech level over a few batches', () => {
+    const state = { gain: 1 }
+    let out: Float32Array = tone(0.02)
+    for (let i = 0; i < 12; i++) out = applyAutoGain(tone(0.02), state)
+    expect(state.gain).toBeGreaterThan(4)
+    expect(rms(out)).toBeGreaterThan(0.06)
+  })
+
+  it('never lifts the noise floor', () => {
+    const state = { gain: 1 }
+    for (let i = 0; i < 10; i++) applyAutoGain(tone(0.003), state)
+    expect(state.gain).toBe(1)
+  })
+
+  it('drops the gain at once when the voice gets loud, without clipping', () => {
+    const state = { gain: 8 }
+    const out = applyAutoGain(tone(0.5), state)
+    expect(state.gain).toBeLessThanOrEqual(1.9)
+    expect(Math.max(...out.map(Math.abs))).toBeLessThanOrEqual(1)
+  })
+
+  it('leaves a normal voice untouched', () => {
+    const input = tone(0.3)
+    expect(applyAutoGain(input, { gain: 1 })).toBe(input)
   })
 })

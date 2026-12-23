@@ -10,11 +10,25 @@ pub async fn handle(req: StatusRequest) -> Result<StatusResponse, ExecError> {
     // a plain-string contract for status/kill alone.
     let handle = jobs::get(&req.job_id)
         .await
-        .ok_or_else(|| ExecError::new("S211", format!("no such job: {}", req.job_id)))?;
+        .ok_or_else(|| no_such_job(&req.job_id))?;
     let h = handle.lock().await;
     Ok(StatusResponse {
         job: h.record.clone(),
     })
+}
+
+/// S211 for an unknown job id, shared with `shell::kill`. It names both ways a
+/// record goes away, and never claims the job was killed: a worker that dies
+/// without its clean stop leaves its jobs running.
+pub(crate) fn no_such_job(job_id: &str) -> ExecError {
+    ExecError::new(
+        "S211",
+        format!(
+            "no such job: {job_id} (job records live in this worker's memory: a record is \
+             forgotten job_retention_secs after its job ends, 1 h by default, and every record \
+             is forgotten when the worker restarts)"
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -32,7 +46,10 @@ mod tests {
         // Assert the TYPED ExecError carries the S-code (so `From<ExecError>`
         // can lift it to the wire `code`), not a stringified-JSON payload.
         assert_eq!(err.code, "S211");
-        assert!(err.message.contains("no such job"));
+        assert!(err.message.starts_with("no such job: job-does-not-exist ("));
+        assert!(err.message.contains("job_retention_secs"));
+        assert!(err.message.contains("when the worker restarts"));
+        assert!(!err.message.contains("kill"), "{}", err.message);
     }
 
     /// Pin the wire contract: the handler's `Err` lifts to

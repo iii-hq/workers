@@ -1,8 +1,18 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AcpSignInDialog } from '@/components/chat/AcpSignInDialog'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { Button } from '@/components/shadcn/button'
+import { useConfirm } from '@/components/ui/ConfirmDialog'
+import * as W from '@/lib/acp-sign-in-words'
 import { getDefaultBackend } from '@/lib/backend'
+import {
+  type AcpAgentRow,
+  listAcpAgents,
+  probeAcpAgent,
+  signOutAcpAgent,
+} from '@/lib/backend/acp-sign-in'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import {
   DEFAULT_HARNESS_ID,
   type HarnessEntry,
@@ -35,75 +45,204 @@ function stateClass(entry: HarnessEntry): string {
  * Settings › Harnesses (chat harnesses M2): the harnesses on this engine and
  * their state, and the default a new chat starts on. iii's model layer (the
  * providers, their keys and sign-ins) is filed under iii (D15). Renders only
- * on an engine with the catalogue; read again each time it shows.
+ * on an engine with the catalogue; read again each time it shows. With
+ * acp-client's sign-in, an ACP agent's row signs it in or out.
  */
 export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
+  const [agents, setAgents] = useState<AcpAgentRow[]>([])
+  // By agent, and kept after the window closes: each dialog reads on until
+  // its sign-in ends.
+  const [signIns, setSignIns] = useState<
+    Record<string, { agent: string; name: string }>
+  >({})
+  const [signInShown, setSignInShown] = useState<string | null>(null)
+  // Per agent: two sign-outs can run at once.
+  const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
+  const [signOutErrors, setSignOutErrors] = useState<
+    Record<string, string | undefined>
+  >({})
+  const readSeq = useRef(0)
+  const { confirm, dialog } = useConfirm()
+
+  /** `fresh` after a sign-in or sign-out: a read from before it is too old. */
+  const reload = useCallback(
+    (fresh = false) => {
+      void refreshHarnessCatalog(fresh)
+      if (!caps.agentSignIn) return
+      const seq = ++readSeq.current
+      // A failed read keeps the last rows.
+      listAcpAgents().then(
+        (rows) => seq === readSeq.current && setAgents(rows),
+        () => {},
+      )
+    },
+    [caps.agentSignIn],
+  )
   useEffect(() => {
-    if (caps.harnesses) void refreshHarnessCatalog()
-  }, [caps.harnesses])
+    if (caps.harnesses) reload()
+  }, [caps.harnesses, reload])
   if (!caps.harnesses) return null
   const fallback = harnessEntry(catalog, catalog.default)
+  const agentOf = (harness: string) =>
+    caps.agentSignIn ? agents.find((a) => a.harness === harness) : undefined
+
+  const signOut = async (agent: string, name: string) => {
+    const yes = await confirm({
+      title: W.signOutTitle(name),
+      description: W.signOutBody(name),
+      confirmLabel: W.SIGN_OUT,
+      cancelLabel: W.CANCEL,
+    })
+    if (!yes) return
+    setSigningOut((s) => ({ ...s, [agent]: true }))
+    setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+    try {
+      const row = await signOutAcpAgent(agent)
+      // The reload below drops every read that started before this answer.
+      setAgents((rows) => rows.map((r) => (r.agent === row.agent ? row : r)))
+    } catch (error) {
+      setSignOutErrors((e) => ({ ...e, [agent]: errText(error) }))
+    } finally {
+      setSigningOut((s) => ({ ...s, [agent]: false }))
+      reload(true)
+    }
+  }
 
   return (
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
-      description="Who runs a chat. Each harness is a worker. Whichever runs a chat, iii relays it, keeps the transcript where every device can read it, and applies your approvals."
+      description="What runs your chats. iii keeps the transcript and your approvals either way."
     >
       <SettingsList>
         <SettingsRow
           id={GENERAL_ANCHOR.harnessDefault}
           label="Default for new chats"
-          description="The harness a new chat starts on. You can pick another before the first message."
+          description="You can switch before the first message."
           control={
             <span className="flex items-center gap-2 text-sm text-ink">
-              <HarnessMark harnessId={fallback.id} name={fallback.name} />
+              <HarnessMark harness={fallback} />
               {fallback.name}
             </span>
           }
         />
-        {catalog.harnesses.map((entry) => (
-          <SettingsRow
-            key={entry.id}
-            data-harness-setting={entry.id}
-            label={
-              <span className="flex min-w-0 items-center gap-2">
-                <HarnessMark harnessId={entry.id} name={entry.name} />
-                <span className="truncate">{entry.name}</span>
-                <span className="truncate font-mono text-meta font-normal text-ink-faint">
-                  {entry.worker}
+        {catalog.harnesses.map((entry) => {
+          const agent = agentOf(entry.id)
+          // On a signed-out row a failed sign-out says nothing any more.
+          const failure =
+            agent && !agent.canSignIn ? signOutErrors[agent.agent] : undefined
+          // Signed out with a button: the text about a command is hidden.
+          const text =
+            entry.detail && entry.state !== 'ready' && !agent?.canSignIn
+              ? entry.detail
+              : entry.description
+          return (
+            <SettingsRow
+              key={entry.id}
+              data-harness-setting={entry.id}
+              label={
+                <span className="flex min-w-0 items-center gap-2">
+                  <HarnessMark harness={entry} />
+                  <span className="truncate">{entry.name}</span>
+                  <span className="truncate font-mono text-meta font-normal text-ink-faint">
+                    {entry.worker}
+                  </span>
                 </span>
-              </span>
-            }
-            description={
-              entry.detail && entry.state !== 'ready'
-                ? entry.detail
-                : entry.description
-            }
-            control={
-              <span className={cn('text-sm', stateClass(entry))}>
-                {harnessStateLabel(entry, '')}
-              </span>
-            }
-            action={
-              entry.id === DEFAULT_HARNESS_ID && entry.capabilities.model ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    onClose?.()
-                    requestModelLibrary()
-                  }}
+              }
+              description={
+                failure ? (
+                  <>
+                    {text}
+                    <span role="alert" className="block text-alert">
+                      {failure}
+                    </span>
+                  </>
+                ) : (
+                  text
+                )
+              }
+              control={
+                <span
+                  className={cn(
+                    'text-sm',
+                    agent?.canSignIn ? 'text-warn' : stateClass(entry),
+                  )}
                 >
-                  Models and providers
-                </Button>
-              ) : undefined
-            }
-          />
-        ))}
+                  {agent?.canSignIn
+                    ? 'Signed out'
+                    : harnessStateLabel(entry, '')}
+                </span>
+              }
+              action={
+                agent?.canSignIn ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    aria-label={`Sign in to ${entry.name}`}
+                    onClick={() => {
+                      const target = { agent: agent.agent, name: entry.name }
+                      setSignIns((s) => ({ ...s, [target.agent]: target }))
+                      setSignInShown(target.agent)
+                    }}
+                  >
+                    Sign in
+                  </Button>
+                ) : agent?.canSignOut ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    aria-label={
+                      signingOut[agent.agent]
+                        ? `Signing out of ${entry.name}…`
+                        : `Sign out of ${entry.name}`
+                    }
+                    disabled={signingOut[agent.agent]}
+                    focusableWhenDisabled
+                    onClick={() => void signOut(agent.agent, entry.name)}
+                  >
+                    {signingOut[agent.agent] ? W.SIGNING_OUT : W.SIGN_OUT}
+                  </Button>
+                ) : entry.id === DEFAULT_HARNESS_ID &&
+                  entry.capabilities.model ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      onClose?.()
+                      requestModelLibrary()
+                    }}
+                  >
+                    Models and providers
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
+        })}
       </SettingsList>
+      {dialog}
+      {/* Not under the capability: a worker restart must not unmount it. */}
+      {Object.values(signIns).map((target) => (
+        <AcpSignInDialog
+          key={target.agent}
+          target={target}
+          open={signInShown === target.agent}
+          onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
+          onEnded={(done) => {
+            setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
+            reload(true)
+            // Not done: the worker probes the agent now, and the read above
+            // may come first. The probe call waits for that one.
+            if (!done)
+              probeAcpAgent(target.agent).then(
+                () => reload(true),
+                () => {},
+              )
+          }}
+        />
+      ))}
     </SettingsSection>
   )
 }

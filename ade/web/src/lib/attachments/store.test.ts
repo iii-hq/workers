@@ -80,6 +80,32 @@ describe('uploadAttachments', () => {
     expect(result.failures).toEqual([])
   })
 
+  /* The bubble counts files while the send stores them: before each new
+     file, then once at the end. A chip already stored is not waited on. */
+  it('reports progress per new file, skipping stored ones', async () => {
+    const call = vi.fn(async (_fn: string, payload: Record<string, unknown>) =>
+      stored(payload.name as string, payload.mime as string, 3),
+    )
+    const onProgress = vi.fn()
+    await uploadAttachments(
+      's-1',
+      [
+        picked('a.txt'),
+        { ...picked('kept.txt'), attachmentId: 'a_kept' },
+        picked('b.txt'),
+      ],
+      call,
+      onProgress,
+    )
+    expect(onProgress.mock.calls.map(([p]) => [p.done, p.total, p.id])).toEqual(
+      [
+        [0, 2, 'chip-a.txt'],
+        [1, 2, 'chip-b.txt'],
+        [2, 2, undefined],
+      ],
+    )
+  })
+
   /* A file dragged out of an archive often has no type at all; the store
      requires one, and the generic binary type is what it gets. */
   it('falls back to application/octet-stream for a typeless file', async () => {

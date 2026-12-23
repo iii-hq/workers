@@ -2,7 +2,7 @@
 
 [package]
 name = "canvas"
-version = "0.2.4"
+version = "0.2.6"
 edition = "2024"
 description = "Canvas worker for iii — create, edit and render diagrams stored as editable source (mermaid text or excalidraw scenes), drawn live in chat and on a canvas page (canvas::* functions)"
 license = "Apache-2.0"
@@ -31,6 +31,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
+base64 = "0.22"
+include_dir = "0.7"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

@@ -1,6 +1,6 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
+import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
-import { ArrowUpRight, ImageIcon, ImageOff } from 'lucide-react'
 import {
   type ComponentPropsWithoutRef,
   createContext,
@@ -12,6 +12,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 // The synchronous renderer is a plain function (no hooks): options in, a
 // React element out, which is what lets a parsed reply be kept and reused.
 import renderMarkdownTree, {
@@ -24,18 +25,19 @@ import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
+import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
   MermaidDiagram,
   MermaidStreamingContext,
 } from '@/components/ui/MermaidDiagram'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
   TableBody,
   TableCaption,
   TableCell,
   TableFooter,
-  TableFrame,
   TableHead,
   TableHeader,
   TableRow,
@@ -53,6 +55,7 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
   openStorageLink,
@@ -218,18 +221,24 @@ function splitMention(value: string): Array<Text | Element> {
 }
 
 const linkClassName =
-  'chat-prose-link text-ink underline decoration-1 underline-offset-[3px] transition-colors'
+  'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
-/** Open a validated local reference and announce recoverable failures beside its label. */
+/**
+ * Open a validated local reference and announce recoverable failures beside
+ * its label. `look` is what the button wears: a prose `link`, an
+ * `inline-file` code chip, or a file `mention` pill.
+ */
 function FileReferenceButton({
   reference,
   problem,
+  look,
   className,
   children,
   title,
 }: {
   reference?: FileMentionRef | null
   problem?: string | null
+  look: 'link' | 'inline-file' | 'mention'
   className?: string
   children: ReactNode
   title: string
@@ -239,9 +248,15 @@ function FileReferenceButton({
   const id = useId()
   return (
     <>
-      <button
-        type="button"
-        className={className}
+      <Pressable
+        className={cn(
+          look === 'link' &&
+            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          look === 'inline-file' && 'chat-inline-file-button',
+          look === 'mention' &&
+            'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          className,
+        )}
         title={title}
         aria-describedby={error ? id : undefined}
         onClick={async () => {
@@ -259,7 +274,7 @@ function FileReferenceButton({
         }}
       >
         {children}
-      </button>
+      </Pressable>
       {error ? (
         <span
           id={id}
@@ -281,10 +296,12 @@ function FileReferenceButton({
  */
 function StorageLinkButton({
   link,
+  look,
   className,
   children,
 }: {
   link: StorageLink
+  look: 'link' | 'inline-file'
   className?: string
   children: ReactNode
 }) {
@@ -292,9 +309,13 @@ function StorageLinkButton({
   const id = useId()
   return (
     <>
-      <button
-        type="button"
-        className={className}
+      <Pressable
+        className={cn(
+          look === 'link' &&
+            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+          look === 'inline-file' && 'chat-inline-file-button',
+          className,
+        )}
         title={`open ${storageLinkLabel(link)} in Storage`}
         aria-describedby={error ? id : undefined}
         onClick={(event) => {
@@ -313,7 +334,7 @@ function StorageLinkButton({
         <InsideStorageLink.Provider value={true}>
           {children}
         </InsideStorageLink.Provider>
-      </button>
+      </Pressable>
       {error ? (
         <span
           id={id}
@@ -334,9 +355,40 @@ const InsideStorageLink = createContext(false)
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
 
+/** Where a held picture inside a link puts its button: after the link, since
+    a button can't sit in a link or in another button. Undefined outside a
+    link; null until the place is mounted. */
+const PictureButtonSlot = createContext<HTMLElement | null | undefined>(
+  undefined,
+)
+
+function hasPicture(node: Element | undefined): boolean {
+  return !!node?.children.some(
+    (child) =>
+      child.type === 'element' &&
+      (child.tagName === 'img' || hasPicture(child)),
+  )
+}
+
+function MarkdownLink({
+  node,
+  ...link
+}: ComponentPropsWithoutRef<'a'> & { node?: Element }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  if (!hasPicture(node)) return <LinkTarget {...link} />
+  return (
+    <>
+      <PictureButtonSlot.Provider value={slot}>
+        <LinkTarget {...link} />
+      </PictureButtonSlot.Provider>
+      <span ref={setSlot} />
+    </>
+  )
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
-function MarkdownLink({
+function LinkTarget({
   href,
   className,
   children,
@@ -346,14 +398,7 @@ function MarkdownLink({
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
-      <StorageLinkButton
-        link={storage}
-        className={cn(
-          linkClassName,
-          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
-          className,
-        )}
-      >
+      <StorageLinkButton link={storage} look="link" className={className}>
         {children}
       </StorageLinkButton>
     )
@@ -365,11 +410,8 @@ function MarkdownLink({
       <FileReferenceButton
         reference={ref}
         problem={problem}
-        className={cn(
-          linkClassName,
-          'cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
-          className,
-        )}
+        look="link"
+        className={className}
         title={
           ref
             ? `open ${ref.path}${ref.range ? `:${ref.range.from}-${ref.range.to}` : ''} in the IDE (current file on disk)`
@@ -395,7 +437,7 @@ function MarkdownLink({
 }
 
 const INLINE_CODE_CLASS =
-  'font-code text-[12.5px] rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
+  'font-code text-xs rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
 
 /** A file's language mark (Material, as the IDE tree draws it), 16px. */
 function InlineFileMark({ icon }: { icon: string }) {
@@ -409,7 +451,7 @@ function InlineFileMark({ icon }: { icon: string }) {
       // where the sizing rule doesn't reach and the svg would fill the column.
       width={16}
       height={16}
-      className="chat-inline-file-mark"
+      className="chat-inline-file-mark inline-block size-4 shrink-0"
       // Generated from the bundled Material set, never from message content.
       // biome-ignore lint/security/noDangerouslySetInnerHtml: static, generated icon markup
       dangerouslySetInnerHTML={{ __html: svg.body }}
@@ -442,7 +484,7 @@ function InlineCode({
       : null
   if (storage) {
     return (
-      <StorageLinkButton link={storage} className="chat-inline-file-button">
+      <StorageLinkButton link={storage} look="inline-file">
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
@@ -469,7 +511,14 @@ function InlineCode({
   if (kind.kind === 'file') {
     const code = (
       <code
-        className={cn(INLINE_CODE_CLASS, 'chat-inline-file', className)}
+        // Laid out here, not in `.chat-prose`: worker pages (skill reader,
+        // previews) render this outside chat, where preflight's block svg
+        // would drop the mark onto a line of its own and split the chip.
+        className={cn(
+          INLINE_CODE_CLASS,
+          'chat-inline-file inline-flex max-w-full items-center gap-1 align-[-3px] wrap-anywhere',
+          className,
+        )}
         {...rest}
       >
         <InlineFileMark icon={kind.icon} />
@@ -481,7 +530,7 @@ function InlineCode({
       return (
         <FileReferenceButton
           reference={ref}
-          className="chat-inline-file-button"
+          look="inline-file"
           title={`open ${ref.path} in the IDE (current file on disk)`}
         >
           {code}
@@ -505,7 +554,7 @@ function MarkdownFileMention({ path, range }: FileMentionRef) {
   return (
     <FileReferenceButton
       reference={{ path, range }}
-      className="inline-flex align-middle cursor-pointer rounded-xs hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring"
+      look="mention"
       title={`open ${path} in the IDE (current file on disk)`}
     >
       {pill}
@@ -534,11 +583,24 @@ function isFetchableImage(src: string | undefined): boolean {
   )
 }
 
+/** Keep the keyboard where the person tapped: the button and the picture
+    replace each other. */
+function takeFocus(node: HTMLElement | null) {
+  if (document.activeElement === document.body) {
+    node?.focus({ preventScroll: true })
+  }
+}
+
 /**
  * An image in a reply. A fetchable source renders inline; anything the
  * browser cannot load (a path on the machine, a missing file) becomes a
  * file chip naming the image, with the picture itself in a hover card
  * when it turns out to load after all. No broken-image glyphs either way.
+ *
+ * A picture from another origin is held: fetching it would hand its host
+ * whatever the text put in the address, so it is a chip that names the host
+ * until the person asks for it. The answer is for this address only, and is
+ * asked for once the reply is written: until then the address can still grow.
  */
 function MarkdownImage({
   src,
@@ -551,8 +613,29 @@ function MarkdownImage({
 }) {
   const [failed, setFailed] = useState(false)
   const [previewFailed, setPreviewFailed] = useState(false)
+  const [asked, setAsked] = useState<string>()
+  const [refused, setRefused] = useState<string>()
+  const slot = useContext(PictureButtonSlot)
+  const writing = useContext(MermaidStreamingContext)
   const name = imageFileName(src, alt)
-  if (src && isFetchableImage(src) && !failed) {
+  const host = src ? remotePictureHost(src) : null
+  if (src && host !== null && asked === src) {
+    return (
+      <img
+        className="chat-prose-image"
+        src={src}
+        alt={alt}
+        title={title}
+        tabIndex={-1}
+        ref={takeFocus}
+        onError={() => {
+          setAsked(undefined)
+          setRefused(src)
+        }}
+      />
+    )
+  }
+  if (src && host === null && isFetchableImage(src) && !failed) {
     return (
       <img
         className="chat-prose-image"
@@ -564,23 +647,62 @@ function MarkdownImage({
       />
     )
   }
+  const from =
+    host === null
+      ? null
+      : refused === src
+        ? `can't load from ${host}`
+        : `from ${host}`
   const chip = (
     // An image that is not drawn inline is still an image to a screen
     // reader: named by its alt text (else its file name).
     <span
-      className="chat-prose-image-chip"
+      className={cn('chat-prose-image-chip', from && 'flex-wrap')}
       data-image-chip=""
       role="img"
-      aria-label={alt || name}
-      title={title ?? src ?? name}
+      aria-label={from ? `${alt || name}, ${from}` : alt || name}
+      // Its own address when it is held, not what the text calls it.
+      title={(from ? src : title) ?? src ?? name}
     >
       <ImageIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <span className="chat-prose-image-chip__name">{name}</span>
       {alt && alt !== name ? (
         <span className="chat-prose-image-chip__alt">{alt}</span>
       ) : null}
+      {from ? (
+        <span className="chat-prose-image-chip__host">{from}</span>
+      ) : null}
     </span>
   )
+  if (from) {
+    const button = (
+      <Button
+        variant="secondary"
+        size="xs"
+        className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
+        aria-label={`Show picture: ${alt || name}, ${from}`}
+        ref={refused === src ? takeFocus : undefined}
+        onClick={(event) => {
+          // Through the portal it would reach the link this picture is in.
+          event.stopPropagation()
+          setAsked(src)
+        }}
+      >
+        {/* After a link, which can hold several, it says which one. */}
+        {slot === undefined ? 'Show picture' : `Show picture ${from}`}
+      </Button>
+    )
+    return (
+      <>
+        {chip}
+        {writing
+          ? null
+          : slot === undefined
+            ? button
+            : slot && createPortal(button, slot)}
+      </>
+    )
+  }
   if (!src) return chip
   return (
     <PreviewCard.Root>
@@ -595,7 +717,7 @@ function MarkdownImage({
           <PreviewCard.Popup
             className={cn(
               NEUTRAL_SURFACE,
-              'chat-prose-image-preview rounded-xl bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
+              'chat-prose-image-preview rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
             )}
           >
             {previewFailed ? (
@@ -632,7 +754,7 @@ const components: Components = {
   h1: ({ className, ...rest }) => (
     <h1
       className={cn(
-        'chat-prose-h1 font-mono text-[20px] font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
+        'chat-prose-h1 font-mono text-lg font-medium tracking-[-0.02em] text-ink mt-6 mb-3 first:mt-0',
         className,
       )}
       {...rest}
@@ -771,7 +893,7 @@ const components: Components = {
     return (
       <pre
         className={cn(
-          'rounded-xl border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-[12.5px] leading-[1.55] text-ink',
+          'rounded-lg border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-xs leading-[1.55] text-ink',
           className,
         )}
         {...rest}
@@ -817,19 +939,30 @@ const components: Components = {
       </span>
     )
   },
-  /* The frame grows with the table (`inline-block min-w-full`) instead of
-     clipping it at the column width, so a wide table scrolls inside the
-     viewport rather than losing its last columns; cells wrap their text
+  /* The card's border and corners sit on the viewport, which stays the
+     column's width, so all four edges show while a wide table scrolls under
+     them. Inside, the table grows with its content (`inline-block
+     min-w-full`) rather than losing its last columns; cells wrap their text
      at a bounded width, so one long column cannot crowd out the others. */
   table: ({ className, ...rest }) => (
     <TableViewport
-      className="my-4 rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      variant="framed"
+      className="my-4"
       // A keyboard stop: Safari focuses no scroll container on its own.
       tabIndex={0}
     >
-      <TableFrame className="inline-block min-w-full align-top">
-        <Table density="compact" inset className={className} {...rest} />
-      </TableFrame>
+      <div
+        data-slot="table-frame"
+        className="inline-block min-w-full align-top"
+      >
+        <Table
+          density="compact"
+          inset
+          variant="data"
+          className={className}
+          {...rest}
+        />
+      </div>
     </TableViewport>
   ),
   thead: ({ className, ...rest }) => (

@@ -84,7 +84,7 @@ mod tests {
 
     fn args() -> BodyArgs {
         BodyArgs {
-            model: "deepseek-v4-pro".into(),
+            model: "deepseek-flash".into(),
             max_tokens: 4096,
             system_prompt: "be brief".into(),
             messages: vec![AgentMessage::User(UserMessage {
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn body_has_required_fields_and_documented_max_tokens_param() {
         let body = build_body(&args());
-        assert_eq!(body["model"], "deepseek-v4-pro");
+        assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["max_tokens"], 4096);
         assert!(
             body.get("max_completion_tokens").is_none(),
@@ -191,7 +191,7 @@ mod tests {
     fn headers_carry_bearer_auth() {
         let cfg = DeepseekConfig {
             credential_value: "sk-test".into(),
-            model: "deepseek-v4-pro".into(),
+            model: "deepseek-flash".into(),
             max_tokens: 4096,
             api_url: crate::config::DEFAULT_API_URL.into(),
         };

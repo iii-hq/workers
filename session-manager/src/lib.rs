@@ -26,21 +26,26 @@
 //!   `RemotePublisher`, `attach_bridge_relay`): the main instance is the
 //!   single fan-out point and every bridged instance re-emits its feed
 //!   locally.
+//! - [`archive`] — archived conversations (a root's `metadata.archived_at`,
+//!   inherited by its sub-agents and side chats) and the size of a
+//!   conversation's tree.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 21 `session::*` typed function handlers plus
+//! - [`functions`] — the 32 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
 //! - [`resync`] — replays the new store's state through the event
 //!   functions after an adapter swap so observers stay real-time.
 
+pub mod archive;
 pub mod config;
 pub mod configuration;
 pub mod error;
 pub mod events;
 pub mod functions;
 pub mod manifest;
+pub mod memory;
 pub mod observed;
 pub mod pagination;
 pub mod reading;

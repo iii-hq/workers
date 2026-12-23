@@ -16,7 +16,7 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import type { Host } from '@iii-dev/console-ui'
-import { Check, ChevronDown, Copy } from 'lucide-react'
+import { Check, ChevronDown, Copy } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Client, EvidenceBundle, EvidenceSpan, OccurrenceSummary } from '../api'
 import { Dot } from './marks'
@@ -116,7 +116,7 @@ function OriginSpan({
   const type = exception['exception.type']
   const message = exception['exception.message'] ?? origin?.status_description
   const stack = exception['exception.stacktrace']
-  const service = [origin?.service_name ?? bundle.worker.service_name, occurrence.worker_version ?? bundle.worker.version]
+  const workerName = [origin?.service_name ?? bundle.worker.service_name, occurrence.worker_version ?? bundle.worker.version]
     .filter(Boolean)
     .join(' · ')
 
@@ -133,8 +133,8 @@ function OriginSpan({
           <dd>{origin?.name ?? '—'}</dd>
           <dt>function_id</dt>
           <dd>{origin?.function_id ?? origin?.attributes.function_id ?? '—'}</dd>
-          <dt>service</dt>
-          <dd>{service || '—'}</dd>
+          <dt>worker</dt>
+          <dd>{workerName || '—'}</dd>
           <dt>status</dt>
           <dd>
             <span className="sentinel-ui-alert">error</span>
@@ -312,7 +312,7 @@ function LogRecord({ bundle, captured }: { bundle: EvidenceBundle; captured: str
           <dd>
             <span className="sentinel-ui-alert">{record?.severity_text ?? '—'}</span>
           </dd>
-          <dt>service</dt>
+          <dt>worker</dt>
           <dd>{bundle.worker.service_name}</dd>
           <dt>target</dt>
           <dd>{target ?? '—'}</dd>

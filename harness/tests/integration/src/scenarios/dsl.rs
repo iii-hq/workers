@@ -26,6 +26,8 @@ use crate::types::script::{
 
 const DEFAULT_SYSTEM_PROMPT: &str = include_str!("../../../../prompts/default.txt");
 const PROVIDER: &str = "scripted";
+/// The harness-owned execution list, offered to every turn that may call something.
+pub(super) const TODO: &str = crate::expand::TODO_ID;
 
 pub(super) struct Model;
 
@@ -236,7 +238,7 @@ impl Scenario {
     }
 
     /// Fire `function_id(payload)` from the probe once `parked` turns completed with
-    /// their session still owning a wake, a boundary `probe_after` cannot see.
+    /// their session still observing, a boundary `probe_after` cannot see.
     pub(super) fn probe_after_parked(
         mut self,
         parked: usize,
@@ -437,20 +439,20 @@ impl Scenario {
     }
 
     /// Declare that the FIRST `count` completions in the statuses list are
-    /// PARKED: the turn ended while its session still owned an armed wake, or
+    /// PARKED: the turn ended while its session was still observing, or
     /// its finalize drained a queued message and reseeded the session, so
     /// `harness::on-turn-completed` carried `terminal: false`. They appear in
     /// the statuses list and in the traces, but the completion waiter and the
     /// durable terminal check bind only to the remaining terminal turns. The
-    /// park-then-wake run (arm a once-wake, park, be woken) and a failed turn
+    /// park-then-notify run (observe once, park, be notified) and a failed turn
     /// that reseeds a parked message are the shapes that need this.
     pub(super) fn parked_completions(mut self, count: usize) -> Self {
         self.parked_completions = count;
         self
     }
 
-    /// The run's terminal completion, with this status, comes from no turn (a wake's
-    /// deadline timer), so traces hold only parked ones. The run still waits for it.
+    /// The run's terminal completion, with this status, comes from no turn (an
+    /// observer's deadline timer), so traces hold only parked ones. The run still waits for it.
     pub(super) fn terminal_outside_traces(mut self, status: &str) -> Self {
         self.terminal_outside_traces = Some(status.to_string());
         self
@@ -592,6 +594,7 @@ pub(super) struct Send {
     message: String,
     idempotency_key: Option<String>,
     allowed_functions: Vec<String>,
+    denied_functions: Vec<String>,
     omit_functions: bool,
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
@@ -604,6 +607,7 @@ impl Send {
             message: message.to_string(),
             idempotency_key: None,
             allowed_functions: Vec::new(),
+            denied_functions: Vec::new(),
             omit_functions: false,
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
@@ -670,6 +674,15 @@ impl Send {
         self
     }
 
+    /// Deny a function id on top of the allow list. The template never renders
+    /// the prompt's "Deny-listed on top" clause: match prompts by regex.
+    pub(super) fn deny_id(mut self, function_id: &str) -> Self {
+        if !self.denied_functions.iter().any(|id| id == function_id) {
+            self.denied_functions.push(function_id.to_string());
+        }
+        self
+    }
+
     /// Expose the harness's single `agent_call` wrapper while retaining
     /// the concrete target in the compiled allow-list. This is the public
     /// model surface for harness-owned functions such as `harness::spawn`.
@@ -690,7 +703,7 @@ impl Send {
             options: CompiledSendOptionsV1 {
                 functions: (!self.omit_functions).then_some(CompiledFunctionPolicyV1 {
                     allow: self.allowed_functions,
-                    deny: Vec::new(),
+                    deny: self.denied_functions,
                     expose: self.expose,
                 }),
                 agent: self.agent,
@@ -898,13 +911,16 @@ impl Request {
         self
     }
 
-    /// Native exposure publishes the harness's intercepted observe controls
-    /// (`observe::native_control_tools`) AHEAD of the registry
-    /// functions this turn's policy allows. Their descriptions and schemas
-    /// live in the harness crate, which fixtures cannot import, so the leading
-    /// control tools are pinned by name while the registry tools that follow
-    /// stay byte-exact. Still an exact match on the list as a whole: an
-    /// unexpected extra tool keeps its prose and fails the comparison.
+    /// Native exposure publishes the harness's own tools (the intercepted
+    /// observe controls of `observe::native_control_tools` and
+    /// `harness::todo`) sorted by name with the registry functions this
+    /// turn's policy allows, so they come AHEAD of a fixture's functions,
+    /// whose run-id prefix sorts after `harness::`. Their descriptions and
+    /// schemas live in the harness crate, which fixtures cannot import, so
+    /// the leading harness functions are pinned by name while the registry functions
+    /// that follow stay byte-exact. Still an exact match on the list as a
+    /// whole: an unexpected extra tool keeps its prose and fails the
+    /// comparison.
     pub(super) fn tools_exact_after_controls(
         mut self,
         controls: impl IntoIterator<Item = &'static str>,

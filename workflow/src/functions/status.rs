@@ -9,15 +9,17 @@ use crate::{
     holds::{self, Holds, PendingCall},
     ids::split_uid,
     state,
-    types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
+    types::{
+        Acceptance, LoopEnd, NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord,
+    },
 };
 
 use super::Deps;
 
 /// Timeout of each live `harness::metrics` / `harness::status` read.
 const LIVE_TIMEOUT_MS: u64 = 5_000;
-/// Live node reads in flight at once.
-const LIVE_CONCURRENCY: usize = 16;
+/// Live node reads in flight at once; also the profile reads of a start.
+pub(crate) const LIVE_CONCURRENCY: usize = 16;
 /// Most nodes `node_details` describes.
 const MAX_DETAIL_NODES: usize = 100;
 
@@ -100,6 +102,34 @@ pub struct StatusResponse {
     /// `reserved` and `remaining` tokens and US dollars, read live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<crate::budget::BudgetStatus>,
+    /// Once the run ended: why each loop ended, on its last pass. Only `condition`
+    /// passed; `max_repeats`, `stall`, `node_cap`, `pass_failed` and `run_ended`
+    /// gave up, whatever the last result says. Omitted for a run without a loop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loop_ends: Vec<LoopEnd>,
+    /// Once the run ended, for a request with `accept`: `accepted`,
+    /// `conditions_met` (no reviewer named) or `not_accepted` with `unmet`, and
+    /// `reviewed`, the passes the last verdict was about. A completed run can be
+    /// `not_accepted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    /// Passes and retries beyond each node's first attempt, summed over the
+    /// run. Omitted when all are 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counters: Option<Counters>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Counters {
+    /// Loop passes after the first, of every loop node.
+    pub loop_repeats: u32,
+    /// New attempts the sweep started for nodes that timed out.
+    pub refires: u32,
+    /// Messages sent for a JSON answer that did not parse or match its schema,
+    /// in each node's latest attempt: a refire starts its count again.
+    pub corrections: u32,
+    /// Continues sent after a transient provider failure.
+    pub transient_retries: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -117,7 +147,7 @@ pub struct PhaseCounts {
 }
 
 /// One node in `node_details`. Definition fields come from the run's definition;
-/// `harness_status`, `expects_wake`, `last_generate_at`, `usage` and an observed
+/// `harness_status`, `observing` (with `expects_wake`), `last_generate_at`, `usage` and an observed
 /// `model` are read live and omitted when that read fails.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetail {
@@ -158,7 +188,11 @@ pub struct NodeDetail {
     /// while set, `harness_status` reads the failed turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<i64>,
-    /// The session waits on an armed wake; running nodes only.
+    /// The session is observing (waits on an observer's notification); running nodes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observing: Option<bool>,
+    /// Deprecated alias of `observing`, kept for readers built before the rename:
+    /// always the same value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expects_wake: Option<bool>,
     /// Epoch ms of the last model request anywhere in the node's session tree.
@@ -188,7 +222,7 @@ pub struct LiveNode {
     pub last_generate_at: Option<i64>,
     pub usage: Option<Value>,
     pub harness_status: Option<String>,
-    pub expects_wake: Option<bool>,
+    pub observing: Option<bool>,
     pub pending_calls: Vec<PendingCall>,
 }
 
@@ -358,7 +392,8 @@ fn node_detail(
             .and_then(|cp| Some((cp.finished_at.unwrap_or(now) - cp.pending_at?).max(0))),
         harness_status: live.harness_status,
         retry_at: cp.filter(|_| running).and_then(|cp| cp.retry_at),
-        expects_wake: live.expects_wake,
+        observing: live.observing,
+        expects_wake: live.observing,
         last_generate_at: live.last_generate_at,
         usage: live.usage,
         depth,
@@ -369,7 +404,7 @@ fn node_detail(
 
 /// The status snapshot of `record`. Without `def` (missing definition) it lists
 /// the checkpoints only, with no phases or definition fields. Pure.
-pub(crate) fn build_status(
+pub fn build_status(
     record: WorkflowRunRecord,
     def: Option<&WorkflowDef>,
     live: &BTreeMap<String, LiveNode>,
@@ -412,6 +447,7 @@ pub(crate) fn build_status(
         .filter(|(_, cp)| cp.reused)
         .map(|(uid, _)| uid.clone())
         .collect();
+    let counters = counters(&record, def);
 
     StatusResponse {
         run_id: record.run_id,
@@ -433,7 +469,29 @@ pub(crate) fn build_status(
         node_details,
         details_truncated,
         budget: None,
+        counters,
+        loop_ends: record.loop_ends,
+        acceptance: record.acceptance,
     }
+}
+
+/// The record's [`Counters`]; `None` when all are 0. Without the definition no
+/// loop node is known, so `loop_repeats` is 0. Pure.
+fn counters(record: &WorkflowRunRecord, def: Option<&WorkflowDef>) -> Option<Counters> {
+    let nodes = def.into_iter().flat_map(|def| &def.nodes);
+    let mut counters = Counters {
+        loop_repeats: nodes
+            .filter(|(_, node)| node.loop_spec.is_some())
+            .map(|(id, _)| crate::dag::last_pass(record, id))
+            .sum(),
+        ..Counters::default()
+    };
+    for cp in record.nodes.values() {
+        counters.refires += cp.retries;
+        counters.corrections += cp.corrections;
+        counters.transient_retries += cp.transient_retries;
+    }
+    (counters != Counters::default()).then_some(counters)
 }
 
 /// One attempt's usage from its live read: nothing counted and incomplete when
@@ -486,12 +544,12 @@ fn parse_metrics(resp: &Value, sid: &str) -> LiveNode {
     }
 }
 
-/// `harness::status` → (turn status, expects_wake); both `None` for an unknown
-/// session (`null`). Pure.
+/// `harness::status` → (turn status, observing); both `None` for an unknown
+/// session (`null`). An older harness's `expects_wake` reads as `observing`. Pure.
 fn parse_harness_status(resp: &Value) -> (Option<String>, Option<bool>) {
     (
         resp["status"].as_str().map(str::to_string),
-        resp["expects_wake"].as_bool(),
+        crate::reconcile::observing_flag(resp),
     )
 }
 
@@ -546,7 +604,7 @@ async fn fetch_one(iii: &iii_sdk::IIIClient, sid: &str, running: bool) -> LiveNo
         .map(|resp| parse_metrics(&resp, sid))
         .unwrap_or_default();
     if let Some(resp) = status {
-        (live.harness_status, live.expects_wake) = parse_harness_status(&resp);
+        (live.harness_status, live.observing) = parse_harness_status(&resp);
     }
     live
 }
@@ -639,7 +697,7 @@ pub async fn handle(
     let budget = match &record.budget {
         Some(budget) => Some(crate::budget::status(
             budget,
-            crate::budget::read(deps, &record.run_id).await,
+            crate::budget::read(deps, &record).await,
         )),
         None => None,
     };
@@ -679,6 +737,9 @@ mod tests {
             node_details: BTreeMap::new(),
             details_truncated: false,
             budget: None,
+            loop_ends: Vec::new(),
+            acceptance: None,
+            counters: None,
         }
     }
 
@@ -738,10 +799,14 @@ mod tests {
         resp.from_run = Some("r_src".to_string());
         resp.reused_nodes = vec!["plan".to_string()];
         resp.budget = Some(crate::budget::BudgetStatus {
+            objective: None,
             max_total_tokens: Some(1000),
             max_cost_usd: None,
             tokens: None,
             cost_usd: None,
+            stranded: None,
+            max_parallel: None,
+            open: None,
         });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
@@ -791,11 +856,54 @@ mod tests {
             "reused_nodes",
             "budget",
             "paused",
+            "counters",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
         assert_eq!(serialized["created_at"], json!(1));
         assert_eq!(serialized["updated_at"], json!(2));
+    }
+
+    #[test]
+    fn counters_sum_the_records_retries_and_repeats_and_are_absent_when_zero() {
+        // `v` loops over `w`; `x` stands alone.
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "w": {"agent": {"model": "m"}, "input": {"from": "run_input"}},
+                "v": {"agent": {"model": "m"}, "input": {"from": "node:w"}, "depends_on": ["w"],
+                      "loop": {"body": ["w"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}},
+                "x": {"agent": {"model": "m"}, "input": {"from": "run_input"}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let first_pass = record(json!({"w": {"state": "done"}, "v": {"state": "running"}}));
+        let quiet = build_status(first_pass, Some(&def), &BTreeMap::new(), false, 100);
+        assert_eq!(quiet.counters, None);
+        assert!(
+            serde_json::to_value(&quiet)
+                .unwrap()
+                .get("counters")
+                .is_none()
+        );
+
+        // Two passes after the first; refires on a pass and on `x`; a correction
+        // and a transient retry.
+        let rec = record(json!({
+            "w": {"state": "done"},
+            "v": {"state": "done", "corrections": 1},
+            "w#it1": {"state": "done", "retries": 1, "transient_retries": 1},
+            "v#it1": {"state": "done"},
+            "w#it2": {"state": "running"},
+            "v#it2": {"state": "pending"},
+            "x": {"state": "running", "retries": 2}
+        }));
+        let resp = build_status(rec, Some(&def), &BTreeMap::new(), false, 100);
+        assert_eq!(
+            serde_json::to_value(&resp).unwrap()["counters"],
+            json!({"loop_repeats": 2, "refires": 3, "corrections": 1, "transient_retries": 1})
+        );
     }
 
     /// `plan` → fanout `read` over it → `sum`; `plan` and `read` in phase `code`.
@@ -1254,6 +1362,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1518,6 +1627,11 @@ mod tests {
         assert_eq!(parse_metrics(&Value::Null, "s"), LiveNode::default());
 
         assert_eq!(
+            parse_harness_status(&json!({"status": "completed", "observing": true})),
+            (Some("completed".to_string()), Some(true))
+        );
+        // An older harness reports it only as `expects_wake`.
+        assert_eq!(
             parse_harness_status(&json!({"status": "completed", "expects_wake": true})),
             (Some("completed".to_string()), Some(true))
         );
@@ -1557,7 +1671,7 @@ mod tests {
             LiveNode {
                 model: Some("pinned".into()),
                 harness_status: Some("running".into()),
-                expects_wake: Some(false),
+                observing: Some(false),
                 ..Default::default()
             },
         )]);
@@ -1565,5 +1679,10 @@ mod tests {
         let read = &resp.node_details["read#0"];
         assert_eq!(read.model.as_deref(), Some("pinned"));
         assert_eq!(read.harness_status.as_deref(), Some("running"));
+        // The deprecated mirror carries the same value.
+        assert_eq!(
+            (read.observing, read.expects_wake),
+            (Some(false), Some(false))
+        );
     }
 }

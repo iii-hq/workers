@@ -8,8 +8,10 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -487,9 +489,69 @@ def matrix(args: argparse.Namespace) -> int:
                 raise SystemExit(f"no runner configured for target {target}")
         else:
             runner = "workers-release-linux-8core"
-        include.append({"unit": str(unit["id"]), "kind": kind, "target": target, "runner": runner})
+        if runner == "workers-release-linux-8core":
+            # vars.RELEASE_LINUX_BUILD_RUNNER moves the Linux builds to another pool (the Hetzner runners);
+            # unset, they stay on the GitHub-hosted 8-core pool.
+            runner = os.environ.get("RELEASE_LINUX_BUILD_RUNNER") or runner
+        # The job container a glibc target builds in; empty runs the job on the runner itself.
+        container = deployment_targets.GLIBC_BUILD_IMAGE if (
+            kind == "rust-binary" and target in deployment_targets.GLIBC_TARGETS) else ""
+        include.append({"unit": str(unit["id"]), "kind": kind, "target": target, "runner": runner,
+                        "container": container})
     print(json.dumps({"include": include}, separators=(",", ":")))
     return 0
+
+
+SHT_GNU_VERNEED = 0x6FFFFFFE
+
+
+def glibc_versions(path: Path) -> set[tuple[int, int]]:
+    """The GLIBC_x.y versions an ELF file's version needs (.gnu.version_r) name.
+
+    Empty for a file that is not ELF or needs no versioned glibc symbol
+    (a static or musl binary)."""
+    data = path.read_bytes()
+    if data[:4] != b"\x7fELF":
+        return set()
+    wide, order = data[4] == 2, "<" if data[5] == 1 else ">"
+    shoff = struct.unpack_from(order + ("Q" if wide else "I"), data, 0x28 if wide else 0x20)[0]
+    shentsize, shnum = struct.unpack_from(order + "HH", data, 0x3A if wide else 0x2E)
+    header = order + ("IIQQQQII" if wide else "IIIIIIII")
+    # (type, offset, link, info) of every section.
+    sections = [
+        (fields[1], fields[4], fields[6], fields[7])
+        for fields in (struct.unpack_from(header, data, shoff + index * shentsize) for index in range(shnum))
+    ]
+    found: set[tuple[int, int]] = set()
+    for kind, offset, link, count in sections:
+        if kind != SHT_GNU_VERNEED:
+            continue
+        strings, entry = sections[link][1], offset
+        for _ in range(count):
+            _version, aux_count, _file, aux, next_entry = struct.unpack_from(order + "HHIII", data, entry)
+            item = entry + aux
+            for _ in range(aux_count):
+                _hash, _flags, _other, name, next_aux = struct.unpack_from(order + "IHHII", data, item)
+                start = strings + name
+                text = data[start:data.index(b"\0", start)].decode("ascii", "replace")
+                if match := re.fullmatch(r"GLIBC_(\d+)\.(\d+)(?:\.\d+)*", text):
+                    found.add((int(match[1]), int(match[2])))
+                item += next_aux
+            entry += next_entry
+    return found
+
+
+def check_glibc_ceiling(paths: list[Path]) -> None:
+    """Refuse a glibc-target file that needs a glibc newer than the build image's."""
+    ceiling = deployment_targets.GLIBC_CEILING
+    for path in paths:
+        too_new = sorted(version for version in glibc_versions(path) if version > ceiling)
+        if too_new:
+            names = ", ".join(f"GLIBC_{major}.{minor}" for major, minor in too_new)
+            raise SystemExit(
+                f"{path.name} needs {names}, newer than glibc {ceiling[0]}.{ceiling[1]}: it would not start on "
+                f"Ubuntu 24.04 or Debian. Build it in {deployment_targets.GLIBC_BUILD_IMAGE}."
+            )
 
 
 def build(args: argparse.Namespace) -> int:
@@ -556,6 +618,8 @@ def build(args: argparse.Namespace) -> int:
                     if path.is_file() and not path.is_symlink() and path != binary_path:
                         if all(path.name != name for _, name in entries):
                             entries.append((path, path.name))
+            if target in deployment_targets.GLIBC_TARGETS:
+                check_glibc_ceiling([path for path, _ in entries])
             if is_windows:
                 archive = args.out / f"{binary}-{target}.zip"
                 normalized_zip(entries, archive, executables={binary_filename})

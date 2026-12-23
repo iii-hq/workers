@@ -1,6 +1,6 @@
 import { Button, Selector } from '@iii-dev/console-ui'
 import type { SettingsFieldControlProps } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 
 export interface WorkerSuggestion {
   value: string

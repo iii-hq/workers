@@ -1,6 +1,7 @@
 //! SQLite driver methods. Each function takes the pool, runs work via
 //! `spawn_blocking`, and returns the shared driver types.
 
+use crate::config::DriverKind;
 use crate::driver::{
     ColumnMeta, ExecuteResult, Isolation, QueryResult, Row, TxStatement, TxStepResult,
 };
@@ -17,29 +18,15 @@ pub async fn query(
     // spawn_blocking budget upstream.
     opts: crate::driver::ReadOptions,
 ) -> Result<QueryResult, DbError> {
-    let conn = pool.acquire().await?;
+    super::read_sql::check(DriverKind::Sqlite, sql)?;
+    let mut conn = pool.acquire().await?;
     let sql = sql.to_string();
     let params = params.to_vec();
 
     tokio::task::spawn_blocking(move || -> Result<QueryResult, DbError> {
-        conn.with(|c| {
-            let started = std::time::Instant::now();
-            if !opts.query_only {
-                return read(c, &sql, &params, opts.max_rows, started);
-            }
-            // Belt and braces for reads built from caller text: with
-            // query_only on, nothing on this connection can write — not even
-            // a function with side effects — whatever `readonly()` says.
-            c.pragma_update(None, "query_only", true).map_err(map_err)?;
-            let result = read(c, &sql, &params, opts.max_rows, started);
-            if let Err(e) = c.pragma_update(None, "query_only", false) {
-                // A connection left read-only would fail every later write
-                // drawn from the pool; say so loudly.
-                tracing::error!(error = %e, "sqlite: could not turn query_only back off");
-                return Err(map_err(e));
-            }
-            result
-        })
+        let started = std::time::Instant::now();
+        conn.read_only(|c| read(c, &sql, &params, opts.max_rows, started))
+            .map_err(map_err)?
     })
     .await
     .map_err(|e| DbError::DriverError {
@@ -67,15 +54,21 @@ fn read(
             failed_index: None,
         });
     }
-    let mut stmt = c
-        .prepare(sql)
-        .map_err(|e| enrich_schema_err(c, sql, map_err(e)))?;
+    let mut stmt = c.prepare(sql).map_err(|e| {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) {
+            return super::read_sql::refused(
+                DriverKind::Sqlite,
+                "this pragma changes the database or the connection — use database::execute",
+            );
+        }
+        enrich_schema_err(c, sql, map_err(e))
+    })?;
     // `database::query` is the READ surface a narrowed agent policy
     // grants; enforcement must live here, not in the docs — live
     // testing showed agents running raw INSERTs through it.
-    // sqlite3_stmt_readonly is authoritative: it also catches
-    // data-modifying CTEs (`WITH ... INSERT`) and writing PRAGMAs
-    // that keyword classification misses.
+    // sqlite3_stmt_readonly also catches data-modifying CTEs
+    // (`WITH ... INSERT`) that the keyword check misses. `read_only`
+    // refuses what neither of them covers.
     if !stmt.readonly() {
         return Err(DbError::DriverError {
             driver: "sqlite".into(),

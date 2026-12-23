@@ -48,6 +48,11 @@ pub struct RuntimeConfig {
     /// Directory for ephemeral per-instance state, as configured (NOT yet
     /// resolved — see [`RuntimeConfig::resolved_data_dir`]).
     pub data_dir: String,
+    /// The stored `http_port_up_to`, when set; the seed file's value otherwise.
+    pub http_port_up_to: Option<u16>,
+    /// The stored `allowed_origins`, normalized, when set (bad entries
+    /// skipped); the seed file's otherwise. Applies live.
+    pub allowed_origins: Option<Vec<String>>,
     disabled_workers: HashSet<String>,
 }
 
@@ -57,6 +62,8 @@ impl RuntimeConfig {
             http_port,
             http_host: None,
             data_dir: data_dir.to_string(),
+            http_port_up_to: None,
+            allowed_origins: None,
             disabled_workers: HashSet::new(),
         }
     }
@@ -78,7 +85,7 @@ pub const DEFAULT_CONFIG_ID: &str = "console";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -109,27 +116,40 @@ fn schema() -> Value {
                 "minimum": 0,
                 "maximum": 65535,
                 "default": 3113,
-                "description": "TCP port for the ADE UI, injected assets, and /ws proxy. Changes rebind the listener live."
+                "description": "Port the ADE serves on. No restart needed."
+            },
+            "http_port_up_to": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535,
+                "default": 3999,
+                "description": "Highest port tried when http_port is in use: the ADE binds the first free port from http_port up to this one, in order."
             },
             "http_host": {
                 "type": "string",
                 "minLength": 1,
                 "default": "127.0.0.1",
-                "description": "Interface the ADE listens on: 127.0.0.1 (the default) for this machine only; set 0.0.0.0 explicitly for remote access. This exposes the unauthenticated engine WebSocket proxy to reachable network clients. For remote access, use an authenticated TLS reverse proxy and restrict direct access to the ADE listener to that proxy. Applies at the next start."
+                "description": "127.0.0.1 keeps the ADE on this machine. 0.0.0.0 exposes it unauthenticated, so put an authenticated TLS proxy in front. Applies at next start."
+            },
+            "allowed_origins": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^https?://[^/?#@\\s]+/?$" },
+                "default": [],
+                "description": "Origins a browser may use the ADE from when it is served under a host name, such as https://console.example behind a TLS proxy. A page opened by IP address or localhost needs no entry. No restart needed."
             },
             "data_dir": {
                 "type": "string",
                 "minLength": 1,
                 "default": default_data_dir(),
-                "description": "Directory for ephemeral per-instance state: the workspace tabs and panes layout (workspace.json). Relative paths resolve against the Compose project directory. Changes apply live; a new location starts from the default layout."
+                "description": "Where the ADE keeps your tab and pane layout. A new folder starts with the default layout."
             },
             "traces": {
                 "type": "object",
-                "description": "Traces V2 UI preferences.",
+                "description": "Traces preferences.",
                 "properties": {
                     "views": {
                         "type": "array",
-                        "description": "Named saved views: grouping + filters + display settings.",
+                        "description": "Saved trace views.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -142,27 +162,27 @@ fn schema() -> Value {
                     },
                     "activeViewId": {
                         "type": ["string", "null"],
-                        "description": "Id of the selected view; null = the unfiltered all-traces list. When absent the UI selects the seeded sessions view."
+                        "description": "View shown when Traces opens. Null shows all traces."
                     },
                     "followTurns": {
                         "type": "boolean",
-                        "description": "Auto-open the trace of the active chat's live turn. When absent the UI defaults to on."
+                        "description": "Opens the trace of the active chat's live turn."
                     }
                 },
                 "additionalProperties": true
             },
             "onboarding": {
                 "type": "object",
-                "description": "The first-run setup wizard.",
+                "description": "First-run setup.",
                 "properties": {
                     "auto_open": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Open the setup wizard by itself on a machine where it was never finished nor dismissed and no model is connected yet. Set false for a deployed ADE: a fresh data_dir reads as a first run. The command palette still opens it. III_CONSOLE_ONBOARDING_AUTO_OPEN=false in the worker's environment does the same for one environment."
+                        "description": "Opens setup until a model is connected. Set false for a deployed ADE."
                     },
                     "worker_sources": {
                         "type": "object",
-                        "description": "Development: where the wizard adds a worker from, by registry name — a local directory, or a whole compose container object.",
+                        "description": "For development: where setup installs each worker from, by registry name.",
                         "additionalProperties": true
                     }
                 },
@@ -170,25 +190,25 @@ fn schema() -> Value {
             },
             "tabs": {
                 "type": "object",
-                "description": "Workspace tab strip preferences.",
+                "description": "Tab preferences.",
                 "properties": {
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 64,
                         "default": 10,
-                        "description": "How many workspace tabs may be open at once. The new-tab controls disable at the limit; tabs already open above a lowered limit stay open. Changes apply live."
+                        "description": "Most tabs you can have open. Lowering it closes no tabs."
                     }
                 },
                 "additionalProperties": true
             },
             "injectableUi": {
                 "type": "object",
-                "description": "Injectable worker UI controls (the assets workers ship as ade::ui::asset observers of kind script, style or module).",
+                "description": "Worker pages and forms in the ADE.",
                 "properties": {
                     "disabledWorkers": {
                         "type": "array",
-                        "description": "Workers whose injected ADE UI is turned off. Their assets are held (not served or loaded in tabs) until removed from this list; changes apply live. The ADE itself cannot be disabled.",
+                        "description": "Workers whose ADE pages and forms are off. The ADE itself can't be turned off.",
                         "items": { "type": "string" }
                     }
                 },
@@ -271,9 +291,7 @@ pub async fn register_console_config(
     let mut payload = json!({
         "id": config_id(),
         "name": "ADE",
-        "description": "ADE server and UI settings — live HTTP port binding, the data \\
-                        directory for the workspace layout, Traces V2 saved views, and \\
-                        per-worker injectable-UI toggles.",
+        "description": "Server, layout and trace settings for the ADE.",
         "schema": schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -363,10 +381,56 @@ fn runtime_config_from(
         Some(_) => return Err("stored `console.data_dir` must be a non-empty path".to_string()),
     };
 
+    let http_port_up_to = match value.and_then(|value| value.get("http_port_up_to")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(
+            number
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .ok_or_else(|| {
+                    "stored `console.http_port_up_to` must be an integer from 0 to 65535"
+                        .to_string()
+                })?,
+        ),
+        Some(_) => {
+            return Err(
+                "stored `console.http_port_up_to` must be an integer from 0 to 65535".to_string(),
+            );
+        }
+    };
+
+    // A bad entry is skipped with a warning rather than failing the whole
+    // entry: that would drop the port, host and data_dir along with it.
+    let allowed_origins = match value.and_then(|value| value.get("allowed_origins")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(entries)) => Some(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let parsed = match entry {
+                        Value::String(origin) => crate::config::normalize_origin(origin),
+                        _ => Err("allowed_origins entry is not a string".to_string()),
+                    };
+                    parsed
+                        .map_err(|error| {
+                            tracing::warn!(%error, "skipping a stored `console.allowed_origins` entry")
+                        })
+                        .ok()
+                })
+                .collect(),
+        ),
+        Some(_) => {
+            tracing::warn!("stored `console.allowed_origins` is not a list; ignoring it");
+            None
+        }
+    };
+
     Ok(RuntimeConfig {
         http_port,
         http_host,
         data_dir,
+        http_port_up_to,
+        allowed_origins,
         disabled_workers: value.map(disabled_workers_from).unwrap_or_default(),
     })
 }
@@ -503,6 +567,12 @@ pub async fn apply_current_config(
         }
     };
 
+    // An absent stored bound falls back to the seed, exactly as at startup.
+    server::set_port_up_to(
+        candidate
+            .http_port_up_to
+            .unwrap_or_else(server::seed_port_up_to),
+    );
     if candidate.http_port != current_port {
         if let Err(error) = rebind(port, state, server_control, candidate.http_port).await {
             tracing::error!(
@@ -528,6 +598,13 @@ pub async fn apply_current_config(
         );
     }
 
+    server::set_allowed_origins(
+        candidate
+            .allowed_origins
+            .clone()
+            .unwrap_or_else(server::seed_allowed_origins),
+    );
+
     apply_runtime_ui(&candidate, ui_control).await;
 }
 
@@ -540,7 +617,14 @@ async fn rebind(
     control: &ServerControlCell,
     new_port: u16,
 ) -> anyhow::Result<()> {
-    let listener = server::bind_listener(new_port).await?;
+    // The live listener already holds the requested port (it fell back onto
+    // it earlier): keep it. Binding again would fall back past it.
+    if new_port != 0 && server::bound_port() == Some(new_port) && control.lock().await.is_some() {
+        *port.write().await = new_port;
+        return Ok(());
+    }
+    let listener = server::bind_listener_in_range(new_port).await?;
+    let bound_port = listener.local_addr().map(|addr| addr.port()).ok();
     let new_control = server::spawn_server(listener, state.clone());
 
     let old = {
@@ -550,7 +634,12 @@ async fn rebind(
             anyhow::bail!("ADE server is already shut down");
         }
 
+        // The snapshot keeps the requested port for configuration
+        // comparisons; status reads the bound one.
         *port.write().await = new_port;
+        if let Some(bound) = bound_port {
+            server::record_bound_port(bound);
+        }
         current.replace(new_control)
     };
 
@@ -696,7 +785,7 @@ mod tests {
         let description = s["properties"]["injectableUi"]["description"]
             .as_str()
             .unwrap();
-        assert!(description.contains("ade::ui::asset"), "{description}");
+        assert!(description.contains("Worker pages"), "{description}");
     }
 
     #[test]
@@ -720,6 +809,35 @@ mod tests {
     }
 
     #[test]
+    fn stored_allowed_origins_are_normalized_and_bad_entries_skipped() {
+        let config = runtime_config_from(
+            Some(&json!({ "allowed_origins": ["https://Console.Example:443", "console.example", 1] })),
+            3113,
+            "data/ade",
+        )
+        .unwrap();
+        assert_eq!(
+            config.allowed_origins,
+            Some(vec!["https://console.example".to_string()])
+        );
+        assert_eq!(
+            runtime_config_from(Some(&json!({})), 3113, "data/ade")
+                .unwrap()
+                .allowed_origins,
+            None
+        );
+        // Not a list: ignored, and the rest of the entry still applies.
+        let config = runtime_config_from(
+            Some(&json!({ "allowed_origins": "https://console.example", "http_port": 4000 })),
+            3113,
+            "data/ade",
+        )
+        .unwrap();
+        assert_eq!(config.allowed_origins, None);
+        assert_eq!(config.http_port, 4000);
+    }
+
+    #[test]
     fn stored_http_host_is_read_for_the_next_start() {
         let local =
             runtime_config_from(Some(&json!({ "http_host": "127.0.0.1" })), 3113, "data/ade")
@@ -736,6 +854,25 @@ mod tests {
                 .is_err()
         );
         assert_eq!(schema()["properties"]["http_host"]["default"], "127.0.0.1");
+    }
+
+    #[test]
+    fn stored_http_port_up_to_is_read_and_validated() {
+        let parsed =
+            runtime_config_from(Some(&json!({ "http_port_up_to": 3200 })), 3113, "data/ade")
+                .unwrap();
+        assert_eq!(parsed.http_port_up_to, Some(3200));
+        assert_eq!(
+            runtime_config_from(None, 3113, "data/ade")
+                .unwrap()
+                .http_port_up_to,
+            None
+        );
+        assert!(
+            runtime_config_from(Some(&json!({ "http_port_up_to": "x" })), 3113, "data/ade")
+                .is_err()
+        );
+        assert_eq!(schema()["properties"]["http_port_up_to"]["default"], 3999);
     }
 
     #[test]

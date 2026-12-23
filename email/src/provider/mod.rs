@@ -1,3 +1,4 @@
+pub mod credential;
 pub mod imap;
 pub mod smtp;
 

@@ -27,6 +27,7 @@ import {
   type ElementNode,
   type LexicalNode,
 } from 'lexical'
+import { $isAttachmentNode } from './AttachmentNode'
 import { $appendComposerText } from './composer-text'
 
 /**
@@ -88,6 +89,54 @@ export function $getComposerContainer(
 /* ------------------------------------------------------------------------ */
 /* Export                                                                    */
 /* ------------------------------------------------------------------------ */
+
+/**
+ * Stands in for an attachment chip while the text is measured: the one
+ * character in the text that is a chip, not a word. U+FFFC is the object
+ * replacement character, which no one types.
+ */
+export const CHIP_MARK = '\uFFFC'
+
+/** Set while `$exportComposerMarkdownWithChips` runs: a chip's stand-in. */
+let markChip: ((node: LexicalNode) => string | null) | null = null
+
+/**
+ * The composer markdown (`$exportComposerMarkdown`), and where each chip
+ * sits in it: its id and the UTF-16 index of the character it stands
+ * before. A chip inside a code block is not in the markdown and gets no
+ * place; neither does any chip when the words themselves hold `CHIP_MARK`.
+ */
+export function $exportComposerMarkdownWithChips(
+  root: ElementNode = $getRoot(),
+): {
+  text: string
+  chips: Array<{ id: string; offset: number }>
+} {
+  const ids: string[] = []
+  markChip = (node) => {
+    if (!$isAttachmentNode(node)) return null
+    ids.push(node.getId())
+    return CHIP_MARK
+  }
+  let marked: string
+  try {
+    marked = $exportComposerMarkdown(root)
+  } finally {
+    markChip = null
+  }
+  const runs = marked.split(CHIP_MARK)
+  if (runs.length - 1 !== ids.length) {
+    return { text: $exportComposerMarkdown(root), chips: [] }
+  }
+  const text = runs.join('')
+  const chips: Array<{ id: string; offset: number }> = []
+  let offset = 0
+  ids.forEach((id, i) => {
+    offset += runs[i].length
+    chips.push({ id, offset })
+  })
+  return { text, chips }
+}
 
 /** The editor's content as composer markdown — what a submit sends. */
 export function $exportComposerMarkdown(
@@ -180,7 +229,7 @@ function $exportInline(node: ElementNode): string {
       // Pills serialize to their tokens (`@fn(…)`, `#file(…)`, `/skill:…`).
       out += $isElementNode(child)
         ? $exportInline(child)
-        : child.getTextContent()
+        : (markChip?.(child) ?? child.getTextContent())
     }
   }
   flush()

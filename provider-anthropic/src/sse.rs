@@ -896,13 +896,10 @@ mod tests {
 
     #[test]
     fn warnings_ride_the_final_message() {
-        let mut state = PartialState::new(vec!["response_format ignored".into()]);
+        let mut state = PartialState::new(vec!["a test warning".into()]);
         let _ = handle_sse_event("data: {\"type\":\"message_stop\"}", &mut state, "m");
         let final_msg = build_partial(&state, "m");
-        assert_eq!(
-            final_msg.warnings,
-            Some(vec!["response_format ignored".to_string()])
-        );
+        assert_eq!(final_msg.warnings, Some(vec!["a test warning".to_string()]));
     }
 
     #[test]

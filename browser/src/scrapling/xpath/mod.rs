@@ -78,7 +78,8 @@ mod tests {
 
     #[test]
     fn axes_functions_and_scalar_quirks_match_lxml_wrapper() {
-        let doc = dom::parse("<main id='m'><section id='s'><p>A</p><p>B</p></section></main>");
+        let doc =
+            dom::parse("<main id='m'><section id='s'><p>A</p><p>B</p></section></main>").unwrap();
         assert_eq!(
             values(xpath_query(&doc, None, "//p/text()").unwrap()),
             ["A", "B"]

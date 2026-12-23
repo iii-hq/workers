@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isMissingFileError, loadErrorMessage, MISSING_FILE_MESSAGE } from '../load-error'
 
 const missing =
-  'handler error: {"code":"C211","message":"/w/demo-b.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree."}'
+  'handler error: {"code":"C211","message":"/w/demo-b.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree. Protected-path globs are in coder::info non_accessible_globs; if this path matches one, tell the person why."}'
 
 describe('loadErrorMessage', () => {
   it('turns a missing-file handler error into plain words', () => {

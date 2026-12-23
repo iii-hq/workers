@@ -98,4 +98,21 @@ describe('ChatPanel conversationId', () => {
     expect(html).toContain('Chat not found.')
     expect(html).not.toContain('Loading conversation…')
   })
+
+  // chat-archive §7, PR review (CodeRabbit 4924155936): another client
+  // archives the pinned chat; the sidebar drops it, the column keeps it.
+  it('keeps showing a pinned chat the sidebar no longer lists', () => {
+    const archived = conversation('archived-session', 'Q3 billing export')
+    mocks.useConversationsCtx.mockReturnValue({
+      ...mocks.useConversationsCtx(),
+      conversationRecords: [active, child, archived],
+    })
+
+    const html = renderToStaticMarkup(
+      <ChatPanel conversationId={archived.id} density="dock" />,
+    )
+
+    expect(html).toContain('data-chat-conversation-id="archived-session"')
+    expect(html).not.toContain('Loading conversation…')
+  })
 })

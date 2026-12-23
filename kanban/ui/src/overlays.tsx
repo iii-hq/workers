@@ -1,11 +1,18 @@
 import {
   Button,
   Chip,
+  type ConfigFormProps,
+  type Host,
   Input,
+  iii,
   ListItem,
   RawValueInput,
   Select,
   SettingsDeck,
+  SettingsField,
+  SettingsList,
+  SettingsRow,
+  SettingsSection,
   ShadcnButton,
   ShadcnDialog,
   ShadcnDialogContent,
@@ -13,27 +20,20 @@ import {
   ShadcnDialogTitle,
   ShadcnSwitch,
   ShadcnTextarea,
-  SettingsField,
-  SettingsList,
-  SettingsRow,
-  SettingsSection,
-  iii,
-  type ConfigFormProps,
-  type Host,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronRight, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import {
-  PLAN_CHANGED_EVENT,
-  api,
-  statusLabel,
   type AgentProfile,
+  api,
   type Column,
   type ConfigInfo,
+  PLAN_CHANGED_EVENT,
+  statusLabel,
   type Ticket,
 } from './shared'
-import { NO_FACETS, laneName, resolveDefaults, type Facets, type NewTicketDefaults, type Plan } from './subtask-rules'
+import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, resolveDefaults } from './subtask-rules'
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
@@ -249,9 +249,21 @@ export function CreateTicketDialog({
             status={status}
           />
           <PriorityMenu onChange={setPriority} priorities={priorities} priority={priority} />
-          <AssigneePicker agents={agents} onChange={(next) => setAssignee(next ?? undefined)} value={assignee ?? null} />
-          <ProjectPicker onChange={(next) => setFacet('project', next)} projects={plan?.projects ?? null} value={facets.project} />
-          <ReleasePicker onChange={(next) => setFacet('release', next)} releases={plan?.releases ?? null} value={facets.release} />
+          <AssigneePicker
+            agents={agents}
+            onChange={(next) => setAssignee(next ?? undefined)}
+            value={assignee ?? null}
+          />
+          <ProjectPicker
+            onChange={(next) => setFacet('project', next)}
+            projects={plan?.projects ?? null}
+            value={facets.project}
+          />
+          <ReleasePicker
+            onChange={(next) => setFacet('release', next)}
+            releases={plan?.releases ?? null}
+            value={facets.release}
+          />
           <ParentPicker
             current={null}
             onChange={(next) => setFacet('parent', next)}
@@ -262,7 +274,9 @@ export function CreateTicketDialog({
         </div>
         {prefilledAny || error ? (
           <div className="kb-new-ticket__notes">
-            {prefilledAny ? <p className="kb-field__hint">Project, release or parent prefilled from the swimlane.</p> : null}
+            {prefilledAny ? (
+              <p className="kb-field__hint">Project, release or parent prefilled from the swimlane.</p>
+            ) : null}
             {error ? (
               <p className="kb-field__error" role="alert">
                 {error}
@@ -279,7 +293,12 @@ export function CreateTicketDialog({
           <ShadcnButton onClick={() => onOpenChange(false)} size="sm" type="button" variant="ghost">
             Cancel
           </ShadcnButton>
-          <ShadcnButton disabled={busy || title.trim().length === 0} onClick={() => void submit()} size="sm" type="button">
+          <ShadcnButton
+            disabled={busy || title.trim().length === 0}
+            onClick={() => void submit()}
+            size="sm"
+            type="button"
+          >
             {busy ? 'Creating…' : 'Create ticket'}
             <span aria-hidden="true" className="kb-new-ticket__kbd">
               ⌘↵
@@ -294,9 +313,7 @@ export function CreateTicketDialog({
 type ColumnDraft = { id: string; label: string }
 
 function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? { ...(value as Record<string, unknown>) }
-    : {}
+  return value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {}
 }
 
 function readColumns(record: Record<string, unknown>): ColumnDraft[] {
@@ -372,9 +389,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   const update = (changes: Record<string, unknown>) => onChange({ ...record, ...changes } as never)
 
   const updateColumn = (index: number, changes: Partial<ColumnDraft>) => {
-    const next = columns.map((column, position) =>
-      position === index ? { ...column, ...changes } : column,
-    )
+    const next = columns.map((column, position) => (position === index ? { ...column, ...changes } : column))
     // Renaming the done, canceled or default column's id keeps it that column.
     const renamed = changes.id !== undefined ? columns[index]?.id : undefined
     update({
@@ -406,10 +421,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   return (
     <>
-      <SettingsSection
-        description="Where the board file lives. A relative path resolves from the project root."
-        title="Storage"
-      >
+      <SettingsSection description="Relative paths start at the project root." title="Storage">
         <SettingsList>
           <SettingsField
             data-field="data_path"
@@ -441,7 +453,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="id_prefix"
-            description="Prefix for the human-readable key, for example KAN -> KAN-1."
+            description="For example, KAN gives keys like KAN-1."
             error={errors?.get('/id_prefix')}
             field={fieldFocus('id_prefix')}
             id="kanban-id-prefix"
@@ -473,7 +485,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="done_status"
-            description="Progress, subtask counts and releases count a ticket as done only in this column. In review is not done."
+            description="Only tickets here count as done."
             error={errors?.get('/done_status')}
             field={fieldFocus('done_status')}
             id="kanban-done-status"
@@ -492,7 +504,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="canceled_status"
-            description="Tickets here are canceled: they leave progress and release totals and never hold a release open."
+            description="Tickets here leave progress and release totals."
             error={errors?.get('/canceled_status')}
             field={fieldFocus('canceled_status')}
             id="kanban-canceled-status"
@@ -514,7 +526,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="priorities"
-            description="Comma-separated, lowest first. Offered on the ticket."
+            description="Comma-separated, lowest first."
             error={errors?.get('/priorities')}
             field={fieldFocus('priorities')}
             id="kanban-priorities"
@@ -537,13 +549,18 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
           <SettingsField
             data-field="agents_path"
-            description="Folder of agent profiles read when iii-directory is not installed."
+            description="Agent profiles used when iii-directory isn’t installed."
             error={errors?.get('/agents_path')}
             field={fieldFocus('agents_path')}
             id="kanban-agents-path"
             label="Agents folder"
             renderControl={(controlProps) => (
-              <Input {...controlProps} onChange={(next) => update({ agents_path: next })} placeholder="agents" value={agentsPath} />
+              <Input
+                {...controlProps}
+                onChange={(next) => update({ agents_path: next })}
+                placeholder="agents"
+                value={agentsPath}
+              />
             )}
           />
         </SettingsList>
@@ -556,7 +573,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             Add column
           </Button>
         }
-        description="Left to right on the board. The id is what tickets store."
+        description="Left to right on the board."
         title="Columns"
       >
         <SettingsDeck
@@ -583,7 +600,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
                 />
                 <SettingsField
                   data-field={`columns.${activeColumn}.label`}
-                  description="Shown on the lane header."
+                  description="Shown on the board."
                   field={focusKey === `columns.${activeColumn}.label` ? focusKey : undefined}
                   id="kanban-column-label"
                   label="Column name"
@@ -644,28 +661,28 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
         />
       </SettingsSection>
 
-      <SettingsSection description="Read-only, resolved by the worker." title="Where it is stored">
+      <SettingsSection title="Where it is stored">
         <SettingsList>
           <SettingsRow
-            description={info?.data_path_resolved ?? 'Resolving…'}
+            description={info?.data_path_resolved ?? 'Loading'}
             label="Board folder"
             layout="stacked"
             meta="data_path_resolved"
           />
           <SettingsRow
-            description={info?.board_file ?? 'Resolving…'}
+            description={info?.board_file ?? 'Loading'}
             label="Board file"
             layout="stacked"
             meta="board_file"
           />
           <SettingsRow
-            description={info?.project_root ?? 'Resolving…'}
+            description={info?.project_root ?? 'Loading'}
             label="Project root"
             layout="stacked"
             meta="project_root"
           />
           <SettingsRow
-            description={info?.agents_path_resolved ?? 'Resolving…'}
+            description={info?.agents_path_resolved ?? 'Loading'}
             label="Agents folder"
             layout="stacked"
             meta="agents_path_resolved"
@@ -674,7 +691,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             description={
               info
                 ? `${info.columns.length} columns · ${info.priorities.length} priorities · done is ${statusLabel(info.columns, info.done_status)}${info.canceled_status ? ` · canceled is ${statusLabel(info.columns, info.canceled_status)}` : ' · no canceled column'}`
-                : 'Resolving…'
+                : 'Loading'
             }
             label="Effective board"
             layout="stacked"

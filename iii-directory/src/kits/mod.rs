@@ -2,6 +2,11 @@
 //! range) published to the registry as `<author-handle>/<kit-name>`.
 //!
 //! * [`paths`]    — where `kits.lock` and pending plans live.
+//! * [`auto`]     — what installs by itself: the `iii/base` kit, and a kit's
+//!   skills for a coding agent that came after it.
+//! * [`claude`]   — the coding agents' install targets (`skills/claude-code/`
+//!   folders installed as native skills of Claude Code, and of the agents
+//!   that read `~/.agents/skills`).
 //! * [`lock`]     — `kits.lock`: installed version, worker ranges, and the
 //!   base hash of every installed file.
 //! * [`kitref`]   — `<handle>/<name>[@version|tag|range]`.
@@ -18,6 +23,8 @@
 //!   `directory::kits::*`.
 
 pub mod apply;
+pub mod auto;
+pub mod claude;
 pub mod compose;
 pub mod kitref;
 pub mod lock;

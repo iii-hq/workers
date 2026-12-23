@@ -1,4 +1,4 @@
-import { SlidersHorizontal } from 'lucide-react'
+import { SlidersHorizontal } from '@iii-workers/icons'
 import { useId } from 'react'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import { Input } from '@/components/ui/Input'
@@ -102,7 +102,7 @@ function Field({
   return (
     <div className="space-y-2.5 px-5 py-4">
       <div className="space-y-0.5">
-        <label htmlFor={id} className="block text-[15px] font-medium text-ink">
+        <label htmlFor={id} className="block text-sm font-medium text-ink">
           {label}
         </label>
         {description ? (
@@ -119,7 +119,7 @@ function Field({
 
 /** The control itself: a field that reads as one on the card. */
 const fieldInputClass =
-  'h-10 rounded-lg bg-panel px-3.5 text-[15px] text-ink ring-1 ring-inset ring-edge placeholder:text-ink-ghost hover:bg-panel focus:border-transparent focus:ring-ring/50 sm:h-10 sm:text-[15px]'
+  'h-10 rounded-md bg-transparent px-3.5 text-sm text-ink ring-1 ring-inset ring-input placeholder:text-ink-ghost dark:bg-input/30 focus:border-transparent focus:ring-ring/50 sm:h-10 sm:text-sm'
 
 /**
  * Friendly fallback for the router's common provider settings. An API-key
@@ -161,10 +161,7 @@ export function ProviderSettingsForm({
 
   return (
     <div
-      className={cn(
-        'space-y-6 py-1 font-inter text-[15px] text-ink',
-        className,
-      )}
+      className={cn('space-y-6 py-1 font-inter text-sm text-ink', className)}
     >
       {credentialEnvVar ? (
         <SecretKeyField
@@ -271,7 +268,7 @@ export function ProviderSettingsForm({
             <div className="space-y-3 px-5 py-4">
               <label className="flex min-h-10 cursor-pointer items-center justify-between gap-4">
                 <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="block text-[15px] font-medium text-ink">
+                  <span className="block text-sm font-medium text-ink">
                     Custom system prompt
                   </span>
                   <span className="block text-body leading-relaxed text-ink-faint">
@@ -300,7 +297,7 @@ export function ProviderSettingsForm({
                   }
                   rows={6}
                   placeholder="Enter a provider-specific system prompt"
-                  className="w-full resize-y rounded-lg bg-panel px-3.5 py-2.5 text-[15px] leading-relaxed text-ink ring-1 ring-inset ring-edge placeholder:text-ink-ghost focus:outline-none focus:ring-ring/50"
+                  className="w-full resize-y rounded-lg bg-transparent px-3.5 py-2.5 text-sm leading-relaxed text-ink ring-1 ring-inset ring-input dark:bg-input/30 placeholder:text-ink-ghost focus:outline-none focus:ring-ring/50"
                 />
               ) : null}
               <FieldMessage message={fieldError(errors, 'system_prompt')} />

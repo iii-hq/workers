@@ -11,7 +11,7 @@ import {
   TableRow,
   TableViewport,
 } from '@iii-dev/console-ui'
-import { ArrowRight, DollarSign, Dot, Target, TriangleAlert } from 'lucide-react'
+import { ArrowRight, DollarSign, Dot, Target, TriangleAlert } from '@iii-workers/icons'
 import { z } from 'zod'
 import {
   type BrowserConsoleEntry,

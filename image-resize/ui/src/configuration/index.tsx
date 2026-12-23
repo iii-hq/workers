@@ -101,7 +101,7 @@ export function ImageResizeConfigForm({ value, onChange, errors, focusField }: C
     <div className="imgr-config" ref={rootRef}>
       <SettingsSection
         title="Default box"
-        description="Used by calls that leave the box out. A change applies to the next call and moves the output of every caller that relies on the defaults."
+        description="Used when a call doesn't set a size."
       >
         <SettingsList>
           {number(['width'], 'Width', 200, undefined, 'Pixels.')}
@@ -111,7 +111,7 @@ export function ImageResizeConfigForm({ value, onChange, errors, focusField }: C
 
       <SettingsSection
         title="Default output"
-        description="Used by calls that leave the strategy or quality out. PNG is lossless and has no quality."
+        description="Used when a call doesn't set them. PNG has no quality."
       >
         <SettingsList>
           <SettingsField
@@ -139,10 +139,10 @@ export function ImageResizeConfigForm({ value, onChange, errors, focusField }: C
 
       <SettingsSection
         title="Output limits"
-        description="Used by calls that leave a limit out. A call can set its own limit but cannot remove one set here. Empty means no limit."
+        description="Calls can set their own, but can't remove these. Empty means no limit."
       >
         <SettingsList>
-          {number(['max_pixels'], 'Max pixels', 'No limit', undefined, 'Width times height. A larger output shrinks to fit.')}
+          {number(['max_pixels'], 'Max pixels', 'No limit', undefined, 'Width times height. Bigger output shrinks to fit.')}
           {number(
             ['max_bytes'],
             'Max bytes',

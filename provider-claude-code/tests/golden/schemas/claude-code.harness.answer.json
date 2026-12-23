@@ -1,0 +1,58 @@
+{
+  "description": "Internal: a question card's answer, back to Claude Code through its hook.",
+  "function_id": "claude-code::harness::answer",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A question card's answer.",
+    "properties": {
+      "answer_text": {
+        "default": null,
+        "description": "An answer written instead of a choice.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "answers": {
+        "default": null,
+        "description": "One answer per question, as the card collected them.",
+        "items": true,
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "dismissed": {
+        "default": false,
+        "description": "The person closed the card.",
+        "type": "boolean"
+      },
+      "question_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "question_id",
+      "session_id"
+    ],
+    "title": "AnswerRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "delivered": {
+        "description": "A card of this worker was waiting for it.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "delivered"
+    ],
+    "title": "AnswerResponse",
+    "type": "object"
+  }
+}

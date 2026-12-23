@@ -141,9 +141,9 @@ describe('styles', () => {
     expect(manage).not.toMatch(/\.iii-cloud-rb-note \{\n {2}grid-column/)
   })
 
-  it('the "Bars:" caption goes with the bars on a phone', () => {
-    const phone = css('deploys.css').split('@container iii-cloud-mng (max-width: 639px)')[1]
-    expect(phone).toMatch(/\.iii-cloud-barscap\s*\{\s*display: none/)
+  it("a phone's rows drop the heads, the stages, the duration and the source", () => {
+    const phone = css('deploys.css').split('@container iii-cloud-mng (max-width: 639px)')[2]
+    expect(phone).toMatch(/\.iii-cloud-dephead,[^{]*\.iii-cloud-dep-pips,[^{]*\{\s*display: none/)
   })
 
   it("Home's question is clamped to two lines", () => {

@@ -2,7 +2,7 @@
 import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
@@ -237,7 +237,7 @@ it('moves the chat here with two arguments once the switch is done', async () =>
 it('writes a switch notice as a warn row and announces it', async () => {
   const { onAppendMessage } = await open(started)
   const text =
-    'This chat has observers that would wake it: wake. Remove them, then switch.'
+    'This chat has observers that would notify it: deploy finished. Remove them, then switch.'
   act(() => mocks.switchOptions?.onNotice(text))
   expect(onAppendMessage).toHaveBeenCalledWith(
     's-1',

@@ -1,11 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageSidebar } from './PageSidebar'
-import { TooltipProvider } from './Tooltip'
 
 function renderSidebar(sidebar: React.ReactNode): string {
   return renderToStaticMarkup(
-    <TooltipProvider delayDuration={0}>{sidebar}</TooltipProvider>,
+    <TooltipProvider delay={0}>{sidebar}</TooltipProvider>,
   )
 }
 

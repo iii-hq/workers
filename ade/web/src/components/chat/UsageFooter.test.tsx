@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import { QUOTA_POLL_MS } from '@/lib/backend/provider-quota'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'

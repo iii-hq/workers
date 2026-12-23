@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { observerNoticeHeadline } from './observer-notice'
 
 describe('observerNoticeHeadline', () => {
-  it('names what stopped being observed, never "wake" or "binding"', () => {
+  it('names what stopped being observed, never "binding"', () => {
     const cases: [string, string][] = [
       [
-        '[notification] wake expired unfired: `state::on-changed` filters {"input.key":{"$eq":"child-a"}} (binding sub_1) passed its lifecycle deadline (expires_at 1) with 0 fires. Nothing else will wake this session for it — re-arm a new watch …',
+        '[notification] observer expired without firing: `state::on-changed` filters {"input.key":{"$eq":"child-a"}} (binding sub_1) passed its lifecycle deadline (expires_at 1) with 0 fires. Nothing else will notify this session about it — observe again …',
         'Stopped observing state::on-changed · expired before it fired',
       ],
       [
-        '[notification] wake removed: `kanban::on-change` (binding sub_2) was unobserved by session s_1 before it ever fired.',
+        '[notification] observer removed: `kanban::on-change` (binding sub_2) was unobserved by session s_1 before it ever fired.',
         'Stopped observing kanban::on-change · removed before it fired',
       ],
       [
@@ -29,13 +29,35 @@ describe('observerNoticeHeadline', () => {
         'Observer fired but was not delivered',
       ],
       [
-        '[notification] wake expired unfired: unknown watch (binding sub_6) passed',
+        '[notification] observer expired without firing: unknown watch (binding sub_6) passed',
         'Observer expired before it fired',
       ],
     ]
     for (const [text, headline] of cases) {
       expect(observerNoticeHeadline(text)).toBe(headline)
       expect(headline).not.toMatch(/\b(wakes?|arm(ed|ing)?|binding|tools?)\b/i)
+    }
+  })
+
+  it('still reads the legacy prefixes persisted transcripts carry', () => {
+    // Fixtures of harness output from before the observer rename: these
+    // prefixes are stored in old transcripts and must keep their headline.
+    const legacy: [string, string][] = [
+      [
+        '[notification] wake expired unfired: `state::on-changed` filters {"input.key":{"$eq":"child-a"}} (binding sub_1) passed its lifecycle deadline (expires_at 1) with 0 fires. Nothing else will wake this session for it — re-arm a new watch …',
+        'Stopped observing state::on-changed · expired before it fired',
+      ],
+      [
+        '[notification] wake removed: `kanban::on-change` (binding sub_2) was unobserved by session s_1 before it ever fired.',
+        'Stopped observing kanban::on-change · removed before it fired',
+      ],
+      [
+        '[notification] wake expired unfired: unknown watch (binding sub_6) passed',
+        'Observer expired before it fired',
+      ],
+    ]
+    for (const [text, headline] of legacy) {
+      expect(observerNoticeHeadline(text)).toBe(headline)
     }
   })
 

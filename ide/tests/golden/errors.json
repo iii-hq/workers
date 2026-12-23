@@ -25,15 +25,15 @@
   },
   "C211_move_missing_src": {
     "code": "C211",
-    "message": "no-such-move-src.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree."
+    "message": "no-such-move-src.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree. Protected-path globs are in coder::info non_accessible_globs; if this path matches one, tell the person why."
   },
   "C211_read_glob_denied": {
     "code": "C211",
-    "message": ".env: not found or not accessible. Verify the path with coder::list-folder or coder::tree."
+    "message": ".env: not found or not accessible. Verify the path with coder::list-folder or coder::tree. Protected-path globs are in coder::info non_accessible_globs; if this path matches one, tell the person why."
   },
   "C211_read_missing": {
     "code": "C211",
-    "message": "missing.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree."
+    "message": "missing.txt: not found or not accessible. Verify the path with coder::list-folder or coder::tree. Protected-path globs are in coder::info non_accessible_globs; if this path matches one, tell the person why."
   },
   "C213_create_exists_without_overwrite": {
     "code": "C213",

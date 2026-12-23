@@ -76,6 +76,9 @@ rbac-proxy --url ws://127.0.0.1:49134
 - `--config <file.yaml>` — optional one-time seed installed as the
   `configuration` entry's `initial_value` when none exists yet.
 - `--manifest` — print the publish manifest as JSON and exit.
+- `--instance <name>` (or `RBAC_PROXY_INSTANCE`) — an instance name, for a
+  proxy that shares its engine with another one; see
+  [Several proxies on one engine](#several-proxies-on-one-engine).
 
 ## Before you start: expose the endpoints
 
@@ -147,6 +150,8 @@ rbac:
     - match("/otel")
   on_function_registration_function_id: my-project::on-function-reg
   on_observer_registration_function_id: my-project::on-observer-reg
+  # session_max_age_ms: 3600000  # close / and /otel sessions after an hour
+  #                              # (see Ending sessions: session_max_age_ms)
   expose_functions:
     - match("api::*")        # wildcard, anchored both ends, * = any run of chars
     - match("*::public")
@@ -199,11 +204,20 @@ namespace and never set together with `function_registration_prefix`: such a
 result fails the authentication. A call or an observe that names no namespace
 is in `default` for a pinned session too, never in its pin.
 
-The auth function receives `{ headers, query_params, ip_address, endpoint,
-registration_namespace: true }`, `endpoint` being the path being opened
-(`"/"` or `"/otel"`), so it can grant an endpoint per credential;
-`registration_namespace: true` says this proxy pins a session to the
-namespace its result names.
+The auth function receives `{ headers, query_params, ip_address,
+peer_address, endpoint, registration_namespace: true }`, `endpoint` being the
+path being opened (`"/"` or `"/otel"`), so it can grant an endpoint per
+credential; `registration_namespace: true` says this proxy pins a session to
+the namespace its result names.
+
+`ip_address` is the peer's IP without its port (`127.0.0.1`, `::1`), as
+before. `peer_address` is the same peer with its port, as `ip:port`, an IPv6
+address in brackets (`127.0.0.1:52314`, `[::1]:52314`). A local forwarder (a
+TCP forward, a tunnel, a sidecar) connects from a loopback address on behalf
+of every client, so `ip_address` alone cannot tell its clients apart; a
+forwarder that can look a client up takes the `ip:port` of the connection it
+opened, which is `peer_address`. Both are the TCP peer of the proxy's listener: no
+forwarding header is read into either.
 
 The auth function may also return `worker_names: ["mcp-server"]`, which rbac-proxy
 adds on top of the engine's auth result. A worker that declares one of these
@@ -351,6 +365,49 @@ proxy call a new middleware, auth or hook id closes the open sessions pinned
 to a namespace (close 1012), which may hold that id there; they reconnect
 under the new ids.
 
+### Ending sessions: `session_max_age_ms`
+
+A connection is authenticated once, at its upgrade, and keeps the grants it
+got for as long as it stays open: revoking a credential, or narrowing what its
+auth function returns, reaches only the connections opened after the change.
+`rbac.session_max_age_ms` bounds how long that lasts:
+
+```yaml
+rbac:
+  session_max_age_ms: 3600000   # one hour
+```
+
+- A worker (`/`) or telemetry (`/otel`) session is closed once it is this many
+  milliseconds old, counted from its authentication, however it was
+  authenticated (auth function or `loopback_auth`). Telemetry sockets are
+  long-lived too (an SDK keeps one open for its whole life), so they are
+  bounded the same way. Channel sockets (`/ws/channels/*`) are not: the proxy
+  does not authenticate them, the engine checks their access keys.
+- The proxy sends the client a close frame with code **4001**, reason
+  `session expired`, and closes the session's engine connection too, after a
+  short, bounded cleanup. Once the proxy ends the session, nothing more from
+  the client is forwarded; frames already queued for the client may still go
+  out before the close. The close frame is best effort: a client that has gone,
+  that reads too slowly to have room for it, or that is still sending may see
+  the connection drop without the code. The client reconnects as after any
+  disconnect and is authenticated again, with whatever its credential grants now.
+  4001 is an application close code: 1008 (policy violation) would say the
+  client broke a rule, and the proxy sends it when a reload stops exposing an
+  endpoint; 1012 (service restart) would say the server is restarting, and
+  the proxy sends it when a reload changes an id it calls. A client can tell
+  4001 apart and reconnect at once.
+- Calls in flight at that moment go as on any other disconnect of the
+  connection: no result for them reaches the client through it, the engine
+  handles the calls routed to the client's functions as it does when a worker
+  drops, and the proxy keeps and replays nothing. A call that is already
+  running through the middleware on the proxy's control connection runs to its
+  end; its result is dropped.
+- Unset or `0`: no bound, sessions last until they disconnect (the default,
+  as before). Any other value must be at least `1000`; a value from 1 to 999
+  is refused by `configuration::set` and fails the load of a stored value.
+- Like the other `rbac.*` keys, a change applies to the sessions opened after
+  it; an open session keeps the bound (or no bound) it was admitted under.
+
 ## Observers
 
 Workers behind the proxy observe functions and host observable functions as
@@ -475,7 +532,9 @@ there. The proxy refuses to register that id for the connections it serves.
 
 The proxy hosts no observable event source. Two internal functions are the
 targets of its own observers; both are never agent-callable (denied in
-`iii-permissions.yaml`) and answer `{ ok: true }`:
+`iii-permissions.yaml`) and answer `{ ok: true }`. A proxy started with an
+instance name registers all three functions under `rbac-proxy::<instance>::`
+([Several proxies on one engine](#several-proxies-on-one-engine)):
 
 | Function | Observes | Receives | Does |
 |---|---|---|---|
@@ -486,6 +545,54 @@ targets of its own observers; both are never agent-callable (denied in
 so a caller that needs the pin can refuse a proxy whose answer lacks it.
 
 The config id is `rbac-proxy`, or `III_CONFIG_NAME` when set.
+
+### Several proxies on one engine
+
+Function ids are unique per engine namespace. When a second proxy registers
+the ids of one that is connected, the engine refuses them
+(`FUNCTION_NAMESPACE_CONFLICT`, in the second proxy's log), and the second
+proxy's observers call the first one's handlers: the second applies no
+configuration change and its catalog cache is refreshed by its TTL alone.
+Each proxy after the first needs three names of its own:
+
+| Name | Set with | Without it |
+|---|---|---|
+| Worker name | `III_WORKER_NAME` | the engine closes its connection (`WORKER_NAMESPACE_CONFLICT`) |
+| Configuration entry | `III_CONFIG_NAME` | it shares the first proxy's settings, its port included |
+| Instance name | `--instance <name>` or `RBAC_PROXY_INSTANCE=<name>` | its functions are refused, as above |
+
+Compose sets the first two from the container's key, so there only the
+instance name is left to set. Leave the proxy that the `mesh` worker manages
+without an instance name: mesh calls `rbac-proxy::on-config-change` by that
+id. Its configuration entry must also be the one mesh prefers (`rbac-proxy`
+beside a mesh entry named `mesh`, `<namespace>-rbac-proxy` beside
+`<namespace>-mesh`): with several entries and none of that name, mesh picks
+none, and its gateway goes inactive and closes its sessions.
+
+A proxy with an instance name registers its functions under
+`rbac-proxy::<name>::`, and its observers target those ids. Where other
+instructions check a proxy with `rbac-proxy::status`, use the status function
+of the proxy your clients connect to. The ids:
+
+| Without an instance name | With `--instance clients` |
+|---|---|
+| `rbac-proxy::status` | `rbac-proxy::clients::status` |
+| `rbac-proxy::on-config-change` | `rbac-proxy::clients::on-config-change` |
+| `rbac-proxy::on-functions-changed` | `rbac-proxy::clients::on-functions-changed` |
+
+A proxy without an instance name registers the ids it always did, whatever its
+config id: a supervisor names each entry after its container
+(`<namespace>-<container>` under Compose), so the ids do not follow the config
+id. The name is lowercase kebab-case (`a-z`, `0-9`, single `-` between them),
+at most 63 characters; any other value stops the proxy at startup, before it
+connects, so a name can neither add a `::` segment nor put a glob into a
+permission rule. Whitespace around the name is trimmed first, and a blank
+value counts as unset. Every id stays under
+`rbac-proxy::`, so a rule written for `rbac-proxy::*` covers every instance;
+`iii-permissions.yaml` denies the two internal handlers of every instance.
+
+`rbac-proxy::session` is not registered on the engine: each proxy answers it
+on the connections it serves, so it keeps its id in every instance.
 
 ## Local development & testing
 

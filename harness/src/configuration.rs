@@ -39,7 +39,7 @@ pub const DEFAULT_CONFIG_ID: &str = "harness";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write reaches both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -74,10 +74,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Harness",
-        "description": "Durable turn-loop settings: default turn cap and pending-call timeout, \
-                        sub-agent depth/fan-out budgets, output-contract validation retries, the \
-                        webhook-dedupe TTL, per-dependency RPC timeouts, stream coalescing, and \
-                        the pending-sweep cron schedule.",
+        "description": "How agent turns run and retry.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -100,12 +97,7 @@ async fn register_chat_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         json!({
             "id": chat_config_id(),
             "name": "Harness chat",
-            "description": "Chat settings the harness keeps apart from its own entry, so an older \
-                            harness still boots on that one: the model new conversations start \
-                            with (default_model), the functions a conversation in a folder \
-                            starts with (folder_preload) and the bytes of earlier conversation \
-                            an agent session that starts on a chat with history gets \
-                            (handoff_budget_bytes).",
+            "description": "Defaults for new chats and agent handoffs.",
             "schema": ChatEntry::json_schema(),
             "initial_value": initial.to_json(),
         }),

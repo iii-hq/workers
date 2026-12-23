@@ -31,8 +31,8 @@ catalogue lists the harnesses with what each one can do, each harness lists
 its own models, and `harness::send` refuses what it cannot run. Part 1 ships
 it with iii as the only harness. Part 2 runs a turn in another harness through
 `harness::send`, with the `acp-client` worker as the first one; Claude Code
-and the other agent workers join the same way (section 10). Part 3 adds the
-delegation between harnesses.
+and the other agent workers join the same way (section 10). Part 7 adds the
+delegation between harnesses: an iii agent's sub-agent in another harness.
 
 ## Goals and non-goals
 
@@ -58,8 +58,9 @@ Non-goals (later parts):
 - One shared `AgentEvent` package with text and thinking deltas, permission
   requests and usage.
 - Delegation rules between harnesses, child permissions answered in the
-  parent, Take over (app milestone M5 for iii's children; part 3 across
-  harnesses).
+  parent, Take over (app milestone M5 for iii's children; part 7 starts an
+  iii agent's sub-agent in another harness, whose permission questions go to
+  the person).
 - An `acp-client` worker. Part 2 ships it.
 
 ## What exists today
@@ -159,11 +160,19 @@ keeps its harness whatever a later `ensure` names.
     worker: string;        // the worker that runs it
     state: "ready" | "sign_in" | "install" | "soon";
     detail?: string;       // what to do about the state, at most 200
+    mark?: string;         // the provider mark that stands for it, by provider id (H20)
+    icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
-      compact: boolean; stop: boolean;
+      compact: boolean;    // /compact; a foreign harness gets it as the turn's message (H21)
+      stop: boolean;
       switch_from: boolean; switch_to: boolean;  // harness::switch (H7)
+      accounts: boolean; retry: boolean;         // H22, H23
+      steer: boolean;      // a send while a turn runs goes into that turn (H24)
+      background: boolean; // <id>::background::* lists its background shells and monitors (H26)
+      permissions: boolean; // permission cards v2 and <id>::permissions::* (H27–H31)
+      delegation: boolean;  // its worker runs an iii agent's sub-agent clamped (H32); iii: false
     };
   }>;
 }
@@ -189,6 +198,8 @@ function:
   worker?: string;         // defaults to the namespace
   state: "ready" | "sign_in" | "install" | "soon";
   detail?: string;         // "Run claude login on this computer"
+  mark?: string;           // "claude-code": the provider whose agent it runs (H20)
+  icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```
@@ -307,18 +318,20 @@ only what the agent is told and which engine its shell addresses by default.
 An agent with a shell on this machine can pass `--engine` or unset
 `III_URL`, so it can reach any engine this machine can connect to; an
 `rbac-proxy` address is a policy only where the agent cannot reach the
-engine's own listener. A worker whose own engine URL carries a credential
-(userinfo or a query) sets no `III_URL` for its agents and sends no note.
+engine's own listener. A worker whose own engine URL may carry a credential
+(userinfo, a path, a query or a fragment) sets no `III_URL` for its agents and sends no note.
 
 | # | Decision | Why |
 |---|---|---|
 | H13 | The harness of a send is the request's `harness`, else the session's stored `SessionMeta.harness`, else iii. The stored field is read raw, without the `metadata.agent` fallback. | Closes the hole in section 3. Sessions that agent workers wrote before (`metadata.agent` only) keep today's behaviour until their worker joins. The harness's session client has no reader for the raw field today (`meta()` is private, `ensure()` answers it with the fallback applied, `clients/session.rs:424-464`, `:583-591`), so it gains one. Every path that starts an iii turn on an existing session refuses a foreign one explicitly: `send`, `send::inject` (`send.rs:971`, safe today only because it needs a `TurnRecord`) and `send::deliver` from spawn (`subagent.rs:836`). |
 | H14 | A harness is routable when its describing namespace also registers `<ns>::harness::turn`, and only from the namespace its id names (`acp-<key>::` for `acp-<key>`). The harness worker keeps a map from harness id to namespace, filled by catalogue reads and dropped when the registry changes; a miss costs one catalogue read. A description of another namespace's id stays in the list, as in part 1, but is never routed: `claude::` describing `claude-code` is list-only, and when the self-named namespace also describes the id, the list shows that one. | A send never calls every describe function, and no other registrant can take a harness's conversations, Stop or card answers by describing its id. |
-| H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns. |
+| H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns (and, since H24, the message a steerable worker took into its turn). |
 | H16 | The owning worker reports the end of a turn with `harness::turn::report`. A turn the harness already finalized answers `stale`: the worker then cancels the agent's prompt, stops its process if the cancel is not honoured in 10 s, and writes nothing more for that turn. | The event functions are private to the harness, and a stopped turn must stay stopped. |
 | H17 | A foreign turn always ends: by its report, by Stop (finalized by the harness after 15 s without a report), or by the harness when `<ns>::harness::turn` has been out of the registry for 30 s. | Goal 5. |
-| H18 | A send from an iii agent to a foreign harness is refused, and agents cannot call `*::harness::turn`, `*::harness::cancel`, `*::harness::answer`, `*::harness::release`, `harness::turn::report`, `harness::ask::open`, `harness::switch`, `session::set-harness` or `harness::handoff::*`. Both are enforced where the harness dispatches an agent's call (`agent_call_forbidden` and its call sites, `observe.rs:297`, `:380`, `:447-475`, `:869`, `:1624`), not inside `send`: an agent's send to another session reaches the handler as an ordinary direct call, so `send` cannot tell it from a client's. The check gains suffix matches for the four worker functions, and for `harness::send` it reads the target session's stored harness and the request's `harness`. | An iii agent must not drive an agent that runs with its own permissions. Delegation is part 3. |
-| H19 | The owning worker opens a question card with `harness::ask::open`; the answer goes to `<ns>::harness::answer`, never into a new turn. | D2. A permission answer is a reply to a pending request, not a prompt. |
+| H18 | A send from an iii agent to a foreign harness is refused, and agents cannot call `*::harness::turn`, `*::harness::cancel`, `*::harness::answer`, `*::harness::release`, `harness::turn::report`, `harness::ask::open`, `harness::switch`, `session::set-harness` or `harness::handoff::*`. Both are enforced where the harness dispatches an agent's call (`agent_call_forbidden` and its call sites, `observe.rs:297`, `:380`, `:447-475`, `:869`, `:1624`), not inside `send`: an agent's send to another session reaches the handler as an ordinary direct call, so `send` cannot tell it from a client's. The check gains suffix matches for the four worker functions, and for `harness::send` it reads the target session's stored harness and the request's `harness`. | An iii agent must not drive an agent that runs with its own permissions. Delegation is part 7: a sub-agent there (H32), which keeps this rule (the send's refusal points at it). |
+| H19 | The owning worker opens a question card with `harness::ask::open`; the answer goes to `<ns>::harness::answer`, never into a new turn. | D2. A permission answer is a reply to a pending request, not a prompt. Claude Code does not take a hook's answer for a tool that asks the person each time (claude-artifacts' `read_all_comments`, 2.1.346): provider-claude-code then gives the person's answer in the terminal's dialog, never one of its own, and a denial's words become their next message. |
+| H20 | A harness may name its icon in its description: `mark`, the id of a provider mark the clients carry (`claude-code` for a harness that runs Claude Code), and `icon_svg`, its own monochrome `<svg>` (llm-router's rule for a provider's: an `<svg>` document of at most 32 KiB). A client draws the mark it carries for `mark`, else its own map by harness id, else `icon_svg`, else its fallback; the brand colour follows the mark. The harness drops a malformed field and keeps the harness listed. | The composer is drawn from data (app D10): before this, each client picked a harness's mark from its own map by id, so a new harness (`claude-tmux`) showed the fallback until every app shipped a new map. A named mark keeps the brand colour a raw SVG cannot carry. |
+| H21 | `/compact` sent to a foreign harness whose capabilities name `compact` goes to it as the turn's message, like any prompt; its agent compacts its own conversation. To a harness that does not name it, the send is refused with `unsupported_by_harness` as before. `harness::compact` (the function) stays iii's. | An agent with its own context (Claude Code's `/compact`) can be asked from the Chat's `/` menu and the apps' composer as in iii, and the capability means the same in every harness. |
 
 The decisions are copied from the acp-client design, whose references they
 keep: "the hole in section 3" is part 1's send without `harness` to a session
@@ -350,7 +363,8 @@ withdraws its card. The agent's `plan` updates show as one item per turn. An
 agent that advertises `auth/status` is asked whether it is signed in when it
 is probed. A first message that starts with `/` goes without the iii note.
 Claude Code runs through its ACP adapter, documented in
-`acp-client/README.md`.
+`acp-client/README.md` (until 2026-12-13: see the note at the end of this
+section).
 
 An agent's command is looked up on the agent PATH: the worker's own `PATH`,
 then the absolute folders the person's login shell adds (read once at boot
@@ -381,6 +395,14 @@ that is not ready and has no running process or turn, except a built-in that
 failed its probe and whose file has not changed (for Claude Code through
 `npx`, the file of `claude`).
 
+> **Note, 2026-12-13.** acp-client no longer runs Claude Code. The `claude`
+> built-in, its `npx` fallback and the tracking of Claude Code's background
+> shells and monitors (`acp-client::background::*`) are removed. An entry that
+> runs Claude Code's ACP adapter is refused under any key, with a warning and
+> an issue in `acp-client::agents::list`. Claude Code is now the `claude-code`
+> harness of the provider-claude-code worker (H22, H23). The text above is kept
+> as it was designed.
+
 ### 6. Sending to another harness
 
 ```typescript
@@ -392,11 +414,14 @@ failed its probe and whose file has not changed (for Claude Code through
 // harness/rejected {"code":"harness_mismatch","session_id","harness","requested"}
 //                                                                    the request names another harness than the session's
 // harness/rejected {"code":"unsupported_by_harness","harness","what":"compact"}   /compact on a foreign harness
+//                                                                    whose capabilities do not name compact (H21)
 // agent_send_unsupported                                             an iii agent's send to a foreign harness (H18),
-//                                                                    refused where the harness dispatches the agent's call
+//                                                                    refused where the harness dispatches the agent's call;
+//                                                                    its message points at harness::spawn {harness} (H32)
 
 // harness::stop, harness::status: answer a foreign turn from its record (§8)
-// harness::retry, harness::compact: harness/rejected {"code":"unsupported_by_harness","harness","what"}
+// harness::compact, and harness::retry on a harness without `retry` (H23):
+//   harness/rejected {"code":"unsupported_by_harness","harness","what"}
 ```
 
 A foreign send uses `session_id`, `message`, `model`, `provider`,
@@ -414,12 +439,23 @@ describe function:
 ```typescript
 // <ns>::harness::turn: start one turn; answers within 10 s, runs the turn in the background
 { session_id, turn_id, harness,
-  message,            // the user AgentMessage the harness appended
-  user_entry_id,
+  message?,           // the user AgentMessage the harness appended; absent on a retry
+  user_entry_id?,     // absent on a retry
+  retry?: true,       // harness::retry (H23): no new message, continue the conversation
   model?, provider?,  // a row of the harness's own model list, as the send named them
   thinking_level?,
   cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root,
                       // else the harness's default_filesystem_root; a session the send creates stores it
+  account?: { id, source: "session" | "project" | "global" },
+                      // a harness with `accounts` (H22): the tmux Claude Code account the turn runs on;
+                      // absent when no tmux runs accounts
+  skip_permissions?: { on, source: "project" | "global" | "unresolved" },
+                      // the `claude-code` harness only, on every turn (on: false included): whether Claude
+                      // Code skips its permission prompts. The conversation's project (a sub-agent's or a
+                      // side chat's is its root conversation's) when its mode is on or off (an unknown
+                      // mode is off), else the Chat settings' claude_code.skip_permissions; unresolved
+                      // (on: false, a warning logged, the turn still starts) when the metadata or the
+                      // projects cannot be read. Absent: an older harness
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
@@ -431,6 +467,17 @@ describe function:
 { session_id, turn_id, question_id, answers, answer_text, dismissed } -> { delivered: boolean }
 // answers is [] for a dismissal. Only delivered: true settles the card as answered; false, an error or a
 // timeout settles it as not delivered. It never falls back to a send.
+
+// <ns>::harness::steer: a harness with `steer` (H24): a send while the turn runs, into that turn; within 3 s
+{ session_id, turn_id, harness,
+  message,            // the user AgentMessage, as a turn gets it (attachments included)
+  user_entry_id,      // the entry the harness appends for it once the worker takes it
+} -> { accepted: boolean, reason?: string }
+// Answered before the worker hands the message to its agent. Only accepted: true takes it: the harness
+// then appends it and answers the send merged: true. false, an error or a timeout leaves it to the queue.
+
+// <id>::background::list | read | stop | on-changed: a harness with `background` (H26): the
+// conversation's background shells and monitors, with acp-client 0.1.9's wire (Part 5)
 
 // <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
 { session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
@@ -446,6 +493,10 @@ describe function:
   reason?, result_error?,
   error_kind?: "auth_required" | "agent_exited" | "agent_stalled" | "worker_restarted",
   context?: { used: number, size: number },        // tokens in the window, the window
+  failure?: { code, retryable, details? },         // status failed: what harness::status answers as the
+                                                   // turn's failure (H22); the worker still writes its message
+  undelivered?: boolean,                           // status failed: the worker failed before it handed the
+                                                   // message to its agent; a retry hands it over again (H23)
 } -> { ok: true } | { ok: false, stale: true, live_turn_id?: string }
 // progress keeps the context window; completed ends the turn once (below).
 // A turn that is not the session's running one, or a session that is gone, answers stale.
@@ -456,6 +507,9 @@ describe function:
 // harness/invalid_request                                           the request is not a valid card, or names expires_in_min
 // harness/rejected {"code":"stale_turn","session_id","turn_id"}     not the session's running turn
 // harness/rejected {"code":"not_foreign_session","session_id"}      a session that runs in iii
+// harness/rejected {"code":"ask.question_id_taken","session_id","question_id"}  the id is another card already
+// harness/rejected {"code":"ask.question_closed","session_id","question_id"}    the same card again, no longer open
+// The same open again (same turn, questions, about, object) answers the stored card while it is open.
 
 // harness::handoff::render (internal)
 { session_id, before_entry_id } -> { text: string, omitted: { count, from_entry_id, to_entry_id } | null } | null
@@ -484,7 +538,11 @@ compare-and-set:
   stopping: boolean, started_at, last_report_at?,
   context?: { used, size },
   model?, provider?, thinking_level?, cwd?,   // the turn's inputs
-  reason?, result_error? }
+  reason?, result_error?,
+  accounts?, retry?, steer?,   // the harness declared them when the turn started (H22, H23, H24)
+  account?: { id, source, project_id? },      // the turn's Claude Code account, or the pinned one that is gone
+  skip_permissions?: { on, source },          // a claude-code turn's, as its payload carried it (verbose status)
+  failure?: { code, retryable, details? } }   // a failed turn's failure: decided by the harness, or reported
 ```
 
 The last turn's row stays after it ends, so `harness::status` answers between
@@ -495,7 +553,8 @@ idempotency key answers the first response again; then `session::ensure` (or
 `create`) with `harness: <id>`. While a turn runs, the message becomes a
 durable queue row carrying its own model, provider, thinking level and
 folder, `harness::on-message-queued` fires and the answer says
-`queued: true`; nothing is appended. Otherwise the harness appends the user
+`queued: true`; nothing is appended. A turn whose harness declared `steer`
+is offered the message first (H24). Otherwise the harness appends the user
 message, writes the running record, sets the session `working` ("waiting for
 <name>"), emits `harness::on-turn-started` and calls `<ns>::harness::turn`.
 
@@ -514,8 +573,9 @@ deadline, by a failed start, or by the liveness check.
   turn; `terminal: true` when none are.
 
 `harness::status` answers from the record: `turn_id`, `status` (a turn being
-stopped reads `running`), `open_asks`, `result_error`, `stop_reason`, and
-when verbose `queued` and a context snapshot with `total = used`,
+stopped reads `running`), `open_asks`, `result_error`, `stop_reason`,
+`failure` on a failed turn that has one, and when verbose `queued`, the
+`account {id, source}` and a context snapshot with `total = used`,
 `usable = size`, `free = size - used`. `harness::stop` reads the record first,
 sets `stopping`, calls `<ns>::harness::cancel` without waiting, and arms the
 Stop deadline. Queued messages run after a stop, as in iii.
@@ -528,6 +588,7 @@ The timers:
 | Stop deadline: a stopped turn without a report ends as cancelled | 15 s |
 | `<ns>::harness::cancel` may take | 10 s (logged only) |
 | `<ns>::harness::answer` may take | 10 s, then the card is not delivered |
+| `<ns>::harness::steer` takes a send into the running turn (H24) | 3 s, then the message is queued |
 | `<ns>::harness::turn` out of the registry before its running turns end as failed ("<name> stopped: the <worker> worker is not running.") | 30 s |
 | The liveness pass | at boot, on every registry change and started foreign turn, and once a minute |
 
@@ -544,6 +605,140 @@ id must be the namespace, H14), keeps writing its assistant
 transcript, stops appending the user prompt (`session-writer.ts:119`; the
 harness now does) and calls `harness::turn::report` at the end. It gets
 idempotency, the queue, status, events and stop from the harness.
+
+## Part 3: Claude Code accounts in another harness (the harness release after 1.16.2)
+
+The tmux worker holds the person's Claude Code accounts, and iii's loop runs
+a `claude-code` turn on one of them (chat-projects phase 4): the
+conversation's `metadata.claude_account`, else its project's pinned account,
+else the account tmux makes global (D139). The Chat's account row, its usage
+limit card and "Continue in" (`harness::retry`) are drawn for those
+conversations. A worker that runs Claude Code itself as a harness
+(provider-claude-code's `claude-code`, the interactive CLI in background
+sessions) spends the same accounts, so it declares two more capabilities.
+
+| # | Decision | Why |
+|---|---|---|
+| H22 | A harness that declares `capabilities.accounts` gets each turn's account in `<ns>::harness::turn` as `account {id, source}`, resolved by the harness exactly as D139 resolves a conversation's (sub-agents and side chats are iii's, so a foreign session is a plain conversation), on every turn that starts: a send, a queued message, a notification, a retry. With no tmux running accounts there is no `account`. A pin to an account tmux no longer has fails the turn before the worker is called, with the error notice `harness.unknown_account` (`details {account}`, not retryable, phase `pre_turn`); accounts tmux or the projects cannot answer for (asked twice, 500 ms apart) fail it with `harness.accounts_unavailable` (retryable). Both notices take the iii loop's shape. The record keeps the account, `harness::status` shows it (verbose) and `harness::on-turn-started` carries it. A worker that ends a turn on the account's usage limit reports `failure {code: "llm.usage_limit", details {usage_limit, window?, resets_at_ms?, account?}}` and writes the same error notice the iii loop writes, so the limit card reads it. | One resolution for every runner of Claude Code: the account controls the Chat already has apply to the new harness, and a pin never runs on another account's quota. |
+| H23 | A harness that declares `capabilities.retry` takes `harness::retry`: when the session's last foreign turn failed, the harness starts a new turn with `retry: true`, no `message` and no `user_entry_id`, the failed turn's model, provider, thinking level and folder, and a newly resolved account (H22); nothing is appended to the transcript, since the worker continues the conversation itself. A turn the harness refused before its worker ran (H22), one its worker did not take, or one its worker reports `undelivered` (it failed before typing the message), never handed over the person's message: its retry hands that message over instead (`message` and `user_entry_id` of the entry already in the transcript, no `retry`), so the worker never continues a conversation that has not heard it. After such a refusal, or an `undelivered` end the worker reports with a `failure`, the session's later queued messages stay queued (the turn's completion is `terminal`) until the retry's turn ends, so they reach the worker in order. A send or a notification that arrives meanwhile is queued behind that turn too, as behind a running one (the send answers `queued`), and the harness starts the retry's turn itself, with the refused message, so it neither takes the turn record that keeps the refused message nor runs before it; that turn's end starts the queue in order. A start refused again holds the queue again and the new message stays queued: the harness starts the refused message once per send or notification, never again on its refusal. A refused message gone from the transcript holds nothing: the new message starts at once. A send from the harness's own worker (the engine's caller is the worker the harness's describe names: a prompt typed in its terminal, output its agent started by itself) also starts at once, since its agent already runs it; the held message then stays in the transcript with its error and is not handed over by itself. A failure with no `failure` (a start the worker did not take, say) goes on with the queue, since the Chat offers a retry only on the cards it draws for a failure's code. A running turn is `busy`; a last turn that did not fail, or none, is `nothing_to_retry`. Any other foreign harness still answers `unsupported_by_harness`. | "Continue in" after a usage limit moves the conversation to another account without a message the person did not write. |
+
+iii's own entry in the catalogue declares both.
+
+A harness that runs Claude Code itself has to run it signed in as that
+account, not only sign its model requests: the transcript, `/status`,
+`/usage`, the claude.ai connectors and every other request are Claude Code's
+own (provider-claude-code 0.4.0 re-signed only the Messages API, and the rest
+went out as the global account).
+
+| # | Decision | Why |
+|---|---|---|
+| H25 | provider-claude-code runs each `claude-code` conversation's Claude Code in the folder of the turn's account (H22): a pinned account that is not the global one in the folder `tmux::accounts::list` names for it (`dir`, `CLAUDE_CONFIG_DIR`), anything else (the global account, a pin to the account that is global now, no account) in `~/.claude` with the variable unset, or the worker's `harness.config_dir`. The folder comes from tmux at each turn that types into Claude Code, not from the turn's payload: no contract change, and a switch of the global account moves sign-ins between turns. Every `claude` of the conversation (`--bg`, `agents`, `attach`, `stop`, `rm`, the trust run) goes through that folder, whose daemon is the only one that knows its background session, and the worker keeps the folder per conversation. A changed folder moves the idle session between turns; a session Claude Code is busy in (working, or waiting on the person) is never stopped, for a move or another model: the turn types into it and the change waits. A move checks the old session ended, then carries the transcript (unless shared; a copy there that holds more is kept, one that went another way is set aside, never overwritten), and only then do both daemons forget the session; it resumes under the same Claude session id with every flag, and a step that fails leaves the conversation where it was. A session another account started makes Claude Code ask, once it takes the first message there, whether to copy it to the account signed in there ("This session belongs to another account", then "Copy this session to …?"): the worker answers for the person (Copy to … and continue, Continue) when the session runs in the folder of the conversation's account, says so in the Chat, and follows the copy, which runs under a new Claude session id (taken from the first hook, stream request or listing that names it). A session held by that question started nothing and is not busy, so a turn that wants another folder moves it; a turn held by a question the worker does not answer fails and stops the session, so its message never runs ahead of the next one. Nothing is typed while a dialog shows at the bottom of the terminal (its Enter would choose in it): one the worker cannot answer fails the turn with its text and the `claude attach` command; a turn whose prompt never shows ends once its session no longer runs. An unknown or signed-out account fails the turn before Claude Code starts (`harness.unknown_account`, `harness.accounts_unavailable`). The stream proxy keeps signing a pinned conversation's Messages API requests with its account's token, a safety net for the moments the folder does not hold it. | The account the Chat shows is the account Claude Code uses, for everything, and no request ever goes out as another one. |
+
+## Part 4: a message sent while another harness works (the harness release after 1.17.0)
+
+In iii's own loop a message sent while a turn runs goes into that turn: the
+loop reads it at its next step and the send answers `merged: true`. Claude
+Code's terminal does the same: what is typed while it works is queued and
+handed to the model at its next step. A conversation that runs in Claude Code
+from the Chat (provider-claude-code's `claude-code`) queued the message in
+the harness instead (H15, section 9), so it waited for the whole turn, often
+minutes of tool calls.
+
+| # | Decision | Why |
+|---|---|---|
+| H24 | A harness may declare `capabilities.steer`; the turn record keeps it from the turn's start, as `accounts` and `retry`. A `harness::send` for a session whose foreign turn runs (and ran before the send: not one the send itself starts, H23), whose record declared `steer`, which is not being stopped, with no message queued before it, and not sent by the harness's own worker (H23's caller check: its agent already runs that work), calls `<ns>::harness::steer {session_id, turn_id, harness, message, user_entry_id}` under the session's lock with a 3 s timeout, before anything is appended. `{accepted: true}`: the harness appends the message now (the same entry id a turn would get: `e_idem_<key>` or a new `e_<uuid>`, with no origin; a worker may write that row itself first, with the entry id it was given, before its agent has the message, which makes this append a no-op; that row carries the worker's `origin.turn_id`) and answers the send like iii's steering, `merged: true` with the running `turn_id`, with no event beyond the append (none fires for iii's merge either). `{accepted: false}`, an error or a timeout: the message is queued as before (`queued: true`, `harness::on-message-queued`). A repeat of the send's idempotency key answers the first response and steers nothing. Notifications (`inject`) are never steered: they wait for the turn. Agents cannot call `*::harness::steer` (H18's suffix list, in the harness and in code-runner). The worker answers before it hands the message to its agent, refuses whatever its agent cannot take now, and makes the agent's own copy of the message neither a second transcript row nor a turn. In provider-claude-code: the message is typed into the session at once (attachments as a turn types them); refused while the turn has not shown its own prompt, is being stopped, runs a slash command, while Claude Code starts or shows a dialog, for a sub-agent's conversation, and while a question card waits (its answer then arrives as a turn of its own, `Plan::Answer`, as the apps expect a card's answer to). Each message taken is kept until Claude Code's transcript shows it, matched by its text: a `queued_command` attachment (the model took it at a step), or a user entry when Claude Code's turn ended first and it runs the message as its next prompt; a `turn_duration` that finds one on its way holds the Chat turn once, so a message taken as Claude Code goes idle runs in the same turn, once. After a Stop Claude Code runs it after the interruption, as queued messages run after a Stop (Claude Code 2.1.346: `dequeue`, `[Request interrupted by user]`, then the message as a prompt), and a turn opens to follow it; one still on its way after an interruption holds no later turn end. Messages are typed one after another in the order taken; a prompt that has several of them, or some of them among lines typed in the terminal, is matched line by line (the other lines go on as a terminal prompt), and before the checks for Claude Code's own notes (a message may start like one). They are saved with the conversation (`sessions.json`): at the start, what Claude Code took or ran while the worker was away is matched in the skipped part of the transcript, and one never typed is said lost. One that can no longer reach Claude Code (a new or restarted session, an exit, an idle end) is said in the Chat. | Parity with iii's steering and with Claude Code's own terminal: the person corrects or adds to the work while it runs, and the agent reads it at its next step, not after the whole turn. The harness appends only what its worker took, after the worker answers, so a refused message never shows ahead of its turn, and the Chat transcript is still written by one side at a time for each entry (session-manager chains it after the worker's entries so far). |
+
+The worker answers before its agent has the message, so the residual risks
+are narrow: a worker that takes the message but answers after the 3 s (the
+harness queued it meanwhile) hands it over twice (and shows it twice when
+the worker wrote the row itself and the send had no idempotency key), and an append that fails
+after the worker took it fails the send although the agent has the message.
+A message Claude Code's transcript never shows (Claude Code restarted, the
+typing failed) is said in the Chat ("did not reach it; send it again") and
+given up at the next turn end or idle check.
+
+## Part 5: background shells and monitors of another harness (the harness release after 1.18.0)
+
+Claude Code leaves commands running in the background (a Bash call with
+`run_in_background`, a command the person moves there with Ctrl+B) and
+watches commands with its Monitor tool. acp-client 0.1.9 showed them in the
+Chat's background tray (`acp-client::background::*`) for its built-in
+Claude Code agent, which is gone; a `claude-code` conversation (the CLI
+harness, Part 4's provider-claude-code) had no tray, and nothing in the Chat
+could see or stop what kept running.
+
+| # | Decision | Why |
+|---|---|---|
+| H26 | A harness may declare `capabilities.background`; the harness worker keeps it and `harness::harnesses::list` passes it on, as `steer` (iii's own entry declares `false`). A harness that declares it registers, internal, `<id>::background::list`, `::read`, `::stop` and `::on-changed` (`<id>` the catalogue row's `id`) with acp-client 0.1.9's wire: the same requests, items, answers, notices and rules (`rev` up on every change and never back, a restart included; output and events notices at most 4 a second per item; `list` by default what runs and what ended in the last minute; `session_id` the iii session: the conversation's, or a sub-agent's, whose transcript's items only `list`, `read` and `stop` then reach). The apps show the tray for a row with `background: true` whose four functions are listed, and build the ids from the row's `id`. `on-changed` is observable (only its worker calls it): observers filter on `input.session_id`, or `input.transcript_session_id` for a sub-agent's transcript, then call `list`. Agents cannot call `*::background::list|read|stop|on-changed` (H18's suffix list, in the harness and in code-runner; the root `iii-permissions.yaml` already denies `claude-code::*`). provider-claude-code declares it for `claude-code`: it follows each conversation's tasks from the transcript it mirrors (a Bash result's `toolUseResult.backgroundTaskId` and `backgroundOutputPath`, a Monitor result's `{taskId, timeoutMs, persistent}`, the call's command and description) and from the `.output` file Claude Code writes for each task (a shell's bytes, a monitor's lines as events); an item ends with Claude Code's `<task-notification>` (`completed`/`failed`: `exited` with the summary's or the file's exit code), a TaskStop result (`stopped`, `agent`), or the file's ending (`[exited with code N]`; `[killed]`, `timeout` near a monitor's deadline), and is `lost` when nothing writes a shell's file any more, the file is gone, a monitor's process is gone, or its deadline passed, with no ending. A sub-agent's calls are the conversation's items with the sub-agent's session as `transcript_session_id` and `subagent_session_id`. Items are saved with the conversation (`sessions.json`): after a restart the worker follows them on, reads a monitor's events again with the same `seq`s, and reads what started or ended while it was away in the part of the conversation's transcript it skips (a sub-agent's transcript is not read again), then sends a `state` notice for each item that changed once an observer is known (up to 3 s). | Parity with acp-client's tray for the harness that now runs Claude Code: the person sees what keeps running, reads its output and stops it, without asking the agent. One wire for every harness, so the apps and the ADE need no second client. Agents must not read or stop another agent's processes. |
+| H26 `stop` | provider-claude-code stops an item itself: it signals the task's own process group, `SIGTERM`, then, 3 s later and only if that same group is still found, `SIGKILL`. A shell's group is the one whose leader holds the item's `.output` open for writing (Linux `/proc/*/fd` and the descriptor's flags; macOS `lsof`), or, with the leader gone, one whose writer leads its own session; a monitor's is a session leader (pid = group = session) whose command line runs Claude Code's `eval '<command>'`, whose stdout is not a task's `.output` (a background shell with the same command), and whose environment names the conversation's Claude session (`CLAUDE_CODE_SESSION_ID`, kept on the item from its start); two candidates are an error, not a guess. It never signals the worker's own group or a group ≤ 1. The answer comes at once, `{id, state: "stopping", via: "signal"}` (`via: "pending"` while one is on its way); the item reads `stopped`, `stopped_by: "user"`, when the group is gone (whatever Claude Code reports after), or `running` again with `stop_error` when no process was found or one survived `SIGKILL` (or a restart cut the stop short: 15 s). Claude Code then hands its model the task's notification, which reads as a failure ("failed with exit code 144"), and, if idle, runs a short turn about it, as for any task that ends by itself. So the background sessions' settings carry a UserPromptSubmit hook (10 s, never held through a worker restart): Claude Code runs it for that notification too, idle or between two steps of a turn, and when the notification is the ending (it has a `<status>`; a monitor's queued events get none) of an item stopped from the Chat (`stop_by_user`, or `stopped` by `user`) the worker answers `additionalContext`, once per task: the person stopped that task from the Chat, it did not fail, do not start it again unless asked. The model reads it as a system reminder; the screen does not show it. The Chat's wake line for that turn reads `Background command "<description>" was stopped from the Chat.` (`Monitor "…"` for a monitor) instead of Claude Code's summary. | No `claude` command or API stops one task (`claude stop` ends the whole session; Claude Code's own stop, which reports `killed` "was stopped by the user" and runs no turn, is the `x` key in its `/tasks` dialog, reachable only by typing into the person's terminal, with rows told apart by their command alone), and asking the model to call TaskStop (acp-client's steer) costs a model step, waits for a running tool call, and depends on the model's compliance. The hook's note was checked live with Claude Code 2.1.346 (Haiku), for a shell stopped while idle, a shell and a monitor stopped between two steps of a turn, and a monitor stopped while idle: with it the model answered that the person stopped the task from the Chat, that 144 was not an error, and that it would not restart it; without it, that the task failed with exit code 144. A signal to the group Claude Code started is immediate, works mid-turn and idle, and ends the command's children too. Finding the group by the file it writes, or by its exact command in its own Claude session, never reaches another conversation's or the owner's processes. |
+
+Deviations from acp-client 0.1.9's wire, all within its shapes: `stop`
+answers `via: "signal"` (or `pending`), never `steering`, `turn` or
+`after_call` (the apps only read whether the call succeeded); a stop that
+cannot proceed (no file or command known, the item ended) is an error, and
+one that finds nothing runs the item again with `stop_error` at once, not
+after 2 minutes; `ws_url` is never set (Claude Code 2.1.346's Monitor runs
+commands only); an item survives a worker restart and keeps its output
+(acp-client marked it `lost`), and a monitor's events read again after a
+restart carry the time they were read again as `at_ms`; `list` for a
+conversation the worker does not run answers no items. Checked live with
+Claude Code 2.1.346 on a throwaway engine: a Haiku conversation's
+background shell and monitor were listed, read, followed across a restart of
+the worker and stopped, with every `on-changed` notice observed.
+
+## Part 6: permission cards, relay states and Needs you (the harness release after 1.18.0)
+
+provider-claude-code asks the person for Claude Code's permission and trust
+dialogs as question cards (`harness::ask::open`). A card could not say what
+the agent wants to do (P4 of the ide project permission-requests: unknown
+fields were dropped), whether the answer reached Claude Code, or why it was
+withdrawn; and the apps counted what needs the person from two sources.
+
+| # | Decision | Why |
+|---|---|---|
+| H27 | `harness::ask::open`'s `request` may carry one v2 object next to the question: `permission`, `trust` or `terminal`, a JSON object of at most 16 KiB (compact). The harness keeps it as given on the entry, so `harness::ask::list`, `harness::on-ask` and `harness::on-ask-settled` carry it, and returns it in the open's answer; it reads only what H30's index shows. A model's `harness::ask` keeps its schema: the objects are on `CardRequest`, `ask::open`'s request type, not on `AskRequest`. `<ns>::harness::answer` also gets `by` (`{channel, user?}`). | The apps draw the permission card from data the provider already has. A model cannot pose as a permission or trust card. |
+| H28 | The worker an answered card's answer went to reports how it reached its agent with the internal `harness::ask::relay {session_id, question_id, state, choice?, attach?, detail?}` (`applying`, `applied`, `failed`). The entry keeps `relay {state, at_ms, choice, attach?, detail?}` and `harness::on-ask-relay {session_id, question_id, relay}` fires; `on-ask-settled` stays once per card. The caller must be the connection that registered `<deliver_to>::harness::answer`: the worker `engine::workers::info` finds under the engine-stamped `caller.worker_name` in the harness's namespace must have the stamped `caller.worker_id` and list the answer function; in its own call (no observer activation), for a card `answered` or `answering` with outcome `answered`; otherwise `harness/rejected` `ask.relay_not_owner`. `attach` is one line of at most 512 bytes with no control characters (`harness/invalid_request`). A relay state set during delivery survives the close. A relay left `applying` for 120 s with no other state becomes `failed` with `detail` `no update from the provider` and no `attach`; a card's relay write and that watch go one at a time, and a watch whose state read fails tries again (1 s doubling to 60 s). `harness::on-ask`, `on-ask-settled` and `on-ask-relay` carry `root_session_id`, the root of the asking session's tree (H30's tree, never a fallback from a failed lookup), declared in their formats; it is absent when the tree does not resolve. | The card shows "Applying…", the done row, or "Claude Code didn't take your answer" with the terminal to open, on every client. A worker name is unique per namespace only, so a name is no identity; the connection id iii 0.27+ stamps on the call is. A card must not spin forever when its worker never reports. An app observes one conversation's ask events with a server-side `input.root_session_id` filter instead of receiving every conversation's. |
+| H29 | `harness::ask::withdraw` takes `reason` (`answered_in_terminal`, `turn_stopped`, `hook_gone`; an unknown reason is kept as `other`) and `detail` (≤ 2,048 bytes); the entry keeps `withdraw {reason, detail}`. A turn the harness ends withdraws that turn's open worker cards (another turn's stay open) with `hook_gone` when the liveness check found its worker gone (`harness_worker_gone`) and `turn_stopped` for any other end (Stop's deadline, a failed start, a refused account). | A withdrawn card says why; a newer worker's reason never leaves a card open. |
+| H30 | The harness keeps the Needs-you index in memory: `harness::needs-you::list {root_session_id?, session_id?}` → `{items, revision}` (internal) and `harness::on-needs-you {item_id, root_session_id, op: set\|clear, revision}` (private, closed format, ids only). Items are open or answering cards (`permission`, `trust`, `terminal`, else `question`), answered cards whose relay `failed` (`relay_failed`, naming the agent by its catalogue name when known), and approval-gate's held calls (`approval`, from `approval::on-pending-created` until `on-pending-resolved`, matched by exact function id and observed through the internal target `harness::needs-you::on-approval`; high risk, since the gate marks no call ordinary). A `permission` item is `normal` only when its provider says `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`; an open normal-risk card with one single-select question carries `quick`, two `harness::ask::answer` call templates the app completes with `by` (D34; none once its answer is reserved). Ids are `ny_q_<n>_<session>.<question>` and `ny_a_<n>_<session>.<function_call_id>` (`<n>` the session id's byte length). The index is rebuilt from the ask store before `harness::on-ready` (the harness is not ready without it) and reconciled with `approval::list-pending` at start, on every engine worker change and every 60 s; a gate that is not registered holds nothing, a list cut at its page cap clears nothing, and a resolved call keeps a late event out for 10 minutes. A tree a failed `session::get` gave is looked up again on the next write, and a card's note that could not finish (that lookup, or the entry's read) is tried again until it does; an item that moves to another tree fires `clear` for the root it left and `set` for the new one. `revision` starts at max(clock, the high-water mark kept in state + 1) and only grows: the mark is restored before the list is served (the harness does not start without it), never written lower, and kept ahead of any batch before it is visible; events may arrive out of revision order, and consumers re-read the list. Agents can call none of `ask::relay`, `needs-you::list` and the target. | One source for the apps' counts, rows and notifications, across sessions and the gate, with ids and a revision a client can keep. |
+| H31 | provider-claude-code fills H27–H29 for Claude Code: a `PermissionRequest` card carries `permission` (v2) built from the hook's input, its Always choices echo `permission_suggestions` (all of them with destination `session`, the `addRules` ones with `localSettings`); the answer becomes the hook's decision; the relay goes `applying` → `applied` \| `failed` (attach: the one-line `claude attach` command, ≤ 512 bytes), with `claude-code::permissions::retry-relay`; a card answered in Claude Code's own dialog is withdrawn `answered_in_terminal`, a dialog with no card opens a `cc_term_` card, an ended turn withdraws `turn_stopped` (`hook_gone` when Claude Code exited or its hook went away). Conversation rules are kept in a ledger per conversation, with the tool they were allowed for, and armed again only for that tool with exactly the rule's entries, except "all edits" (accept edits, with the folders it added): armed again for any edit tool (Edit, Write, MultiEdit, NotebookEdit) on a file inside the folders it was approved in (resolved), also when Claude Code suggests nothing (a resumed session); a removed rule stays `removing` from the remove until Claude Code is known not to hold it, and meanwhile a PreToolUse gate (`hook --gate`, matcher `*`) answers `permissionDecision: "ask"` for every call it would still allow (a removed "accept edits": every edit and shell command), also while the worker is away, slow (3 s) or without the session (from `hook.removing.json` beside its socket; a remove fails until that file holds the rule). An Always taken only in the terminal is kept (a project rule written into `settings.local.json` by the provider). The terminal relay, Try again and the terminal card's Stop act only on the same dialog, compared whole; a dialog gone with no outcome is `closed_in_terminal`, and a relay's outcome is reported again, with a growing wait, up to 10 times (about 8 minutes) while the harness does not take it, and after that by the card's Try again. `claude-code::permissions::list` / `::remove` (internal) serve the rules screen, declared by `capabilities.permissions`. | Claude Code 2.1.346 shows its dialog while the hook waits and takes a terminal answer without the hook, and holds `session` rules in memory only: the provider sees both from outside. It honours a PreToolUse `ask` over an in-memory session rule (seen live on tier 2), which is how a removal takes effect before the restart. |
+
+## Part 7: an agent's sub-agent in another harness (the harness release after 1.20.0)
+
+An iii agent asked to run a sub-agent in Claude Code called `harness::send
+{harness: "claude-code", …}` and got `agent_send_unsupported` (H18), and the
+skill that teaches delegation still named `claude::task`, which no worker
+registers any more. Part 7 gives the agent one way in, a sub-agent of the
+other harness's, that keeps H18's reason: the other agent works with its own
+permissions, so the person, never the agent, decides what it may do.
+
+| # | Decision | Why |
+|---|---|---|
+| H32 | `harness::spawn` takes `harness`, an id of `harness::harnesses::list`; absent or `iii`, nothing changes. Another id starts the child as a session of that harness, from an agent's turn only (the turn-loop intercept and the approval release path); a direct call that names one is `delegation_outside_turn`. The child gets an iii child's linkage from the turn (`parent_session_id`, `parent_turn_id`, `function_call_id`, `depth`, `spawned_by`; a model's `parent_session_id` is ignored), the same depth and fan-out guards, the same answer `{child_session_id, child_turn_id, reused, report}` and the same report: the child's end notifies the parent with `[notification] child <name> finished: …` and the last text its agent wrote in the child's transcript (after the task's entry), quoted between `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the person's words (the reply cannot close the quote early), or `child ended: … status=failed error=…`, in modes `all` and `failures`; a cancelled child is silent. That reply enters the parent's context as the child's output: a prompt-injection channel like any function's result (what the child read, a file or a page, can speak through it), which the parent weighs as data. A failure the harness holds for the person's retry (the worker never handed the task over: `holds_queue`) is no ending, neither for the report nor for `on-turn-completed`'s `terminal`: the parent is notified once, when the retried turn ends. The turn runs through part 2's contract: `<ns>::harness::turn` gets `parent_session_id` (kept on the turn record and on every later turn of that session, so the worker knows the conversation is delegated), the named `model`/`provider` (checked against `harness::harnesses::models {harness}`: `unknown_model`), `thinking_level` only when the harness declares `effort`, and `cwd`: the caller's folder, or `options.filesystem_root` only inside it (`outside_caller_root`), with its links resolved, so the path checked is the path used. Options that configure an iii agent are refused by name (`iii_only_options`), and so is `options.filesystem_root` on a re-task (the child keeps its folder). The child's agent runs with the person's own permissions in that harness. With approval-gate, each delegation needs the person's approval, whatever the caller's function policy allows: the gate holds every `harness::spawn` naming another harness for the person (part of its floor, after `never` and before `always_ask`: in every mode, past an allow rule, a trust entry, an "approve always" grant or the policy function's allow; a `never` pattern, a deny rule, or the policy's deny or failure still deny it), and while `approval::gate` observes the pre-call hook (the hook registry's view, no engine round trip) the harness starts one only on the release of that gate's hold (`delegation_needs_approval` otherwise: an older gate, or a binding that does not cover the call, so a gate that fails to hold it starts nothing). Without approval-gate, delegation follows the engine's trust like every other agent call: the spawn starts with no approval, and every other guard stands. An agent cannot release a held call itself (`harness::function::resolve` joins the calls an agent never makes). Its permission questions come to the person as cards. Before anything is read for it: a parent turn that is stopping starts none (`parent_stopping`, checked again just before the child's turn starts); a named `session_id` is letters, digits, `_` and `-`, at most 128 (`invalid_session_id`); and the task, typed into the agent's terminal, cannot start with a character Claude Code reads as a command (`!` shell mode, which runs with no permission question; `/` a command or skill; `&` a background or cloud task; `#` a memory entry before 2.0.70: `task_command_prefix`) nor hold a control character, which the terminal reads as a key (`task_control_character`). Only a harness that declares both `permissions` and `delegation` runs one (`unsupported_by_harness`, `what: "delegation"`). `delegation` is a catalogue capability like the others (absent reads `false`; iii declares `false`, its own sub-agents are not delegation): the worker says it runs a sub-agent's turn clamped, as below. The agent's only follow-up is a spawn naming the child's `session_id` again: allowed when the session's metadata names the caller as parent and the turn record shows a sub-agent since its first turn (`not_a_delegated_child`), and no card waits on the person (`child_waits_on_person`); it queues behind a running turn, never steers. Everything else of H18 stands: an agent's `harness::send` to the child, its turn controls, `harness::ask::answer`. The parent's Stop and a session-tree delete call `<ns>::harness::cancel` for each foreign member. provider-claude-code runs a delegated conversation (a turn with `parent_session_id`, saved as `delegated`) with no more permission than the person's own: `--dangerously-skip-permissions` and a `bypassPermissions` mode (args or settings) become `--permission-mode default`, its own settings file adds `permissions.disableBypassPermissionsMode`, the rules screen never shows bypass for it, its permission questions are the same Chat cards, a turn of it is refused while a card waits (the message would answer the card), and a delegated turn for a conversation the person already started is refused, before anything of the conversation changes; the person's `--settings` and `--setting-sources` are dropped from its arguments, so only its own settings apply; nothing typed into it starts with a command character or holds a control character (the turn fails instead); and it starts only in a folder that still resolves to itself (a link put on the way after the harness's check refuses the start); it declares `delegation: true`. | The reported call shape was the natural one, and the only working alternative (an MCP or `claude-code::*` call) is denied to agents. A sub-agent is what the agent asked for: linked, bounded, reported back, stopped with its parent. H18 forbade driving an agent that runs with its own permissions; with the person answering every permission question of the child (the cards land in the parent's tree, so Needs-you shows them there, H30), the agent only hands it a task, as a person would. ACP agents declare no `permissions`, so their questions could not reach the person: they stay out. `permissions` alone is not enough: provider-claude-code 0.7.0 declares it but ignores `parent_session_id`, and would run the child with the person's own flags, bypass included. With the worker's own `delegation`, any deploy order is safe: the feature starts once both the harness and the worker are new. Where approval-gate runs, the person's approval of each delegation is not the agent's policy to waive: the child acts with the person's rules, not the agent's. Where it does not (the person chose to run none), there is no one to ask: the engine already trusts every agent call, and delegation keeps that trust, with the child's permission questions still the person's cards. The task is typed where the person types, so what the person can do there by a first character (Claude Code's `!` runs a command unasked) must stay out of it. |
+
+```typescript
+// harness::spawn { task, harness?, model?, provider?, session_id?, display?,
+//                  options?: { thinking_level?, filesystem_root? } }
+// harness/rejected {"code":"unsupported_by_harness","harness","what":"delegation"}       not both `permissions`
+//                                                                                     and `delegation`
+// harness/rejected {"code":"unsupported_by_harness","harness","what":"thinking_level"}   no `effort`
+// harness/rejected {"code":"iii_only_options","harness","options"}       agent, options.system_prompt,
+//                  system_prompt_strategy, max_turns, max_output_tokens, output, max_validation_retries,
+//                  functions, skills, orchestrator, max_children
+// harness/rejected {"code":"outside_caller_root","filesystem_root","root"}
+// harness/rejected {"code":"unknown_model","harness","model","models"}
+// harness/rejected {"code":"not_a_delegated_child","session_id","harness"}
+// harness/rejected {"code":"child_waits_on_person","session_id","harness","open_asks"}
+// harness/rejected {"code":"delegation_outside_turn","harness"}          a direct call (a guest's code, a client)
+// harness/rejected {"code":"delegation_needs_approval","harness"}        approval-gate runs and did not hold it
+// harness/rejected {"code":"parent_stopping","turn_id"}
+// harness/rejected {"code":"invalid_session_id","session_id"}
+// harness/rejected {"code":"task_command_prefix","harness","prefix"}     ! / & #
+// harness/rejected {"code":"task_control_character","harness","character"}
+// harness/rejected {"code":"iii_only_options","harness","options":["options.filesystem_root"]}   on a re-task
+
+// <ns>::harness::turn gains, for a sub-agent's turn:
+//   parent_session_id: string    the iii session whose agent started it
+```
 
 ## Milestones
 
@@ -566,6 +761,16 @@ request.
   new chat's session records `harness: "iii"`; `session::list { harnesses:
   ["iii"] }` lists the old chats too; `harness::harnesses::models {}` answers
   the router's providers and models, row for row.
+- Part 6: `cargo test` (the v2 object's pass-through and limits, the relay's
+  owner check, `attach` and states, a quiet relay failing, the close with a
+  relay set, withdraw reasons by end and turn, the Needs-you kinds, derived
+  risk, ids, revisions and the kept mark, filters, trees, rebuild and
+  approval reconcile with a gone gate and a cut list, the schema goldens);
+  `tests/ask_relay_engine.rs` on an iii 0.28 engine (`III_ENGINE_BIN_028`,
+  or `iiii` on PATH): the provider's own relay is taken, a same-named worker
+  of another namespace and a stranger are refused; on a throwaway engine, a
+  fake harness worker opens a v2 card, relays `failed`, and `iii observe`
+  sees `harness::on-ask-relay` and `harness::on-needs-you`.
 - On a throwaway engine: a fake worker with a describe function shows in the
   list in each of the four states; its `<namespace>::harness::models` answers
   through `harness::harnesses::models`; a change in llm-router reaches an

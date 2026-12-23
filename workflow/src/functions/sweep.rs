@@ -104,7 +104,7 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Wo
 async fn gc_run(deps: &Deps, run: &WorkflowRunRecord) -> Result<(), WorkflowError> {
     // First, so a failed ledger delete keeps the idempotency key with its run.
     if run.budget.is_some() {
-        crate::budget::delete(deps, &run.run_id).await?;
+        crate::budget::delete(deps, run).await?;
     }
     if let Some(key) = &run.idem_key {
         let _g = deps.locks.guard(start::IDEM_LOCK).await;

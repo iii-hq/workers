@@ -28,7 +28,7 @@
   .claude-sessions-count {
     margin-left: 4px;
     font-family: var(--font-mono);
-    font-weight: 400;
+    font-weight: var(--font-weight-normal);
     font-variant-numeric: tabular-nums;
   }
 
@@ -130,7 +130,7 @@
   .claude-sessions-skeleton-line {
     display: block;
     height: 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
   }
 
   .claude-sessions-skeleton-line-short {

@@ -18,7 +18,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { Box, ChevronRight } from 'lucide-react'
+import { Box, ChevronRight } from '@iii-workers/icons'
 import type { KeyboardEvent } from 'react'
 import { useState } from 'react'
 import {

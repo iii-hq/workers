@@ -26,7 +26,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
-import { CircleAlert, Plus, Shapes, Trash2 } from 'lucide-react'
+import { CircleAlert, Plus, Shapes, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FreeformPane, type FreeformPaneHandle } from '../freeform'
 import { useCanvasStateEvents } from '../lib/live'

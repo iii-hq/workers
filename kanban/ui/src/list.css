@@ -75,7 +75,7 @@
 [data-iii-ui="kanban"] .kb-list__group-title {
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="kanban"] .kb-list__group-count {
@@ -171,7 +171,7 @@
   background: transparent;
   font: inherit;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -229,7 +229,7 @@
   border-radius: 9999px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-lrow__chip svg {
@@ -318,7 +318,7 @@
 
 [data-iii-ui="kanban"] .kb-bulk__number {
   color: var(--color-ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -344,7 +344,6 @@
 /* --- chat cards (renderers.tsx) ------------------------------------------ */
 
 [data-iii-ui="kanban"] .kb-chat {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --kb-hairline: var(--color-edge);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -396,7 +395,7 @@
 [data-iii-ui="kanban"] .kb-chat-card__verb {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-chat-card__key {
@@ -425,7 +424,7 @@
 [data-iii-ui="kanban"] .kb-chat-card__title {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 20px;
   overflow-wrap: anywhere;
 }
@@ -441,7 +440,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -498,7 +497,7 @@
   gap: 2px;
   margin-left: auto;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-chat-card__progress {
@@ -523,7 +522,7 @@
 
 [data-iii-ui="kanban"] .kb-chat-line__title {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-observer-detail {

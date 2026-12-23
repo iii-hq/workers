@@ -72,6 +72,9 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let candidate_compose_files = candidate_choices(ctx);
     Ok(ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
+        let handoff = env
+            .as_deref()
+            .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e));
         let mut open: Vec<SecretRequest> = vec![];
         let mut done: Vec<SecretRequest> = vec![];
         for r in s
@@ -112,6 +115,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .unwrap_or_default(),
             check: s.check.clone(),
             check_stale: s.check.as_ref().is_some_and(|c| !s.source_unchanged(&c.id)),
+            check_values_changed: s
+                .check
+                .as_ref()
+                .is_some_and(|c| s.values_changed_since(&c.id)),
             checks: s.checks.iter().map(CheckSummary::from).collect(),
             recent_projects: s
                 .recent_projects
@@ -157,16 +164,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             })
             .collect(),
             // The selected environment's own deploys.
-            handoff_brief: env
-                .as_deref()
-                .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e))
-                .map(|h| crate::handoff::brief(s, h, &secrets)),
-            agent: env.as_deref().and_then(|e| {
-                s.handoffs
-                    .iter()
-                    .find(|h| h.environment_id == e)
-                    .map(|h| agent_of(s, h))
-            }),
+            handoff_brief: handoff.map(|h| crate::handoff::brief(s, h, &secrets)),
+            check_baseline: handoff
+                .map(|h| crate::handoff::check_baseline(s, h, &secrets))
+                .unwrap_or_default(),
+            agent: handoff.map(|h| agent_of(s, h)),
             agents: {
                 let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
                 let mut open: Vec<&Handoff> = s
@@ -583,19 +585,24 @@ pub fn merged_variables(
         .and_then(|(_, manifest)| manifest)
         .or(sel.env.manifest.clone());
     if let Some(m) = crate::local::Manifest::load(&sel.workspace, manifest_rel.as_deref()) {
-        let uses = m.variable_uses().0;
+        let uses = m.reads();
         for u in &uses {
             if rows.iter().any(|r| r.name == u.name) {
                 continue;
             }
-            let status = match u.default.as_deref() {
-                None => "missing",
-                Some("") => "empty_default",
+            // Every use of the name counts, as the run's and the cloud's required names do: one
+            // with no default makes it missing, whatever optional use came first.
+            let all = || uses.iter().filter(|x| x.name == u.name);
+            let status = if all().any(|x| x.default.is_none()) {
+                "missing"
+            } else if all().any(|x| x.default.as_deref() == Some("")) {
+                "empty_default"
+            } else {
                 // A real default is a value already: nothing for the person to give.
-                Some(_) => continue,
+                continue;
             };
             let mut required_by: Vec<String> = vec![];
-            for c in uses.iter().filter(|x| x.name == u.name) {
+            for c in all() {
                 if !required_by.contains(&c.container) {
                     required_by.push(c.container.clone());
                 }

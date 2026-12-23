@@ -1,8 +1,12 @@
-import { Check, Copy, SquareTerminal } from 'lucide-react'
+import { Check, Copy, SquareTerminal } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
@@ -86,32 +90,35 @@ export function CommandCard({
               ? "Couldn't copy the command"
               : ''}
         </span>
-        <Hint
-          label={
-            copyState === 'copied'
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Copy command"
+                className={cn(
+                  'text-ink-faint hover:text-ink',
+                  copyState !== 'failed' && 'ml-auto',
+                )}
+                onClick={handleCopy}
+              >
+                {copyState === 'copied' ? (
+                  <Check className="size-4 text-accent-ink" aria-hidden />
+                ) : (
+                  <Copy className="size-4" aria-hidden />
+                )}
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">
+            {copyState === 'copied'
               ? 'Copied'
               : copyState === 'failed'
                 ? "Couldn't copy"
-                : 'Copy command'
-          }
-        >
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Copy command"
-            className={cn(
-              'text-ink-faint hover:text-ink',
-              copyState !== 'failed' && 'ml-auto',
-            )}
-            onClick={handleCopy}
-          >
-            {copyState === 'copied' ? (
-              <Check className="size-4 text-accent" aria-hidden />
-            ) : (
-              <Copy className="size-4" aria-hidden />
-            )}
-          </Button>
-        </Hint>
+                : 'Copy command'}
+          </TooltipContent>
+        </Tooltip>
       </div>
       <div className="px-4 py-3.5 font-mono text-body leading-[1.6]">
         <div className="flex gap-2.5">

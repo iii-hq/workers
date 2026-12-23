@@ -41,7 +41,7 @@
       },
       "metadata": {
         "additionalProperties": true,
-        "description": "Metadata applied only when the session is created.",
+        "description": "Metadata applied only when the session is created; then `archived_at` is refused (`session/invalid_request`): only `session::archive` writes it.",
         "type": [
           "object",
           "null"

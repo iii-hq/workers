@@ -15,10 +15,13 @@ import type {
 import type { Conversation } from '@/types/chat'
 import {
   appendMessageToConversation,
+  applyArchiveEvent,
+  applyArchiveRead,
   applyCatalogModelFallback,
   applyConversationMetadataEvent,
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
+  archiveReadBegins,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -26,10 +29,13 @@ import {
   completePreSendMetaUpdate,
   conversationBeforeQueuedCompletion,
   draftSaveIsRedundant,
+  emptyArchiveKnowledge,
   emptyConversation,
   type HydrationRun,
   type HydrationUpsert,
   harnessStartingModel,
+  inArchivedTree,
+  isArchivedMetadata,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -39,16 +45,24 @@ import {
   mergeSessionListSnapshot,
   metadataFor,
   metadataForWrite,
+  metasInTree,
   missingGenerationForDirectoryRefresh,
+  nextRevalidationBatch,
+  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
+  readArchivedAncestry,
+  reconcileListedArchives,
   rehydrateTranscript,
+  rememberParentLink,
   resolveActiveConversationId,
+  revalidationCandidates,
   shouldAcceptReconnectDirectoryRow,
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
   unsentDraft,
+  visibleConversations,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -101,12 +115,13 @@ describe('prefilled chat draft', () => {
 })
 
 describe('applyCatalogModelFallback', () => {
-  it('preserves activity timestamps when replacing stale model ids', () => {
+  it('preserves activity timestamps when replacing stale draft model ids', () => {
     const fallback = 'provider::current-model'
     const sessions = [
       conversation({
-        id: 'stale-model',
+        id: 'draft-stale-model',
         model: 'provider::removed-model',
+        draft: true,
         updatedAt: 2_000,
       }),
       conversation({
@@ -125,6 +140,67 @@ describe('applyCatalogModelFallback', () => {
 
     expect(next.map((c) => c.model)).toEqual([fallback, fallback])
     expect(next.map((c) => c.updatedAt)).toEqual([2_000, 3_000])
+  })
+
+  it('keeps a sent chat on its model while its provider is missing from the catalog', () => {
+    // The Codex provider restarts mid-turn: its models leave the catalog for
+    // a moment. The chat must not move to Anthropic for its next turn.
+    const codex = 'openai-codex::codex/gpt-6.3-astra'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [conversation({ id: 'sent', model: codex, draft: false })]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([anthropic]),
+      anthropic,
+      null,
+      anthropic,
+    )
+
+    expect(next).toBe(sessions)
+    expect(next[0].model).toBe(codex)
+  })
+
+  it('keeps a draft on a model its provider offered before it restarted', () => {
+    // The person picked Codex in a new chat; Codex restarts. The draft must
+    // not hop to Anthropic and back while it is away.
+    const codex = 'openai-codex::gpt-5.5'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [conversation({ id: 'draft', model: codex, draft: true })]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([anthropic]),
+      anthropic,
+      null,
+      anthropic,
+      new Set([codex]),
+    )
+
+    expect(next).toBe(sessions)
+    expect(next[0].model).toBe(codex)
+  })
+
+  it('brings a draft seated on a fallback back to the saved pick', () => {
+    // The saved pick is Codex; the first read had only Anthropic, so the
+    // page seated the draft there. Now only Codex is offered: the draft
+    // returns to it (only the person's own pick is held through a restart).
+    const codex = 'openai-codex::gpt-5.5'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [
+      conversation({ id: 'draft', model: anthropic, draft: true }),
+    ]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([codex]),
+      codex,
+      null,
+      codex,
+      new Set(),
+    )
+
+    expect(next[0].model).toBe(codex)
   })
 
   it('moves an untouched draft off the interim catalog pick once the provider default is known', () => {
@@ -229,8 +305,8 @@ describe('applyCatalogModelFallback', () => {
         fallback,
       ),
     ).toBe(foreign)
-    // An iii chat still moves off a model the catalogue lost.
-    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    // An iii draft still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii', draft: true })]
     expect(
       applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
     ).toBe(fallback)
@@ -1211,6 +1287,25 @@ describe('mergeHydratedTranscript', () => {
     )
     expect(merged).toHaveLength(1)
     expect(merged[0]).toMatchObject({ id: 'e1:0', content: 'final text' })
+  })
+
+  it('replays entries the read lacks in chain order, not arrival order', () => {
+    const merged = mergeHydratedTranscript(
+      toMessages([assistantItem('e1', 'a')]),
+      [],
+      [
+        {
+          item: { ...assistantItem('e3', 'c'), parent_id: 'e2' },
+          updated: false,
+        },
+        {
+          item: { ...assistantItem('e2', 'b'), parent_id: 'e1' },
+          updated: false,
+        },
+      ],
+      opts,
+    )
+    expect(merged.map((m) => m.id)).toEqual(['e1:0', 'e2:0', 'e3:0'])
   })
 
   it('keeps live-only messages the read did not return', () => {
@@ -2705,5 +2800,365 @@ describe('harnessStartingModel', () => {
       harnessStartingModel('acp-a', 'acp-b', null, keys, 'acp-a/one'),
     ).toBeNull()
     expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', [], null)).toBeNull()
+  })
+})
+
+describe('archived conversations (chat-archive §1, §7)', () => {
+  it('reads the mark as a number only', () => {
+    expect(isArchivedMetadata({ archived_at: 1_795_000_000_000 })).toBe(true)
+    expect(isArchivedMetadata({ archived_at: null })).toBe(false)
+    expect(isArchivedMetadata({ archived_at: 'yesterday' })).toBe(false)
+    expect(isArchivedMetadata({})).toBe(false)
+    expect(isArchivedMetadata(undefined)).toBe(false)
+  })
+
+  it('hides a conversation from the sidebar with its sub-agents and side chats only, and keeps the records', () => {
+    const k = emptyArchiveKnowledge()
+    k.roots.add('root')
+    const list = [
+      conversation({ id: 'root' }),
+      conversation({ id: 'sub', parentId: 'root' }),
+      conversation({ id: 'subsub', parentId: 'sub' }),
+      conversation({ id: 'side', sessionMetadata: { side_chat_of: 'root' } }),
+      conversation({ id: 'other' }),
+      conversation({ id: 'other-sub', parentId: 'other' }),
+      conversation({ id: 'loop-a', parentId: 'loop-b' }),
+      conversation({ id: 'loop-b', parentId: 'loop-a' }),
+      conversation({ id: 'draft', draft: true, parentId: 'root' }),
+    ]
+    expect(visibleConversations(list, k).map((c) => c.id)).toEqual([
+      'other',
+      'other-sub',
+      'loop-a',
+      'loop-b',
+      'draft',
+    ])
+    // PR review (CodeRabbit 4924155926): a grandchild whose parent this
+    // client does not hold goes too, by root_session_id or by the links
+    // seen.
+    const grandchildren = [
+      conversation({
+        id: 'by-root-id',
+        sessionMetadata: {
+          parent_session_id: 'uncached-parent',
+          root_session_id: 'root',
+        },
+      }),
+      conversation({
+        id: 'by-links',
+        sessionMetadata: { side_chat_of: 'uncached-sub' },
+      }),
+      conversation({
+        id: 'elsewhere',
+        sessionMetadata: { parent_session_id: 'uncached-other' },
+      }),
+    ]
+    rememberParentLink(k, 'uncached-sub', { parent_session_id: 'root' })
+    expect(visibleConversations(grandchildren, k).map((c) => c.id)).toEqual([
+      'elsewhere',
+    ])
+    // Nothing archived: the same array.
+    expect(visibleConversations(list, emptyArchiveKnowledge())).toBe(list)
+  })
+})
+
+describe('what a client knows of archived conversations (chat-archive review E-H)', () => {
+  const knowledge = (roots: string[], parents: Record<string, string> = {}) => {
+    const k = emptyArchiveKnowledge()
+    for (const root of roots) k.roots.add(root)
+    for (const [child, parent] of Object.entries(parents))
+      k.parents.set(child, parent)
+    return k
+  }
+
+  it('reads a parent link from parent_session_id, else side_chat_of, never an empty one', () => {
+    expect(
+      parentSessionIdOf({ parent_session_id: 'p', side_chat_of: 's' }),
+    ).toBe('p')
+    expect(
+      parentSessionIdOf({ parent_session_id: '', side_chat_of: 's' }),
+    ).toBe('s')
+    expect(
+      parentSessionIdOf({ parent_session_id: '', side_chat_of: '' }),
+    ).toBeUndefined()
+    expect(parentSessionIdOf(undefined)).toBeUndefined()
+    const k = emptyArchiveKnowledge()
+    rememberParentLink(k, 'c', { parent_session_id: '' })
+    expect(k.parents.size).toBe(0)
+  })
+
+  it('finds an archived root through root_session_id, the metadata or the links seen', () => {
+    const k = knowledge(['root'], {
+      sub: 'root',
+      subsub: 'sub',
+      a: 'b',
+      b: 'a',
+    })
+    expect(inArchivedTree(k, 'root')).toBe(true)
+    expect(inArchivedTree(k, 'x', { root_session_id: 'root' })).toBe(true)
+    expect(inArchivedTree(k, 'x', { side_chat_of: 'subsub' })).toBe(true)
+    // No metadata: the link this client saw for the session itself.
+    expect(inArchivedTree(k, 'subsub')).toBe(true)
+    // Given metadata wins over an older link.
+    expect(inArchivedTree(k, 'subsub', { parent_session_id: 'other' })).toBe(
+      false,
+    )
+    // A cycle ends the walk.
+    expect(inArchivedTree(k, 'a')).toBe(false)
+    expect(inArchivedTree(k, 'lone', {})).toBe(false)
+  })
+
+  it("orders a root's events: older is stale, same time same state is no news, same time other state is a tie", () => {
+    const k = emptyArchiveKnowledge()
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('changed')
+    expect(k.roots.has('root')).toBe(true)
+    const news = k.newsAt.get('root')
+    // An Undo's unarchive, delivered before its archive: older, ignored.
+    expect(applyArchiveEvent(k, 'root', false, 50)).toBe('stale')
+    // A redelivery: no news, so it holds no read back.
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('same')
+    expect(k.newsAt.get('root')).toBe(news)
+    // The other state in the same millisecond cannot be ordered.
+    expect(applyArchiveEvent(k, 'root', false, 100)).toBe('tie')
+    expect(k.roots.has('root')).toBe(true)
+    expect(k.newsAt.get('root')).toBeGreaterThan(news ?? 0)
+    // A third event at that time, back to the first state: a tie again.
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('tie')
+    // Newer: news even when the state stays.
+    const before = k.newsAt.get('root') ?? 0
+    expect(applyArchiveEvent(k, 'root', true, 150)).toBe('same')
+    expect(k.newsAt.get('root')).toBeGreaterThan(before)
+    expect(applyArchiveEvent(k, 'root', false, 200)).toBe('changed')
+    expect(k.roots.has('root')).toBe(false)
+  })
+
+  it('lets a read apply only when no news came during it, and the newest read win', () => {
+    const k = emptyArchiveKnowledge()
+    applyArchiveEvent(k, 'root', true, 100)
+    // Begun before the event's news: ignored.
+    expect(applyArchiveRead(k, 'root', false, 0)).toBe(false)
+    expect(k.roots.has('root')).toBe(true)
+    const older = archiveReadBegins(k)
+    const newer = archiveReadBegins(k)
+    expect(applyArchiveRead(k, 'root', false, newer)).toBe(true)
+    expect(k.roots.has('root')).toBe(false)
+    // The read begun first answers last: the newer one already applied.
+    expect(applyArchiveRead(k, 'root', true, older)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+  })
+
+  // PR review (CodeRabbit 4924192089, on 4923816922): a tie's read that
+  // answers after another event of the same millisecond is not applied.
+  it('drops a tie read that another same-time event overtook', () => {
+    const k = emptyArchiveKnowledge()
+    applyArchiveEvent(k, 'root', false, 100)
+    expect(applyArchiveEvent(k, 'root', true, 100)).toBe('tie')
+    const firstRead = archiveReadBegins(k)
+    expect(applyArchiveEvent(k, 'root', false, 100)).toBe('tie')
+    const secondRead = archiveReadBegins(k)
+    // The first read saw the archive (served before the second unarchive).
+    expect(applyArchiveRead(k, 'root', true, firstRead)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+    expect(applyArchiveRead(k, 'root', false, secondRead)).toBe(false)
+    expect(k.roots.has('root')).toBe(false)
+  })
+
+  it('brings back a remembered archive a list contradicts, unless news came during the list', () => {
+    // Review (CodeRabbit 4923816882): an unarchive missed while offline.
+    const k = emptyArchiveKnowledge()
+    applyArchiveEvent(k, 'missed-unarchive', true, 100)
+    applyArchiveEvent(k, 'archived-during-the-list', true, 100)
+    applyArchiveEvent(k, 'redelivered', true, 100)
+    applyArchiveEvent(k, 'not-listed', true, 100)
+    const began = archiveReadBegins(k)
+    applyArchiveEvent(k, 'archived-during-the-list', true, 300)
+    // PR review (CodeRabbit 4924155918): a redelivered archive is no news.
+    expect(applyArchiveEvent(k, 'redelivered', true, 100)).toBe('same')
+    const listed = [
+      sessionMeta({ session_id: 'missed-unarchive' }),
+      sessionMeta({ session_id: 'archived-during-the-list' }),
+      sessionMeta({ session_id: 'redelivered' }),
+      sessionMeta({
+        session_id: 'sub',
+        metadata: { parent_session_id: 'missed-unarchive' },
+      }),
+    ]
+    expect(reconcileListedArchives(k, listed, began)).toEqual([
+      'missed-unarchive',
+      'redelivered',
+    ])
+    expect([...k.roots].sort()).toEqual([
+      'archived-during-the-list',
+      'not-listed',
+    ])
+    expect(
+      visibleConversations(mergeSessionListSnapshot([], listed), k).map(
+        (c) => c.id,
+      ),
+    ).toEqual(['missed-unarchive', 'redelivered', 'sub'])
+  })
+
+  it('reads again what a reconnect page left out, every candidate over successive passes', () => {
+    // PR review (CodeRabbit 4923816893, 4924155908): a page omits a row for
+    // an archive, a delete or paging alike, and never returns an archived
+    // root; each is read, a bounded batch per pass.
+    const k = emptyArchiveKnowledge()
+    k.roots.add('archived-root')
+    k.roots.add('listed-root')
+    const rows = [
+      conversation({ id: 'listed' }),
+      conversation({ id: 'omitted' }),
+      conversation({ id: 'exact' }),
+      conversation({ id: 'omitted-sub', parentId: 'omitted' }),
+      conversation({ id: 'hidden-sub', parentId: 'archived-root' }),
+      conversation({ id: 'draft', draft: true }),
+    ]
+    expect(
+      revalidationCandidates(
+        rows,
+        k,
+        new Set(['listed', 'listed-root']),
+        new Set(['exact']),
+      ),
+    ).toEqual(['archived-root', 'omitted', 'omitted-sub'])
+
+    const many = Array.from(
+      { length: 120 },
+      (_, i) => `r${String(i).padStart(3, '0')}`,
+    )
+    const read = new Set<string>()
+    let after: string | null = null
+    for (let pass = 0; pass < 3; pass++) {
+      const batch = nextRevalidationBatch(many, after)
+      expect(batch.ids.length).toBe(50)
+      for (const id of batch.ids) read.add(id)
+      after = batch.after
+    }
+    expect(read.size).toBe(120)
+    expect(nextRevalidationBatch([], null)).toEqual({ ids: [], after: null })
+    expect(nextRevalidationBatch(['a', 'b'], 'a').ids).toEqual(['b', 'a'])
+  })
+
+  // PR review (CodeRabbit 4924475659): a side chat kept as a conversation
+  // of its own loses its link, and an older read does not bring it back.
+  it('drops a link when the metadata names no parent, unless the read predates news', () => {
+    const k = emptyArchiveKnowledge()
+    k.roots.add('root')
+    const before = archiveReadBegins(k)
+    rememberParentLink(k, 'side', { side_chat_of: 'root' })
+    expect(inArchivedTree(k, 'side')).toBe(true)
+    // The keep: the side chat's event names no parent, newer than the read.
+    expect(applyArchiveEvent(k, 'side', false, 200)).toBe('same')
+    rememberParentLink(k, 'side', {})
+    expect(k.parents.has('side')).toBe(false)
+    expect(inArchivedTree(k, 'side')).toBe(false)
+    // A read begun before the keep answers late: ignored.
+    rememberParentLink(k, 'side', { side_chat_of: 'root' }, before)
+    expect(k.parents.has('side')).toBe(false)
+    // Metadata read for a session is its own word: no stale link behind it.
+    k.parents.set('side', 'root')
+    expect(inArchivedTree(k, 'side', {})).toBe(false)
+    // Nothing read: the link seen stands.
+    rememberParentLink(k, 'side', undefined)
+    expect(inArchivedTree(k, 'side')).toBe(true)
+  })
+
+  // PR review (CodeRabbit 4924475664): a grandchild whose parent the page
+  // left out is still in its tree, by root_session_id or by a known link.
+  it('picks a tree out of a partial page with the links already known', () => {
+    const page = [
+      sessionMeta({
+        session_id: 'by-root-id',
+        metadata: { parent_session_id: 'gone-sub', root_session_id: 'root' },
+      }),
+      sessionMeta({
+        session_id: 'by-known-link',
+        metadata: { side_chat_of: 'held-sub' },
+      }),
+      sessionMeta({
+        session_id: 'elsewhere',
+        metadata: { parent_session_id: 'other' },
+      }),
+    ]
+    expect(metasInTree(page, 'root').map((m) => m.session_id)).toEqual([
+      'by-root-id',
+    ])
+    expect(
+      metasInTree(page, 'root', new Map([['held-sub', 'root']])).map(
+        (m) => m.session_id,
+      ),
+    ).toEqual(['by-root-id', 'by-known-link'])
+  })
+
+  it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
+    const metas = [
+      sessionMeta({ session_id: 'root' }),
+      sessionMeta({
+        session_id: 'sub',
+        metadata: { parent_session_id: 'root' },
+      }),
+      sessionMeta({ session_id: 'side', metadata: { side_chat_of: 'sub' } }),
+      sessionMeta({ session_id: 'other' }),
+      sessionMeta({
+        session_id: 'loop',
+        metadata: { parent_session_id: 'loop' },
+      }),
+    ]
+    expect(metasInTree(metas, 'root').map((m) => m.session_id)).toEqual([
+      'root',
+      'sub',
+      'side',
+    ])
+  })
+
+  it('reads up the chain to an archived root, and stops at a listed parent', async () => {
+    const stored: Record<string, SessionMeta> = {
+      mid: sessionMeta({
+        session_id: 'mid',
+        metadata: { parent_session_id: 'top' },
+      }),
+      top: sessionMeta({ session_id: 'top', metadata: { archived_at: 5 } }),
+    }
+    const read = async (sessionId: string) => stored[sessionId] ?? null
+    const leaf = sessionMeta({
+      session_id: 'leaf',
+      metadata: { parent_session_id: 'mid' },
+    })
+    const k = emptyArchiveKnowledge()
+    await readArchivedAncestry(k, leaf, new Set(), read, archiveReadBegins(k))
+    expect(k.roots.has('top')).toBe(true)
+    expect(inArchivedTree(k, 'leaf', leaf.metadata)).toBe(true)
+
+    const listedParent = emptyArchiveKnowledge()
+    let reads = 0
+    await readArchivedAncestry(
+      listedParent,
+      leaf,
+      new Set(['mid']),
+      async (sid) => {
+        reads += 1
+        return read(sid)
+      },
+      archiveReadBegins(listedParent),
+    )
+    expect(reads).toBe(0)
+    expect(inArchivedTree(listedParent, 'leaf', leaf.metadata)).toBe(false)
+  })
+
+  it('merges a list snapshot of an archived tree into records the sidebar hides', () => {
+    const k = knowledge(['root'])
+    const merged = mergeSessionListSnapshot(
+      [],
+      [
+        sessionMeta({ session_id: 'root' }),
+        sessionMeta({
+          session_id: 'sub',
+          metadata: { parent_session_id: 'root' },
+        }),
+        sessionMeta({ session_id: 'other' }),
+      ],
+    )
+    expect(merged.map((c) => c.id)).toEqual(['root', 'sub', 'other'])
+    expect(visibleConversations(merged, k).map((c) => c.id)).toEqual(['other'])
   })
 })

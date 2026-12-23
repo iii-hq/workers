@@ -9,6 +9,8 @@ use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
+pub mod replays;
+
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
 /// `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
@@ -39,8 +41,20 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// Each call's `timeout_ms`, beside `calls`.
+    timeouts: Vec<(String, u64)>,
+    /// The scopes `state::claim-namespace` reserved, with their accessors.
+    claimed: Vec<String>,
+    /// A claim came in; its accessors exist once it is stored.
+    claiming: bool,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
+    /// The durable writes still stored on disk before one is not.
+    flushes_left: Option<u32>,
+    /// What that write answers; none: the state worker's flush error.
+    flush_answer: Option<&'static str>,
+    /// A state worker from before a durable write was acknowledged.
+    no_durable_ack: bool,
 }
 
 /// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
@@ -48,6 +62,8 @@ struct StateFault {
     function: String,
     scope: String,
     key: Option<String>,
+    /// The matching calls it lets through first.
+    skip: u32,
     /// How many calls it still affects.
     times: u32,
     /// Waits this long first; then fails when `fail`.
@@ -189,6 +205,10 @@ impl FakeHost {
         self.state().calls.clone()
     }
 
+    pub fn timeouts(&self) -> Vec<(String, u64)> {
+        self.state().timeouts.clone()
+    }
+
     pub fn state_value(&self, scope: &str, key: &str) -> Option<Value> {
         self.state().store.get(&(scope.into(), key.into())).cloned()
     }
@@ -204,10 +224,44 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: key.map(str::to_string),
+            skip: 0,
             times,
             delay: Duration::ZERO,
             fail: true,
         });
+    }
+
+    /// As `fail_state` for any key, after the next `skip` such calls.
+    pub fn fail_state_after(&self, function: &str, scope: &str, skip: u32, times: u32) {
+        self.fail_state(function, scope, None, times);
+        self.state().faults.last_mut().unwrap().skip = skip;
+    }
+
+    /// What a restart of the state worker with a volatile store does.
+    pub fn forget_claims(&self) {
+        let mut s = self.state();
+        s.claimed.clear();
+        s.claiming = false;
+    }
+
+    /// From now on the state worker swaps and does not say it stored it, as
+    /// one from before durable writes does.
+    pub fn old_state_worker(&self) {
+        self.state().no_durable_ack = true;
+    }
+
+    /// The durable write after the next `stored` ones is swapped and then
+    /// refused, as the state worker does when its disk fails.
+    pub fn fail_flush_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+        self.state().flush_answer = None;
+    }
+
+    /// The durable write after the next `stored` ones is stored, and its
+    /// answer never comes: the call times out.
+    pub fn lose_answer_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+        self.state().flush_answer = Some("invocation timed out");
     }
 
     /// Every injected failure and delay ends.
@@ -221,6 +275,7 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: None,
+            skip: 0,
             times,
             delay,
             fail: false,
@@ -255,6 +310,7 @@ impl Host for FakeHost {
         let f = {
             let mut s = self.state();
             s.calls.push((function_id.into(), payload.clone()));
+            s.timeouts.push((function_id.into(), timeout_ms));
             s.answer_fns.get(function_id).cloned()
         };
         if let Some(f) = f {
@@ -268,6 +324,13 @@ impl Host for FakeHost {
             }
             return answer;
         }
+        if function_id == "state::claim-namespace"
+            && std::mem::replace(&mut self.state().claiming, true)
+        {
+            // As the state worker: owned already, also while the first claim
+            // is still being stored.
+            return Ok(json!({"claimed": false}));
+        }
         let fault = {
             let mut s = self.state();
             let scope = payload["scope"].as_str().unwrap_or_default();
@@ -280,9 +343,13 @@ impl Host for FakeHost {
                         && f.scope == scope
                         && f.key.as_deref().is_none_or(|k| k == key)
                 })
-                .map(|f| {
+                .and_then(|f| {
+                    if f.skip > 0 {
+                        f.skip -= 1;
+                        return None;
+                    }
                     f.times -= 1;
-                    (f.delay, f.fail)
+                    Some((f.delay, f.fail))
                 })
         };
         if let Some((delay, fail)) = fault {
@@ -294,8 +361,49 @@ impl Host for FakeHost {
         let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
+        // As the state worker: a claimed scope leaves the public functions,
+        // and the accessors exist once there is a claim.
+        if function_id.starts_with("acp-client::state::") && s.claimed.is_empty() {
+            return Err(format!("function_not_found: {function_id}"));
+        }
+        if function_id.starts_with("state::") && s.claimed.contains(&scope) {
+            return Err(format!("RESERVED_SCOPE: {scope}"));
+        }
         let at = (scope.clone(), key);
         Ok(match function_id {
+            "state::claim-namespace" => {
+                assert_eq!(payload["functions_prefix"], "acp-client");
+                s.claimed = serde_json::from_value(payload["scopes"].clone()).unwrap();
+                json!({"claimed": true})
+            }
+            "acp-client::state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
+            "acp-client::state::compare-and-set" => {
+                let current = s.store.get(&at).cloned();
+                // A null `expected` is none: only when the key is absent.
+                let swapped = current.as_ref() == payload.get("expected").filter(|v| !v.is_null());
+                if swapped {
+                    s.store.insert(at, payload["value"].clone());
+                }
+                if payload["durable"] == true {
+                    match s.flushes_left {
+                        Some(0) => {
+                            s.flushes_left = None;
+                            let flush = "FLUSH_ERROR: private state could not be persisted";
+                            return Err(s.flush_answer.unwrap_or(flush).into());
+                        }
+                        Some(left) => s.flushes_left = Some(left - 1),
+                        None => {}
+                    }
+                }
+                let mut answer = match swapped {
+                    true => json!({"swapped": true}),
+                    false => json!({"swapped": false, "current": current}),
+                };
+                if !s.no_durable_ack {
+                    answer["durable"] = json!(payload["durable"] == true);
+                }
+                answer
+            }
             "state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
             "state::set" => {
                 let new_value = payload["value"].clone();
@@ -405,6 +513,12 @@ pub fn messages_echo(host: &Arc<FakeHost>) {
     });
 }
 
+/// The `entry_extra` that makes the `fake` entry want ACP v2, as the Codex
+/// built-in does; only a test build reads its `protocol` key.
+pub fn wants_v2() -> Value {
+    json!({"protocol": 2})
+}
+
 /// The fake agent configured as `fake` on a fake host, its first probe ended.
 #[cfg(feature = "test-fixtures")]
 pub struct Started {
@@ -415,6 +529,9 @@ pub struct Started {
     pub folder: tempfile::TempDir,
     /// The configuration entry boot applied.
     pub config: Value,
+    /// The cache folder the files of a message are written under for the
+    /// agent, unless the options named one.
+    pub uploads: tempfile::TempDir,
     /// The agent's log length when the probe ended.
     mark: usize,
 }
@@ -453,6 +570,10 @@ pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(300),
         auth_status: Duration::from_secs(1),
+        list: Duration::from_secs(2),
+        history: Duration::from_secs(2),
+        // As in production, so a write's own timeout shows; a test of the budget shortens it.
+        history_write: Duration::from_secs(60),
     };
     ManagerOptions {
         probe,
@@ -474,6 +595,12 @@ pub async fn boot_with_options(
     use acp_client::manager::Manager;
 
     let host = FakeHost::new();
+    let uploads = tempfile::tempdir().unwrap();
+    let mut options = options;
+    // A test never writes to the cache folder of the person running it.
+    options
+        .uploads_cache
+        .get_or_insert_with(|| uploads.path().to_path_buf());
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
@@ -499,6 +626,7 @@ pub async fn boot_with_options(
         agent,
         folder: tempfile::tempdir().unwrap(),
         config,
+        uploads,
         mark,
     }
 }
@@ -654,12 +782,14 @@ pub mod fake_agent {
         pub fn wrapper(&self, dir: &std::path::Path, name: &str) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let file = dir.join(name);
-            let export = |var: &str, path: PathBuf| format!("export {var}='{}'\n", path.display());
+            let export = |var: &str, path: PathBuf| {
+                format!("export {var}={}\n", super::sh_quoted(path.display()))
+            };
             let body = [
                 export("FAKE_ACP_SCRIPT", self.script_path()),
                 export("FAKE_ACP_LOG", self.log_path()),
                 export("FAKE_ACP_ENV", self.env_path()),
-                format!("exec '{BIN}' \"$@\"\n"),
+                format!("exec {} \"$@\"\n", super::sh_quoted(BIN)),
             ];
             std::fs::write(&file, format!("#!/bin/sh\n{}", body.concat())).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -669,6 +799,16 @@ pub mod fake_agent {
         /// The environment of each process the agent started, in order.
         pub fn envs(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(self.env_path()).unwrap_or_default();
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// The working folder of each process the agent started, in order.
+        pub fn cwds(&self) -> Vec<PathBuf> {
+            let text =
+                std::fs::read_to_string(self.dir.path().join("cwd.jsonl")).unwrap_or_default();
             let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
             done.lines()
                 .map(|line| serde_json::from_str(line).unwrap())
@@ -685,6 +825,37 @@ pub mod fake_agent {
                 .collect()
         }
     }
+}
+
+/// True while a live process carries this agent's script path in its
+/// environment; a reaped or zombie process has none.
+#[cfg(all(target_os = "linux", feature = "test-fixtures"))]
+pub fn agent_running(agent: &fake_agent::Scripted) -> bool {
+    let needle = agent.script_path().to_str().unwrap().as_bytes().to_vec();
+    std::fs::read_dir("/proc").unwrap().flatten().any(|dir| {
+        std::fs::read(dir.path().join("environ"))
+            .is_ok_and(|env| env.windows(needle.len()).any(|w| w == needle.as_slice()))
+    })
+}
+
+/// `path` as one `sh` word, whatever it holds: a temp folder may have a quote.
+pub fn sh_quoted(path: impl std::fmt::Display) -> String {
+    format!("'{}'", path.to_string().replace('\'', r"'\''"))
+}
+
+/// The fake agent behind a script that starts it only once `gate` exists.
+#[cfg(all(unix, feature = "test-fixtures"))]
+pub fn gated(dir: &std::path::Path, gate: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("gated");
+    let body = format!(
+        "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.01; done\nexec {} \"$@\"\n",
+        sh_quoted(gate.display()),
+        sh_quoted(fake_agent::BIN)
+    );
+    std::fs::write(&file, body).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
 }
 
 /// A folder to put on an agent's PATH, holding an executable `iii` when

@@ -1,0 +1,241 @@
+{
+ "Rocket": {
+  "file": "rocket",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Rocket"
+ },
+ "RotateCcw": {
+  "file": "rotate-ccw",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Refresh-1"
+ },
+ "RotateCw": {
+  "file": "rotate-cw",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Route": {
+  "file": "route",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Rows2": {
+  "file": "rows-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Rows3": {
+  "file": "rows-3",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Satellite": {
+  "file": "satellite",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Satellite"
+ },
+ "Save": {
+  "file": "save",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "floppy disk save"
+ },
+ "Scale": {
+  "file": "scale",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Scale"
+ },
+ "ScanSearch": {
+  "file": "scan-search",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ScanText": {
+  "file": "scan-text",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ScrollText": {
+  "file": "scroll-text",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Paper"
+ },
+ "SearchCode": {
+  "file": "search-code",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "SearchX": {
+  "file": "search-x",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Send": {
+  "file": "send",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Send",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Server": {
+  "file": "server",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Server",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "ServerCrash": {
+  "file": "server-crash",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Settings": {
+  "file": "settings",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Setting",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Settings2": {
+  "alias": "SlidersHorizontal"
+ },
+ "Shapes": {
+  "file": "shapes",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Share": {
+  "file": "share",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Share"
+ },
+ "Shield": {
+  "file": "shield",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Shield"
+ },
+ "ShieldAlert": {
+  "file": "shield-alert",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Shield Fail"
+ },
+ "ShieldCheck": {
+  "file": "shield-check",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Shield Done",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "ShieldQuestion": {
+  "file": "shield-question",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SignalHigh": {
+  "file": "signal-high",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SkipForward": {
+  "file": "skip-forward",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Next"
+ },
+ "SlidersHorizontal": {
+  "file": "sliders-horizontal",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Filter",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "SlidersVertical": {
+  "file": "sliders-vertical",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Smartphone": {
+  "file": "smartphone",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "iPhone"
+ },
+ "Space": {
+  "file": "space",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Sparkle": {
+  "file": "sparkle",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Sparkles": {
+  "file": "sparkles",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Sprout": {
+  "file": "sprout",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Square": {
+  "file": "square",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquareArrowOutUpRight": {
+  "file": "square-arrow-out-up-right",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquareChevronRight": {
+  "file": "square-chevron-right",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Right Square"
+ },
+ "SquareCode": {
+  "file": "square-code",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquareFunction": {
+  "file": "square-function",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquareKanban": {
+  "file": "square-kanban",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquarePen": {
+  "file": "square-pen",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Edit Square",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "SquareSplitHorizontal": {
+  "file": "square-split-horizontal",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "SquareTerminal": {
+  "file": "square-terminal",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Terminal",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ }
+}

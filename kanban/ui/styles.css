@@ -44,7 +44,6 @@
 /* --- page ---------------------------------------------------------------- */
 
 [data-iii-ui="kanban"] .kb {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   /* Neutral, Linear-tight. One ground, cards a step lighter with a hairline;
      colour only where it means something (status glyph, urgent, label dot). */
   --kb-ground: var(--color-bg);
@@ -88,17 +87,14 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* Dark: true black, Linear-style. The ground is the theme's near-black (#070909); lanes and cards are ink
-   mixed into it, so nothing reads as matte grey. */
+/* Dark: the console's own ground, lanes and cards on its raised panel, its
+   edge tokens for lines; no page-local black. */
 [data-iii-ui="kanban"] .kb:is([data-theme="dark"] *) {
-  /* Dark: pure black ground, no tint, no lane fill. Cards are neutral-900 (#171717, the theme's raised panel)
-     with a neutral-800 border (#262626); neutral-700 (#404040) on hover. */
-  --kb-ground: black;
   --kb-column: transparent;
   --kb-card: var(--color-panel-raised);
   --kb-card-hover: var(--color-panel-raised);
-  --kb-hairline: color-mix(in srgb, var(--color-ink) 16%, black);
-  --kb-hairline-strong: color-mix(in srgb, var(--color-ink) 27%, black);
+  --kb-hairline: var(--color-edge);
+  --kb-hairline-strong: var(--color-control-edge);
   --kb-muted: var(--color-ink-faint);
   --kb-lane: var(--color-panel-raised);
 }
@@ -251,7 +247,7 @@
   color: var(--color-panel-raised);
   background: var(--color-alert);
   font-size: 11px;
-  font-weight: 800;
+  font-weight: var(--font-weight-semibold);
   line-height: 1;
 }
 
@@ -323,39 +319,21 @@
   --kb-tone: var(--color-glyph-rose);
 }
 
-/* --- avatar --------------------------------------------------------------- */
+/* --- assignee ------------------------------------------------------------- */
 
-[data-iii-ui="kanban"] .kb-avatar {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 9999px;
+/* A person is their name in text, never initials in a circle. */
+[data-iii-ui="kanban"] .kb-assignee-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-[data-iii-ui="kanban"] .kb-avatar[data-size="default"] {
-  width: 26px;
-  height: 26px;
-}
-
-[data-iii-ui="kanban"] .kb-avatar .kb-avatar__initials {
-  border-radius: 9999px;
-  color: var(--color-ink);
-  background: color-mix(in srgb, var(--color-ink) 14%, transparent);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-[data-iii-ui="kanban"] .kb-avatar--none {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+[data-iii-ui="kanban"] .kb-assignee-name[data-empty="true"] {
   color: var(--color-ink-ghost);
-}
-
-[data-iii-ui="kanban"] .kb-avatar--none svg {
-  width: 16px;
-  height: 16px;
 }
 
 /* --- labels, pills, badges ----------------------------------------------- */
@@ -398,7 +376,7 @@
   border-color: var(--kb-hairline);
   border-radius: var(--radius-md);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-prop[data-empty="true"] {
@@ -499,7 +477,7 @@
   padding: 8px 12px 4px;
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-picker__head {
@@ -623,7 +601,7 @@
   color: var(--color-ink);
   background: transparent;
   font: inherit;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-picker__clear:hover:not(:disabled) {
@@ -668,7 +646,7 @@
 [data-iii-ui="kanban"] .kb-notice__title {
   margin: 0;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-notice__detail {
@@ -703,7 +681,7 @@
 [data-iii-ui="kanban"] .kb-empty__title {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="kanban"] .kb-empty__description {
@@ -725,7 +703,7 @@
 [data-iii-ui="kanban"] .kb-field__label {
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-field__hint {
@@ -769,7 +747,7 @@
   color: var(--kb-muted);
   background: transparent;
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   box-shadow: none;
 }
 
@@ -789,7 +767,7 @@
 [data-iii-ui="kanban"] .kb-views__count {
   color: var(--kb-muted);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -797,7 +775,7 @@
   color: var(--color-ink-faint);
   font-size: 11px;
   font-style: italic;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-views__spacer {
@@ -815,7 +793,7 @@
   overflow: hidden;
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -823,7 +801,7 @@
 [data-iii-ui="kanban"] .kb-column__count {
   color: var(--kb-muted);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -892,7 +870,7 @@
   border-radius: var(--radius-xl);
   background: var(--kb-lane);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-swim__head {
@@ -922,7 +900,7 @@
   min-width: 0;
   color: var(--color-ink);
   font-size: var(--kb-text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-swim__name[data-link="true"] {
@@ -933,7 +911,7 @@
   margin-right: 6px;
   color: var(--color-ink-ghost);
   font-size: var(--kb-text-sm);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 
 [data-iii-ui="kanban"] .kb-swim__state {
@@ -1057,7 +1035,7 @@
 
 [data-iii-ui="kanban"] .kb-sec__name {
   overflow: hidden;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1113,7 +1091,6 @@
 
 /* Dialogs portal outside the .kb root: they carry the tokens they read. */
 [data-iii-ui="kanban"] .kb-dialog {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --kb-text: 13px;
   --kb-text-sm: 12px;
   --kb-control: 28px;
@@ -1126,8 +1103,8 @@
 }
 
 [data-iii-ui="kanban"] .kb-dialog:is([data-theme="dark"] *) {
-  --kb-hairline: color-mix(in srgb, var(--color-ink) 16%, black);
-  --kb-hairline-strong: color-mix(in srgb, var(--color-ink) 27%, black);
+  --kb-hairline: var(--color-edge);
+  --kb-hairline-strong: var(--color-control-edge);
 }
 
 /* New ticket: Linear's composer — a quiet path, a big title, room to write, soft property chips, one footer. */
@@ -1154,7 +1131,7 @@
   min-width: 0;
   color: var(--color-ink);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-new-ticket__crumb svg {
@@ -1189,7 +1166,7 @@
   background: transparent;
   font-family: var(--font-sans);
   font-size: 20px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 30px;
   letter-spacing: -0.015em;
 }
@@ -1258,7 +1235,7 @@
   gap: 10px;
   color: var(--kb-muted);
   font-size: var(--kb-text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 
@@ -1378,23 +1355,22 @@
   border-top-color: var(--color-edge);
 }
 
-/* Menus and pickers portal outside .kb: in dark they sit on the same black-based surface as the dialogs. */
+/* Menus and pickers portal outside .kb: in dark they sit on the dialogs' raised surface and edge. */
 [data-iii-ui="kanban"] .kb-menu:is([data-theme="dark"] *),
 [data-iii-ui="kanban"] .kb-picker:is([data-theme="dark"] *) {
   background: var(--color-panel-raised);
-  border: 1px solid color-mix(in srgb, var(--color-ink) 16%, black);
+  border: 1px solid var(--color-edge);
 }
 
-/* The shared page header paints neutral-900; on the board it sits on the same black, with a neutral-800 rule. */
+/* The shared page header sits on the board's ground, with the edge rule. */
 [data-iii-ui="kanban"] .kb:is([data-theme="dark"] *) > header {
   border-bottom: 1px solid var(--kb-hairline);
   background: var(--kb-ground);
 }
 
-/* Every kanban page (board, ticket, list, releases, projects) sits on black in dark: the shared PageMain
-   paints the pane grey, so the page's main area takes the black ground too. */
+/* Every kanban page (board, ticket, list, releases, projects) sits on the board's ground (the console's). */
 [data-iii-ui="kanban"] .kb:is([data-theme="dark"] *) main {
-  background: black;
+  background: var(--kb-ground);
 }
 
 /* The header's ⋯ reads as Linear's vertical ⋮ on kanban pages (the console draws a horizontal ellipsis). */

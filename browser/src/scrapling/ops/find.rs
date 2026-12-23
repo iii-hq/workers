@@ -43,7 +43,7 @@ pub fn op(payload: &Value) -> Result<Value, String> {
         return Err("provide at least one of `tag`, `attrs`, `text_regex`".to_string());
     }
 
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let mut matches: Vec<dom::ElementRef<'_>> = if !tags.is_empty() || !attrs.is_empty() {
         let base: Vec<String> = if tags.is_empty() {
             vec!["*".into()]

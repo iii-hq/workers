@@ -6,7 +6,7 @@ export const FILE_DIFF_THEME = 'iii-console-diff'
 // highlights, while retaining the console's syntax roles and theme tokens.
 const secondary =
   'color-mix(in srgb, var(--color-ink-faint) 60%, var(--color-ink))'
-const literal = 'color-mix(in srgb, var(--color-accent) 60%, var(--color-ink))'
+const literal = 'color-mix(in srgb, var(--color-accent) 35%, var(--color-ink))'
 
 registerCustomCSSVariableTheme(FILE_DIFF_THEME, {
   foreground: 'var(--color-ink)',

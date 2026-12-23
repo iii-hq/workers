@@ -89,6 +89,13 @@ export interface WorkspaceTab {
    * `tabSizes`.
    */
   sizes?: number[]
+  /**
+   * Browser-style tabs kept open in a pane behind the screen it shows, by
+   * stable pane id (`lib/pane-tabs.ts`). Absent = each pane shows its one
+   * screen. Read through `paneTabsOf`, never directly: a list only counts
+   * while it still holds its pane's screen.
+   */
+  paneTabs?: Record<string, { id: string; screen: TabScreen }[]>
 }
 
 /** Effective column count: the explicit choice, else the screen count. */

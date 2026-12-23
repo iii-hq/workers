@@ -24,7 +24,7 @@ const SESSION_PREFIX = 'console-'
  * a console served over `http://<LAN-IP>` has `crypto` without it — so
  * fall back to a timestamp+random id rather than throwing.
  */
-function mintId(prefix: string): string {
+export function mintId(prefix: string): string {
   if (
     typeof crypto !== 'undefined' &&
     typeof crypto.randomUUID === 'function'

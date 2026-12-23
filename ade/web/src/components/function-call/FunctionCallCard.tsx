@@ -1,4 +1,10 @@
-import { Check, ChevronDown, CircleAlert, Copy, Loader2 } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Copy,
+  Loader2,
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useEffect,
@@ -10,6 +16,7 @@ import {
 } from 'react'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
+import { ResultPictures } from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
@@ -24,6 +31,7 @@ import {
   errorSubtitle,
   formatRowDuration,
   resultSummary,
+  unreadOutput,
 } from '@/components/function-call/row-summary'
 import {
   ChromiumMissingAction,
@@ -34,13 +42,18 @@ import {
   type FilesystemAccessAction,
   FilesystemAccessPrompt,
 } from '@/components/permissions/FilesystemAccessPrompt'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   CollapsibleCard,
   CollapsibleCardContent,
   CollapsibleCardTrigger,
 } from '@/components/ui/CollapsibleCard'
-import { Hint } from '@/components/ui/Hint'
+import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -60,8 +73,8 @@ import {
 
 /**
  * FunctionCallCard — the canonical rendering of one iii function call:
- * one row of a tool group (ƒ marker, title, settled facts, status glyph,
- * chevron) that opens to the per-family tool view or the request/response
+ * one row of a function call group (ƒ marker, title, settled facts, status glyph,
+ * chevron) that opens to the per-family view or the request/response
  * panes, the function identity strip, and the optional approval bar.
  *
  * Location-agnostic by design: it is props-only (no chat store, no session
@@ -391,13 +404,13 @@ export function FunctionCallStatusIcon({
         <Loader2
           strokeWidth={2}
           className={cn(
-            'size-4 stroke-ink-faint motion-reduce:animate-none',
+            'size-4 text-ink-faint motion-reduce:animate-none',
             status === 'running' && 'animate-spin',
           )}
         />
       </span>
       <span data-activity-status-layer="error">
-        <CircleAlert strokeWidth={2} className="size-4 stroke-alert" />
+        <CircleAlert strokeWidth={2} className="size-4 text-alert" />
       </span>
       <span data-activity-status-layer="done">
         <DrawnCheck active={status === 'done'} className="size-4 text-ok" />
@@ -548,7 +561,7 @@ function FunctionCallRowFooter({
     <div className="chat-tool-row__foot" data-function-call-footer="">
       <div className="chat-tool-row__foot-bar">
         <span className="chat-tool-row__fn">
-          <span className="text-accent italic font-semibold">ƒ</span>{' '}
+          <span className="text-accent-ink italic font-semibold">ƒ</span>{' '}
           <FunctionIdLabel functionId={functionId} />
         </span>
         <CopyMessageButton
@@ -557,8 +570,7 @@ function FunctionCallRowFooter({
           className="chat-tool-row__fn-copy shrink-0"
         />
         {raw ? (
-          <button
-            type="button"
+          <Pressable
             aria-expanded={showRaw}
             aria-controls={rawId}
             onClick={() => setShowRaw((value) => !value)}
@@ -566,7 +578,7 @@ function FunctionCallRowFooter({
             data-message-action="toggle-raw"
           >
             {showRaw ? 'Hide raw' : 'Show raw'}
-          </button>
+          </Pressable>
         ) : null}
       </div>
       {raw ? (
@@ -649,16 +661,16 @@ export function FunctionCallCard({
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
   // The collapsed row's words from the claiming renderer, read from the same
-  // redacted values as the args digest. An unloaded placeholder has no input
-  // yet, so its row stays the host's.
+  // redacted values as the args digest. A placeholder with no input yet keeps
+  // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
-      unloaded
+      unloaded && rawInput === undefined
         ? null
         : rowSummaryOf(renderers, {
             ...message,
             input: rawInput,
-            output: rawOutput,
+            output: unloaded ? unreadOutput(message.failed) : rawOutput,
           }),
     [renderers, message, rawInput, rawOutput, unloaded],
   )
@@ -880,6 +892,12 @@ export function FunctionCallCard({
           </CollapsibleCardTrigger>
           <CollapsibleCardContent>
             <div className="chat-tool-row__body">
+              {!running ? (
+                <ResultPictures
+                  output={message.output}
+                  sessionId={message.sessionId}
+                />
+              ) : null}
               <div data-function-renderer-details-slot="" className="p-3">
                 {customTerminal}
               </div>
@@ -915,8 +933,7 @@ export function FunctionCallCard({
  facts and the status glyph; the trailing chevron is a pointer-only
  duplicate target so clicking anywhere on the line still toggles. */}
       <div className="chat-tool-row__head group/fchdr">
-        <button
-          type="button"
+        <Pressable
           data-message-action="toggle"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
@@ -926,9 +943,8 @@ export function FunctionCallCard({
           {rowText}
           {rowMeta}
           {statusIcon}
-        </button>
-        <button
-          type="button"
+        </Pressable>
+        <Pressable
           data-message-action="toggle-caret"
           aria-hidden="true"
           tabIndex={-1}
@@ -936,7 +952,7 @@ export function FunctionCallCard({
           className="chat-tool-row__caret"
         >
           <ChevronDown className="chat-tool-row__chevron size-4" />
-        </button>
+        </Pressable>
       </div>
 
       {open && unloaded ? (
@@ -948,14 +964,14 @@ export function FunctionCallCard({
               data-function-call-load-failed=""
             >
               <span>Could not load call details.</span>
-              <button
-                type="button"
+              <Button
+                variant="link"
+                size="sm"
                 data-message-action="retry-load"
                 onClick={loadDetails}
-                className="cursor-pointer underline underline-offset-2 hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
               >
                 Retry
-              </button>
+              </Button>
             </div>
           ) : (
             <div
@@ -989,6 +1005,12 @@ export function FunctionCallCard({
             ) : (
               <ValuePane label="response" value={rawOutput} stacked />
             )
+          ) : null}
+          {!pending && !running ? (
+            <ResultPictures
+              output={message.output}
+              sessionId={message.sessionId}
+            />
           ) : null}
           {!pending && !running ? (
             hasCustomTerminal ? (
@@ -1061,8 +1083,6 @@ export function FunctionCallCard({
           </p>
           <div className="flex items-center gap-2" data-approval-actions="">
             <Button
-              variant="primary"
-              size="sm"
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
               disabled={!onApprove || !!submitting}
@@ -1070,8 +1090,7 @@ export function FunctionCallCard({
               {submitting === 'approve' ? 'approving…' : 'approve'}
             </Button>
             <Button
-              variant="pill"
-              size="sm"
+              variant="secondary"
               data-message-action="deny"
               onClick={() => void runResolve('deny')}
               disabled={!onDeny || !!submitting}
@@ -1122,7 +1141,7 @@ const PANE_FRAME_CLS =
   'code-theme-editor min-w-0 overflow-hidden rounded-lg border border-edge bg-(--code-surface) mx-2.5 mb-2.5'
 const PANE_FRAME_TOP_CLS = 'mt-2.5'
 const PANE_HEADER_CLS =
-  'flex h-8 items-center gap-2 border-b border-edge bg-paper-2 pr-1 pl-3'
+  'flex h-8 items-center gap-2 border-b border-edge pr-1 pl-3'
 const PANE_BODY_PAD_CLS = 'px-4 py-3'
 
 /** `request` → `Request` for display; the data attribute keeps the raw id. */
@@ -1148,33 +1167,40 @@ function PaneCopyButton({ label, text }: { label: string; text: string }) {
     })
   }
   return (
-    <Hint label={copied ? 'Copied' : 'Copy'}>
-      <button
-        type="button"
-        onClick={copy}
-        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-ghost transition-[background-color,color] duration-[var(--motion-duration-fast)] hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
-        aria-label={copied ? 'copied' : `copy ${label}`}
-      >
-        <span className="grid place-items-center">
-          <span
-            className={cn(
-              COPY_ICON_LAYER_CLS,
-              copied ? COPY_ICON_SHOWN_CLS : COPY_ICON_HIDDEN_CLS,
-            )}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="quiet"
+            size="icon-xs"
+            onClick={copy}
+            aria-label={copied ? 'copied' : `copy ${label}`}
           >
-            <Check className="size-4 text-ok" aria-hidden />
-          </span>
-          <span
-            className={cn(
-              COPY_ICON_LAYER_CLS,
-              copied ? COPY_ICON_HIDDEN_CLS : COPY_ICON_SHOWN_CLS,
-            )}
-          >
-            <Copy className="size-4" aria-hidden />
-          </span>
-        </span>
-      </button>
-    </Hint>
+            <span className="grid place-items-center">
+              <span
+                className={cn(
+                  COPY_ICON_LAYER_CLS,
+                  copied ? COPY_ICON_SHOWN_CLS : COPY_ICON_HIDDEN_CLS,
+                )}
+              >
+                <Check className="size-4 text-ok" aria-hidden />
+              </span>
+              <span
+                className={cn(
+                  COPY_ICON_LAYER_CLS,
+                  copied ? COPY_ICON_HIDDEN_CLS : COPY_ICON_SHOWN_CLS,
+                )}
+              >
+                <Copy className="size-4" aria-hidden />
+              </span>
+            </span>
+          </Button>
+        }
+      />
+      <TooltipContent side="bottom">
+        {copied ? 'Copied' : 'Copy'}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -1247,17 +1273,16 @@ function PaneShell({
         {children}
       </div>
       {clampable ? (
-        <button
-          type="button"
+        <Pressable
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
           className={cn(
             PANE_HINT_CLS,
-            'w-full cursor-pointer border-t border-edge bg-paper-2 px-3 py-1.5 text-center text-xs transition-colors hover:text-ink',
+            'w-full cursor-pointer border-t border-edge px-3 py-1.5 text-center text-xs transition-colors hover:text-ink',
           )}
         >
           {expanded ? 'Collapse' : `Show all · ${lineCount} lines`}
-        </button>
+        </Pressable>
       ) : null}
     </div>
   )

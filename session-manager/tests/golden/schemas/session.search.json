@@ -3,6 +3,15 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ArchivedFilter": {
+        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
+      },
       "SessionKind": {
         "description": "Who a session is for. `user` (the default) is a human-facing chat — what the console lists by default; `automation` is a machine-driven run; `e2e` is a session created by an end-to-end suite (harness-e2e). Consumers filter on it (`session::list` `kinds`); the store never changes behaviour on it.",
         "enum": [
@@ -14,6 +23,18 @@
       }
     },
     "properties": {
+      "archived": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ArchivedFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Keep hits by their session's archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`, so a hit in a sub-agent of an archived conversation is archived."
+      },
       "kinds": {
         "description": "Session kinds to search. Default `[\"user\"]`.",
         "items": {

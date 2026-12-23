@@ -1,13 +1,21 @@
 import { type Host, ShadcnButton, ShadcnCheckbox, useConfirm } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowDownUp, ListFilter, Plus } from 'lucide-react'
+import { ArrowDownUp, ListFilter, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { subtaskStats } from './board-state'
 import { isChangedSinceVisit, type MatchContext } from './filters'
 import { BulkBar, type Field } from './list/bulk-bar'
 import { fold } from './list/labels-picker'
 import { ListRow, type RowPlan } from './list/list-row'
-import { type AgentProfile, api, type Column, type ProjectView, type ReleaseView, type Ticket, type TicketSummary } from './shared'
+import {
+  type AgentProfile,
+  api,
+  type Column,
+  type ProjectView,
+  type ReleaseView,
+  type Ticket,
+  type TicketSummary,
+} from './shared'
 import { Empty, Notice } from './ui/feedback'
 import { ColumnStatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
@@ -346,7 +354,9 @@ export function TicketList({
           />
         </span>
         <span className="kb-list__total">
-          {picked.length > 0 ? `${picked.length} of ${tickets.length} selected` : `${tickets.length} ${tickets.length === 1 ? 'ticket' : 'tickets'}`}
+          {picked.length > 0
+            ? `${picked.length} of ${tickets.length} selected`
+            : `${tickets.length} ${tickets.length === 1 ? 'ticket' : 'tickets'}`}
         </span>
         <span className="kb-list__spacer" />
         <OptionMenu
@@ -373,7 +383,12 @@ export function TicketList({
         {groups.map(({ column, rows }, index) => (
           <section aria-labelledby={`${groupId}-${index}`} className="kb-list__group" key={column.id}>
             <header className="kb-list__group-head">
-              <ColumnStatusIcon canceledStatus={canceledStatus} columns={columns} doneStatus={doneStatus} status={column.id} />
+              <ColumnStatusIcon
+                canceledStatus={canceledStatus}
+                columns={columns}
+                doneStatus={doneStatus}
+                status={column.id}
+              />
               <h3 className="kb-list__group-title" id={`${groupId}-${index}`}>
                 {column.label}
               </h3>

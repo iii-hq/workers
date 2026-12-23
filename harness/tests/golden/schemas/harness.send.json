@@ -5,7 +5,7 @@
     "definitions": {
       "BudgetLedger": {
         "additionalProperties": false,
-        "description": "A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`). Created by the first send that names it; its limits are frozen then.",
+        "description": "A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`, or `wfo:<objective>` for runs that share one). Created by the first send that names it; only `harness::budget::raise` changes its limits after that.",
         "properties": {
           "id": {
             "description": "1 to 128 characters.",
@@ -16,6 +16,15 @@
             "format": "double",
             "type": [
               "number",
+              "null"
+            ]
+          },
+          "max_parallel": {
+            "description": "Objective ledgers (`wfo:`) only: how many generations of every session on the ledger, sub-agents included, may be in flight at once.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -281,6 +290,17 @@
               }
             ],
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SpokenMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
           }
         },
         "type": "object"
@@ -301,6 +321,23 @@
               "string",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      },
+      "SpokenMessage": {
+        "description": "The message was said aloud, and its reply will be read aloud.",
+        "properties": {
+          "heard": {
+            "description": "The person cut the last reply short: the end of what they heard of it, empty when they heard nothing. Omit when they heard it all.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returnable": {
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -355,7 +392,7 @@
     },
     "properties": {
       "harness": {
-        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` outside `iii`.",
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).",
         "type": [
           "string",
           "null"

@@ -473,7 +473,9 @@ pub async fn record_generation(
         };
         let key = model_key(provider, model);
         let subagent = (root != record.session_id).then_some(record.session_id.as_str());
-        let turn_start = record.turn_count == 0;
+        // A JSON step asked again after a refused schema is not the turn's
+        // start again: the refused attempt already counted it.
+        let turn_start = record.turn_count == 0 && !record.native_json_refused;
         update_row(deps, &root, |row| {
             row.add_generation_of_turn(&key, message.usage.as_ref(), subagent, turn_start);
         })

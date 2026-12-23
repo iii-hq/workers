@@ -47,7 +47,7 @@ test.describe('desktop Conversation details focus', () => {
     await page
       .getByRole('button', { name: `more actions for ${title}`, exact: true })
       .click()
-    await page.getByRole('menuitem', { name: 'Conversation details…' }).click()
+    await page.getByRole('menuitem', { name: 'Conversation details' }).click()
     await expect(input).toBeFocused()
     for (let step = 0; step < 4; step++) {
       await page.keyboard.press('Tab')
@@ -78,7 +78,7 @@ test.describe('touch rows', () => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await openSession(page, stack)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('button', { name: 'back to chats' }).tap()
+    await page.getByRole('button', { name: 'show chats' }).tap()
 
     const title = stack.ready.session.title
     const row = page.getByRole('button', { name: `open ${title}`, exact: true })

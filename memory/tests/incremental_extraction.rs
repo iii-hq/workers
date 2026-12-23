@@ -4309,7 +4309,11 @@ mod productive {
     }
 
     async fn learned_rule(stack: &Boundary) -> String {
-        let bank = stack.deps.store().await.bank("private").await.unwrap();
+        learned_in(stack, "private").await
+    }
+
+    async fn learned_in(stack: &Boundary, bank: &str) -> String {
+        let bank = stack.deps.store().await.bank(bank).await.unwrap();
         let rules = bank.list_rules().unwrap();
         rules
             .into_iter()
@@ -4334,6 +4338,116 @@ mod productive {
             learned_rule(&stack).await,
             format!("- {second}\n- {first}\n")
         );
+    }
+
+    // The user's words hold one of the stored line's three content words
+    // ("emoji"), so only naming its own line carries it past the rule gate.
+    const EMOJI: &str = "Never use emoji in your answers.";
+    const EMOJI_AGAIN: &str = "And no emojis in replies, please, ever.";
+    // Shares "use" with the emoji line: a rule naming that line may rewrite it.
+    const SUDO: &str = "Never use sudo on this machine.";
+
+    #[tokio::test]
+    async fn a_listed_rule_restated_in_other_words_becomes_the_newest_line() {
+        let stack = learning_stack(
+            EMOJI_AGAIN,
+            json!([{"text":EMOJI,"scope":"project","kind":"rule","replaces":1}]),
+            &[EMOJI, SUDO],
+            0,
+        )
+        .await;
+        stack.run(&job("end")).await.unwrap();
+        assert_eq!(learned_rule(&stack).await, format!("- {SUDO}\n- {EMOJI}\n"));
+    }
+
+    #[tokio::test]
+    async fn a_rule_no_user_line_states_changes_nothing_unless_it_names_its_own_line() {
+        let rule = |text: &str, replaces: Option<usize>, scope: &str| json!([{"text":text,"scope":scope,"agent":"helper","kind":"rule","replaces":replaces}]);
+        for items in [
+            // New text.
+            rule("Always answer in formal English.", None, "project"),
+            // A listed line naming another: it would retire the emoji line.
+            rule(SUDO, Some(1), "project"),
+            // A listed line naming none.
+            rule(EMOJI, None, "project"),
+            // Its own line, for an agent whose bank does not hold it.
+            rule(EMOJI, Some(1), "agent"),
+        ] {
+            let stack = learning_stack(EMOJI_AGAIN, items.clone(), &[EMOJI, SUDO], 0).await;
+            // The agent's bank holds the line too: nothing may move it there.
+            let seed = format!("- {EMOJI}\n- {SUDO}\n");
+            let store = stack.deps.store().await;
+            let (helper, _) = store.ensure_bank("agent-helper", None).await.unwrap();
+            helper.set_rule("learned", &seed).unwrap();
+            let mut taught = job("end");
+            taught.agent = Some("helper".into());
+            stack.run(&taught).await.unwrap();
+            assert_eq!(learned_rule(&stack).await, seed, "{items}");
+            assert_eq!(learned_in(&stack, "agent-helper").await, seed, "{items}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restated_line_moves_only_in_the_bank_that_holds_it() {
+        const TESTS: &str = "Run the tests before every commit.";
+        // Numbered for the model: `private`'s line, then the layer's two.
+        for (scope, layer) in [
+            // For the user it lands in the layer, which holds it.
+            ("user", format!("- {TESTS}\n- {EMOJI}\n")),
+            // For the project it lands in `private`, which does not.
+            ("project", format!("- {EMOJI}\n- {TESTS}\n")),
+        ] {
+            let stack = learning_stack(
+                EMOJI_AGAIN,
+                json!([{"text":EMOJI,"scope":scope,"kind":"rule","replaces":2}]),
+                &[SUDO],
+                0,
+            )
+            .await;
+            let store = stack.deps.store().await;
+            let (public, _) = store.ensure_bank("public", None).await.unwrap();
+            public
+                .set_rule("learned", &format!("- {EMOJI}\n- {TESTS}\n"))
+                .unwrap();
+            let mut under_layer = job("end");
+            under_layer.derived = true;
+            stack.run(&under_layer).await.unwrap();
+            assert_eq!(learned_in(&stack, "public").await, layer, "{scope}");
+            assert_eq!(learned_rule(&stack).await, format!("- {SUDO}\n"), "{scope}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restated_line_removed_while_the_model_answers_is_not_learned_again() {
+        let stack = learning_stack(
+            EMOJI_AGAIN,
+            json!([{"text":EMOJI,"scope":"project","kind":"rule","replaces":1}]),
+            &[EMOJI, SUDO],
+            0,
+        )
+        .await;
+        let pause = Arc::new((
+            tokio::sync::Semaphore::new(0),
+            tokio::sync::Semaphore::new(0),
+        ));
+        stack.script.lock().unwrap().model_pause = Some(pause.clone());
+        // The line was listed for the model; a human removes it meanwhile.
+        let human = format!("- {SUDO}\n");
+        let end = job("end");
+        let work = stack.run(&end);
+        let edit = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), pause.0.acquire())
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+            let bank = stack.deps.store().await.bank("private").await.unwrap();
+            bank.set_rule("learned", &human).unwrap();
+            pause.1.add_permits(1);
+        };
+        let (result, ()) = tokio::join!(work, edit);
+        result.unwrap();
+        assert_eq!(learned_rule(&stack).await, human);
     }
 
     #[tokio::test]

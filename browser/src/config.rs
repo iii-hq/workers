@@ -40,6 +40,33 @@ pub enum BrowserEngine {
     Obscura,
 }
 
+/// How the console's live view reaches the viewer. `screencast` (default)
+/// sends Chromium's JPEG screencast frames over the iii bus; `webrtc`
+/// captures the tab inside Chromium and streams it as video straight to the
+/// viewer, with input coming back on the same connection (see
+/// `crate::live`). Incognito tabs and the non-Chromium engines stay on the
+/// screencast either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveView {
+    /// JPEG frames over the bus (`browser::on-frame-event`).
+    #[default]
+    Screencast,
+    /// Video over WebRTC, peer-to-peer (`browser::stream::*`). Experimental.
+    Webrtc,
+}
+
+/// One ICE server for the WebRTC live view, as `RTCPeerConnection` takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IceServer {
+    /// `stun:` or `turn:` urls.
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
 impl BrowserEngine {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -264,6 +291,10 @@ pub fn origin_label(raw_url: &str) -> String {
 /// Chromium memory).
 pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 
+/// At 47 MiB, padded base64 leaves over 1 MiB for the envelope in the
+/// iii-sdk 0.27 64 MiB JSON message limit.
+pub const DEFAULT_RENDER_PDF_MAX_BYTES: u64 = 47 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
@@ -325,18 +356,42 @@ pub struct WorkerConfig {
     /// `screenshot_quality`: agents' screenshots stay small, the view people
     /// watch stays sharp.
     pub live_view_quality: u64,
+    /// How the live view streams: `screencast` (JPEG frames over the iii
+    /// bus, the default) or `webrtc` (experimental: the tab captured inside
+    /// Chromium and streamed as hardware-encoded video straight to the
+    /// viewer, with input on the same connection; incognito tabs keep the
+    /// screencast). Applies when the browser next launches.
+    pub live_view: LiveView,
+    /// ICE servers for the `webrtc` live view when the viewer is on another
+    /// machine or network (`stun:`/`turn:` urls). Empty on one machine.
+    pub live_view_ice_servers: Vec<IceServer>,
+    /// Most bits per second one `webrtc` live-view stream may use (kbps,
+    /// 500-100000). The stream adapts below it to what the network carries.
+    #[schemars(range(min = 500, max = 100000))]
+    pub live_view_max_kbps: u64,
     /// URL schemes `browser::navigate` accepts.
     ///
-    /// `file` ships enabled so a local document can be opened and rendered —
-    /// the path `document::ocr` takes to read a scanned PDF, which has nowhere
-    /// else to get pixels from. Note what that permits: unlike the workers that
-    /// read files directly, navigation is not checked against a session's
-    /// filesystem scope, so any caller that reaches `browser::navigate` can
-    /// open any file this process can read. Narrow the list on a shared or
-    /// multi-tenant machine.
+    /// `file` ships enabled so a local file can be opened. Note what that
+    /// permits: unlike the workers that read files directly, navigation is
+    /// not checked against a session's filesystem scope, so any caller that
+    /// reaches `browser::navigate` can open any file this process can read.
+    /// Narrow the list on a shared or multi-tenant machine. Rendering a PDF
+    /// does not need it: `browser::render-pdf-page` takes the bytes.
     pub allowed_schemes: Vec<String>,
     /// Maximum nodes serialized by `browser::snapshot` before truncation.
     pub max_snapshot_nodes: u64,
+    /// Largest PDF `browser::render-pdf-page` accepts, in bytes once
+    /// decoded. The bytes travel base64 over the bus and sit in memory for
+    /// the render, so a larger one is refused. Default 47 MiB.
+    #[schemars(range(min = 1))]
+    pub render_pdf_max_bytes: u64,
+    /// Concurrent PDF renders per worker, from decoding through cleanup.
+    #[schemars(range(min = 1))]
+    pub render_pdf_max_concurrent: usize,
+    /// Overall deadline for one PDF render, including queueing, startup,
+    /// loading, settling and capture. Cleanup can finish after this deadline.
+    #[schemars(range(min = 1))]
+    pub render_pdf_timeout_ms: u64,
     /// Fallback access policy when no exact-origin or bare-host entry matches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_origin_policy: Option<OriginPolicy>,
@@ -351,6 +406,16 @@ pub struct WorkerConfig {
     /// browser and adopt its tabs. Off by default: attaching reaches the
     /// user's real profile with its logged-in sessions, so it is opt-in.
     pub allow_attach: bool,
+    /// Proxies an incognito tab may be opened through
+    /// (`browser::sessions::start` with `incognito: true` and `proxy`), as
+    /// `scheme://host:port` with scheme `http`, `https`, `socks4` or
+    /// `socks5`. A caller-chosen proxy decides where a tab's traffic leaves
+    /// from, so the operator lists the ones allowed; empty (the default)
+    /// allows none. Entries carry no credentials: the worker does not
+    /// answer a proxy's login. Read per call; a tab already open keeps its
+    /// proxy until it closes.
+    #[serde(deserialize_with = "proxy_list")]
+    pub allowed_proxies: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -384,13 +449,20 @@ impl Default for WorkerConfig {
             screenshot_quality: 60,
             frame_density: DEFAULT_FRAME_DENSITY,
             live_view_quality: 70,
+            live_view: LiveView::Screencast,
+            live_view_ice_servers: Vec::new(),
+            live_view_max_kbps: 25_000,
             allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
             max_snapshot_nodes: 2_000,
+            render_pdf_max_bytes: DEFAULT_RENDER_PDF_MAX_BYTES,
+            render_pdf_max_concurrent: 2,
+            render_pdf_timeout_ms: 90_000,
             default_origin_policy: None,
             origin_policies: None,
             allow_history_access: true,
             allow_cookie_import: true,
             allow_attach: false,
+            allowed_proxies: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -436,6 +508,18 @@ impl WorkerConfig {
                     .to_string(),
             );
         }
+        if self.render_pdf_max_concurrent == 0 {
+            return Err("render_pdf_max_concurrent must be at least 1".to_string());
+        }
+        if self.render_pdf_timeout_ms == 0 {
+            return Err("render_pdf_timeout_ms must be at least 1".to_string());
+        }
+        if self.render_pdf_max_bytes == 0 {
+            return Err("render_pdf_max_bytes must be at least 1".to_string());
+        }
+        for (index, entry) in self.allowed_proxies.iter().enumerate() {
+            normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
+        }
         Ok(())
     }
 
@@ -453,6 +537,11 @@ impl WorkerConfig {
         }
     }
 
+    /// `live_view_max_kbps` held to 500..100000.
+    pub fn live_view_max_kbps(&self) -> u64 {
+        self.live_view_max_kbps.clamp(500, 100_000)
+    }
+
     pub fn live_view_quality(&self) -> i64 {
         self.live_view_quality.clamp(1, 100) as i64
     }
@@ -463,6 +552,77 @@ impl WorkerConfig {
         requested
             .unwrap_or(self.default_timeout_ms)
             .min(self.max_timeout_ms)
+    }
+}
+
+/// A proxy as Chromium takes it, `scheme://host:port`, from what a caller
+/// or the operator wrote: the scheme and host lowercased, the scheme's
+/// default port filled in (1080 for SOCKS), so `socks5://Relay` and
+/// `socks5://relay:1080` name the same proxy. Refuses credentials, paths,
+/// queries and fragments. Errors never repeat the input: a refused value
+/// may hold a password.
+pub fn normalize_proxy(raw: &str) -> Result<String, String> {
+    const SHAPE: &str = "a proxy is scheme://host:port with scheme http, https, socks4 or socks5";
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| SHAPE.to_string())?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        "socks4" | "socks5" => 1080,
+        _ => return Err(SHAPE.to_string()),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "proxy credentials are not supported: the browser worker does not answer a proxy's \
+             login; use a proxy that needs none"
+                .to_string(),
+        );
+    }
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return Err(SHAPE.to_string());
+    }
+    let host = match parsed.host() {
+        // Only plain host names: Chromium's proxy string treats `;`, `,`
+        // and `=` as separators, which a URL host may still contain.
+        Some(url::Host::Domain(domain))
+            if !domain.is_empty()
+                && domain
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) =>
+        {
+            domain.to_ascii_lowercase()
+        }
+        Some(url::Host::Ipv4(ip)) => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) => format!("[{ip}]"),
+        _ => return Err(SHAPE.to_string()),
+    };
+    let port = parsed.port().unwrap_or(default_port);
+    if port == 0 {
+        return Err(SHAPE.to_string());
+    }
+    Ok(format!("{scheme}://{host}:{port}"))
+}
+
+/// `allowed_proxies` as a list of strings. Any other shape (a single string, a
+/// number, a list holding a non-string) is refused without repeating the value:
+/// an entry may carry a password, and the error is logged.
+fn proxy_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let refused = || {
+        serde::de::Error::custom(
+            "allowed_proxies must be a list of proxy addresses (scheme://host:port)",
+        )
+    };
+    match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_json::Value::String(entry) => Ok(entry),
+                _ => Err(refused()),
+            })
+            .collect(),
+        _ => Err(refused()),
     }
 }
 
@@ -490,11 +650,13 @@ mod tests {
         assert_eq!(c.frame_density, 2.0);
         assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
         assert_eq!(c.max_snapshot_nodes, 2_000);
+        assert_eq!(c.render_pdf_max_bytes, 47 * 1024 * 1024);
         assert!(c.default_origin_policy.is_none());
         assert!(c.origin_policies.is_none());
         assert!(c.allow_history_access);
         assert!(c.allow_cookie_import);
         assert!(!c.allow_attach);
+        assert!(c.allowed_proxies.is_empty());
         assert_eq!(c.scrapling.security_mode, SecurityMode::Safe);
         assert_eq!(c.scrapling.chromium_executable, "");
         assert!(!c.scrapling.allow_loopback);
@@ -851,6 +1013,29 @@ mod tests {
     }
 
     #[test]
+    fn default_pdf_fits_the_sdk_message_with_room_for_the_envelope() {
+        let bytes = WorkerConfig::default().render_pdf_max_bytes;
+        let encoded = bytes.div_ceil(3) * 4;
+        assert!(encoded + 1024 * 1024 < 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_zero_pdf_render_limit_is_refused() {
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_concurrent": 0 }))
+            .expect_err("zero concurrency");
+        assert!(error.contains("render_pdf_max_concurrent"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_timeout_ms": 0 }))
+            .expect_err("zero timeout");
+        assert!(error.contains("render_pdf_timeout_ms"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 0 }))
+            .expect_err("0 refuses every PDF");
+        assert!(error.contains("render_pdf_max_bytes"), "{error}");
+        let config = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 1024 }))
+            .expect("a positive limit");
+        assert_eq!(config.render_pdf_max_bytes, 1024);
+    }
+
+    #[test]
     fn schema_lists_fields() {
         let s = WorkerConfig::json_schema();
         let props = &s["properties"];
@@ -865,6 +1050,11 @@ mod tests {
                 .as_str()
                 .is_some_and(|d| d.contains("set 1"))
         );
+        assert_eq!(props["render_pdf_max_bytes"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_max_concurrent"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_max_concurrent"]["default"], 2);
+        assert_eq!(props["render_pdf_timeout_ms"]["minimum"], 1.0);
+        assert_eq!(props["render_pdf_timeout_ms"]["default"], 90_000);
         assert!(props.get("allowed_schemes").is_some());
         assert!(props.get("default_origin_policy").is_some());
         assert!(props.get("origin_policies").is_some());
@@ -903,5 +1093,93 @@ mod tests {
         );
         assert!(props.get("allow_loopback").is_none());
         assert!(props.get("max_bulk_concurrency").is_none());
+    }
+
+    #[test]
+    fn proxies_normalize_to_scheme_host_port() {
+        assert_eq!(
+            normalize_proxy("socks5://127.0.0.1:1080").unwrap(),
+            "socks5://127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_proxy(" SOCKS5://Relay.Example ").unwrap(),
+            "socks5://relay.example:1080"
+        );
+        assert_eq!(
+            normalize_proxy("http://proxy.example/").unwrap(),
+            "http://proxy.example:80"
+        );
+        assert_eq!(
+            normalize_proxy("https://proxy.example:8443").unwrap(),
+            "https://proxy.example:8443"
+        );
+        assert_eq!(
+            normalize_proxy("socks4://[::1]:9050").unwrap(),
+            "socks4://[::1]:9050"
+        );
+    }
+
+    #[test]
+    fn proxies_refuse_other_shapes_without_echoing_them() {
+        for bad in [
+            "",
+            "relay.example:1080",
+            "ftp://relay.example:21",
+            "socks5://relay.example:1080/path",
+            "http://proxy.example:3128?x=1",
+            "http://proxy.example:3128#f",
+            "socks5://:1080",
+            "http://a;b:3128",
+            "http://a=b,c:3128",
+            "socks5://relay.example:0",
+        ] {
+            assert!(normalize_proxy(bad).is_err(), "{bad} should be refused");
+        }
+        for with_login in [
+            "http://user:s3cret@proxy.example:3128",
+            "socks5://s3cret@relay.example:1080",
+            "http://:s3cret@proxy.example:3128",
+        ] {
+            let error = normalize_proxy(with_login).unwrap_err();
+            assert!(error.contains("credentials"), "{error}");
+            assert!(!error.contains("s3cret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn allowed_proxies_are_checked_when_config_loads() {
+        let ok = WorkerConfig::from_json(&serde_json::json!({
+            "allowed_proxies": ["socks5://127.0.0.1:1080", "http://proxy.example:3128"]
+        }))
+        .unwrap();
+        assert_eq!(ok.allowed_proxies.len(), 2);
+        let error = WorkerConfig::from_json(&serde_json::json!({
+            "allowed_proxies": ["socks5://127.0.0.1:1080", "http://user:s3cret@proxy.example:3128"]
+        }))
+        .unwrap_err();
+        assert!(error.contains("allowed_proxies[1]"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn a_proxy_list_of_another_shape_is_refused_without_its_value() {
+        for raw in [
+            serde_json::json!({ "allowed_proxies": "socks5://user:hunter2@127.0.0.1:1080" }),
+            serde_json::json!({ "allowed_proxies": ["socks5://127.0.0.1:1080", 7] }),
+        ] {
+            let error = serde_json::from_value::<WorkerConfig>(raw)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("allowed_proxies must be a list"), "{error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        let listed: WorkerConfig = serde_json::from_value(
+            serde_json::json!({ "allowed_proxies": ["socks5://127.0.0.1:1080"] }),
+        )
+        .unwrap();
+        assert_eq!(
+            listed.allowed_proxies,
+            vec!["socks5://127.0.0.1:1080".to_string()]
+        );
     }
 }

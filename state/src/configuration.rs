@@ -79,7 +79,7 @@ pub async fn register_config_as(
     let mut payload = json!({
         "id": id,
         "name": "State",
-        "description": "State store settings — storage adapter (kv/redis), the state::on-changed event gate, max value size, and file-store flush cadence.",
+        "description": "Where state is stored and how writes behave.",
         "schema": StateConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -229,17 +229,31 @@ pub fn observe_config_changes(
     ctx: Arc<StateCtx>,
     apply_lock: ApplyLock,
 ) -> ObserverHandle {
+    observe_config_changes_of(iii, ctx, apply_lock, config_id())
+}
+
+/// [`observe_config_changes`] for the configuration entry `id`: the worker
+/// reads and reloads that entry, whatever [`config_id`] says. The e2e tests
+/// give each run its own entry, never the `state` an engine's own worker uses.
+pub fn observe_config_changes_of(
+    iii: &Arc<IIIClient>,
+    ctx: Arc<StateCtx>,
+    apply_lock: ApplyLock,
+    id: &str,
+) -> ObserverHandle {
     let ctx_for_fn = ctx.clone();
     let apply_lock_for_fn = apply_lock.clone();
     let engine = iii.clone();
+    let entry: Arc<str> = Arc::from(id);
     iii.register_function(
         CONFIG_FN_ID,
         RegisterFunction::new_async(move |_payload: ConfigChangeRequest| {
             let ctx = ctx_for_fn.clone();
             let apply_lock = apply_lock_for_fn.clone();
             let engine = engine.clone();
+            let entry = entry.clone();
             async move {
-                on_config_change(&engine, &ctx, &apply_lock).await;
+                on_config_change(&engine, &entry, &ctx, &apply_lock).await;
                 Ok::<_, Error>(ConfigChangeAck { ok: true })
             }
         })
@@ -249,7 +263,7 @@ pub fn observe_config_changes(
 
     iii.observe(
         Source::function(CONFIG_UPDATED_FN)
-            .filters(config_update_filters(config_id()))
+            .filters(config_update_filters(id))
             .capture([Capture::Output]),
         CONFIG_FN_ID,
     )
@@ -263,7 +277,7 @@ fn config_update_filters(config_id: &str) -> Value {
     })
 }
 
-async fn on_config_change(iii: &IIIClient, ctx: &Arc<StateCtx>, apply_lock: &ApplyLock) {
+async fn on_config_change(iii: &IIIClient, id: &str, ctx: &Arc<StateCtx>, apply_lock: &ApplyLock) {
     // Serialize the whole re-fetch -> swap-cell -> reconfigure sequence: the
     // SDK dispatches each invocation via `tokio::spawn`, so two
     // `configuration:updated` events can run this function concurrently.
@@ -273,7 +287,7 @@ async fn on_config_change(iii: &IIIClient, ctx: &Arc<StateCtx>, apply_lock: &App
 
     // Never trust the event payload — re-fetch the authoritative value. A
     // fetch failure keeps the previous config in place.
-    let new = match fetch_config(iii).await {
+    let new = match fetch_config_from(iii, id).await {
         Ok(cfg) => cfg,
         Err(e) => {
             tracing::error!(error = %e, "config-change: fetch failed; keeping previous configuration");

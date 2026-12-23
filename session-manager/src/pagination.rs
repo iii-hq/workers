@@ -3,15 +3,15 @@
 //!
 //! WHY a separate reader rather than options on `session::messages`: a UI
 //! opening a long session wants the newest few exchanges and nothing else,
-//! and wants a tool run of 300 calls to arrive as "300 calls, here is the
+//! and wants a run of 300 function calls to arrive as "300 calls, here is the
 //! last one" until someone asks to see them all. Both are read-time shapings
 //! of the same stored entries. Nothing here touches what is on disk, and
 //! `session::messages` keeps returning every entry in full.
 //!
 //! The unit of pagination is the *block*: one entry, or one *activity run*
 //! (a maximal stretch of assistant messages that call functions, the
-//! results answering them, and the observer-wake entries that woke the agent
-//! into doing so). A page never cuts inside a block, so a reader can never
+//! results answering them, and the observer notification entries that led
+//! the agent to them). A page never cuts inside a block, so a reader can never
 //! receive a call without room for its result, or the tail half of a run
 //! whose head it would have collapsed together with. Runs mirror what the
 //! console collapses behind "show all", deliberately a little coarser: a
@@ -19,7 +19,7 @@
 
 use serde_json::Value;
 
-use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry};
+use crate::types::{AgentMessage, ContentBlock, JsonMap, RawJson, SessionEntry};
 
 /// One pagination unit: a half-open index range into the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,8 @@ pub struct Block {
 pub enum BlockKind {
     /// A plain entry: user prompt, terminal assistant prose, bookkeeping.
     Single,
-    /// Function calls, their results and the wakes that led to them.
+    /// Function calls, their results and the observer notifications that led
+    /// to them.
     ActivityRun,
 }
 
@@ -45,10 +46,16 @@ impl Block {
 
 /// Split `path` (oldest first) into blocks.
 pub fn activity_blocks(path: &[&SessionEntry]) -> Vec<Block> {
+    let members: Vec<bool> = path.iter().map(|entry| is_run_member(entry)).collect();
+    blocks_of(&members)
+}
+
+/// [`activity_blocks`] from each path entry's [`is_run_member`] flag.
+pub fn blocks_of(members: &[bool]) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut run_start: Option<usize> = None;
-    for (idx, entry) in path.iter().enumerate() {
-        if is_run_member(entry) {
+    for (idx, &member) in members.iter().enumerate() {
+        if member {
             run_start.get_or_insert(idx);
             continue;
         }
@@ -68,7 +75,7 @@ pub fn activity_blocks(path: &[&SessionEntry]) -> Vec<Block> {
     if let Some(start) = run_start {
         blocks.push(Block {
             start,
-            end: path.len(),
+            end: members.len(),
             kind: BlockKind::ActivityRun,
         });
     }
@@ -80,11 +87,11 @@ pub fn block_index_of(blocks: &[Block], idx: usize) -> Option<usize> {
     blocks.iter().position(|b| b.contains(idx))
 }
 
-/// The harness's observer-wake bookkeeping. Newer writers mark it in
+/// The harness's observer notification bookkeeping. Newer writers mark it in
 /// `origin`; the id prefixes cover transcripts written before they did.
-/// Both halves of a wake (the user-role notification and the custom record)
+/// Both halves of a notification (the user-role message and the custom record)
 /// belong with the calls they caused, never on the far side of a page cut.
-const WAKE_ID_PREFIXES: &[&str] = &[
+const NOTIFICATION_ID_PREFIXES: &[&str] = &[
     "e_fire_",
     "e_notify_",
     "e_expire_",
@@ -95,12 +102,12 @@ const WAKE_ID_PREFIXES: &[&str] = &[
     "e_trigexpired_",
     "e_trigstale_",
 ];
-/// The custom type (and `origin` flag) of a wake record: `observer_fired`,
+/// The custom type (and `origin` flag) of a notification record: `observer_fired`,
 /// and `trigger_fired` in transcripts the 0.25 harness wrote.
-const WAKE_CUSTOM_TYPES: &[&str] = &["observer_fired", "trigger_fired"];
+const NOTIFICATION_CUSTOM_TYPES: &[&str] = &["observer_fired", "trigger_fired"];
 
-fn is_wake_custom_type(custom_type: &str) -> bool {
-    WAKE_CUSTOM_TYPES.contains(&custom_type)
+fn is_notification_custom_type(custom_type: &str) -> bool {
+    NOTIFICATION_CUSTOM_TYPES.contains(&custom_type)
 }
 
 fn origin_flag(origin: Option<&JsonMap>, key: &str) -> bool {
@@ -110,12 +117,12 @@ fn origin_flag(origin: Option<&JsonMap>, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn is_wake_entry(id: &str, origin: Option<&JsonMap>) -> bool {
+fn is_notification_entry(id: &str, origin: Option<&JsonMap>) -> bool {
     origin_flag(origin, "notification")
-        || WAKE_CUSTOM_TYPES
+        || NOTIFICATION_CUSTOM_TYPES
             .iter()
             .any(|flag| origin_flag(origin, flag))
-        || WAKE_ID_PREFIXES.iter().any(|p| id.starts_with(p))
+        || NOTIFICATION_ID_PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
 fn has_function_call(content: &[ContentBlock]) -> bool {
@@ -124,7 +131,9 @@ fn has_function_call(content: &[ContentBlock]) -> bool {
         .any(|b| matches!(b, ContentBlock::FunctionCall { .. }))
 }
 
-fn is_run_member(entry: &SessionEntry) -> bool {
+/// Whether `entry` belongs in an activity run: an assistant message that
+/// calls functions, a function result, or an observer notification entry.
+pub fn is_run_member(entry: &SessionEntry) -> bool {
     match entry {
         SessionEntry::Message {
             id,
@@ -134,9 +143,10 @@ fn is_run_member(entry: &SessionEntry) -> bool {
         } => match &**message {
             AgentMessage::Assistant { content, .. } => has_function_call(content),
             AgentMessage::FunctionResult { .. } => true,
-            AgentMessage::User { .. } => is_wake_entry(id, origin.as_ref()),
+            AgentMessage::User { .. } => is_notification_entry(id, origin.as_ref()),
             AgentMessage::Custom { custom_type, .. } => {
-                is_wake_custom_type(custom_type) || is_wake_entry(id, origin.as_ref())
+                is_notification_custom_type(custom_type)
+                    || is_notification_entry(id, origin.as_ref())
             }
         },
         SessionEntry::Custom {
@@ -144,14 +154,14 @@ fn is_run_member(entry: &SessionEntry) -> bool {
             origin,
             custom_type,
             ..
-        } => is_wake_custom_type(custom_type) || is_wake_entry(id, origin.as_ref()),
+        } => is_notification_custom_type(custom_type) || is_notification_entry(id, origin.as_ref()),
     }
 }
 
 /// Which entries of a run the collapsed view still needs whole: the last
 /// assistant message that calls functions (the console shows its last call
 /// while collapsed), the results answering that message's calls, and the
-/// wake entries (tiny, and drawn as the phase's header). Returns one flag
+/// notification entries (tiny, and drawn as the phase's header). Returns one flag
 /// per entry of `run`, `true` = keep whole.
 pub fn kept_in_collapsed_run(run: &[&SessionEntry]) -> Vec<bool> {
     let last_call_idx = run.iter().rposition(|e| {
@@ -184,7 +194,7 @@ pub fn kept_in_collapsed_run(run: &[&SessionEntry]) -> Vec<bool> {
                         function_call_id, ..
                     } => last_call_ids.contains(&function_call_id.as_str()),
                     AgentMessage::Assistant { .. } => false,
-                    // Anything else inside a run is a wake entry.
+                    // Anything else inside a run is a notification entry.
                     _ => true,
                 },
                 SessionEntry::Custom { .. } => true,
@@ -227,11 +237,14 @@ pub fn elide_message(message: &mut AgentMessage) {
                     ..
                 } = block
                 {
-                    *arguments = if AGENT_CALL_WRAPPERS.contains(&function_id.as_str()) {
-                        agent_call_label(arguments)
-                    } else {
-                        Value::Object(JsonMap::new())
-                    };
+                    // The label copies a few fields of readable arguments,
+                    // so it is no deeper than they are.
+                    *arguments = AGENT_CALL_WRAPPERS
+                        .contains(&function_id.as_str())
+                        .then(|| arguments.to_value().ok())
+                        .flatten()
+                        .and_then(|value| RawJson::from_value(&agent_call_label(&value)).ok())
+                        .unwrap_or_else(RawJson::empty_object);
                 }
             }
         }
@@ -239,7 +252,7 @@ pub fn elide_message(message: &mut AgentMessage) {
             content, details, ..
         } => {
             content.clear();
-            *details = Value::Null;
+            *details = RawJson::null();
         }
         AgentMessage::User { .. } | AgentMessage::Custom { .. } => {}
     }
@@ -336,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_results_and_wakes_form_one_run_between_prose() {
+    fn calls_results_and_notifications_form_one_run_between_prose() {
         let path = vec![
             user("u1"),
             call("a1", "c1", None),
@@ -345,7 +358,7 @@ mod tests {
             result("r2", "c2"),
             prose("a3"),
             user("u2"),
-            // A wake pair right before the calls it caused stays with them.
+            // A notification pair right before the calls it caused stays with them.
             user("e_fire_sub_1_1"),
             custom("e_obsfired_sub_1_1", "observer_fired"),
             call("a4", "c4", None),
@@ -393,19 +406,19 @@ mod tests {
     }
 
     #[test]
-    fn wake_flag_in_origin_counts_without_the_id_convention() {
-        let mut wake = user("e_custom_id");
-        if let SessionEntry::Message { origin, .. } = &mut wake {
+    fn notification_flag_in_origin_counts_without_the_id_convention() {
+        let mut notification = user("e_custom_id");
+        if let SessionEntry::Message { origin, .. } = &mut notification {
             let mut o = JsonMap::new();
             o.insert("notification".into(), json!(true));
             *origin = Some(o);
         }
-        let path = vec![wake, call("a1", "c1", None)];
+        let path = vec![notification, call("a1", "c1", None)];
         assert_eq!(kinds(&path), vec![(0, 2, BlockKind::ActivityRun)]);
     }
 
     #[test]
-    fn collapsed_run_keeps_last_call_its_results_and_wakes() {
+    fn collapsed_run_keeps_last_call_its_results_and_notifications() {
         let path = [
             user("e_fire_sub_1_1"),
             call("a1", "c1", Some("first")),
@@ -420,7 +433,7 @@ mod tests {
             vec![true, false, false, true, true, false]
         );
         // A run with no call entry at all (orphan results) keeps nothing but
-        // wakes: every result is refetchable, nothing is the "last call".
+        // notifications: every result is refetchable, nothing is the "last call".
         let orphans = [result("r1", "c1"), user("e_fire_x_1")];
         let refs: Vec<&SessionEntry> = orphans.iter().collect();
         assert_eq!(kept_in_collapsed_run(&refs), vec![false, true]);

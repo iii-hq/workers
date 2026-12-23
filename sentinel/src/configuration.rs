@@ -20,7 +20,7 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::{SentinelError, WorkerConfig};
+use crate::{Counters, SentinelError, WorkerConfig};
 
 /// The live configuration, swapped whole on reload. Handlers take a read
 /// guard, clone the inner `Arc` out, and drop the guard before doing work.
@@ -60,7 +60,7 @@ fn entry_spec() -> EntrySpec {
         id: config_id(),
         form_id: CONFIG_FORM_ID,
         name: "Sentinel",
-        description: "Error monitoring: sources, value redaction, fingerprint identity numbers, evidence retention, mapped projects, and the model an investigation opens with.",
+        description: "Catches worker errors and investigates them.",
         schema: serde_json::to_value(schema_for!(WorkerConfig))
             .expect("the configuration schema must serialize"),
         default_value: serde_json::to_value(WorkerConfig::default())
@@ -138,6 +138,7 @@ pub fn observe_reload(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
     config_error: ConfigErrorCell,
+    counters: Arc<Counters>,
 ) -> Reload {
     let client = iii.clone();
     config_client::on_change(
@@ -149,14 +150,20 @@ pub fn observe_reload(
             let client = client.clone();
             let cell = cell.clone();
             let config_error = config_error.clone();
+            let counters = counters.clone();
             async move {
-                apply_latest(&client, &cell, &config_error).await;
+                apply_latest(&client, &cell, &config_error, &counters).await;
             }
         },
     )
 }
 
-async fn apply_latest(iii: &IIIClient, cell: &ConfigCell, config_error: &ConfigErrorCell) {
+async fn apply_latest(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    config_error: &ConfigErrorCell,
+    counters: &Counters,
+) {
     let stored = match config_client::fetch(iii, config_id()).await {
         Ok(stored) => stored,
         Err(error) => {
@@ -166,15 +173,7 @@ async fn apply_latest(iii: &IIIClient, cell: &ConfigCell, config_error: &ConfigE
     };
     match parse(stored) {
         Ok(config) => {
-            let mut live = cell.write().await;
-            if live.database != config.database {
-                tracing::warn!(
-                    from = %live.database,
-                    to = %config.database,
-                    "the database connection changed; restart the worker to move the store"
-                );
-            }
-            *live = Arc::new(config);
+            put(config, cell, counters, crate::ids::now_ms()).await;
             *config_error.write().await = None;
             tracing::info!("sentinel configuration reloaded");
         }
@@ -187,9 +186,37 @@ async fn apply_latest(iii: &IIIClient, cell: &ConfigCell, config_error: &ConfigE
     }
 }
 
+/// The configuration goes live, and who it no longer ignores is heard from now.
+async fn put(config: WorkerConfig, cell: &ConfigCell, counters: &Counters, now_ms: i64) {
+    let mut live = cell.write().await;
+    if live.database != config.database {
+        tracing::warn!(
+            from = %live.database,
+            to = %config.database,
+            "the database connection changed; restart the worker to move the store"
+        );
+    }
+    counters.set_ignored(&live.ignore_services, &config.ignore_services, now_ms);
+    *live = Arc::new(config);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_worker_taken_off_the_ignored_ones_is_heard_from_then() {
+        let of = |ignored: &str| parse(Some(json!({ "ignore_services": [ignored] }))).unwrap();
+        let cell: ConfigCell = Arc::new(Arc::new(of("store")).into());
+        let counters = Counters::default();
+        put(of("queue"), &cell, &counters, 7_000).await;
+        assert_eq!(cell.read().await.ignore_services, ["queue"]);
+        let heard = counters.ingest_snapshot(0).heard_since_ms;
+        assert_eq!(
+            heard.into_iter().collect::<Vec<_>>(),
+            [("store".into(), 7_000)]
+        );
+    }
 
     #[test]
     fn nothing_stored_reads_as_the_shipped_defaults() {

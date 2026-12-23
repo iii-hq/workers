@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { ReasoningEffortOption, ThinkingLevel } from '@/types/chat'
 import { formatEffortLabel } from './model-picker-presentation'
@@ -224,9 +225,8 @@ export function ReasoningEffortSlider({
             const current = optionIndex === index
             const name = effortStopLabel(option.effort)
             return (
-              <button
+              <Pressable
                 key={option.effort}
-                type="button"
                 // The range is the one keyboard control; a stop name is a
                 // pointer shortcut to its level and stays out of the tab
                 // order so Tab never walks seven near-duplicates.
@@ -252,7 +252,7 @@ export function ReasoningEffortSlider({
                 }
               >
                 {name}
-              </button>
+              </Pressable>
             )
           })}
         </div>

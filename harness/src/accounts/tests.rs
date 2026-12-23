@@ -5,6 +5,7 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::types::turn::ParentLink;
@@ -120,7 +121,7 @@ fn the_session_pins_before_its_project_and_the_project_before_the_global() {
         ),
         project("prj_b", json!({ "mode": "global" })),
     ];
-    let pin = |meta: Value| pin_of(&metadata(meta), &projects);
+    let pin = |meta: Value| pin_of(PROVIDER, &metadata(meta), &projects);
 
     assert_eq!(
         pin(json!({ "project_id": "prj_a", "claude_account": "work" })),
@@ -179,6 +180,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "personal".into(),
             source: AccountSource::Project,
             project_id: Some("prj_a".into()),
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(
@@ -187,6 +191,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "gone".into(),
             source: AccountSource::Session,
             project_id: Some("prj_a".into()),
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(
@@ -195,6 +202,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "work".into(),
             source: AccountSource::Global,
             project_id: None,
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(pick(&tmux("", &[]), Pin::default()), Resolved::None);
@@ -817,6 +827,7 @@ impl Fake {
                     folders: vec!["/w/acme".into()],
                     account: Some(account),
                     autocompact: None,
+                    skip_permissions: None,
                 },
                 None,
             )
@@ -866,6 +877,9 @@ fn turn_account(id: &str, source: AccountSource, project_id: Option<&str>) -> Tu
         id: id.into(),
         source,
         project_id: project_id.map(str::to_string),
+        family: None,
+        name: None,
+        why: None,
     }
 }
 
@@ -887,6 +901,70 @@ async fn a_turn_runs_on_the_global_account_and_overwrites_an_inherited_one() {
         "accounts": [{ "id": "work" }, { "id": "personal" }] })));
     assert_eq!(fake.resolve(&mut record).await, TurnResolution::Unchanged);
     assert_eq!(record.account.as_ref().unwrap().id, "work");
+}
+
+// Prevents: a turn that starts Claude Code in a folder that is going, or a
+// folder that goes under a turn that just started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_and_the_removal_of_its_account_see_each_other() {
+    use crate::accounts_facade::conversations::{Taken, giving, reserve};
+    let fake = Fake::with_accounts(json!({ "claude_account": "personal" })).await;
+    let given = async |record: &mut TurnRecord| {
+        let given = giving(&fake.deps.iii);
+        assert_eq!(fake.resolve(record).await, TurnResolution::Changed);
+        given
+    };
+    let written = async |given: &Given, record: &mut TurnRecord| {
+        crate::state::put_turn(&fake.deps.iii, record, TIMEOUT)
+            .await
+            .unwrap();
+        leave_removed(given, record, &TurnResolution::Changed)
+    };
+    let being_removed = Some(TurnResolution::Unavailable(
+        "the account is being removed".into(),
+    ));
+
+    // Given it before the removal and written long after it was over, as when
+    // the state worker hangs.
+    let mut slow = claude_turn();
+    let before = given(&mut slow).await;
+    let removing = reserve(&fake.deps, "personal").await.unwrap();
+    let mut record = claude_turn();
+    let meanwhile = given(&mut record).await;
+    assert_eq!(written(&meanwhile, &mut record).await, being_removed);
+    assert_eq!(record.account, None, "to be resolved again");
+    let mut late = claude_turn();
+    let still = given(&mut late).await;
+    let (through, answered) = tokio::sync::oneshot::channel::<()>();
+    removing.until(async move { drop(answered.await) });
+    // Held with nobody to say when that ends: the person is told whom it
+    // waits for.
+    let mut unanswered = claude_turn();
+    let given_late = given(&mut unanswered).await;
+    let Some(TurnResolution::Unavailable(why)) = written(&given_late, &mut unanswered).await else {
+        panic!("on an account that is going");
+    };
+    assert!(why.contains("tmux isn't answering"), "{why}");
+    through.send(()).unwrap();
+    let over = async {
+        while giving(&fake.deps.iii).removal("personal").is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let over = tokio::time::timeout(Duration::from_secs(10), over).await;
+    over.expect("held for good");
+    for (given, record) in [(before, &mut slow), (still, &mut late)] {
+        assert_eq!(written(&given, record).await, being_removed);
+    }
+    assert_eq!(giving(&fake.deps.iii).removal("work"), None);
+
+    // An account with that id again, or the same one, kept.
+    let mut record = claude_turn();
+    let after = given(&mut record).await;
+    assert_eq!(written(&after, &mut record).await, None);
+    assert_eq!(record.account.as_ref().unwrap().id, "personal");
+    let taken = reserve(&fake.deps, "personal").await.unwrap_err();
+    assert!(matches!(taken, Taken::Running(1)), "{taken:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1050,7 +1128,7 @@ async fn a_sub_agent_follows_its_parents_current_account_after_a_switch() {
     let fake = Fake::with_accounts(json!({})).await;
     fake.session("s_child", json!({}));
     // Spawned on `personal`; the global moved to `work` since, and the
-    // parent's current turn (the one waking the child) runs on it.
+    // parent's current turn (the one notifying the child) runs on it.
     let parent = parent_turn(Some(turn_account("work", AccountSource::Global, None)));
     crate::state::put_turn(&fake.deps.iii, &parent, TIMEOUT)
         .await
@@ -1720,7 +1798,7 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
     );
 }
 
-// ── chat-ux W3.6: a retried sub-agent wakes its parent again ──
+// ── chat-ux W3.6: a retried sub-agent notifies its parent again ──
 
 const PARENT: &str = "s_parent";
 
@@ -1763,7 +1841,7 @@ async fn reports_of(fake: &Fake, owner: &str) -> Vec<crate::bindings::Binding> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retry_rearms_child_report() {
+async fn retry_adds_the_child_report_again() {
     let fake = Fake::with_accounts(json!({})).await;
     let child = failed_child(&fake).await;
     assert!(
@@ -1798,7 +1876,7 @@ async fn retry_rearms_child_report() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::rearm_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &child)
             .await
             .is_none()
     );
@@ -1812,7 +1890,7 @@ async fn retry_rearms_child_report() {
 
 // Prevents: a direct spawn's parent that heard the failure and never hears the retried end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retry_rearms_a_direct_childs_report() {
+async fn retry_adds_a_direct_childs_report_again() {
     let fake = Fake::with_accounts(json!({})).await;
     fake.session(PARENT, json!({}));
     let mut child = failed_turn(false);
@@ -1865,7 +1943,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::rearm_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &child)
             .await
             .is_none()
     );

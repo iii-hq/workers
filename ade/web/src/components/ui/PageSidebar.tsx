@@ -4,7 +4,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
@@ -40,6 +40,12 @@ export interface PageSidebarProps
   children?: React.ReactNode
   /** Optional standard top row rendered beside the stable collapse toggle. */
   header?: React.ReactNode
+  /**
+   * `false` drops the top row entirely: the content starts at the top and
+   * the toggle floats over its first row's end, so that row must leave
+   * room for it. Defaults to `true`.
+   */
+  headerRow?: boolean
   /** Compact actions rendered below the toggle in the collapsed rail. */
   collapsedActions?: React.ReactNode
   /**
@@ -54,6 +60,9 @@ export interface PageSidebarProps
    * panel-open / panel-close pair for the sidebar's side.
    */
   toggleIcons?: { expanded: LucideIcon; collapsed: LucideIcon }
+  /** Extra classes for the collapse toggle: a panel whose first row sits
+      lower moves the toggle down with it (`top-*`). */
+  toggleClassName?: string
 
   /** Controlled expanded width. Existing fixed-width usages remain supported. */
   width?: number
@@ -205,8 +214,10 @@ export function PageSidebar({
   side = 'left',
   children,
   header,
+  headerRow = true,
   collapsedActions,
   togglePlacement = 'inner',
+  toggleClassName,
   toggleIcons,
   width: controlledWidth,
   defaultWidth = controlledWidth ?? DEFAULT_WIDTH,
@@ -738,18 +749,20 @@ export function PageSidebar({
           }
         }}
       >
-        <div
-          className={cn(
-            'flex min-h-11 shrink-0 items-center gap-2 px-3',
-            showToggle && (toggleAtLeft ? 'pl-11' : 'pr-11'),
-          )}
-        >
-          {header ?? (
-            <span className="min-w-0 flex-1 truncate font-sans text-sm font-medium text-ink">
-              {label}
-            </span>
-          )}
-        </div>
+        {headerRow ? (
+          <div
+            className={cn(
+              'flex min-h-11 shrink-0 items-center gap-2 px-3',
+              showToggle && (toggleAtLeft ? 'pl-11' : 'pr-11'),
+            )}
+          >
+            {header ?? (
+              <span className="min-w-0 flex-1 truncate font-sans text-sm font-medium text-ink">
+                {label}
+              </span>
+            )}
+          </div>
+        ) : null}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {children}
         </div>
@@ -796,7 +809,11 @@ export function PageSidebar({
           className={cn(
             'absolute z-30 size-7',
             drawerToggleOffset === undefined
-              ? cn('top-2', toggleAtLeft ? 'left-1' : 'right-1')
+              ? cn(
+                  'top-2',
+                  toggleAtLeft ? 'left-1' : 'right-1',
+                  toggleClassName,
+                )
               : 'top-[calc(var(--page-sidebar-drawer-top,0px)+0.5rem)]',
           )}
         >
@@ -902,9 +919,9 @@ export function PageSidebar({
           <span
             aria-hidden
             className={cn(
-              'pointer-events-none absolute inset-y-0 w-px bg-transparent group-hover:bg-accent/60 group-focus-visible:bg-accent group-active:bg-accent',
+              'pointer-events-none absolute inset-y-0 w-px bg-transparent group-hover:bg-foreground/15 group-focus-visible:bg-foreground/30 group-active:bg-foreground/30',
               side === 'left' ? 'right-0' : 'left-0',
-              isResizing && 'bg-accent',
+              isResizing && 'bg-foreground/30',
             )}
           />
         </div>

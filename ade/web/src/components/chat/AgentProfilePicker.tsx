@@ -11,7 +11,7 @@ import {
   RotateCcw,
   Settings2,
   SlidersHorizontal,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import {
   type ReactNode,
   useEffect,
@@ -21,6 +21,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Popover,
   PopoverContent,
@@ -28,6 +29,9 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
+import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
+import { Pressable } from '@/components/ui/Pressable'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   type AgentEntry,
   type KitUpdateEntry,
@@ -73,6 +77,12 @@ export interface AgentProfilePickerProps {
   kitUpdates?: KitUpdateEntry[]
   /** An established conversation keeps its frozen profile; details remain accessible. */
   selectionLocked?: boolean
+  /**
+   * While the selection is locked, picking another profile calls this (to
+   * offer a new chat with it) instead of changing this chat's. Absent, the
+   * locked rows cannot be picked.
+   */
+  onPickInNewChat?: (profile: AgentProfileSnapshot) => void
   details?: ReactNode
 }
 
@@ -271,6 +281,12 @@ function useKitInstall(kit: string): KitInstall | undefined {
   )
 }
 
+/** Row type: the popover's compact scale, or the phone sheet's. */
+const nameText = (touch: boolean) =>
+  touch ? 'text-base' : 'text-body leading-5'
+const descriptionText = (touch: boolean) =>
+  touch ? 'text-sm' : 'text-xs leading-4'
+
 /**
  * One always-listed profile's row. It stays mounted while the Directory
  * serves the profile (rendering nothing), so a click's select-when-installed
@@ -285,6 +301,7 @@ function KitAgentRow({
   installChoice,
   onInstalled,
   onReview,
+  touch = false,
 }: {
   listed: (typeof ALWAYS_LISTED)[number]
   shown: boolean
@@ -294,6 +311,8 @@ function KitAgentRow({
   installChoice: { current: string | null }
   onInstalled: () => void
   onReview: () => void
+  /** The phone sheet: larger text. */
+  touch?: boolean
 }) {
   const install = useKitInstall(listed.kit)
   // A Directory without kit support answers the install with nothing.
@@ -346,22 +365,26 @@ function KitAgentRow({
       ? `Review the ${listed.name} kit install`
       : `${action === 'Try again' ? 'Try installing' : 'Install'} the ${listed.name} agent`
   return (
-    <button
-      type="button"
+    <Pressable
       aria-label={label}
       title={state === 'failed' ? install?.message : label}
       // A chat whose agent is fixed may still install the kit: only the
       // select-when-installed step above waits for an unlocked picker.
       disabled={installing}
-      className="group/kit flex w-full items-center gap-3 rounded-lg border border-transparent px-2.5 py-2.5 text-left transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-transparent"
+      className="group/kit flex w-full items-center gap-3 rounded-md border border-transparent px-2.5 py-2.5 text-left transition-colors duration-100 hover:bg-surface-hover disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent"
       onClick={state === 'review' ? review : onInstall}
     >
       <AgentProfileIcon id={listed.id} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-body leading-5 font-medium text-ink">
+        <span className={cn('truncate font-medium text-ink', nameText(touch))}>
           {listed.name}
         </span>
-        <span className="line-clamp-2 text-xs leading-4 text-pretty text-ink-faint">
+        <span
+          className={cn(
+            'line-clamp-2 text-pretty text-ink-faint',
+            descriptionText(touch),
+          )}
+        >
           {listed.description}
         </span>
       </span>
@@ -372,7 +395,7 @@ function KitAgentRow({
             <span role="status">Installing…</span>
           </>
         ) : (
-          <span className="flex size-6 items-center justify-center rounded-md text-ink transition-colors duration-100 group-hover/kit:bg-surface-hover">
+          <span className="flex size-6 items-center justify-center rounded-md text-ink transition-colors duration-100 group-hover/kit:bg-surface-active">
             {action === 'Review' ? (
               <Eye aria-hidden className="size-4" />
             ) : action === 'Try again' ? (
@@ -383,7 +406,7 @@ function KitAgentRow({
           </span>
         )}
       </span>
-    </button>
+    </Pressable>
   )
 }
 
@@ -396,9 +419,12 @@ export function AgentProfilePicker({
   preselectDefaultAgent = false,
   kitUpdates,
   selectionLocked = false,
+  onPickInNewChat,
   details,
 }: AgentProfilePickerProps) {
   const [open, setOpen] = useState(false)
+  // A phone gets a bottom sheet, like the model and folder pickers.
+  const sheet = useMediaQuery('(max-width: 767px)')
   const updates = useKitUpdates(kitUpdates)
   const markerBase = useId()
   const updateFor = (entry: AgentEntry | undefined) =>
@@ -458,6 +484,7 @@ export function AgentProfilePicker({
               installChoice={installChoice}
               onInstalled={refreshCatalog}
               onReview={() => setOpen(false)}
+              touch={sheet}
             />
           ),
         }))
@@ -478,8 +505,290 @@ export function AgentProfilePicker({
         ? 'Custom instructions'
         : systemPrompt.choice.named)
   // Out of the menu, a profile called "Default" doesn't say what it is the
-  // default of; the trigger names the noun.
-  const label = /^default$/i.test(name.trim()) ? 'Default agent' : name
+  // default of; the trigger names the noun alone (the menu says Default).
+  const label = /^default$/i.test(name.trim()) ? 'Agent' : name
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next) refreshCatalog()
+  }
+  const triggerProps = {
+    'aria-label': `Agent profile: ${label}`,
+    title: label,
+    className:
+      'composer-agent-trigger inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+  }
+  const triggerContent = (
+    <>
+      <AgentProfileIcon
+        id={agentProfile?.id ?? activeId}
+        icon={agentProfile ? agentProfile.icon : selected?.icon}
+        compact
+      />
+      <span className="composer-agent-label max-w-32 truncate">{label}</span>
+      {selectedUpdate ? (
+        <span
+          aria-hidden
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            selectedUpdate.major ? 'bg-warn' : 'bg-accent',
+          )}
+        />
+      ) : null}
+      <ChevronDown aria-hidden className="size-4 shrink-0" />
+    </>
+  )
+  const lockNote = (
+    <>
+      {selectionLocked ? (
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-faint">
+          <Lock aria-hidden className="size-4 shrink-0" />
+          <span className="truncate">
+            {onPickInNewChat
+              ? 'Another agent starts a new chat'
+              : 'Fixed for this chat'}
+          </span>
+        </span>
+      ) : null}
+    </>
+  )
+  const body = (
+    <>
+      <div
+        className={cn(
+          'min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2',
+          sheet ? 'px-3' : 'px-2',
+        )}
+      >
+        {agentProfile && !selected ? (
+          <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2.5">
+            <AgentProfileIcon id={agentProfile.id} icon={agentProfile.icon} />
+            <span className="min-w-0 flex-1 truncate text-body leading-5 font-medium text-ink">
+              {agentProfile.name}
+            </span>
+            <span className="flex h-5 shrink-0 items-center">
+              <Check aria-hidden className="size-4 text-ink" />
+            </span>
+          </div>
+        ) : null}
+        {catalog === null ? (
+          <p role="status" className="px-2.5 py-3 text-sm text-ink-faint">
+            Loading agents…
+          </p>
+        ) : null}
+        {error ? (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 px-2.5 py-2 text-sm text-ink-faint"
+          >
+            Unable to load agents.
+            <Button variant="ghost" size="sm" onClick={retry}>
+              Retry
+            </Button>
+          </div>
+        ) : null}
+        <fieldset
+          className="flex min-w-0 flex-col gap-1"
+          aria-label="Agent profiles"
+        >
+          {/* One keyed list: a kit row keeps its state when its slot moves. */}
+          {agents
+            .flatMap((entry, index) => {
+              const active = entry.id === activeId
+              const update = updateFor(entry)
+              const markerId = `${markerBase}-${entry.id}`
+              const description = entry.description.trim()
+              return [
+                ...kitRowsAt(index),
+                // The Update action sits beside the row: a button cannot hold one.
+                <div key={entry.id} className="relative">
+                  <Pressable
+                    aria-label={`Use ${entry.name.trim() || entry.id} agent profile`}
+                    aria-pressed={active}
+                    aria-describedby={update ? markerId : undefined}
+                    disabled={selectionLocked && (!onPickInNewChat || active)}
+                    className={cn(
+                      'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2.5 text-left transition-colors duration-100 disabled:cursor-default disabled:opacity-100',
+                      update && (active ? 'pr-12' : 'pr-10'),
+                      active
+                        ? 'border-border bg-surface-selected hover:bg-surface-active'
+                        : 'border-transparent hover:bg-surface-hover disabled:hover:bg-transparent',
+                    )}
+                    onClick={() => {
+                      // A started chat keeps its profile: another one is
+                      // offered as a new chat instead.
+                      if (selectionLocked) {
+                        if (!active)
+                          onPickInNewChat?.(agentProfileFromEntry(entry))
+                      } else select(entry)
+                      setOpen(false)
+                    }}
+                  >
+                    <AgentProfileIcon id={entry.id} icon={entry.icon} />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span
+                        className={cn(
+                          'truncate font-medium text-ink',
+                          nameText(sheet),
+                        )}
+                      >
+                        {entry.name.trim() || entry.id}
+                      </span>
+                      {description ? (
+                        <span
+                          title={description}
+                          className={cn(
+                            'line-clamp-2 text-pretty text-ink-faint',
+                            descriptionText(sheet),
+                          )}
+                        >
+                          {description}
+                        </span>
+                      ) : null}
+                      {update ? (
+                        <span
+                          id={markerId}
+                          className="flex items-center gap-1.5 text-xs text-ink-faint"
+                        >
+                          <span>
+                            {update.major ? 'Major update' : 'Update'}{' '}
+                            <span className="tabular-nums">
+                              {update.available}
+                            </span>
+                            <span className="sr-only"> available</span>
+                          </span>
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="flex h-5 shrink-0 items-center">
+                      <Check
+                        aria-hidden
+                        className={cn(
+                          'size-4 text-ink transition-opacity duration-100',
+                          active ? 'opacity-100' : 'opacity-0',
+                        )}
+                      />
+                    </span>
+                  </Pressable>
+                  {update ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Update the ${update.kit} kit to ${update.available}`}
+                      title={`${update.kit} ${update.current} → ${update.available} · opens in Agents & Skills`}
+                      // The install icon's column; the chosen row's check moves left of it.
+                      className="absolute top-1.5 right-2.5"
+                      onClick={() => {
+                        setOpen(false)
+                        requestPanelOpen({
+                          pageId: 'directory',
+                          context: { collection: 'kits', kit: update.kit },
+                        })
+                      }}
+                    >
+                      <CircleArrowUp
+                        aria-hidden
+                        className={cn(
+                          'size-4',
+                          update.major ? 'text-warn' : 'text-accent-ink',
+                        )}
+                      />
+                    </Button>
+                  ) : null}
+                </div>,
+              ]
+            })
+            .concat(kitRowsAt(-1))}
+        </fieldset>
+        {details ? (
+          <details className="group/details mt-0.5 shrink-0">
+            <summary className="flex h-9 cursor-pointer list-none items-center gap-3 rounded-md px-2.5 text-sm text-ink transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+              <SlidersHorizontal
+                aria-hidden
+                className="size-4 shrink-0 text-ink-faint"
+              />
+              <span className="min-w-0 flex-1">Agent details</span>
+              <ChevronRight
+                aria-hidden
+                className="size-4 shrink-0 text-ink-faint transition-transform duration-150 group-open/details:rotate-90"
+              />
+            </summary>
+            <div
+              ref={detailsRef}
+              className="flex flex-wrap items-center gap-2 px-2.5 pt-1 pb-2"
+            >
+              {details}
+            </div>
+          </details>
+        ) : null}
+      </div>
+      <div
+        className={cn(
+          'flex shrink-0 items-center justify-between gap-2 border-t px-2 py-2',
+          sheet ? 'border-border px-3 pt-2 pb-0' : 'border-popover-edge',
+        )}
+      >
+        <Button
+          variant="quiet"
+          size={sheet ? 'lg' : 'sm'}
+          className="min-w-0 shrink"
+          onClick={() => {
+            setOpen(false)
+            requestPanelOpen({
+              pageId: 'directory',
+              context: { collection: 'agents' },
+            })
+          }}
+        >
+          <Settings2 aria-hidden className="size-4 shrink-0" />
+          <span className="truncate">Manage agents</span>
+        </Button>
+        <Button
+          variant="secondary"
+          size={sheet ? 'lg' : 'sm'}
+          title="Choose instructions, a model, and skills."
+          className="min-w-0 shrink"
+          onClick={() => {
+            setOpen(false)
+            requestPanelOpen({
+              pageId: 'directory',
+              context: { collection: 'agents', action: 'create' },
+            })
+          }}
+        >
+          <Plus aria-hidden className="size-4 shrink-0" />
+          <span className="truncate">New agent</span>
+        </Button>
+      </div>
+    </>
+  )
+
+  if (sheet) {
+    return (
+      <>
+        <Pressable
+          {...triggerProps}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => handleOpenChange(!open)}
+        >
+          {triggerContent}
+        </Pressable>
+        <BottomSheet open={open} onOpenChange={handleOpenChange}>
+          <BottomSheetContent
+            heading="Choose an agent"
+            description={
+              selectionLocked ? <span className="flex">{lockNote}</span> : null
+            }
+            closeLabel="Close agent picker"
+            className="max-h-[min(82dvh,720px)]"
+          >
+            {body}
+          </BottomSheetContent>
+        </BottomSheet>
+      </>
+    )
+  }
 
   return (
     <Popover
@@ -497,32 +806,10 @@ export function AgentProfilePicker({
           event.cancel()
           return
         }
-        setOpen(next)
-        if (next) refreshCatalog()
+        handleOpenChange(next)
       }}
     >
-      <PopoverTrigger
-        aria-label={`Agent profile: ${label}`}
-        title={label}
-        className="composer-agent-trigger inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 font-inter text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring"
-      >
-        <AgentProfileIcon
-          id={agentProfile?.id ?? activeId}
-          icon={agentProfile ? agentProfile.icon : selected?.icon}
-          compact
-        />
-        <span className="composer-agent-label max-w-32 truncate">{label}</span>
-        {selectedUpdate ? (
-          <span
-            aria-hidden
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              selectedUpdate.major ? 'bg-warn' : 'bg-accent',
-            )}
-          />
-        ) : null}
-        <ChevronDown aria-hidden className="size-4 shrink-0" />
-      </PopoverTrigger>
+      <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
       <PopoverContent
         keepMounted
         align="start"
@@ -532,198 +819,9 @@ export function AgentProfilePicker({
       >
         <div className="flex min-h-12 shrink-0 items-center justify-between gap-3 px-4 py-3">
           <PopoverTitle>Choose an agent</PopoverTitle>
-          {selectionLocked ? (
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-faint">
-              <Lock aria-hidden className="size-4 shrink-0" />
-              <span className="truncate">Fixed for this chat</span>
-            </span>
-          ) : null}
+          {lockNote}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
-          {agentProfile && !selected ? (
-            <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2.5">
-              <AgentProfileIcon id={agentProfile.id} icon={agentProfile.icon} />
-              <span className="min-w-0 flex-1 truncate text-body leading-5 font-medium text-ink">
-                {agentProfile.name}
-              </span>
-              <span className="flex h-5 shrink-0 items-center">
-                <Check aria-hidden className="size-4 text-ink" />
-              </span>
-            </div>
-          ) : null}
-          {catalog === null ? (
-            <p role="status" className="px-2.5 py-3 text-sm text-ink-faint">
-              Loading agents…
-            </p>
-          ) : null}
-          {error ? (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-2 px-2.5 py-2 text-sm text-ink-faint"
-            >
-              Unable to load agents.
-              <button
-                type="button"
-                onClick={retry}
-                className="rounded-md px-2 py-1 text-ink hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              >
-                Retry
-              </button>
-            </div>
-          ) : null}
-          <fieldset
-            className="flex min-w-0 flex-col gap-1"
-            aria-label="Agent profiles"
-          >
-            {/* One keyed list: a kit row keeps its state when its slot moves. */}
-            {agents
-              .flatMap((entry, index) => {
-                const active = entry.id === activeId
-                const update = updateFor(entry)
-                const markerId = `${markerBase}-${entry.id}`
-                const description = entry.description.trim()
-                return [
-                  ...kitRowsAt(index),
-                  // The Update action sits beside the row: a button cannot hold one.
-                  <div key={entry.id} className="relative">
-                    <button
-                      type="button"
-                      aria-label={`Use ${entry.name.trim() || entry.id} agent profile`}
-                      aria-pressed={active}
-                      aria-describedby={update ? markerId : undefined}
-                      disabled={selectionLocked}
-                      className={cn(
-                        'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2.5 text-left transition-colors duration-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default',
-                        update && (active ? 'pr-12' : 'pr-10'),
-                        active
-                          ? 'border-border bg-surface-hover'
-                          : 'border-transparent hover:bg-surface-hover/60 disabled:hover:bg-transparent',
-                      )}
-                      onClick={() => {
-                        select(entry)
-                        setOpen(false)
-                      }}
-                    >
-                      <AgentProfileIcon id={entry.id} icon={entry.icon} />
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-body leading-5 font-medium text-ink">
-                          {entry.name.trim() || entry.id}
-                        </span>
-                        {description ? (
-                          <span
-                            title={description}
-                            className="line-clamp-2 text-xs leading-4 text-pretty text-ink-faint"
-                          >
-                            {description}
-                          </span>
-                        ) : null}
-                        {update ? (
-                          <span
-                            id={markerId}
-                            className="flex items-center gap-1.5 text-xs text-ink-faint"
-                          >
-                            <span>
-                              {update.major ? 'Major update' : 'Update'}{' '}
-                              <span className="tabular-nums">
-                                {update.available}
-                              </span>
-                              <span className="sr-only"> available</span>
-                            </span>
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="flex h-5 shrink-0 items-center">
-                        <Check
-                          aria-hidden
-                          className={cn(
-                            'size-4 text-ink transition-opacity duration-100',
-                            active ? 'opacity-100' : 'opacity-0',
-                          )}
-                        />
-                      </span>
-                    </button>
-                    {update ? (
-                      <button
-                        type="button"
-                        aria-label={`Update the ${update.kit} kit to ${update.available}`}
-                        title={`${update.kit} ${update.current} → ${update.available} · opens in Agents & Skills`}
-                        // The install icon's column; the chosen row's check moves left of it.
-                        className="absolute top-1.5 right-2.5 flex size-6 items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                        onClick={() => {
-                          setOpen(false)
-                          requestPanelOpen({
-                            pageId: 'directory',
-                            context: { collection: 'kits', kit: update.kit },
-                          })
-                        }}
-                      >
-                        <CircleArrowUp
-                          aria-hidden
-                          className={cn(
-                            'size-4',
-                            update.major ? 'text-warn' : 'text-accent',
-                          )}
-                        />
-                      </button>
-                    ) : null}
-                  </div>,
-                ]
-              })
-              .concat(kitRowsAt(-1))}
-          </fieldset>
-          {details ? (
-            <details className="group/details mt-0.5 shrink-0">
-              <summary className="flex h-9 cursor-pointer list-none items-center gap-3 rounded-md px-2.5 text-sm text-ink transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
-                <SlidersHorizontal
-                  aria-hidden
-                  className="size-4 shrink-0 text-ink-faint"
-                />
-                <span className="min-w-0 flex-1">Agent details</span>
-                <ChevronRight
-                  aria-hidden
-                  className="size-4 shrink-0 text-ink-faint transition-transform duration-150 group-open/details:rotate-90"
-                />
-              </summary>
-              <div
-                ref={detailsRef}
-                className="flex flex-wrap items-center gap-2 px-2.5 pt-1 pb-2"
-              >
-                {details}
-              </div>
-            </details>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-popover-edge px-2 py-2">
-          <button
-            type="button"
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2.5 text-xs text-ink-faint transition-colors duration-100 hover:bg-surface-hover/60 hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            onClick={() => {
-              setOpen(false)
-              requestPanelOpen({
-                pageId: 'directory',
-                context: { collection: 'agents' },
-              })
-            }}
-          >
-            <Settings2 aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">Manage agents</span>
-          </button>
-          <button
-            type="button"
-            title="Choose instructions, a model, and skills."
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-ink transition-colors duration-100 hover:bg-surface-hover/60 hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            onClick={() => {
-              setOpen(false)
-              requestPanelOpen({
-                pageId: 'directory',
-                context: { collection: 'agents', action: 'create' },
-              })
-            }}
-          >
-            <Plus aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">New agent</span>
-          </button>
-        </div>
+        {body}
       </PopoverContent>
     </Popover>
   )

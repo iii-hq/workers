@@ -828,7 +828,7 @@ async fn absent_or_deleting_parent_is_not_recreated_or_notified() {
                 .put(deletion::GUARDS, "parent", json!("other-operation"));
         }
         // Mark already planned first for the overlap case: descendant deletion
-        // completes, but does not wake the now-deleting parent.
+        // completes, but does not notify the now-deleting parent.
         if !absent {
             let mut store = stack.store.lock().unwrap();
             let mut op = store.state(deletion::OPERATIONS, &accepted.operation_id);
@@ -1133,8 +1133,8 @@ async fn durable_unknown_tool_witness_expires_failed_without_erasing_sessions() 
     assert_eq!(stack.store.lock().unwrap().sessions.len(), 4);
 }
 
-/// Arm an unfired wake that `session_id` owns.
-async fn arm_wake(stack: &Stack, id: &str, session_id: &str) {
+/// Create an unfired observer that notifies `session_id`, which owns it.
+async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
     let binding = harness::bindings::Binding {
         id: id.into(),
         observer_id: None,
@@ -1184,7 +1184,7 @@ fn turn_field(stack: &Stack, session_id: &str, field: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_quiet_stop_flags_the_parked_sessions_of_the_tree_and_only_those() {
     let stack = Stack::new("completed").await;
-    arm_wake(&stack, "wake", "grandchild1").await;
+    observe_session(&stack, "observer", "grandchild1").await;
     stop_with(&stack, "child2", true).await;
     assert_eq!(turn_field(&stack, "grandchild1", "abort"), true);
     assert_ne!(
@@ -1195,21 +1195,21 @@ async fn a_quiet_stop_flags_the_parked_sessions_of_the_tree_and_only_those() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plain_stop_leaves_a_parked_session_to_its_next_wake() {
+async fn a_plain_stop_leaves_a_parked_session_to_its_next_notification() {
     let stack = Stack::new("completed").await;
-    arm_wake(&stack, "wake", "grandchild1").await;
+    observe_session(&stack, "observer", "grandchild1").await;
     stop_with(&stack, "child2", false).await;
     assert_ne!(turn_field(&stack, "grandchild1", "abort"), true);
 }
 
-/// Only the last wake ends the session, whichever way each one goes, and the turn's
+/// Only the last observer ends the session, whichever way each one goes, and the turn's
 /// output must not read as its result. No notice starts a turn along the way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_last_wake_gone_ends_a_quietly_stopped_session_as_cancelled() {
+async fn the_last_observer_gone_ends_a_quietly_stopped_session_as_cancelled() {
     use harness::bindings::expiry;
     let stack = Stack::new("completed").await;
-    arm_wake(&stack, "expires", "grandchild1").await;
-    arm_wake(&stack, "removed", "grandchild1").await;
+    observe_session(&stack, "expires", "grandchild1").await;
+    observe_session(&stack, "removed", "grandchild1").await;
     stop_with(&stack, "grandchild1", true).await;
 
     let store = stack.deps.bindings().await;
@@ -1220,7 +1220,7 @@ async fn the_last_wake_gone_ends_a_quietly_stopped_session_as_cancelled() {
 
     let removed = store.get("removed").await.unwrap().unwrap();
     store.delete("removed").await.unwrap();
-    expiry::report_wake_removed(&stack.deps, &removed, "test").await;
+    expiry::report_observer_removed(&stack.deps, &removed, "test").await;
     assert_eq!(turn_field(&stack, "grandchild1", "status"), "cancelled");
     assert_eq!(turn_field(&stack, "grandchild1", "exchange_finished"), true);
 
@@ -1237,11 +1237,11 @@ async fn the_last_wake_gone_ends_a_quietly_stopped_session_as_cancelled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_read_of_a_stopped_session_is_retried_before_any_notice() {
     let stack = Stack::new("completed").await;
-    arm_wake(&stack, "wake", "grandchild1").await;
+    observe_session(&stack, "observer", "grandchild1").await;
     stop_with(&stack, "grandchild1", true).await;
     let store = stack.deps.bindings().await;
-    let wake = store.get("wake").await.unwrap().unwrap();
-    store.delete("wake").await.unwrap();
+    let observer = store.get("observer").await.unwrap().unwrap();
+    store.delete("observer").await.unwrap();
     {
         let mut state = stack.store.lock().unwrap();
         state.fail.insert("state::get".into());
@@ -1253,26 +1253,26 @@ async fn a_failed_read_of_a_stopped_session_is_retried_before_any_notice() {
         state.lock().unwrap().fail.clear();
     });
 
-    harness::bindings::expiry::report_expired_retirement(&stack.deps, &wake).await;
+    harness::bindings::expiry::report_expired_retirement(&stack.deps, &observer).await;
 
     assert_eq!(turn_field(&stack, "grandchild1", "status"), "cancelled");
 }
 
-/// The wake is already gone, so nothing else would come back to end the session.
+/// The observer is already gone, so nothing else would come back to end the session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_store_failure_while_ending_a_stopped_session_is_retried() {
     let stack = Stack::new("completed").await;
-    arm_wake(&stack, "wake", "grandchild1").await;
+    observe_session(&stack, "observer", "grandchild1").await;
     stop_with(&stack, "grandchild1", true).await;
     let store = stack.deps.bindings().await;
-    let wake = store.get("wake").await.unwrap().unwrap();
-    store.delete("wake").await.unwrap();
+    let observer = store.get("observer").await.unwrap().unwrap();
+    store.delete("observer").await.unwrap();
     {
         let mut state = stack.store.lock().unwrap();
         state.fail.insert("state::set".into());
         state.fail.insert("harness::state::set".into());
     }
-    harness::bindings::expiry::report_expired_retirement(&stack.deps, &wake).await;
+    harness::bindings::expiry::report_expired_retirement(&stack.deps, &observer).await;
     assert_eq!(turn_field(&stack, "grandchild1", "status"), "completed");
 
     stack.store.lock().unwrap().fail.clear();
@@ -1316,18 +1316,18 @@ async fn stop_cascades_durable_children_even_when_selected_turn_is_terminal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tombstoned_wake_is_dropped_and_queued_turn_cannot_recreate_deleted_session() {
+async fn tombstoned_notification_is_dropped_and_queued_turn_cannot_recreate_deleted_session() {
     let stack = Stack::new("completed").await;
     let accepted = stack.request("child2").await;
-    let wake = harness::functions::send::inject(
+    let notification = harness::functions::send::inject(
         &stack.deps,
         "child2",
-        harness::types::message::AgentMessage::user_text("late wake"),
+        harness::types::message::AgentMessage::user_text("late notification"),
         Some("late"),
         None,
     )
     .await;
-    assert!(wake.is_err());
+    assert!(notification.is_err());
     assert_eq!(
         stack.run(&accepted.operation_id).await.status,
         DeletionStatus::Completed
@@ -1966,7 +1966,7 @@ async fn late_external_result_while_tombstoned_lets_the_retry_delete_the_subtree
         failed
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("pending external tool")),
+            .is_some_and(|e| e.contains("pending external function call")),
         "{failed:?}"
     );
     assert_eq!(stack.store.lock().unwrap().sessions.len(), 4);
@@ -2712,6 +2712,86 @@ async fn session_deleted_waits_out_a_running_step() {
         .unwrap()
         .unwrap();
     assert!(turn(&stack, "child1").is_null());
+}
+
+fn todo_list(label: &str) -> harness::todo::TodoList {
+    harness::todo::TodoList {
+        items: vec![harness::todo::TodoItem {
+            label: label.into(),
+            status: harness::todo::TodoStatus::InProgress,
+            group: None,
+            detail: None,
+        }],
+        updated_at_ms: 1,
+        finished: vec![],
+    }
+}
+
+/// The list is written only through the harness's compare-and-set accessor,
+/// so an agent's public state call cannot reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_todo_store_round_trips_through_the_private_accessors() {
+    let stack = Stack::new("completed").await;
+    let iii = &stack.deps.iii;
+    let list = todo_list("read the code");
+    harness::todo::put(iii, "child2", &list, 5_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness::todo::get(iii, "child2", 5_000).await.unwrap(),
+        Some(list)
+    );
+    harness::todo::delete(iii, "child2", 5_000).await.unwrap();
+    assert_eq!(
+        harness::todo::get(iii, "child2", 5_000).await.unwrap(),
+        None
+    );
+    let store = stack.store.lock().unwrap();
+    let writes: Vec<&String> = store
+        .calls
+        .iter()
+        .filter(|(f, data)| data["scope"] == "harness_todo" && !f.ends_with("::get"))
+        .map(|(f, _)| f)
+        .collect();
+    assert!(!writes.is_empty());
+    assert!(
+        writes
+            .iter()
+            .all(|f| *f == "harness::state::compare-and-set"),
+        "{writes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_deleted_purges_the_todo_list() {
+    let stack = Stack::new("completed").await;
+    for id in ["child2", "grandchild1"] {
+        let list = serde_json::to_value(todo_list(id)).unwrap();
+        stack.store.lock().unwrap().put("harness_todo", id, list);
+    }
+    session_deleted(&stack.deps, json!({"session_id": "child2", "timestamp": 1})).await;
+    let store = stack.store.lock().unwrap();
+    assert!(store.state("harness_todo", "child2").is_null());
+    assert_eq!(
+        store.state("harness_todo", "grandchild1"),
+        serde_json::to_value(todo_list("grandchild1")).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tree_deletion_purges_each_members_todo_list() {
+    let stack = Stack::new("completed").await;
+    for id in ["child2", "grandchild1"] {
+        let list = serde_json::to_value(todo_list(id)).unwrap();
+        stack.store.lock().unwrap().put("harness_todo", id, list);
+    }
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    let store = stack.store.lock().unwrap();
+    for id in ["child2", "grandchild1"] {
+        assert!(store.state("harness_todo", id).is_null(), "{id}");
+    }
 }
 
 /// A finished record written before prompt refs: its frozen texts inline,

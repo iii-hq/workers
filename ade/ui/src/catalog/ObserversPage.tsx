@@ -38,7 +38,7 @@ import {
   ShadcnTabsTrigger,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Copy, CornerDownRight, Filter, Radio, RefreshCw, Trash2, Zap } from 'lucide-react'
+import { Check, Copy, CornerDownRight, Filter, Radio, RefreshCw, Trash2, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeCron, nextCronRun, untilLabel } from './cron'
 import {

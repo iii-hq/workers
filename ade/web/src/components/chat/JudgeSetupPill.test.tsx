@@ -14,6 +14,8 @@ const harness = vi.hoisted(() => ({
   installed: new Set<string>(),
   fail: null as Error | null,
   providers: [] as unknown[],
+  /** Holds every step until it resolves: an add still running. */
+  gate: null as Promise<void> | null,
 }))
 
 vi.mock('@/lib/onboarding/api', () => ({
@@ -23,6 +25,7 @@ vi.mock('@/lib/onboarding/api', () => ({
   readProviderStates: async () => harness.providers,
   installedWorkerNames: async () => new Set(harness.installed),
   runStep: async (step: { kind: string; workers?: string[] }) => {
+    if (harness.gate) await harness.gate
     if (harness.fail) throw harness.fail
     harness.steps.push(step)
     // The hub brings its dependency in with it.
@@ -48,6 +51,7 @@ beforeEach(() => {
   harness.installed = new Set()
   harness.fail = null
   harness.providers = []
+  harness.gate = null
   act(() => resetJudgeSetup())
 })
 afterEach(() => {
@@ -148,6 +152,112 @@ describe('JudgeSetupPill', () => {
     await act(async () => addButton('Laya').click())
     await act(async () => {})
     expect(harness.steps.length).toBeGreaterThan(0)
+  })
+
+  it('keeps focus on the Add that is running, never dropping it to the page', async () => {
+    let finish = () => {}
+    harness.gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const trigger = mount()
+    await openPopover(trigger)
+    const laya = addButton('Laya')
+    laya.focus()
+    await act(async () => laya.click())
+    expect(document.activeElement).toBe(laya)
+    expect(laya.disabled).toBe(false)
+    expect(laya.getAttribute('aria-disabled')).toBe('true')
+    // The others wait; a second click on this one starts nothing.
+    expect(addButton('Clef by Cloudflare').disabled).toBe(true)
+    await act(async () => laya.click())
+    await act(async () => finish())
+    await act(async () => {})
+    expect(
+      harness.steps.filter((step) => step.kind === 'add-workers'),
+    ).toHaveLength(1)
+  })
+
+  it('asks a hosted decision model for its key first, and adds it with the key', async () => {
+    const trigger = mount()
+    await openPopover(trigger)
+    await act(async () => addButton('Jev by TypeSafe').click())
+    await act(async () => {})
+    // Nothing is added yet: the key comes first, and the field has focus.
+    expect(harness.steps).toEqual([])
+    const field = document.activeElement as HTMLInputElement
+    expect(field.type).toBe('password')
+    expect(field.labels?.[0]?.textContent).toBe('TypeSafe API key')
+    expect(addButton('Jev by TypeSafe').getAttribute('aria-expanded')).toBe(
+      'true',
+    )
+    // Add with the field empty only points at it.
+    await act(async () => addButton('Jev by TypeSafe').click())
+    expect(harness.steps).toEqual([])
+    expect(document.activeElement).toBe(field)
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set
+      setValue?.call(field, 'ts-key')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => field.form?.requestSubmit())
+    await act(async () => {})
+    expect(harness.steps.map((step) => step.kind)).toEqual([
+      'add-workers',
+      'store-secret',
+      'set-config',
+      'set-config',
+    ])
+    expect(harness.steps[1]).toMatchObject({
+      name: 'TYPESAFE_API_KEY',
+      input: { mode: 'paste', value: 'ts-key' },
+    })
+  })
+
+  it('hands focus to the decision model picker that takes its place', async () => {
+    const container = document.createElement('div')
+    container.className = 'composer-shell'
+    document.body.append(container)
+    const root = createRoot(container)
+    const render = (picker: boolean) =>
+      act(() =>
+        root.render(
+          picker ? (
+            <div data-iii-ui="judge">
+              <button type="button" aria-haspopup="menu">
+                Decision model
+              </button>
+            </div>
+          ) : (
+            <JudgeSetupPill />
+          ),
+        ),
+      )
+    render(false)
+    cleanup = () => {
+      act(() => root.unmount())
+      container.remove()
+    }
+    const trigger = container.querySelector('button')
+    if (!trigger) throw new Error('no trigger')
+    await openPopover(trigger)
+    const laya = addButton('Laya')
+    laya.focus()
+    await act(async () => laya.click())
+    await act(async () => {})
+    // The add landed: the judge's picker replaces the pill.
+    render(true)
+    await act(
+      () => new Promise((resolve) => requestAnimationFrame(() => resolve(0))),
+    )
+    await act(
+      () => new Promise((resolve) => requestAnimationFrame(() => resolve(0))),
+    )
+    expect(document.activeElement).toBe(
+      container.querySelector('[aria-haspopup="menu"]'),
+    )
   })
 
   it('does nothing while the composer is locked', () => {

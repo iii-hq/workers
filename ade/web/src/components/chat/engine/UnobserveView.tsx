@@ -38,7 +38,7 @@ export function UnobserveView({
         ? 'observer not found'
         : 'observer removal failed'
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill
           label={status}
@@ -82,8 +82,8 @@ function removedOf(output: unknown): boolean | undefined {
 function RawValue({ label, value }: { label: string; value: unknown }) {
   const json = JSON.stringify(value, null, 2) ?? String(value)
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="border-b border-border bg-paper-2 px-3 py-1.5 iii-ui-eyebrow">
+    <div className="border-t border-border">
+      <div className="border-b border-border px-3 py-1.5 iii-ui-eyebrow">
         {label}
       </div>
       <JsonHighlight code={json} wrap />

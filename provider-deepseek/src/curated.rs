@@ -5,15 +5,12 @@
 //! models DeepSeek documents, conservative defaults for anything else.
 //!
 //! Figures from api-docs.deepseek.com (quick_start/pricing,
-//! guides/thinking_mode), snapshot 2026-09-10. The live ids are
-//! `deepseek-flash` (DeepSeek-V4.1-Flash) and `deepseek-v4-pro`
-//! (DeepSeek-V4-Pro-0813); `deepseek-v4-flash` is a retired alias the API
-//! still answers with Flash at the Flash price. DeepSeek has scheduled V4
-//! Pro's retirement for 2026-09-14 12:00 Beijing time, after which
-//! `deepseek-v4-pro` requests are answered by V4.1 Flash and billed at the
-//! Flash price until V4.1 Pro ships; the row stays until the id leaves
-//! `GET /models`. A stale row degrades cost display and limits, never routing
-//! correctness.
+//! guides/thinking_mode), snapshot 2026-12-14. The live id is
+//! `deepseek-flash` (DeepSeek-V4.1-Flash-1214); `deepseek-v4-flash` is a
+//! retired alias the API still answers with Flash at the Flash price. V4 Pro
+//! is retired and has no row: if `deepseek-v4-pro` is still listed it lands
+//! on the unknown-id defaults. A stale row degrades cost display and limits,
+//! never routing correctness.
 use crate::PROVIDER_ID;
 use llm_router::types::model::{Model, Pricing, ReasoningEffort};
 
@@ -39,22 +36,13 @@ struct Row {
     price: (f64, f64, f64),
 }
 
-const ROWS: &[Row] = &[
-    Row {
-        id: "deepseek-v4-pro",
-        display: "DeepSeek V4 Pro",
-        context_window: 1_000_000,
-        max_output_tokens: 384_000,
-        price: (1.32, 0.044, 3.96),
-    },
-    Row {
-        id: "deepseek-flash",
-        display: "DeepSeek V4.1 Flash",
-        context_window: 1_000_000,
-        max_output_tokens: 384_000,
-        price: (0.30, 0.006, 1.20),
-    },
-];
+const ROWS: &[Row] = &[Row {
+    id: "deepseek-flash",
+    display: "DeepSeek V4.1 Flash",
+    context_window: 1_000_000,
+    max_output_tokens: 384_000,
+    price: (0.30, 0.006, 1.20),
+}];
 
 /// Legacy flash names the API still accepts but answers with V4.1 Flash at
 /// the Flash price (quick_start/pricing, note 1). Metadata follows the model
@@ -94,8 +82,8 @@ pub fn enrich(id: &str) -> Model {
                 display_name: Some(r.display.into()),
                 context_window: r.context_window,
                 max_output_tokens: r.max_output_tokens,
-                // Hybrid reasoning: `thinking: {type}` toggles it on every
-                // V4 model, and `reasoning_effort: max` is accepted by both.
+                // Hybrid reasoning: `thinking: {type}` toggles it, and
+                // `reasoning_effort: max` is accepted.
                 supports_thinking: Some(true),
                 supports_xhigh: Some(true),
                 // `thinking: {type: "disabled"}` (guides/thinking_mode).
@@ -114,6 +102,7 @@ pub fn enrich(id: &str) -> Model {
                     cache_write: None, // automatic caching, no write surcharge
                     tiers: None,
                 }),
+                inputs: None,
                 speech: None,
                 ..base(id)
             }
@@ -147,6 +136,7 @@ fn base(id: &str) -> Model {
         thinking_budgets: None, // toggle + effort enum, not token budgets
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }
@@ -157,8 +147,8 @@ mod tests {
 
     #[test]
     fn documented_models_carry_their_metadata() {
-        let m = enrich("deepseek-v4-pro");
-        assert_eq!(m.display_name.as_deref(), Some("DeepSeek V4 Pro"));
+        let m = enrich("deepseek-flash");
+        assert_eq!(m.display_name.as_deref(), Some("DeepSeek V4.1 Flash"));
         assert_eq!(m.provider, "deepseek");
         assert_eq!(m.context_window, 1_000_000);
         assert_eq!(m.max_output_tokens, 384_000);
@@ -169,9 +159,9 @@ mod tests {
         assert_eq!(m.supports_cache, Some(true));
         assert_eq!(m.supports_structured_output, Some(false));
         let p = m.pricing.unwrap();
-        assert_eq!(p.input, Some(1.32));
-        assert_eq!(p.cache_read, Some(0.044));
-        assert_eq!(p.output, Some(3.96));
+        assert_eq!(p.input, Some(0.30));
+        assert_eq!(p.cache_read, Some(0.006));
+        assert_eq!(p.output, Some(1.20));
         assert!(p.cache_write.is_none());
         let efforts: Vec<&str> = m
             .reasoning_efforts
@@ -184,18 +174,10 @@ mod tests {
     }
 
     #[test]
-    fn flash_is_the_live_id_and_the_cheaper_row() {
-        let m = enrich("deepseek-flash");
-        assert_eq!(m.display_name.as_deref(), Some("DeepSeek V4.1 Flash"));
-        assert_eq!(m.context_window, 1_000_000, "flash is not a 65K model");
-        assert_eq!(m.max_output_tokens, 384_000);
-        let flash = m.pricing.unwrap();
-        let pro = enrich("deepseek-v4-pro").pricing.unwrap();
-        assert!(flash.input < pro.input);
-        assert!(flash.output < pro.output);
-        assert_eq!(flash.input, Some(0.30));
-        assert_eq!(flash.cache_read, Some(0.006));
-        assert_eq!(flash.output, Some(1.20));
+    fn retired_pro_has_no_row() {
+        let m = enrich("deepseek-v4-pro");
+        assert_eq!(m.context_window, 65_536);
+        assert!(m.pricing.is_none());
     }
 
     #[test]
@@ -212,7 +194,7 @@ mod tests {
     fn advertised_efforts_cover_every_level_the_mapper_emits() {
         use crate::reasoning::reasoning_effort_for;
         use llm_router::types::model::ThinkingLevel;
-        let advertised: Vec<String> = enrich("deepseek-v4-pro")
+        let advertised: Vec<String> = enrich("deepseek-flash")
             .reasoning_efforts
             .unwrap()
             .into_iter()

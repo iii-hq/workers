@@ -1,5 +1,5 @@
+import { Copy, Pencil, Trash2 } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Copy, Pencil, Trash2 } from 'lucide-react'
 import { Button } from './Button'
 import {
   DropdownMenu,

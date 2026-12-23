@@ -49,6 +49,31 @@ pub struct MessagesRequest {
     /// still parses as an `AgentMessage`. `kind: "custom"` entries
     /// (`include_custom`) come back as stored.
     pub content: Option<ContentProjection>,
+    /// Start the first page at an entry of the requested path instead of
+    /// its root (inclusive; entries the other filters drop are skipped).
+    /// Found by walking the path's entry index, with no entry body read,
+    /// so a reader that needs only the path since its latest compaction
+    /// record never pages the history before it. `latest_custom_type` /
+    /// `first_custom_type` with no such entry on the path, and an
+    /// `entry_id` not on it, start at the root (never an error: the caller
+    /// tells by the first entry's id).
+    /// Ignored when `cursor` or `after_entry_id` is set. A session-manager
+    /// that predates it ignores it and reads from the root: the response's
+    /// `start_offset` tells the two apart.
+    pub start_at: Option<PathStart>,
+}
+
+/// Where `session::messages` starts reading: exactly one key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PathStart {
+    /// The latest entry on the path whose `custom_type` is this (e.g. the
+    /// harness's `compaction` record).
+    LatestCustomType(String),
+    /// The first entry on the path whose `custom_type` is this.
+    FirstCustomType(String),
+    /// This entry.
+    EntryId(String),
 }
 
 /// How much of each message `session::messages` returns.
@@ -80,6 +105,11 @@ pub struct MessagesResponse {
     /// Present when more pages remain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// With `start_at`, on the page it applied to: how many entries of the
+    /// requested path (of every kind, before any filter) precede the
+    /// start; 0 when the read starts at the root. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_offset: Option<usize>,
 }
 
 pub async fn handle(deps: &Deps, req: MessagesRequest) -> Result<MessagesResponse, SessionError> {

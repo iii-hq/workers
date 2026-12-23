@@ -10,7 +10,7 @@ import {
   Input,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Check } from 'lucide-react'
+import { Check } from '@iii-workers/icons'
 import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   askCardState,
@@ -272,6 +272,8 @@ function QuestionFields({
   const [draft, setDraft] = useState(selection.other ?? '')
   const [focusOther, setFocusOther] = useState(false)
   const otherChecked = otherOn || Boolean(selection.other)
+  // A free-text question has no options: its field is the whole answer.
+  const textOnly = question.options.length === 0
 
   const toggle = (label: string, checked: boolean) => {
     const picked = checked ? [...selection.picked, label] : selection.picked.filter((picked) => picked !== label)
@@ -317,9 +319,11 @@ function QuestionFields({
         <p className="harness-ui-ask-note" role="status">
           {skipped
             ? 'Skipped: the agent decides this one.'
-            : question.multiSelect
-              ? 'Choose any that apply.'
-              : 'Choose one.'}
+            : textOnly
+              ? 'Type your answer.'
+              : question.multiSelect
+                ? 'Choose any that apply.'
+                : 'Choose one.'}
         </p>
         {canSkip ? (
           <Button
@@ -361,41 +365,56 @@ function QuestionFields({
             </div>
           )
         })}
-        {/* Once opened, the field takes the label's place on the same row
-            and stays; the words "Something else" stay for the screen
-            reader. Unticked, it keeps its text but sits back. */}
-        <div
-          className="harness-ui-ask-option"
-          data-other={otherShown || otherChecked || undefined}
-          data-other-off={(otherShown || otherChecked) && !otherChecked ? '' : undefined}
-        >
-          <Checkbox
-            className="harness-ui-ask-choice"
-            label={
-              <span className={otherShown || otherChecked ? 'harness-ui-ask-sr' : undefined}>Something else</span>
-            }
-            checked={otherChecked}
-            disabled={locked}
-            aria-controls={otherShown || otherChecked ? otherId : undefined}
-            onChange={(event) => toggleOther(event.currentTarget.checked)}
-          />
-          {otherShown || otherChecked ? null : <span className="harness-ui-ask-desc">Write your own answer</span>}
-          {otherShown || otherChecked ? (
+        {textOnly ? (
+          <div className="harness-ui-ask-option" data-other>
+            <Input
+              className="harness-ui-ask-other-input"
+              value={selection.other ?? ''}
+              disabled={locked}
+              onChange={setOther}
+              placeholder="Type your answer"
+              aria-label="Your answer"
+              autoComplete="off"
+            />
+          </div>
+        ) : question.freeText === false ? null : (
+          // Other keeps its two lines whatever its state, so picking it never
+          // moves the card: the label stays, and on its second line the field
+          // takes the place of "Write your own answer" (a cross-fade in the
+          // same slot). Once opened the field stays; unticked, it keeps its
+          // text but sits back.
+          <div
+            className="harness-ui-ask-option"
+            data-other={otherShown || otherChecked || undefined}
+            data-other-off={(otherShown || otherChecked) && !otherChecked ? '' : undefined}
+          >
+            <Checkbox
+              className="harness-ui-ask-choice"
+              label="Something else"
+              checked={otherChecked}
+              disabled={locked}
+              aria-controls={otherShown || otherChecked ? otherId : undefined}
+              onChange={(event) => toggleOther(event.currentTarget.checked)}
+            />
             <div className="harness-ui-ask-other">
-              <Input
-                id={otherId}
-                className="harness-ui-ask-other-input"
-                value={otherChecked ? (selection.other ?? draft) : draft}
-                disabled={locked}
-                onChange={setOther}
-                placeholder="Type your own answer"
-                aria-label="Your own answer"
-                autoComplete="off"
-                autoFocus={focusOther}
-              />
+              {otherShown || otherChecked ? (
+                <Input
+                  id={otherId}
+                  className="harness-ui-ask-other-input"
+                  value={otherChecked ? (selection.other ?? draft) : draft}
+                  disabled={locked}
+                  onChange={setOther}
+                  placeholder="Type your own answer"
+                  aria-label="Your own answer"
+                  autoComplete="off"
+                  autoFocus={focusOther}
+                />
+              ) : (
+                <span className="harness-ui-ask-desc">Write your own answer</span>
+              )}
             </div>
-          ) : null}
-        </div>
+          </div>
+        )}
       </div>
     </fieldset>
   )
@@ -449,7 +468,7 @@ function QuestionSummary({
             <span className="harness-ui-ask-summary-text">
               <span>
                 <span className="harness-ui-ask-sr">Chosen: </span>
-                Something else: {other}
+                {question.options.length === 0 ? other : `Something else: ${other}`}
               </span>
             </span>
           </li>

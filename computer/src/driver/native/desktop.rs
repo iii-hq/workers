@@ -13,7 +13,7 @@
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use xcap::Monitor;
 
-use super::{Btn, Grab, pin_process_dpi};
+use super::{Btn, Grab, UNKNOWN_KEY, pin_process_dpi};
 use crate::driver::DisplayInfo;
 
 /// macOS permission gates. Two things macOS silently degrades instead of
@@ -229,7 +229,13 @@ fn with_enigo(f: impl FnOnce(&mut Enigo) -> Result<(), String>) -> Result<(), St
 }
 
 fn input_err(e: enigo::InputError) -> String {
-    format!("input failed: {e}")
+    match e {
+        // Its message holds the character.
+        enigo::InputError::Mapping(_) => {
+            "input failed: a character has no key on this keyboard".to_string()
+        }
+        e => format!("input failed: {e}"),
+    }
 }
 
 pub fn click(_: &Conn, at: (i32, i32), b: Btn, count: u8) -> Result<(), String> {
@@ -566,11 +572,7 @@ fn key_for(name: &str) -> Result<Key, String> {
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Key::Unicode(c),
                 _ => {
-                    return Err(format!(
-                        "unknown key '{other}' (a single character, or one of enter, tab, escape, \
-                         backspace, delete, space, up, down, left, right, home, end, pageup, \
-                         pagedown, f1-f12, cmd, ctrl, alt, shift)"
-                    ));
+                    return Err(UNKNOWN_KEY.to_string());
                 }
             }
         }

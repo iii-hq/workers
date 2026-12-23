@@ -38,8 +38,8 @@ import {
   Puzzle,
   SquareFunction,
   TriangleAlert,
-} from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+} from '@iii-workers/icons'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { TokenIcon } from '../page/agent-fields'
 import { frontmatterBody } from '../page/frontmatter'
 import {
@@ -100,19 +100,23 @@ export function PlanHeader({
   title,
   plan,
   onBack,
+  backLabel,
   badges,
 }: {
   title: ReactNode
   plan: Plan
   onBack?: () => void
+  backLabel?: string
   badges?: ReactNode
 }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { if (backLabel) heading.current?.focus() }, [backLabel])
   const author = plan.author
   return (
     <header className="dir-ui-kit-head">
       <div className="dir-ui-kit-head-top">
-        {onBack ? <BackButton onClick={onBack} /> : null}
-        <h2 className="dir-ui-kit-title">{title}</h2>
+        {onBack ? <BackButton label={backLabel} onClick={onBack} /> : null}
+        <h2 ref={heading} tabIndex={-1} className="dir-ui-kit-title">{title}</h2>
         {badges}
         <span className="dir-ui-kit-head-mark">
           <KitMark />
@@ -227,7 +231,7 @@ export function BlockedBlock({ issues }: { issues: Issue[] }) {
       </header>
       <ul className="dir-ui-kit-issues">
         {issues.map((issue) => (
-          <li key={issue.code + (issue.path ?? '')}>
+          <li key={issue.code + (issue.path ?? '') + issue.message}>
             <IssueText issue={issue} />
           </li>
         ))}
@@ -260,7 +264,7 @@ export function WarningList({ issues }: { issues: Issue[] }) {
       </header>
       <ul className="dir-ui-kit-issues">
         {rest.map((issue) => (
-          <li key={issue.code + (issue.path ?? '')}>
+          <li key={issue.code + (issue.path ?? '') + issue.message}>
             <IssueText issue={issue} />
           </li>
         ))}

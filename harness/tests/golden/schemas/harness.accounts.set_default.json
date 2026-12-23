@@ -1,0 +1,113 @@
+{
+  "function_id": "harness::accounts::set_default",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`set_default`'s request (contract §2.9): the families' own, with `now` (harness-hub D394), which only the facade reads.",
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "harness": {
+        "type": "string"
+      },
+      "now": {
+        "description": "claude-code: when the switch waits for the Chat's conversations alone, also stop what holds it (an answer under way, sub-agents) in those conversations. When anything else holds it (a terminal, a window, a `claude --bg` started by hand, a conversation that went to work after that), nothing stops: the answer is `waiting`, with it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "account",
+      "harness"
+    ],
+    "title": "SetDefaultRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SwitchState": {
+        "oneOf": [
+          {
+            "enum": [
+              "switched"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The switch waits for the agents on the new account's folder (`switch.pending` shows it).",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It already was the default.",
+            "enum": [
+              "unchanged"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "after_turn": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "default": {
+        "description": "The default account now (the old one while the switch waits).",
+        "type": "string"
+      },
+      "following": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "restarted": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "sessions_error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "$ref": "#/definitions/SwitchState"
+      },
+      "waiting_for": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "waiting_for_sessions": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "after_turn",
+      "default",
+      "following",
+      "restarted",
+      "state",
+      "waiting_for",
+      "waiting_for_sessions"
+    ],
+    "title": "SetDefaultResponse",
+    "type": "object"
+  }
+}

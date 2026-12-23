@@ -45,6 +45,18 @@
           "string",
           "null"
         ]
+      },
+      "use_user_token": {
+        "default": false,
+        "description": "Upload with the configured user token (`xoxp-`), as that person, instead of the bot. Default false; with no `bot_token` the user token is used.",
+        "type": "boolean"
+      },
+      "workspace": {
+        "description": "The configured Slack workspace to upload to (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

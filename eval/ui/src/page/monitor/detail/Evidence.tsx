@@ -14,7 +14,7 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Check, ChevronDown, ChevronRight, Info, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Info, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import { entryLabel, shortHash } from '../../../model'
 import type { CoverageLevel, JsonValue, MonitorLimits, SessionEvidence, Snapshot } from '../../../types'

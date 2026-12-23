@@ -20,18 +20,18 @@
  * section of ../../styles.css.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type {
   FunctionCallMessage,
   FunctionCallRenderer,
   Host,
 } from '@iii-dev/console-ui'
-import { unwrapEnvelope } from '@iii-dev/console-ui/format'
+import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
 
-import { animateSvgDrawIn } from '../lib/draw'
-import { loadMermaid, mermaidInitConfig } from '../lib/loaders'
+import { displaySvg, svgName, svgUrl } from '../lib/draw'
+import { initMermaid, loadMermaid } from '../lib/loaders'
 import { CANVAS_FUNCTION_IDS } from '../lib/types'
 import {
   CANVAS_PREFIX,
@@ -390,7 +390,12 @@ function MermaidCard({
       }
     >
       {view.source ? (
-        <MermaidDiagram host={host} source={view.source} canvasId={view.id} />
+        <MermaidDiagram
+          host={host}
+          source={view.source}
+          name={view.name}
+          canvasId={view.id}
+        />
       ) : (
         <div className="canvas-call__note">no source in this payload</div>
       )}
@@ -410,54 +415,44 @@ let renderSeq = 0
 function MermaidDiagram({
   host,
   source,
+  name,
   canvasId,
 }: {
   host: Host
   source: string
+  name?: string | null
   canvasId?: string | null
 }) {
   const theme = host.useTheme()
   const [state, setState] = useState<
     | { status: 'loading' }
-    | { status: 'done'; svg: string }
+    | { status: 'done'; picture: { src: string; name: string } }
     | { status: 'error'; message: string }
   >({ status: 'loading' })
 
   useEffect(() => {
     let alive = true
     setState({ status: 'loading' })
-    loadMermaid(host)
+    loadMermaid()
       .then(async ({ mermaid }) => {
-        mermaid.initialize(mermaidInitConfig(theme))
+        initMermaid(mermaid, theme)
         const { svg } = await mermaid.render(
           `canvas-call-${++renderSeq}`,
           source,
         )
-        if (alive) setState({ status: 'done', svg })
+        const shown = displaySvg(svg)
+        const picture = { src: svgUrl(shown), name: svgName(shown) }
+        if (alive) setState({ status: 'done', picture })
       })
       .catch((error: unknown) => {
         if (alive) {
-          setState({
-            status: 'error',
-            message: error instanceof Error ? error.message : String(error),
-          })
+          setState({ status: 'error', message: errorMessage(error) })
         }
       })
     return () => {
       alive = false
     }
-  }, [host, source, theme])
-
-  // Draw-on: every fresh render sketches itself in, so a diagram landing
-  // in the transcript looks drawn, not pasted.
-  const diagramRef = useRef<HTMLButtonElement | null>(null)
-  const lastAnimatedRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (state.status !== 'done') return
-    if (lastAnimatedRef.current === state.svg) return
-    lastAnimatedRef.current = state.svg
-    if (diagramRef.current) animateSvgDrawIn(diagramRef.current)
-  }, [state])
+  }, [source, theme])
 
   if (state.status === 'loading') {
     return (
@@ -476,14 +471,16 @@ function MermaidDiagram({
   }
   return (
     <button
-      ref={diagramRef}
       type="button"
       className="canvas-call__diagram"
       title="open in canvas"
       onClick={() => openCanvasPage(host, canvasId)}
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: mermaid output under securityLevel 'strict'
-      dangerouslySetInnerHTML={{ __html: state.svg }}
-    />
+    >
+      <img
+        src={state.picture.src}
+        alt={name ? `${name}: ${state.picture.name}` : state.picture.name}
+      />
+    </button>
   )
 }
 
@@ -665,7 +662,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>{CANVAS_PREFIX}</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>
+      <span style={{ color: 'var(--color-ink)' }}>
         {functionId.slice(CANVAS_PREFIX.length)}
       </span>
     </>

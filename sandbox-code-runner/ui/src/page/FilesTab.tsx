@@ -24,7 +24,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronRight, Download, File, Folder } from 'lucide-react'
+import { ChevronRight, Download, File, Folder } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { asRecord } from '../lib/payload'
 import { decodeBase64, parseExecResult, quoteShellArg } from './exec'

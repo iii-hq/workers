@@ -155,7 +155,7 @@ describe('ConfirmDialog with an action that takes time', () => {
   it('scrolls a long text and keeps the actions on screen', () => {
     mountDialog(async () => {})
     const body = dialog()
-    expect(body?.className).toContain('max-h-[85vh]')
+    expect(body?.className).toContain('max-h-[85dvh]')
     expect(body?.className).toContain('flex-col')
     const text = body?.querySelector('h2')?.parentElement
     expect(text?.className).toContain('overflow-y-auto')

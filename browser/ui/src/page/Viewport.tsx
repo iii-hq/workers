@@ -1,11 +1,13 @@
 import * as ConsoleUi from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type BrowserClickOptions, type BrowserPickHint, elementLabel } from '../lib/browser'
 import { cn } from '../lib/cn'
 import type { Annotation } from './annotations'
+import type { LiveStream } from '../lib/live-stream'
 import { createHintScheduler, type HintScheduler } from './hint-scheduler'
+import { streamPoint, useStreamInput } from './stream-input'
 import type { LiveFrame } from './useLiveFrames'
 
 /** Annotate mode: the frame is frozen, clicks drop pins instead of reaching
@@ -106,6 +108,35 @@ function renderedImageRect(img: HTMLImageElement): RenderedImageRect | null {
   }
 }
 
+let edgeCanvas: OffscreenCanvasRenderingContext2D | null | undefined
+
+/** Where the pane is larger than the shown frame (it just grew, and the
+ * frame of the new size is a moment away), fill it with the page's own
+ * colour at that edge, the way a window shows its page background before
+ * the page repaints. */
+function fillEdges(video: HTMLVideoElement, surface: HTMLElement) {
+  const vw = video.videoWidth
+  const vh = video.videoHeight
+  const box = video.getBoundingClientRect()
+  const wider = surface.clientWidth > box.width + 1
+  const taller = surface.clientHeight > box.height + 1
+  if (vw <= 0 || vh <= 0 || (!wider && !taller)) return
+  if (edgeCanvas === undefined) {
+    edgeCanvas =
+      typeof OffscreenCanvas === 'undefined'
+        ? null
+        : new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
+  }
+  if (!edgeCanvas) return
+  try {
+    const x = wider ? vw - 3 : Math.floor(vw / 2)
+    const y = wider ? Math.floor(vh / 2) : vh - 3
+    edgeCanvas.drawImage(video, x, y, 1, 1, 0, 0, 1, 1)
+    const [r, g, b] = edgeCanvas.getImageData(0, 0, 1, 1).data
+    surface.style.backgroundColor = `rgb(${r}, ${g}, ${b})`
+  } catch {}
+}
+
 interface ViewportProps {
   frame: LiveFrame | null
   loading: boolean
@@ -127,6 +158,16 @@ interface ViewportProps {
   /** The pointer entered or focus landed on the surface: the pane is in use,
    * so it may claim the shared viewport back (another pane sized it). */
   onEngage?: () => void
+  /** The WebRTC live view (connecting or live): its `<video>` sits over the
+   * last screencast frame and shows once frames arrive. */
+  stream?: LiveStream | null
+  /** The stream's frames are on screen: input goes to it raw. */
+  streamLive?: boolean
+  /** The tab's viewport follows this pane: the live picture is drawn at
+   * one CSS pixel per page pixel from the top left, the way a window
+   * shows its page, so a resize clips or reveals the edge instead of
+   * zooming the whole page until the new frame arrives. */
+  anchored?: boolean
 }
 
 export function Viewport({
@@ -142,10 +183,55 @@ export function Viewport({
   annotation = null,
   onSurfaceResize,
   onEngage,
+  stream = null,
+  streamLive = false,
+  anchored = false,
 }: ViewportProps) {
   const surfaceRef = useRef<HTMLDivElement>(null)
   const annotating = annotation !== null
   const imgRef = useRef<HTMLImageElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  // Live over WebRTC: input goes raw to the stream (stream-input.ts) and
+  // every act-based handler below stands down.
+  const streaming = !!stream && streamLive && !annotating
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+  useStreamInput(surfaceRef, videoRef, stream, streaming)
+  // The stream paints into this pane's <video>. Annotating swaps the video
+  // for a frozen frame and mounts a new one after, so it attaches again.
+  useEffect(() => {
+    if (!stream || annotating) return
+    stream.attach(videoRef.current)
+    return () => stream.attach(null)
+  }, [stream, annotating])
+
+  // Anchored: the <video> box is the shown frame's own CSS size (its
+  // pixels over the stream's density), pinned to the top left. Set on the
+  // element directly as frames change size, never through a render.
+  const pinned = anchored && !!stream && streamLive && !annotating
+  useEffect(() => {
+    const video = videoRef.current
+    const surface = surfaceRef.current
+    if (!pinned || !video || !stream || !surface) return
+    const fit = () => {
+      if (video.videoWidth <= 0 || video.videoHeight <= 0) return
+      const d = stream.densityOf(video.videoWidth, video.videoHeight)
+      video.style.width = `${video.videoWidth / d}px`
+      video.style.height = `${video.videoHeight / d}px`
+      fillEdges(video, surface)
+    }
+    fit()
+    video.addEventListener('resize', fit)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fillEdges(video, surface))
+    observer?.observe(surface)
+    return () => {
+      video.removeEventListener('resize', fit)
+      observer?.disconnect()
+      video.style.width = ''
+      video.style.height = ''
+      surface.style.backgroundColor = ''
+    }
+  }, [pinned, stream])
 
   const frameRef = useRef(frame)
   frameRef.current = frame
@@ -175,7 +261,13 @@ export function Viewport({
   }, [])
 
   /** Client point -> page-viewport point, null outside the rendered image. */
+  const streamRef = useRef(stream)
+  streamRef.current = stream
   const mapToPage = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
+    if (streamingRef.current && streamRef.current) {
+      const pt = streamPoint(videoRef.current, streamRef.current, clientX, clientY)
+      return pt ? { x: Math.round(pt.x), y: Math.round(pt.y) } : null
+    }
     const current = frameRef.current
     const img = imgRef.current
     if (!current || !img || current.width <= 0 || current.height <= 0) {
@@ -205,7 +297,7 @@ export function Viewport({
   }, [annotating, clearPendingClick])
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (annotating) return
+    if (annotating || streamingRef.current) return
     const pt = mapToPage(e.clientX, e.clientY)
     if (!pt) return
     if (e.detail >= 2) {
@@ -220,7 +312,7 @@ export function Viewport({
   }
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (annotating) return
+    if (annotating || streamingRef.current) return
     clearPendingClick()
     const pt = mapToPage(e.clientX, e.clientY)
     if (!pt) return
@@ -228,6 +320,7 @@ export function Viewport({
   }
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (streamingRef.current) return
     const pt = mapToPage(e.clientX, e.clientY)
     if (!pt) return
     e.preventDefault()
@@ -248,6 +341,7 @@ export function Viewport({
     if (!surface) return
     const accum = wheelAccumRef.current
     const onWheel = (e: WheelEvent) => {
+      if (streamingRef.current) return
       const pt = mapToPage(e.clientX, e.clientY)
       if (!pt) return
       e.preventDefault()
@@ -279,7 +373,7 @@ export function Viewport({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     // Annotate mode owns the keyboard: Escape bubbles to the page-level
     // listener that exits the mode; nothing forwards to the page.
-    if (annotating) return
+    if (annotating || streamingRef.current) return
     // The page wants Tab and Escape, which is exactly what a keyboard user
     // needs to leave with. Shift+Escape is reserved as the way out and
     // never reaches the page.
@@ -402,13 +496,13 @@ export function Viewport({
       onPaste={(e) => {
         // Cmd/Ctrl+V is left to the browser (chords never forward), so the
         // clipboard arrives here as a paste event: forward it as typed text.
-        if (annotating) return
+        if (annotating || streamingRef.current) return
         const text = e.clipboardData.getData('text/plain')
         if (!text) return
         e.preventDefault()
         onTextInput(text)
       }}
-      className={cn('br-ui-vp', annotating && 'is-annotating')}
+      className={cn('br-ui-vp', annotating && 'is-annotating', streaming && 'is-streaming')}
     >
       {frame && annotation && ConsoleUi.AnnotationLayer ? (
         <ConsoleUi.AnnotationLayer
@@ -435,14 +529,36 @@ export function Viewport({
             className="br-ui-vp-img"
           />
         </ConsoleUi.AnnotationLayer>
-      ) : frame ? (
-        <img
-          ref={imgRef}
-          src={frame.dataUrl}
-          alt="live view of the current page"
-          draggable={false}
-          className="br-ui-vp-img"
-        />
+      ) : frame || stream ? (
+        <>
+          {frame ? (
+            <img
+              ref={imgRef}
+              src={frame.dataUrl}
+              alt="live view of the current page"
+              draggable={false}
+              className="br-ui-vp-img"
+            />
+          ) : null}
+          {stream ? (
+            <video
+              ref={videoRef}
+              aria-label="live view of the current page"
+              muted
+              playsInline
+              autoPlay
+              disablePictureInPicture
+              disableRemotePlayback
+              className={cn('br-ui-vp-video', streamLive && 'is-live', pinned && 'is-anchored')}
+            />
+          ) : null}
+          {!frame && !streamLive ? (
+            <div className="br-ui-vp-loading br-ui-vp-loading-over" role="status">
+              <LoaderCircle size={16} aria-hidden className={uiClasses.spin} />
+              <span>{emptyLabel}</span>
+            </div>
+          ) : null}
+        </>
       ) : (
         error ? (
           <div className="br-ui-vp-empty">

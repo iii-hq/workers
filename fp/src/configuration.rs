@@ -36,7 +36,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: CONFIG_ID,
         name: "fp",
-        description: "fp worker settings — whether fp::pipe usage guidance is injected into agent system prompts (on by default).",
+        description: "How agents learn to use fp::pipe.",
         schema: FpConfig::json_schema(),
         default_value: FpConfig::default().to_json(),
     }

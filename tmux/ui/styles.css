@@ -165,7 +165,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold);
   }
   .tmux-subagent-scroll {
     flex: 1;
@@ -189,7 +189,7 @@
     color: var(--color-muted-foreground);
     font-size: 12px;
   }
-  .tmux-step-label { font-weight: 600; }
+  .tmux-step-label { font-weight: var(--font-weight-semibold); }
   .tmux-step-time { margin-left: auto; font-size: 11px; }
   .tmux-step-text {
     margin-top: 4px;
@@ -204,7 +204,7 @@
     overflow: auto;
     margin-left: 22px;
     padding: 6px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--color-card-highlight);
     font-family: var(--font-mono);
     font-size: 12px;

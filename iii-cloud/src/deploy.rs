@@ -773,6 +773,17 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                 "The check does not exist, is of another environment, or has a blocking problem.",
             )
         })?;
+    // No value reached iii cloud since the check: its plan read the names set then, and the
+    // deployment's plan would not be it (a push made now would be cancelled at validation).
+    if ctx.store.read(|s| s.values_changed_since(&check.id)) {
+        return Err(CloudError::new(
+            "VALUES_CHANGED",
+            format!(
+                "Values were saved for {} after this check, and iii cloud's plan reads them. Check again, then deploy.",
+                sel.env.name
+            ),
+        ));
+    }
     // The source or compose file the check was made for is still the workspace's.
     if !ctx.store.read(|s| s.source_unchanged(&check.id)) {
         return Err(CloudError::new(

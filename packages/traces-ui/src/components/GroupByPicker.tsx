@@ -7,7 +7,7 @@
 // highlight, Enter commits, Escape closes; the list is an ARIA listbox the
 // search input controls.
 
-import { Check, ChevronDown, Layers, Search } from 'lucide-react'
+import { Check, ChevronDown, Layers, Search } from '@iii-workers/icons'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { GroupByOption } from '../lib/groupTraces'
 import { Button } from '../ui/shadcn/button'

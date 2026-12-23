@@ -19,7 +19,7 @@ vi.mock('../../function-call/ScaffoldView', () => ({
 }))
 vi.mock('../index', () => ({ ShellExplorerPage: () => null }))
 vi.mock('../ShellTurnSummary', () => ({ ShellTurnSummary: () => null }))
-vi.mock('../WorktreeSwitcher', () => ({ createWorktreeSwitcher: () => () => null }))
+vi.mock('../BranchPicker', () => ({ createBranchPicker: () => () => null }))
 
 describe('terminal output router lifecycle', () => {
   it('owns one router for the loaded UI asset and disposes it on teardown', () => {

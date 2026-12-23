@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Pressable } from '@/components/ui/Pressable'
 
 export type FilesystemAccessAction = 'once' | 'session' | 'always' | 'deny'
 
@@ -96,8 +97,6 @@ export function FilesystemAccessPrompt({
         data-approval-actions=""
       >
         <Button
-          variant="primary"
-          size="sm"
           onClick={() => void run('once')}
           disabled={disabled || !!submitting}
         >
@@ -106,16 +105,14 @@ export function FilesystemAccessPrompt({
         {onceOnly ? null : (
           <>
             <Button
-              variant="pill"
-              size="sm"
+              variant="secondary"
               onClick={() => void run('session')}
               disabled={disabled || !!submitting}
             >
               {submitting === 'session' ? 'allowing…' : 'allow this session'}
             </Button>
             <Button
-              variant="pill"
-              size="sm"
+              variant="secondary"
               onClick={() => setConfirmOpen(true)}
               disabled={disabled || !!submitting}
             >
@@ -124,8 +121,7 @@ export function FilesystemAccessPrompt({
           </>
         )}
         <Button
-          variant="pill"
-          size="sm"
+          variant="secondary"
           onClick={() => void run('deny')}
           disabled={disabled || !!submitting}
         >
@@ -143,13 +139,12 @@ export function FilesystemAccessPrompt({
       ) : null}
 
       {onManage ? (
-        <button
-          type="button"
+        <Pressable
           onClick={onManage}
           className="self-start font-mono text-meta text-ink-faint hover:text-ink hover:underline underline-offset-2"
         >
           manage filesystem access…
-        </button>
+        </Pressable>
       ) : null}
 
       <ConfirmDialog

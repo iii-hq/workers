@@ -1,0 +1,243 @@
+{
+ "Milestone": {
+  "file": "milestone",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Minus": {
+  "file": "minus",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Monitor": {
+  "file": "monitor",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyId": 18144,
+  "iconlyName": "monitor display stand"
+ },
+ "Moon": {
+  "file": "moon",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Moon"
+ },
+ "Mountain": {
+  "file": "mountain",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MousePointerClick": {
+  "file": "mouse-pointer-click",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Mouse cursor"
+ },
+ "Move": {
+  "file": "move",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Music": {
+  "file": "music",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Song notes"
+ },
+ "Network": {
+  "file": "network",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "NotebookPen": {
+  "file": "notebook-pen",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Edit Square",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Orbit": {
+  "file": "orbit",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Saturn"
+ },
+ "Package": {
+  "file": "package",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Cube"
+ },
+ "PackageOpen": {
+  "file": "package-open",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PackagePlus": {
+  "file": "package-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Palette": {
+  "file": "palette",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Color palette"
+ },
+ "PanelBottom": {
+  "file": "panel-bottom",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelLeft": {
+  "file": "panel-left",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Panel",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "PanelLeftClose": {
+  "file": "panel-left-close",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelLeftOpen": {
+  "file": "panel-left-open",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelRight": {
+  "file": "panel-right",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelRightClose": {
+  "file": "panel-right-close",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelRightOpen": {
+  "file": "panel-right-open",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelTop": {
+  "file": "panel-top",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PanelsTopLeft": {
+  "file": "panels-top-left",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Paperclip": {
+  "file": "paperclip",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Attach"
+ },
+ "Pause": {
+  "file": "pause",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Pause"
+ },
+ "PenLine": {
+  "file": "pen-line",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Edit",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Pin": {
+  "file": "pin",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "PinOff": {
+  "file": "pin-off",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Play": {
+  "file": "play",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Play",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Plug": {
+  "file": "plug",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Power outlet"
+ },
+ "Plus": {
+  "file": "plus",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Power": {
+  "file": "power",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Power button"
+ },
+ "Puzzle": {
+  "file": "puzzle",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "QrCode": {
+  "file": "qr-code",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "QR code"
+ },
+ "Radar": {
+  "file": "radar",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Radio": {
+  "file": "radio",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Radio"
+ },
+ "RadioTower": {
+  "file": "radio-tower",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Receipt": {
+  "file": "receipt",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Receipt bill"
+ },
+ "RefreshCw": {
+  "file": "refresh-cw",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyId": 27925,
+  "iconlyName": "Refresh-2",
+  "note": "round clockwise arrow; replaced the flat loop (Refresh) 2026-12-10"
+ },
+ "Regex": {
+  "file": "regex",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Replace": {
+  "file": "replace",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Swap",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "ReplaceAll": {
+  "alias": "Replace"
+ }
+}

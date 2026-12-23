@@ -91,7 +91,9 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
     ONE subagent for the app code, as the "Fix loop" of `iii-cloud` says.
   - A Postgres: the managed database, as "Databases" in `iii-cloud` says.
   - A credential the app reads (a password, a key, a token) becomes
-    `${NAME}`. Never copy its value from the files it runs with today: the
+    `${NAME}`, or stays `secret://NAME` where the app already resolves it
+    through the `secrets` worker (iii cloud gives the value to that worker for
+    the containers that name it). Never copy its value from the files it runs with today: the
     page asks the person for it. A setting that is not secret stays a
     literal or `${NAME:-default}`.
 
@@ -188,16 +190,16 @@ A database URL is not a secret. Follow the "Databases" rule of `iii-cloud`: add 
 
 Values are the person's, set on the page (Secrets & variables, and its
 "values need you" row). Do not ask for them or list them: say in one sentence that the page waits for values. A secret the person types goes to iii cloud and
-to the local `.env`; you only see `set`, `left_empty` or `failed`.
+to the local `.env` (not a name read only through the `secrets` worker: the run here takes that one from the person's own `secrets` worker); you only see `set`, `left_empty` or `failed`.
 
-With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state stays `waiting`: the person signs in with the browser on the page, or sets the value on iii cloud's website. `local: "skipped"` means nothing was written to the `.env`: git tracks it, or the cloud took the value and the compose file does not read `${NAME}`; a multi-line value is stored in iii cloud and skips the `.env` too. Never ask for a value in chat, even when the person offers, and never repeat one.
+With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state stays `waiting`: the person signs in with the browser on the page, or sets the value on iii cloud's website. `local: "skipped"` means nothing was written to the `.env`: `local_skipped` says why (git tracks it, the compose file does not read `${NAME}`, or `vault`: it is read only through the `secrets` worker); a multi-line value is stored in iii cloud and skips the `.env` too. Never ask for a value in chat, even when the person offers, and never repeat one.
 
 ## 8. The local run
 
 Call `iii-cloud::check {run: true}`. It installs, builds, runs the release
 command, starts the compose file with the cloud's engine, waits for every
 worker and the routes, and calls the healthcheck. It waits for the run itself (up to 240 s). When the call returns with
-`run.status: "running"`, wake on that run, never `sleep`, with an expiry near `run_timeout_s`:
+`run.status: "running"`, observe that run, never `sleep`, with an expiry near `run_timeout_s`:
 
 ```
 harness::observe {function_id: "iii-cloud::on-change",
@@ -245,7 +247,7 @@ is pinned to what you checked: the merged tree must equal the checked commit's
 tree, and its first parent must be the base. If the person merges on GitHub
 instead, tell them to confirm the waiting deployment on the page ("Confirm
 deploy"). When the page reports `MAIN_MOVED`, `PR_HEAD_CHANGED`,
-`SOURCE_CHANGED` or `PLAN_CHANGED`, the plan is old: check again. `PUSH_STILL_RUNNING` means the
+`SOURCE_CHANGED`, `VALUES_CHANGED` or `PLAN_CHANGED`, the plan is old: check again. `PUSH_STILL_RUNNING` means the
 plan changed but iii cloud could not cancel the merged commit's deployment:
 watch it.
 

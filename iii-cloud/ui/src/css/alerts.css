@@ -1,10 +1,10 @@
 /* Alerts (canvas Alert1, Phone-Alert): what iii cloud says over any console screen. The layer lets clicks through, so
-   the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right under the
-   header. A phone (data-phone): one white band across the top, 44px targets. */
+   the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right, 5 px under the
+   header, over the tab strip. A phone (data-phone): one white band across the top, 44px targets. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts {
   position: fixed;
-  top: 100px;
-  right: 20px;
+  top: 61px;
+  right: 16px;
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -14,24 +14,61 @@
   pointer-events: auto;
   font-variant-numeric: tabular-nums;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-alerts-head {
-  align-self: flex-end;
+/* Desktop: one card; its alerts are rows, its foot band says what is left and what Esc does. */
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard {
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert + .iii-cloud-alert {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 2px 2px 12px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
-  background: var(--color-panel-raised);
-  font-size: 12px;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 37px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
   color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-more:hover {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc [data-slot='kbd'] {
+  padding-inline: 5.5px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert {
   display: grid;
   grid-template-columns: 10px minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: 12px;
   align-items: start;
-  padding: 12px 12px 12px 14px;
+  padding: 14px 14px 14px 16px;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
@@ -45,26 +82,49 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-body {
   display: flex;
   flex-direction: column;
-  gap: 3px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-title {
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  line-height: 22.4px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-meta {
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 17px;
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-detail {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20.15px;
+  color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 10px;
+}
+/* The card's close is a bare 14 px ×, with a 28 px hit area. */
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert > button {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert > button::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert > button svg {
+  width: 14px;
+  height: 14px;
 }
 /* A phone: the band is white across the top edge, and each target is 44px. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts[data-phone] {

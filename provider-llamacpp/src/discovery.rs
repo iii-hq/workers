@@ -7,7 +7,8 @@
 //! with no `--api-key` at all — and the catalog is only pruned on an actual
 //! 401/403 from the server (an operator-configured key we don't have).
 use crate::config::{
-    DEFAULT_API_URL_CANDIDATES, DEFAULT_MAX_TOKENS, credential_parts, remember_probed_api_url,
+    DEFAULT_API_URL_CANDIDATES, DEFAULT_MAX_TOKENS, chat_endpoint, credential_parts,
+    remember_probed_api_url,
 };
 use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
@@ -97,6 +98,7 @@ fn enrich(id: &str, model_context_length: Option<u64>, props: &Props) -> Model {
         supports_structured_output: Some(true),
         thinking_budgets: None,
         pricing: None, // self-hosted
+        inputs: None,
         speech: None,
         speeds: None,
     }
@@ -285,7 +287,7 @@ async fn fetch_live_models(
 /// desktop app's.
 pub fn probe_order(configured: Option<&str>) -> Vec<String> {
     match configured.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(url) => vec![url.to_string()],
+        Some(url) => vec![chat_endpoint(url)],
         None => DEFAULT_API_URL_CANDIDATES
             .iter()
             .map(|u| u.to_string())
@@ -445,6 +447,17 @@ mod tests {
                 "http://127.0.0.1:9931/v1/chat/completions".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn a_base_api_url_reaches_models_and_props() {
+        // `…/v1` derived `/v1/props`, a 404 that silently dropped the window
+        // and the vision flag.
+        for api_url in ["http://h:8080/v1", "http://h:8080"] {
+            let url = &probe_order(Some(api_url))[0];
+            assert_eq!(models_url(url), "http://h:8080/v1/models");
+            assert_eq!(props_url(url), "http://h:8080/props");
+        }
     }
 
     #[test]

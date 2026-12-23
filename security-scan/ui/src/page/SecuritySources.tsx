@@ -1,5 +1,5 @@
 import { Badge, Button, Eyebrow, SegmentedControl, StatusPanel, uiClasses } from '@iii-dev/console-ui'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
 import {
   alertMatchLabel,

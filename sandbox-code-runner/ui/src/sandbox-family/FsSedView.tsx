@@ -13,7 +13,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@iii-dev/console-ui'
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { type FsSedFileResult, fsSedRequestSchema, fsSedResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'
 
@@ -77,13 +77,15 @@ function SedResultsTable({ results, totalReplacements }: SedResultsTableProps) {
                 <span className="cr-fam-accent">ok</span>
               ) : r.error ? (
                 <Tooltip>
-                  <TooltipTrigger asChild>
-                    {/* A real button so keyboard users can reach the
-                        tooltip; the class carries the reset. */}
-                    <button type="button" className="cr-fam-sed-err" aria-label={`error for ${r.path}: ${r.error}`}>
-                      <TriangleAlert size={16} aria-hidden /> err
-                    </button>
-                  </TooltipTrigger>
+                  {/* A real button so keyboard users can reach the
+                      tooltip; the class carries the reset. */}
+                  <TooltipTrigger
+                    render={
+                      <button type="button" className="cr-fam-sed-err" aria-label={`error for ${r.path}: ${r.error}`}>
+                        <TriangleAlert size={16} aria-hidden /> err
+                      </button>
+                    }
+                  />
                   <TooltipContent>{r.error}</TooltipContent>
                 </Tooltip>
               ) : (

@@ -425,6 +425,8 @@ pub struct EnvConfig {
     /// (cargo, rustup, git, node) need this to find PATH/HOME/CARGO_HOME.
     /// WARNING: it also forwards any secrets in the worker's env to every
     /// command — run the worker with a clean environment if that matters.
+    /// Even then a command gets no `III_URL`, `III_COMPOSE_*` or
+    /// `III_CONFIG_NAME` unless `allow` lists the key.
     /// When false (the default), children start from a clean env containing
     /// only the keys listed in `allow`, plus the engine's telemetry opt-outs
     /// (`III_TELEMETRY_ENABLED`, `III_TELEMETRY_DEV` and the CI markers) when

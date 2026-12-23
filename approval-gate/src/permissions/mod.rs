@@ -73,22 +73,12 @@ impl Permissions {
         for (idx, spec) in specs.iter().enumerate() {
             let rule = compile_rule(spec, idx)?;
             if !seen.insert(rule.rule_id.clone()) {
-                warn!(rule_id = %rule.rule_id, "duplicate rule_id in approval-gate rules");
+                // By place: a shorthand's id is its pattern, which is not logged.
+                warn!(rule = idx, "duplicate rule_id in approval-gate rules");
             }
             rules.push(rule);
         }
         Ok(Self { rules })
-    }
-
-    /// Tolerant compile: skip invalid entries; return empty on total failure.
-    pub fn compile_tolerant(specs: &[RuleSpec]) -> Self {
-        match Self::compile(specs) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, "failed to compile permission rules; using empty policy");
-                Self::empty()
-            }
-        }
     }
 
     pub fn check(&self, function_id: &str, args: &Value, mode: PermissionMode) -> Decision {
@@ -134,6 +124,36 @@ impl Permissions {
         Decision::NeedsApproval
     }
 
+    /// Whether a rule that could apply to a call of `function_id` in `mode`
+    /// constrains its arguments: then what the rules decide depends on the
+    /// arguments, and a probe's arguments cannot stand for the call's.
+    /// The old mesh spelling of a call in another namespace counts too, as
+    /// [`Self::check_call`] counts its denies.
+    pub fn turns_on_arguments(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+        mode: PermissionMode,
+    ) -> bool {
+        let old_spelling = namespace
+            .filter(|ns| Some(*ns) != implicit)
+            .map(|ns| format!("{ns}::{function_id}"));
+        self.rules.iter().any(|rule| {
+            !rule.constraints.is_empty()
+                && rule_applies_in_mode(rule, mode)
+                && (match (rule.namespace.as_deref(), namespace) {
+                    (None, _) | (Some(_), None) => true,
+                    (Some(rule_ns), Some(ns)) => rule_ns == ns,
+                } && match_function_id(rule, function_id)
+                    || rule.action == Action::Deny
+                        && rule.namespace.is_none()
+                        && old_spelling
+                            .as_deref()
+                            .is_some_and(|old| match_function_id(rule, old)))
+        })
+    }
+
     /// [`Self::check_in`] for a call whose implicit namespace is `implicit`,
     /// plus the old mesh spelling of a call in another namespace.
     pub fn check_call(
@@ -173,45 +193,125 @@ impl Permissions {
     }
 }
 
+/// Function patterns with no action, in the rule grammar (`*` globs, the
+/// `<namespace>/` qualifier, the same compile errors): the `never` and
+/// `always_ask` lists. Each pattern compiles as a deny rule, so a qualified
+/// pattern also matches a call that names no namespace (fail closed), and a
+/// bare pattern catches the old mesh spelling as a deny does.
+#[derive(Debug, Clone)]
+pub struct PatternList {
+    rules: Permissions,
+}
+
+impl PatternList {
+    /// Compile every pattern; the first bad one fails the whole list.
+    pub fn compile(patterns: &[String]) -> Result<Self, String> {
+        let mut rules = Vec::with_capacity(patterns.len());
+        for (index, pattern) in patterns.iter().enumerate() {
+            // By place, never content: a pattern may hold an expanded secret.
+            // A pattern with whitespace in it would match nothing, so the
+            // floor would quietly not apply. The BOM counts, as the schema
+            // counts it.
+            if pattern
+                .chars()
+                .any(|c| c.is_whitespace() || c == '\u{feff}')
+            {
+                return Err(format!(
+                    "pattern {index} holds whitespace; write the function id alone"
+                ));
+            }
+            if pattern.starts_with('!') {
+                return Err(format!(
+                    "pattern {index} takes no `!`; list the function the pattern covers"
+                ));
+            }
+            let spec = RuleSpec::Structured {
+                rule_id: None,
+                function: pattern.clone(),
+                action: Action::Deny,
+                modes: None,
+                args: Vec::new(),
+            };
+            rules.push(compile_rule(&spec, index).map_err(|_| {
+                format!(
+                    "pattern {index} is not a function id or glob, optionally after `<namespace>/`"
+                )
+            })?);
+        }
+        Ok(Self {
+            rules: Permissions { rules },
+        })
+    }
+
+    /// The first pattern that covers this call, if any.
+    pub fn matching(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+    ) -> Option<String> {
+        match self.rules.check_call(
+            namespace,
+            implicit,
+            function_id,
+            &Value::Null,
+            PermissionMode::Manual,
+        ) {
+            Decision::Deny { rule_id, .. } => Some(rule_id),
+            _ => None,
+        }
+    }
+}
+
 /// Parse one rule from a JSON config value.
 pub fn parse_rule_spec(value: &Value) -> Option<RuleSpec> {
     if let Some(s) = value.as_str() {
         return Some(RuleSpec::Shorthand(s.to_string()));
     }
     let obj = value.as_object()?;
+    // A key it does not know drops the entry, as a misspelled `args` would
+    // otherwise leave an unconstrained rule.
+    const KEYS: [&str; 5] = ["function", "action", "rule_id", "modes", "args"];
+    if obj.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return None;
+    }
     let function = obj.get("function")?.as_str()?.to_string();
     let action = match obj.get("action")?.as_str()? {
         "allow" => Action::Allow,
         "deny" => Action::Deny,
         _ => return None,
     };
-    let rule_id = obj
-        .get("rule_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let modes = obj.get("modes").and_then(|v| {
-        v.as_array().map(|items| {
+    let rule_id = match obj.get("rule_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.clone()),
+        Some(_) => return None,
+    };
+    // Strict: a part that does not read (an unknown mode, `modes` that is
+    // not a list, a constraint of an unknown kind) drops the whole entry,
+    // which makes the list invalid, rather than changing what it means.
+    let modes = match obj.get("modes") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => Some(
             items
                 .iter()
-                .filter_map(Value::as_str)
-                .filter_map(|s| match s {
+                .map(|item| match item.as_str()? {
                     "manual" => Some(PermissionMode::Manual),
                     "auto" => Some(PermissionMode::Auto),
                     "full" => Some(PermissionMode::Full),
                     _ => None,
                 })
-                .collect::<Vec<_>>()
-        })
-    });
-    let args = obj
-        .get("args")
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .filter_map(|(field, c)| parse_constraint(c).map(|spec| (field.clone(), spec)))
-                .collect()
-        })
-        .unwrap_or_default();
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        Some(_) => return None,
+    };
+    let args = match obj.get("args") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(field, c)| parse_constraint(c).map(|spec| (field.clone(), spec)))
+            .collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
     Some(RuleSpec::Structured {
         rule_id,
         function,
@@ -222,7 +322,11 @@ pub fn parse_rule_spec(value: &Value) -> Option<RuleSpec> {
 }
 
 fn parse_constraint(value: &Value) -> Option<ConstraintSpec> {
+    // Exactly one kind, and nothing else beside it.
     let obj = value.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
     if let Some(v) = obj.get("equals") {
         return Some(ConstraintSpec::Equals(v.clone()));
     }
@@ -645,6 +749,81 @@ mod tests {
             ),
             Decision::NeedsApproval
         ));
+    }
+
+    fn patterns(list: &[&str]) -> Result<PatternList, String> {
+        PatternList::compile(&list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_pattern_list_matches_like_a_deny_rule() {
+        let list = patterns(&["secrets::*", "laptop/shell::*", "state::set"]).unwrap();
+        let m = |ns: Option<&str>, id: &str| list.matching(ns, ns, id);
+        assert_eq!(
+            m(Some("default"), "secrets::get"),
+            Some("secrets::*".into())
+        );
+        assert_eq!(m(None, "state::set"), Some("state::set".into()));
+        assert_eq!(m(Some("default"), "state::get"), None);
+        // A qualified pattern covers its own namespace only…
+        assert_eq!(
+            m(Some("laptop"), "shell::exec"),
+            Some("laptop/shell::*".into())
+        );
+        assert_eq!(m(Some("desktop"), "shell::exec"), None);
+        // …and, failing closed, a call that names no namespace.
+        assert_eq!(m(None, "shell::exec"), Some("laptop/shell::*".into()));
+    }
+
+    /// What the rules decide turns on the arguments when a constrained line
+    /// could apply, in the call's own spelling or, for a deny, the old mesh
+    /// spelling of a call in another namespace; not when only lines on the
+    /// function alone apply.
+    #[test]
+    fn rules_turn_on_arguments_in_either_spelling() {
+        let rules = |list: serde_json::Value| {
+            Permissions::compile(&parse_rules_from_config(&list)).unwrap()
+        };
+        let mode = PermissionMode::Manual;
+        let constrained = rules(json!([
+            { "function": "compose::add", "action": "deny", "args": { "w": { "equals": "x" } } }
+        ]));
+        assert!(constrained.turns_on_arguments(None, None, "compose::add", mode));
+        let old_spelling = rules(json!([
+            { "function": "laptop::compose::add", "action": "deny", "args": { "w": { "equals": "x" } } }
+        ]));
+        assert!(old_spelling.turns_on_arguments(
+            Some("laptop"),
+            Some("default"),
+            "compose::add",
+            mode
+        ));
+        assert!(!old_spelling.turns_on_arguments(None, None, "compose::add", mode));
+        let plain = rules(json!(["compose::add", "!compose::remove"]));
+        assert!(!plain.turns_on_arguments(None, None, "compose::add", mode));
+    }
+
+    #[test]
+    fn a_pattern_list_refuses_what_a_rule_list_refuses_and_a_bang() {
+        // Named by place with a fixed explanation, never quoted: a pattern
+        // may hold an expanded secret.
+        for (bad, message) in [
+            ("*/shell::exec", "is not a function id or glob"),
+            ("/shell::exec", "is not a function id or glob"),
+            ("laptop//shell::exec", "is not a function id or glob"),
+            ("peer::laptop::shell::exec", "is not a function id or glob"),
+            ("", "is not a function id or glob"),
+            ("laptop/", "is not a function id or glob"),
+            ("!shell::*", "takes no `!`"),
+            ("shell::exec ", "holds whitespace"),
+            (" shell::exec", "holds whitespace"),
+        ] {
+            let err = patterns(&["state::get", bad]).unwrap_err();
+            assert!(err.starts_with("pattern 1 "), "{bad:?}: {err}");
+            assert!(err.contains(message), "{bad:?}: {err}");
+            assert!(bad.is_empty() || !err.contains(bad), "{bad:?}: {err}");
+        }
+        assert_eq!(patterns(&[]).unwrap().matching(None, None, "x::y"), None);
     }
 
     #[test]

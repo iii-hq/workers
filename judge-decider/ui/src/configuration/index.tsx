@@ -11,14 +11,14 @@ import {
 } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-const MODELS = [{ value: 'decider-4b-v2', label: 'decider-4b-v2', description: 'decider-4b v2 Q4_K_M · 2.7 GB · Qwen3.5-4B-Base fine-tuned for typed decisions' }]
+const MODELS = [{ value: 'decider-4b-v2', label: 'decider-4b-v2', description: 'decider-4b v2 · 2.7 GB' }]
 const numberFields = [
-  { field: 'threads', section: 'model', label: 'CPU threads', placeholder: '8', description: 'Threads for prompt processing, applied at the next start. Hybrid CPUs are fastest around their performance-core count; the built-in default is min(8, logical cores).' },
-  { field: 'gpu_layers', section: 'model', label: 'GPU layers', placeholder: 'all', allowZero: true, description: 'Layers offloaded to the GPU in Vulkan or Metal builds, applied at the next start. Clear to offload every layer when a GPU is present; 0 keeps the model on the CPU.' },
-  { field: 'context_tokens', section: 'model', label: 'Context window (tokens)', placeholder: '16384', description: 'Longest prompt (state, question and options) accepted, applied at the next start. Longer prompts answer payload_too_large: the state is never truncated.' },
-  { field: 'parallel_questions', section: 'model', label: 'Parallel questions', placeholder: '8', description: 'Questions about one state decoded together in a batch, applied at the next start. Pays off on a GPU; 1 decodes them one at a time.' },
-  { field: 'max_request_bytes', section: 'limits', label: 'Maximum request bytes', placeholder: '8388608', description: 'Maximum encoded JSON bytes per evaluation. Clear to use 8388608 (8 MiB).' },
-  { field: 'max_timeout_ms', section: 'limits', label: 'Maximum timeout (ms)', placeholder: '300000', description: 'Maximum caller timeout. Clear to use 300000 (5 minutes).' },
+  { field: 'threads', section: 'model', label: 'CPU threads', placeholder: '8', description: 'Best near your performance-core count. Restart needed.' },
+  { field: 'gpu_layers', section: 'model', label: 'GPU layers', placeholder: 'all', allowZero: true, description: 'Empty runs every layer on the GPU, 0 runs none. Restart needed.' },
+  { field: 'context_tokens', section: 'model', label: 'Context window (tokens)', placeholder: '16384', description: 'Longer prompts are refused, never cut. Restart needed.' },
+  { field: 'parallel_questions', section: 'model', label: 'Parallel questions', placeholder: '8', description: 'Questions answered at once. Helps on a GPU. Restart needed.' },
+  { field: 'max_request_bytes', section: 'limits', label: 'Maximum request bytes', placeholder: '8388608', description: 'Largest request in bytes. Empty means 8 MiB.' },
+  { field: 'max_timeout_ms', section: 'limits', label: 'Maximum timeout (ms)', placeholder: '300000', description: 'Longest a call may wait. Empty means 5 minutes.' },
 ]
 const knownFields = ['model', ...numberFields.map(({ field }) => field)]
 
@@ -79,8 +79,8 @@ export function DeciderConfigForm({ iii, ...props }: ConfigFormProps & { iii: En
     return (
       <StatusPanel
         variant="info"
-        headline="Judge decider configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -107,7 +107,7 @@ export function DeciderConfigForm({ iii, ...props }: ConfigFormProps & { iii: En
   const selectedModel = typeof value.model === 'string' ? value.model : 'decider-4b-v2'
   const status =
     loaded === null && !probeError ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : probeError ? (
       <Chip tone="warning">Worker not answering · {probeError}</Chip>
     ) : loaded && loaded.name !== selectedModel ? (
@@ -144,14 +144,14 @@ export function DeciderConfigForm({ iii, ...props }: ConfigFormProps & { iii: En
     <div className="decider-ui-form" ref={rootRef}>
       <SettingsSection
         title="Model"
-        description="decider-4b runs inside this worker through llama.cpp and answers from the next-token logits of the option labels, at its fitted temperature: no API key, no external service. The GGUF is downloaded from the Hugging Face Hub on first load and cached."
+        description="Runs on this machine with no API key. Downloads on first use."
       >
         <SettingsList>
           <SettingsField
             id="decider-cfg-model"
             field="model"
             label="Model"
-            description="Applied at the next worker start."
+            description="Restart needed."
             error={props.errors?.get('/model')}
             meta={status}
             renderControl={(controlProps) => (
@@ -171,7 +171,7 @@ export function DeciderConfigForm({ iii, ...props }: ConfigFormProps & { iii: En
           {numberFields.filter(({ section }) => section === 'model').map(numberField)}
         </SettingsList>
       </SettingsSection>
-      <SettingsSection title="Execution limits" description="Positive integers only. These hot-reload for new calls.">
+      <SettingsSection title="Execution limits" description="Apply to new calls right away.">
         <SettingsList>{numberFields.filter(({ section }) => section === 'limits').map(numberField)}</SettingsList>
       </SettingsSection>
       {unassociatedErrors.length > 0 ? (

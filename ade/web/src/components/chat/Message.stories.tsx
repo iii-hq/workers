@@ -16,6 +16,37 @@ const sampleAttachments: Attachment[] = [
   { id: 'a2', name: 'screenshot.png', size: 281_402, type: 'image/png' },
 ]
 
+const uploadAttachments: Attachment[] = [
+  {
+    id: 'up1',
+    name: 'quarterly-report.pdf',
+    size: 18_402_112,
+    type: 'application/pdf',
+  },
+  {
+    id: 'up2',
+    name: 'screen-recording.png',
+    size: 2_812_402,
+    type: 'image/png',
+  },
+  { id: 'up3', name: 'notes.md', size: 4_312, type: 'text/markdown' },
+]
+
+const userUploading: UserMessage = {
+  id: 'u-up',
+  role: 'user',
+  content: 'Summarise the report and check it against my notes.',
+  attachments: uploadAttachments,
+  upload: { phase: 'uploading', done: 1, total: 3, pendingIds: ['up2', 'up3'] },
+  createdAt: Date.now(),
+}
+
+const userReadingFiles: UserMessage = {
+  ...userUploading,
+  id: 'u-read',
+  upload: { phase: 'reading', done: 3, total: 3, pendingIds: [] },
+}
+
 const userPlain: UserMessage = {
   id: 'u1',
   role: 'user',
@@ -201,7 +232,7 @@ const observerFiredOnce: SystemMessage = {
   createdAt: 1_785_948_999_879,
 }
 
-/** A workflow run's wake, as `workflow::start`'s `next` armed it. */
+/** A workflow run's observer, as `workflow::start`'s `next` created it. */
 function workflowRunFired(action?: string): SystemMessage {
   return {
     id: `e_obsfired_obs_workflow_${action ? 'action' : 'bare'}`,
@@ -527,6 +558,17 @@ export const UserWithAttachments: Story = {
   args: { message: userWithAttachments },
 }
 
+/** A send still storing its files: chips not stored yet shimmer, the bar
+ *  under the bubble counts files. */
+export const UserUploadingFiles: Story = {
+  args: { message: userUploading },
+}
+
+/** Stored, now read for the model: the bar has no count, so it slides. */
+export const UserReadingFiles: Story = {
+  args: { message: userReadingFiles },
+}
+
 export const UserWithSkills: Story = {
   name: 'user, skill invocations as command pills',
   args: { message: userWithSkill },
@@ -631,14 +673,14 @@ export const ObserverFiredOnceConsumed: Story = {
 }
 
 export const ObserverFiredWorkflowRun: Story = {
-  name: 'system, observer fired · workflow run (armed with its title)',
+  name: 'system, observer fired · workflow run (created with its title)',
   args: {
     message: workflowRunFired('Workflow finished: Fix login redirect (KAN-27)'),
   },
 }
 
 export const ObserverFiredWorkflowRunNoAction: Story = {
-  name: 'system, observer fired · workflow run (older wake, no action)',
+  name: 'system, observer fired · workflow run (older observer, no action)',
   args: { message: workflowRunFired() },
 }
 

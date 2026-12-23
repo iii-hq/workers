@@ -1,7 +1,8 @@
 //! `session::mention::search` / `session::mention::get` — the
 //! `@session(id="<session_id>")` chat mention provider.
 //!
-//! Search feeds the console's `@session:` menu; get turns one id into the
+//! Search feeds the console's `@session:` menu and leaves out archived
+//! conversations with their sub-agents and side chats; get turns one id into the
 //! pill, the preview card and the agent's one-line summary. The get
 //! function carries the provider descriptor in its metadata (see
 //! `mention-contract`); agents read the session through `session::get` and
@@ -14,6 +15,7 @@ use mention_contract::{
 use serde_json::Value;
 
 use super::Deps;
+use crate::archive::Forest;
 use crate::error::SessionError;
 use crate::types::{SessionKind, SessionMeta, SessionStatus};
 
@@ -84,8 +86,11 @@ fn search_tier(meta: &SessionMeta, query: &str) -> Option<u8> {
 }
 
 /// Sessions matching `query` (case-insensitive), best first: top-level
-/// chats before sub-agents, then the most recently updated. e2e sessions
-/// and the session the search was asked from never match. An empty query
+/// chats before sub-agents, then the most recently updated. e2e sessions,
+/// the session the search was asked from and every session that counts as
+/// archived (it or an ancestor has `metadata.archived_at`, chat-archive D18:
+/// the apps cannot filter mentions themselves) never match. `metas` is every
+/// stored session, so the ancestor walk sees whole trees. An empty query
 /// lists the most recently updated sessions.
 pub fn search_metas<'a>(
     metas: &'a [SessionMeta],
@@ -94,10 +99,12 @@ pub fn search_metas<'a>(
     limit: usize,
 ) -> Vec<&'a SessionMeta> {
     let query = query.to_lowercase();
+    let archived = Forest::new(metas).archived_ids();
     let mut hits: Vec<(u8, bool, &SessionMeta)> = metas
         .iter()
         .filter(|meta| meta.kind != SessionKind::E2e)
         .filter(|meta| exclude != Some(meta.session_id.as_str()))
+        .filter(|meta| !archived.contains(meta.session_id.as_str()))
         .filter_map(|meta| {
             let tier = if query.is_empty() {
                 Some(0)
@@ -354,6 +361,35 @@ mod tests {
         assert_eq!(ids(&sample(), "s_ch", None), ["s_child"]);
         assert!(!ids(&sample(), "", None).contains(&"s_e2e".to_string()));
         assert!(!ids(&sample(), "login", Some("s_new")).contains(&"s_new".to_string()));
+    }
+
+    /// D18: an archived conversation, its sub-agents and its side chats are
+    /// never offered, whatever the query.
+    #[test]
+    fn archived_conversations_are_never_offered() {
+        let mut archived = meta("s_arch", "login archived", 8);
+        archived.metadata = json!({ "archived_at": 5 }).as_object().cloned();
+        let mut side = meta("s_side", "login side question", 7);
+        side.metadata = json!({ "side_chat_of": "s_arch" }).as_object().cloned();
+        let mut metas = sample();
+        metas.extend([
+            archived,
+            child(meta("s_arch_sub", "login archived sub-task", 6), "s_arch"),
+            side,
+        ]);
+        for query in ["", "login", "s_arch", "archived"] {
+            let found = ids(&metas, query, None);
+            assert!(
+                found
+                    .iter()
+                    .all(|id| !id.starts_with("s_arch") && id != "s_side"),
+                "{query:?}: {found:?}"
+            );
+        }
+        assert_eq!(
+            ids(&metas, "login", None),
+            ["s_new", "s_child", "s_old", "s_desc"]
+        );
     }
 
     #[test]

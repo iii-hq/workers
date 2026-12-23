@@ -1,5 +1,5 @@
 import { Eyebrow, type SessionTurnSummaryProps } from '@iii-dev/console-ui'
-import { ChevronDown, Files } from 'lucide-react'
+import { ChevronDown, Files } from '@iii-workers/icons'
 import { useId, useRef } from 'react'
 import { emitShellReviewFileSelection, useShellReviewSummary } from './review-summary-store'
 

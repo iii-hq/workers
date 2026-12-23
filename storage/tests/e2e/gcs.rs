@@ -22,12 +22,14 @@ async fn gcs_round_trip() {
         endpoint_url: None,
         notifications: None,
         display: None,
+        read_only: false,
     });
     let material = storage::material::Material::literal(&cfg).expect("literal credentials");
     let backend = factory::build(
         "e2e",
         &cfg,
         &ProvidersConfig::default(),
+        None,
         None,
         &material,
         factory::Purpose::Live,
@@ -46,6 +48,7 @@ async fn gcs_round_trip() {
             content_type: "application/octet-stream".into(),
             cache_control: None,
             metadata: HashMap::new(),
+            if_none_match: false,
         })
         .await
         .expect("put");

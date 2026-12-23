@@ -31,7 +31,7 @@ import {
   Tags,
   Terminal,
   Workflow,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type * as React from 'react'
 import { ObserverIcon } from './ObserverIcon'
 

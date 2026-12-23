@@ -8,9 +8,13 @@
  * and C210 destination-is-directory messages carry a corrected target
  * path — neither belongs hidden in a tooltip alone.
  */
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { Chip } from '@/components/chat/sandbox/terminal/Terminal'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import {
   Table,
   TableBody,
@@ -47,8 +51,8 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
   const pending = preview || running
 
   return (
-    <div className="border-t border-border bg-bg">
-      <div className="bg-paper-2 border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-border">
+      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {running ? (
           <span className="font-mono text-meta text-ink-ghost animate-pulse">
@@ -116,14 +120,21 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
                       {pending || !result ? (
                         <span className="text-ink-faint">—</span>
                       ) : result.success ? (
-                        <span className="text-accent">OK</span>
+                        <span className="text-accent-ink">OK</span>
                       ) : result.error ? (
-                        <Hint label={result.error.message}>
-                          <span className="inline-flex cursor-help items-center gap-1 text-warn">
-                            <TriangleAlert aria-hidden className="size-4" />
-                            {result.error.code}
-                          </span>
-                        </Hint>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span className="inline-flex cursor-help items-center gap-1 text-warn">
+                                <TriangleAlert aria-hidden className="size-4" />
+                                {result.error.code}
+                              </span>
+                            }
+                          />
+                          <TooltipContent side="bottom">
+                            {result.error.message}
+                          </TooltipContent>
+                        </Tooltip>
                       ) : (
                         <span className="text-warn">Error</span>
                       )}

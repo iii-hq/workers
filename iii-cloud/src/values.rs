@@ -140,11 +140,30 @@ pub fn fill_here(
     out
 }
 
+/// The names the env files `files` (from the repository root) hold in `root`. Names only: an unreadable or
+/// absent file has none.
+pub fn names_in(root: &Path, files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| read_env(root, f))
+        .flatten()
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The names the run here needs that its own `.env` lacks: `${NAME}` with no
 /// default, never iii's own, a binding or a database URL (the run makes its
-/// databases, and a production one must never be used here).
+/// databases, and a production one must never be used here). Only what the compose file
+/// interpolates: a name only an `env_file`'s example lists reaches its container from that file,
+/// never from the compose process, so no value of the folder's `.env` files is taken for it.
 fn run_needs(m: &Manifest, have: &[String], cloud_set: &[String]) -> Vec<String> {
-    crate::local::required_variables(m)
+    let mut interpolated: Vec<String> = vec![];
+    for u in m.variable_uses().0 {
+        if u.default.is_none() && !interpolated.contains(&u.name) {
+            interpolated.push(u.name);
+        }
+    }
+    interpolated
         .into_iter()
         .chain(applying_empty_defaults(m, cloud_set))
         .filter(|n| {
@@ -319,7 +338,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     };
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
-    for u in m.variable_uses().0 {
+    let reads = m.reads();
+    for u in reads.iter().cloned() {
         if skip(&u.name) {
             continue;
         }
@@ -331,6 +351,9 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         if let Some(item) = items.iter_mut().find(|i| i.name == u.name) {
             if !item.containers.contains(&u.container) {
                 item.containers.push(u.container);
+            }
+            if item.vault.is_none() {
+                item.vault = u.vault;
             }
             let rank = |n: Need| match n {
                 Need::Required => 0,
@@ -361,6 +384,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             here_file: None,
             skipped: false,
             filled_by_agent: None,
+            vault: u.vault,
         });
     }
     // An agent's open ask for a name the file does not read is a row too.
@@ -391,6 +415,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 here_file: None,
                 skipped: false,
                 filled_by_agent: None,
+                vault: None,
             });
         }
     }
@@ -417,6 +442,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             })
             .collect();
     let url = sel.env.url.clone();
+    let vault_only = crate::local::vault_only(&reads);
     // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
     let marks = ctx.store.read(|s| s.auto_filled.clone());
     for item in &mut items {
@@ -433,7 +459,10 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             (Some(_), Some(s)) if s.set => InCloud::Set,
             (Some(_), _) => InCloud::Unset,
         };
-        let address = url.is_some() && address_name(&item.name);
+        // A name read only through the `secrets` worker is a credential of its vault: a secret, as
+        // `secret::provide` saves it, whatever its shape, and never the environment's address. A
+        // kind iii cloud already keeps stays.
+        let address = url.is_some() && address_name(&item.name) && !vault_only.contains(&item.name);
         if stored.is_some_and(|s| s.kind == "variable") || address {
             item.kind = ValueKind::Variable;
         }
@@ -507,10 +536,23 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         .into_iter()
         .map(|(name, _, file)| (name, file))
         .collect();
+    // What the run here needs: only what the compose file interpolates (`run_needs`'s set). A read
+    // through the `secrets` worker reaches the run from that worker's vault, and a name only an env
+    // file's example lists reaches its container from that file: neither is needed from the run's
+    // `.env` (the row's `need` still counts them), so its cloud value can be replaced from here.
+    let interpolated = m.variable_uses().0;
+    let run_reads: Vec<&crate::local::VarUse> = interpolated.iter().collect();
+    let required_here = |n: &str| run_reads.iter().any(|u| u.name == n && u.default.is_none());
+    let optional_here = |n: &str| {
+        !required_here(n)
+            && run_reads
+                .iter()
+                .any(|u| u.name == n && u.default.as_deref() == Some(""))
+    };
     for item in &mut items {
         let applies = !item.containers.is_empty()
-            && (item.need == Need::Required
-                || (item.need == Need::Optional && in_cloud.contains(&item.name)));
+            && (required_here(&item.name)
+                || (optional_here(&item.name) && in_cloud.contains(&item.name)));
         (item.here, item.here_file) = if !applies {
             (Here::NotNeeded, None)
         } else if have.contains(&item.name) {
@@ -881,6 +923,9 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             continue;
         }
         let wanted: Vec<&str> = picked.iter().map(|&i| request.items[i].name()).collect();
+        // Marked before the copy is asked for: a deploy meanwhile refuses a check made before it. A copy that
+        // fails costs one more check at most.
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
         let answer = ctx
             .call(&Req::post(
                 format!(
@@ -916,19 +961,31 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             };
             results[i] = Some(result(&request.items[i], outcome));
         }
-        if let Err(e) = &answer
-            && stops(e)
-        {
-            stopped = Some(e.code.clone());
+        if let Err(e) = &answer {
+            // A copy whose outcome is unknown (lost answer, a failing cloud) may have landed after a check that
+            // started past the mark above: marked again, as a PUT's is.
+            if crate::secret::write_may_have_landed(e) {
+                crate::secret::mark_values_saved(ctx, &sel.env.id);
+            }
+            if stops(e) {
+                stopped = Some(e.code.clone());
+            }
         }
     }
     // Every other item: one PUT each, WRITE_AT_A_TIME at once. A refusal of the
     // session stops the chunks after the one it came in.
-    let mut set_names: Vec<(String, LocalOutcome)> = vec![];
+    let mut set_names: Vec<(String, LocalOutcome, Option<LocalSkip>)> = vec![];
     for (i, item) in request.items.iter().enumerate() {
         if matches!(item, SaveItem::Copy { .. }) && results[i].as_ref().is_some_and(|r| r.ok) {
-            set_names.push((item.name().to_string(), LocalOutcome::Skipped));
+            set_names.push((
+                item.name().to_string(),
+                LocalOutcome::Skipped,
+                Some(LocalSkip::Copied),
+            ));
         }
+    }
+    if !set_names.is_empty() {
+        crate::secret::mark_values_saved(ctx, &sel.env.id);
     }
     let pending: Vec<usize> = (0..request.items.len())
         .filter(|&i| results[i].is_none() && !matches!(request.items[i], SaveItem::Copy { .. }))
@@ -1038,7 +1095,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             };
             let outcome = match &written.cloud_error {
                 None => {
-                    set_names.push((item.name().to_string(), written.local));
+                    set_names.push((item.name().to_string(), written.local, written.skipped));
                     Ok(())
                 }
                 Some(e) => {
@@ -1066,10 +1123,11 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             .iter_mut()
             .filter(|r| r.environment_id == sel.env.id && r.state == SecretState::Waiting)
         {
-            if let Some((_, local)) = set_names.iter().find(|(n, _)| *n == r.name) {
+            if let Some((_, local, skipped)) = set_names.iter().find(|(n, _, _)| *n == r.name) {
                 r.state = SecretState::Set;
                 r.cloud = Some(CloudOutcome::Set);
                 r.local = Some(*local);
+                r.local_skipped = *skipped;
                 r.error = None;
                 r.resolved_at = Some(now());
                 out.push(r.clone());
@@ -1083,7 +1141,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     // The person's own value replaces what the agent had filled.
     ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&sel.env.id) {
-            for (name, _) in &set_names {
+            for (name, _, _) in &set_names {
                 marks.remove(name);
             }
         }

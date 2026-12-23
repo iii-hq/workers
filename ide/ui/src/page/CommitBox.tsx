@@ -19,6 +19,8 @@ import {
   StatusDot,
   StatusPanel,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   WorkerConfigurationDialog,
 } from '@iii-dev/console-ui'
 import {
@@ -29,7 +31,7 @@ import {
   Sparkles,
   Square,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type Ref, useEffect, useState } from 'react'
 import { changeSummary } from './commit-tree'
 import { CONFIGURATION_ID, GenerateOptions } from './GenerateOptions'
@@ -201,19 +203,24 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
           </Button>
         ) : (
           <span className="shui-generate-split">
-            <Tooltip label={generateTitle}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shui-generate"
-                disabled={ticked.length === 0 || scm.busy}
-                aria-description={generateTitle}
-                onClick={() => void generate()}
-              >
-                <Sparkles aria-hidden />
-                Generate
-              </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="shui-generate"
+                    disabled={ticked.length === 0 || scm.busy}
+                    aria-description={generateTitle}
+                    onClick={() => void generate()}
+                  >
+                    <Sparkles aria-hidden />
+                    Generate
+                  </Button>
+                }
+              />
+              <TooltipContent>{generateTitle}</TooltipContent>
             </Tooltip>
             <GenerateOptions
               host={host}

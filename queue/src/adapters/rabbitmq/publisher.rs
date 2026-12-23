@@ -23,6 +23,10 @@ pub type Result<T> = std::result::Result<T, PublisherError>;
 pub enum PublisherError {
     Lapin(lapin::Error),
     Serialization(serde_json::Error),
+    /// The broker did not ack the publish (a nack, e.g. `reject-publish`).
+    Unconfirmed,
+    /// The broker has no queue for it, and gave it back.
+    NoQueue,
 }
 
 impl std::fmt::Display for PublisherError {
@@ -30,6 +34,8 @@ impl std::fmt::Display for PublisherError {
         match self {
             PublisherError::Lapin(e) => write!(f, "RabbitMQ error: {}", e),
             PublisherError::Serialization(e) => write!(f, "Serialization error: {}", e),
+            PublisherError::Unconfirmed => write!(f, "the broker did not confirm the publish"),
+            PublisherError::NoQueue => write!(f, "RabbitMQ has no queue that takes it"),
         }
     }
 }
@@ -46,6 +52,42 @@ impl From<serde_json::Error> for PublisherError {
     fn from(err: serde_json::Error) -> Self {
         PublisherError::Serialization(err)
     }
+}
+
+pub(super) trait AckOrErr {
+    fn ack_or_err(self) -> Result<()>;
+}
+
+impl AckOrErr for lapin::publisher_confirm::Confirmation {
+    fn ack_or_err(self) -> Result<()> {
+        match self {
+            Self::Ack(None) => Ok(()),
+            // Only where it was published as `mandatory`: it is acked too.
+            Self::Ack(Some(_)) => Err(PublisherError::NoQueue),
+            _ => Err(PublisherError::Unconfirmed),
+        }
+    }
+}
+
+fn properties_of(
+    job: &Job,
+    headers: Option<FieldTable>,
+    expiration_ms: Option<u64>,
+) -> lapin::BasicProperties {
+    let mut properties = lapin::BasicProperties::default()
+        .with_content_type("application/json".into())
+        .with_delivery_mode(2)
+        .with_headers(headers.unwrap_or_default());
+    // Carry the job's priority through fanout publishes, requeues, and
+    // DLQ-redrive republishes so ordering survives retries on priority
+    // queues. No-op on queues without `x-max-priority`.
+    if let Some(p) = job.priority {
+        properties = properties.with_priority(p);
+    }
+    if let Some(ms) = expiration_ms {
+        properties = properties.with_expiration(ms.to_string().into());
+    }
+    properties
 }
 
 pub struct Publisher {
@@ -69,18 +111,56 @@ impl Publisher {
         topic: &str,
         job: &Job,
         subscription_id: Option<&str>,
+        delay_ms: u64,
     ) -> Result<()> {
         if let Some(id) = subscription_id {
-            // Per-subscription queue: publish directly to the subscription's
-            // queue (default exchange) to avoid re-fanning out to all subscribers.
+            // Per-subscription retry queue: the message waits out `delay_ms`
+            // there, then dead-letters onto the subscription's own queue
+            // without re-fanning out to all subscribers.
             let names = RabbitNames::new(topic);
-            let queue_name = names.subscriber_queue(id);
             let headers = self.build_headers(job);
-            self.publish_to_exchange("", &queue_name, job, Some(headers))
-                .await
+            self.publish_to_exchange_after(
+                "",
+                &names.subscriber_retry(id),
+                job,
+                Some(headers),
+                Some(delay_ms),
+            )
+            .await
         } else {
             self.publish(topic, job).await
         }
+    }
+
+    /// Put a dead-lettered job back for a redrive: onto its own subscription's
+    /// queue when the DLQ belongs to one, so the topic's other subscribers do
+    /// not get it again; fanned out otherwise. An error when no queue takes it:
+    /// the dead letter must not go then.
+    pub async fn redrive(
+        &self,
+        topic: &str,
+        job: &Job,
+        subscription_id: Option<&str>,
+    ) -> Result<()> {
+        let names = RabbitNames::new(topic);
+        let (exchange, key) = match subscription_id {
+            Some(id) => (String::new(), names.subscriber_queue(id)),
+            None => (names.exchange(), topic.to_string()),
+        };
+        self.channel
+            .basic_publish(
+                &exchange,
+                &key,
+                BasicPublishOptions {
+                    mandatory: true,
+                    ..Default::default()
+                },
+                &serde_json::to_vec(job)?,
+                properties_of(job, Some(self.build_headers(job)), None),
+            )
+            .await?
+            .await?
+            .ack_or_err()
     }
 
     pub async fn publish_to_dlq(
@@ -119,9 +199,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     async fn publish_to_exchange(
@@ -131,18 +210,20 @@ impl Publisher {
         job: &Job,
         headers: Option<FieldTable>,
     ) -> Result<()> {
-        let payload = serde_json::to_vec(job)?;
+        self.publish_to_exchange_after(exchange, routing_key, job, headers, None)
+            .await
+    }
 
-        let mut properties = lapin::BasicProperties::default()
-            .with_content_type("application/json".into())
-            .with_delivery_mode(2)
-            .with_headers(headers.unwrap_or_default());
-        // Carry the job's priority through fanout publishes, requeues, and
-        // DLQ-redrive republishes so ordering survives retries on priority
-        // queues. No-op on queues without `x-max-priority`.
-        if let Some(p) = job.priority {
-            properties = properties.with_priority(p);
-        }
+    async fn publish_to_exchange_after(
+        &self,
+        exchange: &str,
+        routing_key: &str,
+        job: &Job,
+        headers: Option<FieldTable>,
+        expiration_ms: Option<u64>,
+    ) -> Result<()> {
+        let payload = serde_json::to_vec(job)?;
+        let properties = properties_of(job, headers, expiration_ms);
 
         self.channel
             .basic_publish(
@@ -153,9 +234,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     fn build_headers(&self, job: &Job) -> FieldTable {

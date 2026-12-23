@@ -83,6 +83,21 @@ impl PartialState {
     pub fn stop_reason(&self) -> StopReason {
         self.stop_reason
     }
+
+    /// The stream ended with nothing the final message keeps: no text, no
+    /// thinking, and no call that names its function. A filtered
+    /// (`content_filter`) or cut (`length`) answer is a real outcome the
+    /// caller acts on, so it does not count.
+    pub fn stopped_empty(&self) -> bool {
+        build_content(self).is_empty()
+            && self.stop_reason != StopReason::Length
+            && self.native_stop_reason.as_deref() != Some("content_filter")
+    }
+
+    /// The upstream `finish_reason`, verbatim, when one arrived.
+    pub fn native_stop_reason(&self) -> Option<&str> {
+        self.native_stop_reason.as_deref()
+    }
 }
 
 impl StreamEndView for PartialState {

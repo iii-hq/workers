@@ -12,6 +12,18 @@
           "null"
         ]
       },
+      "accounts": {
+        "additionalProperties": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "default": null,
+        "description": "Its accounts in other families (harness-hub D112), by family id, each as `account`. A family left out keeps the one it has.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "autocompact": {
         "additionalProperties": true,
         "default": null,
@@ -56,6 +68,15 @@
           "string",
           "null"
         ]
+      },
+      "skip_permissions": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Whether the project's Claude Code conversations skip permission prompts, checked as on create: `{mode: \"inherit\" | \"on\" | \"off\"}`. Left out, the stored value stays.",
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [
@@ -78,6 +99,14 @@
             "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
             "type": "object"
           },
+          "accounts": {
+            "additionalProperties": true,
+            "description": "Its account in every other family that pins it, by family id, as `account` (harness-hub D112): `{codex: {mode: \"pinned\", account_id}}`. Absent while it follows each one's default account.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "autocompact": {
             "additionalProperties": true,
             "default": {
@@ -87,7 +116,7 @@
             "type": "object"
           },
           "color": {
-            "description": "One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`.",
+            "description": "One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.",
             "type": "string"
           },
           "created_at_ms": {
@@ -108,6 +137,14 @@
           "name": {
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
+          },
+          "skip_permissions": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: \"inherit\"}` (the default: the global Chat setting), `{mode: \"on\"}` or `{mode: \"off\"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).",
+            "type": "object"
           },
           "updated_at_ms": {
             "format": "int64",

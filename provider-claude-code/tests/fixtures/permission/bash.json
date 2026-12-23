@@ -1,0 +1,42 @@
+{
+  "recorded": "Claude Code 2.1.346, claude --bg --permission-mode manual, API key (apiKeyHelper) and ANTHROPIC_BASE_URL on a scripted fake upstream, 2026-12-13; paths normalized to /home/dev",
+  "dialog": [
+    "Yes",
+    "Yes, and don’t ask again for: npm test *",
+    "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "No"
+  ],
+  "hook": {
+    "session_id": "56ce4ebf-0d1b-4091-813e-5f9137eca728",
+    "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-acme-web/56ce4ebf-0d1b-4091-813e-5f9137eca728.jsonl",
+    "cwd": "/home/dev/acme/acme-web",
+    "prompt_id": "37f03b22-78ca-45c9-9e59-ff8c3ef98377",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-opus-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npm test",
+      "description": "Run the tests"
+    },
+    "permission_suggestions": [
+      {
+        "type": "addRules",
+        "rules": [
+          {
+            "toolName": "Bash",
+            "ruleContent": "npm test *"
+          }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+      }
+    ]
+  }
+}

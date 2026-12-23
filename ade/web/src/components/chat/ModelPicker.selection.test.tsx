@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
 import { PinnedModelMenu } from './PinnedModelMenu'
 
@@ -51,13 +51,9 @@ describe('asynchronous model selection', () => {
             </TooltipProvider>,
           ),
         )
-        const choice =
-          [...container.querySelectorAll('button')].find(
-            (button) => button.textContent === 'Small Model',
-          ) ??
-          [...container.querySelectorAll('button')].find(
-            (button) => button.textContent?.toLowerCase() === 'small model',
-          )
+        const choice = container.querySelector<HTMLButtonElement>(
+          '[data-model-option="openai::small"]',
+        )
         if (!choice) throw new Error('Model option missing')
         await act(async () => choice.click())
         expect(onChange).toHaveBeenCalledWith('openai::small', 'default')

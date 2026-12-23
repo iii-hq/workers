@@ -1,0 +1,17 @@
+iii: v1
+name: ui-runtime
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: ui-runtime
+tags: [native-ui, iii-app, quickjs, runtime]
+description: Runs workers' native-UI scripts on the engine for the iii app — one sandboxed QuickJS VM per open screen, the same C and the same limits as the app's own VM, its batches streamed back through ui-runtime::on-vm-event.
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build
+  start: cargo run --bin ui-runtime

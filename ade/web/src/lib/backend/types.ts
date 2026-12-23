@@ -1,6 +1,8 @@
+import type { ChecklistState } from '@/components/chat/checklist/checklist'
+import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId } from '@/types/chat'
-import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
+import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -49,7 +51,7 @@ export type StreamEvent =
       output: unknown
       durationMs: number
       /**
-       * iii function_call_id of the call that ended. Parallel tool calls (and
+       * iii function_call_id of the call that ended. Parallel function calls (and
        * approval-resolved calls, which emit no fcall-start) finish out of
        * order, so the consumer MUST match the end to its card by this id, not
        * by "the most recently started call".
@@ -185,9 +187,11 @@ export interface ChatStreamOptions {
    * before the send (`session::put-attachment`). They ride BETWEEN the text
    * and the images and ADD to them: the harness strips `file` blocks before
    * the model sees the message, so the expansions above are still what it
-   * reads. Mock backends ignore this.
+   * reads. A reference whose chip sat inside the words carries that place
+   * (`offset`) and goes between the text blocks there instead. Mock
+   * backends ignore this.
    */
-  attachedFiles?: HarnessFileBlock[]
+  attachedFiles?: PlacedFileBlock[]
   /** mean delay between assistant tokens, in ms */
   meanDelayMs?: number
   /**
@@ -388,6 +392,13 @@ export interface ChatBackend {
    */
   contextUsage?(sessionId: string): Promise<ContextUsageReport | null>
   /**
+   * The agent's execution lists for the session (`harness::status` → `todo`,
+   * written by `harness::todo`): the current one (`null` when the session
+   * has none, or its harness keeps no list) and the finished ones, newest
+   * first. Rejects when the read itself fails.
+   */
+  checklist?(sessionId: string): Promise<ChecklistState>
+  /**
    * Remove a still-parked message from the server-side queue by its entry id
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
@@ -395,6 +406,16 @@ export interface ChatBackend {
    * message went to the agent).
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
+  /**
+   * Move a still-parked message to just before another one, or to the end
+   * with `null` (`harness::move_queued`): the strip's drag and its send
+   * next. Resolves `false` when it already went to the agent.
+   */
+  moveQueued?(
+    sessionId: string,
+    entryId: string,
+    beforeEntryId: string | null,
+  ): Promise<boolean>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
@@ -408,7 +429,7 @@ export interface ChatBackend {
     opts?: {
       attachedBlocks?: string[]
       attachedImages?: HarnessImageBlock[]
-      attachedFiles?: HarnessFileBlock[]
+      attachedFiles?: PlacedFileBlock[]
     },
   ): Promise<void>
   /**
@@ -480,9 +501,20 @@ export interface ChatBackend {
    */
   onObserversChanged?(sessionId: string, onEvent: () => void): () => void
   /**
+   * Every session a live observer will notify (`harness::observers::waiting`),
+   * keyed by session id: the chat list marks a finished chat with one as
+   * waiting on an observation. Rejects when the snapshot is unavailable.
+   */
+  listWaitingSessions?(): Promise<Map<string, ObserverWaiting>>
+  /**
+   * `harness::on-observers-changed` for every session (plus one catch-up call
+   * per reconnect) — the signal to refetch `listWaitingSessions`.
+   */
+  onAnyObserversChanged?(onEvent: () => void): () => void
+  /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan
-   * the record and strand the owner's armed wake).
+   * the record and strand the owner's active observer).
    */
   disposeObserver?(observerId: string, sessionId: string): Promise<void>
   /**

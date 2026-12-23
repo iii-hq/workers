@@ -9,7 +9,7 @@
 
 import { Chip, StatusDot, uiClasses } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { AppWindow, Bell, Bot, ChevronRight, Monitor, Pencil, Plus, SquareTerminal, Trash2 } from 'lucide-react'
+import { AppWindow, Bell, Bot, ChevronRight, Monitor, Pencil, Plus, SquareTerminal, Trash2 } from '@iii-workers/icons'
 import { type CSSProperties, Fragment, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import {
   type AgentBadge,

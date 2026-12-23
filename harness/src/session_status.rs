@@ -98,8 +98,10 @@ async fn write(session: &SessionClient, session_id: &str, status: &str, reason: 
 
 /// Re-derive the status of a session the store reports `working`. Returns
 /// whether a write was issued: a terminal record projects itself, a missing
-/// record (a state store that lost it) means no turn is known — `idle` — and
-/// a live record is left alone.
+/// record (a state store that lost it) means no turn is known — `idle`, or a
+/// lost turn for a session another harness runs — and a live record is left
+/// alone, as is a session whose status another agent worker owns
+/// ([`run_by_another_agent`]).
 pub async fn repair(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     let _guard = deps.locks.guard(session_id).await;
     repair_locked(deps, session_id).await
@@ -119,20 +121,25 @@ async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
         None => {
             // An unreadable session errors here rather than guessing.
             let stored = session.stored(session_id).await?;
+            // No harness turn is expected for a session another agent worker
+            // runs (a claude-code sub-agent streams its own transcript and
+            // owns its own status): leave it alone, whatever harness it
+            // names. Checked first: a sub-agent child stores its agent's
+            // harness (`claude-code`), and the foreign repair below would end
+            // the live agent as a lost turn; the iii repair would flip it to
+            // `idle` while the agent keeps writing.
+            if stored
+                .as_ref()
+                .is_some_and(|s| run_by_another_agent(&s.metadata))
+            {
+                return Ok(false);
+            }
             if stored
                 .as_ref()
                 .and_then(|s| s.harness.as_deref())
                 .is_some_and(|harness| harness != crate::functions::harnesses::III)
             {
                 return repair_foreign(deps, &session, session_id).await;
-            }
-            // No harness turn is expected for a session another agent worker
-            // runs (a claude-code sub-agent streams its own transcript and
-            // owns its own status): leave it alone. Writing `idle` there flips
-            // a live `working` under the console while the agent keeps
-            // writing.
-            if stored.is_some_and(|s| run_by_another_agent(&s.metadata)) {
-                return Ok(false);
             }
             write(&session, session_id, "idle", None).await;
             Ok(true)
@@ -174,7 +181,9 @@ async fn repair_foreign(
 
 /// Whether a session's status belongs to another agent worker. Agent workers
 /// that run their own turns (claude-code, pi, ...) stamp `metadata.agent` on
-/// the sessions they create; the harness never sets it on its own.
+/// the sessions they create, such as provider-claude-code's sub-agent
+/// children (stored with `harness: "claude-code"`); the harness never sets it
+/// on its own, and the apps' conversations carry none.
 pub fn run_by_another_agent(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
     metadata
         .get("agent")

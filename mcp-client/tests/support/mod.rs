@@ -93,8 +93,9 @@ pub async fn connect_unapproved(host: &Arc<FakeHost>, config: Value) -> Arc<Mana
     manager
 }
 
-fn manager(host: &Arc<FakeHost>, timings: Timings) -> Arc<Manager> {
+pub fn manager(host: &Arc<FakeHost>, timings: Timings) -> Arc<Manager> {
     let options = ManagerOptions {
+        public_url: None,
         stdio_enabled: true,
         timings,
         worker_cwd: std::env::current_dir().unwrap(),
@@ -166,6 +167,7 @@ pub mod stdio_fixture {
 
     pub fn opts(timings: Timings) -> ManagerOptions {
         ManagerOptions {
+            public_url: None,
             stdio_enabled: true,
             timings,
             worker_cwd: std::env::temp_dir(),
@@ -204,6 +206,8 @@ pub enum RegOp {
 
 #[derive(Default)]
 struct State {
+    manual: Value,
+    refuse_swap: bool,
     /// Keyed by reference text: a vault name `K` lives at `secret://K`.
     secrets: HashMap<String, String>,
     forbidden: HashSet<String>,
@@ -307,6 +311,14 @@ impl FakeHost {
         self.state().events.clone()
     }
 
+    pub fn set_manual(&self, value: Value) {
+        self.state().manual = value;
+    }
+
+    pub fn refuse_next_swap(&self) {
+        self.state().refuse_swap = true;
+    }
+
     pub fn set_http_port(&self, port: Option<u16>) {
         self.state().port = port;
     }
@@ -314,6 +326,10 @@ impl FakeHost {
 
 #[async_trait::async_trait]
 impl Host for FakeHost {
+    async fn manual_config(&self) -> Result<RawConfig, String> {
+        Ok(RawConfig::from_value(&self.state().manual))
+    }
+
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
         let mut s = self.state();
         if s.handlers.contains_key(&def.id) {
@@ -359,6 +375,9 @@ impl Host for FakeHost {
         let mut s = self.state();
         if s.unreachable {
             return Err(SecretError::Unreachable("engine unreachable".into()));
+        }
+        if std::mem::take(&mut s.refuse_swap) {
+            return Ok(false);
         }
         let key = vault_key(name);
         if s.secrets.get(&key).map(String::as_str) != expected {

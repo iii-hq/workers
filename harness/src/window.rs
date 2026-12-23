@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 
 use crate::clients::session::LoadedEntry;
 use crate::types::content::ContentBlock;
-use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
+use crate::types::message::{
+    AgentMessage, AssistantMessage, FunctionResultMessage, UserMessage, UserRoleTag,
+};
 
 /// Custom entry: text the model was shown at this position (data:
 /// `{kind, text, message}`), replayed as a user message.
@@ -171,6 +173,38 @@ pub fn latest_notice_text<'a>(
         .and_then(|(_, c)| c.data.get("text").and_then(Value::as_str))
 }
 
+/// A non-error FunctionResult for `function_id` in the window whose assistant
+/// FunctionCall (matched by call id) is in the window too. Matches the result,
+/// not the call block: in agent-call mode the block's function id is the wrapper.
+pub fn holds_successful_call(window: &Window, function_id: &str) -> bool {
+    let calls: HashSet<&str> = window
+        .candidate
+        .iter()
+        .filter_map(|(_, m)| match m {
+            AgentMessage::Assistant(a) => Some(&a.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|b| match b {
+            ContentBlock::FunctionCall { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    window.candidate.iter().any(|(_, m)| {
+        matches!(m, AgentMessage::FunctionResult(r)
+            if r.function_id == function_id && !r.is_error
+                && calls.contains(r.function_call_id.as_str()))
+    })
+}
+
+/// A non-error FunctionResult for `function_id` anywhere in the loaded log.
+pub fn log_holds_successful_result(entries: &[LoadedEntry], function_id: &str) -> bool {
+    entries.iter().any(|e| {
+        matches!(&e.message, Some(AgentMessage::FunctionResult(r))
+            if r.function_id == function_id && !r.is_error)
+    })
+}
+
 pub struct Window {
     /// `(entry_id, message)` in the order the model sees them.
     pub candidate: Vec<(String, AgentMessage)>,
@@ -218,7 +252,8 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 /// writes, is not shown while none of its calls has a logged result: on a
 /// redelivered step it holds the dead attempt's stale reply, which this
 /// generation overwrites. A reply whose calls already ran stays, so the model
-/// sees what executed instead of re-issuing it.
+/// sees what executed instead of re-issuing it (the turn loop replays such a
+/// step instead of generating it).
 pub fn build(
     session_id: &str,
     entries: &[LoadedEntry],
@@ -242,6 +277,9 @@ pub fn build(
             // Failed generations can leave a blank streamed entry. Keep it in
             // the log for accounting and retry with the original model input.
             (Some(AgentMessage::Assistant(reply)), _) if !reply.has_content() => None,
+            // A reply cut while reasoning is not resent: most adapters drop it,
+            // provider-llamacpp's would send an empty assistant row.
+            (Some(AgentMessage::Assistant(reply)), _) if reply.cut_before_reply() => None,
             (Some(message), _) => {
                 let mut message = message.clone();
                 // Each stored file becomes an <attachment> block that names
@@ -256,7 +294,18 @@ pub fn build(
                 notice_message(&custom.data)
             }
             (None, Some(custom)) if custom.custom_type == MESSAGE_ORDER => {
-                orders.extend(MessageOrder::from_data(&custom.data));
+                // An order moves messages logged before it (the harness
+                // writes it after them). Ids it names further down the path
+                // are left alone, so a read that starts after the order
+                // never needs it (crate::context_path).
+                orders.extend(
+                    MessageOrder::from_data(&custom.data)
+                        .filter(|order| logged_at.contains_key(&order.after))
+                        .map(|mut order| {
+                            order.moved.retain(|id| logged_at.contains_key(id));
+                            order
+                        }),
+                );
                 None
             }
             _ => None,
@@ -310,14 +359,28 @@ pub fn build(
 
 /// Whether a call in entry `id`'s assistant message has a result logged after
 /// it (call ids can repeat across replies, so an earlier one never counts).
-fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
-    let Some(at) = entries.iter().position(|e| e.entry_id == id) else {
-        return false;
-    };
+pub(crate) fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
+    logged_results(entries, id).is_some_and(|(_, _, results)| !results.is_empty())
+}
+
+/// An assistant entry's log position, its message, and the first result (with
+/// its entry id) logged after it for each of its calls.
+pub(crate) type LoggedResults<'a> = (
+    usize,
+    &'a AssistantMessage,
+    Vec<(&'a str, &'a FunctionResultMessage)>,
+);
+
+/// Entry `id`'s [`LoggedResults`], when it is an assistant message.
+pub(crate) fn logged_results<'a>(
+    entries: &'a [LoadedEntry],
+    id: &str,
+) -> Option<LoggedResults<'a>> {
+    let at = entries.iter().position(|e| e.entry_id == id)?;
     let Some(AgentMessage::Assistant(reply)) = &entries[at].message else {
-        return false;
+        return None;
     };
-    let calls: HashSet<&str> = reply
+    let mut calls: HashSet<&str> = reply
         .content
         .iter()
         .filter_map(|b| match b {
@@ -325,9 +388,16 @@ fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
             _ => None,
         })
         .collect();
-    entries[at + 1..].iter().any(|e| {
-        matches!(&e.message, Some(AgentMessage::FunctionResult(r)) if calls.contains(r.function_call_id.as_str()))
-    })
+    let results = entries[at + 1..]
+        .iter()
+        .filter_map(|e| match &e.message {
+            Some(AgentMessage::FunctionResult(r)) if calls.remove(r.function_call_id.as_str()) => {
+                Some((e.entry_id.as_str(), r))
+            }
+            _ => None,
+        })
+        .collect();
+    Some((at, reply, results))
 }
 
 /// The notices this step still has to send. Once the step's own reply entry
@@ -379,6 +449,7 @@ fn apply_order(list: &mut Vec<(String, AgentMessage)>, order: &MessageOrder) {
 mod tests {
     use super::*;
     use crate::clients::session::LoadedCustom;
+    use crate::types::event::StopReason;
     use crate::types::message::empty_assistant;
 
     fn msg(id: &str, message: AgentMessage) -> LoadedEntry {
@@ -467,6 +538,40 @@ mod tests {
         assert_eq!(
             ids(&build("s_test", &entries, 0, None, None)),
             ["question", "call", "result", "followup"]
+        );
+    }
+
+    /// A reply cut at the output limit before any call or text is not sent
+    /// again (adapters that keep it send a bare assistant row); a cut reply
+    /// with text, and reasoning that ended on its own, still are.
+    #[test]
+    fn a_reply_cut_before_any_call_or_text_is_not_resent() {
+        let answer = |stop_reason: StopReason, content: Vec<ContentBlock>| {
+            let mut a = empty_assistant("p", "m");
+            a.stop_reason = stop_reason;
+            a.content = content;
+            AgentMessage::Assistant(a)
+        };
+        let thought = || ContentBlock::Thinking {
+            text: "planning".into(),
+            signature: None,
+        };
+        let entries = [
+            msg("question", user("go")),
+            msg("cut", answer(StopReason::Length, vec![thought()])),
+            msg(
+                "cut_text",
+                answer(
+                    StopReason::Length,
+                    vec![thought(), ContentBlock::text("Half")],
+                ),
+            ),
+            msg("thought", answer(StopReason::End, vec![thought()])),
+            msg("followup", user("continue")),
+        ];
+        assert_eq!(
+            ids(&build("s_test", &entries, 0, None, None)),
+            ["question", "cut_text", "thought", "followup"]
         );
     }
 
@@ -621,6 +726,66 @@ mod tests {
             "content": [{"type": "text", "text": tag}], "details": null, "is_error": false, "timestamp": 0
         }))
         .expect("result fixture")
+    }
+
+    fn fn_call(id: &str, function_id: &str, arguments: Value) -> AgentMessage {
+        let mut a = empty_assistant("p", "m");
+        a.content = vec![
+            serde_json::from_value(json!({"type": "function_call", "id": id,
+                "function_id": function_id, "arguments": arguments}))
+            .expect("call fixture"),
+        ];
+        AgentMessage::Assistant(a)
+    }
+
+    fn fn_result(id: &str, function_id: &str, is_error: bool) -> AgentMessage {
+        serde_json::from_value(json!({
+            "role": "function_result", "function_call_id": id, "function_id": function_id,
+            "content": [{"type": "text", "text": "ok"}], "details": null, "is_error": is_error,
+            "timestamp": 0
+        }))
+        .expect("result fixture")
+    }
+
+    #[test]
+    fn a_successful_call_is_held_only_with_its_call_in_the_window() {
+        const TODO: &str = "harness::todo";
+        let log = |call: AgentMessage, result: AgentMessage| {
+            vec![msg("u1", user("u1")), msg("a1", call), msg("r1", result)]
+        };
+        let todo_call = || fn_call("c1", TODO, json!({"items": []}));
+        let ok = log(todo_call(), fn_result("c1", TODO, false));
+        assert!(holds_successful_call(&build("s", &ok, 0, None, None), TODO));
+        assert!(log_holds_successful_result(&ok, TODO));
+
+        let failed = log(todo_call(), fn_result("c1", TODO, true));
+        assert!(!holds_successful_call(
+            &build("s", &failed, 0, None, None),
+            TODO
+        ));
+        assert!(!log_holds_successful_result(&failed, TODO));
+
+        let other = log(todo_call(), fn_result("c1", "f", false));
+        assert!(!holds_successful_call(
+            &build("s", &other, 0, None, None),
+            TODO
+        ));
+
+        // The call was cut away: the result alone does not show the list.
+        assert!(!holds_successful_call(
+            &build("s", &ok, 2, None, None),
+            TODO
+        ));
+
+        // agent-call mode: the block names the wrapper, the result the tool.
+        let wrapped = log(
+            fn_call("c1", "agent_call", json!({"function": TODO, "payload": {}})),
+            fn_result("c1", TODO, false),
+        );
+        assert!(holds_successful_call(
+            &build("s", &wrapped, 0, None, None),
+            TODO
+        ));
     }
 
     /// The live prefill-400 repro: a notification logged while a2 generated

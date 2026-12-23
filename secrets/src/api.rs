@@ -7,8 +7,9 @@
 //!
 //! Value-carrying types, including [`CompareAndSetRequest`], hold values in
 //! [`SecretString`], so their derived `Debug`
-//! prints `[REDACTED]`. Requests ignore unknown fields: the engine stamps
-//! `_caller_worker_id` into every invocation payload.
+//! prints `[REDACTED]`. A request is a JSON object. Its
+//! `_caller_worker_id` is set by this worker from the caller the engine
+//! names, never taken from the sender.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +89,14 @@ pub struct SecretMeta {
     /// Worker name of the last successful resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
+    /// The worker that keeps the value, when it is not encrypted in
+    /// vault.json (`backend: worker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// The worker that created it with `secrets::compare-and-set`; absent
+    /// for its own use; absent when it was created for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,6 +105,10 @@ pub struct SetRequest {
     pub name: String,
     /// The credential. Encrypted in the vault, or written as `NAME=value` to
     /// the project's `.env`; never returned except by `secrets::resolve`.
+    // `skip_serializing` (this struct is never serialized) is how schemars
+    // marks a property `writeOnly`: the contract's mark for a credential,
+    // which `approval-gate` keeps from a policy function.
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// `vault` (default) or `env`.
     #[serde(default)]
@@ -106,6 +119,14 @@ pub struct SetRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 /// Worker-owned conditional writes to the encrypted vault only.
@@ -114,10 +135,16 @@ pub struct SetRequest {
 pub struct CompareAndSetRequest {
     pub name: String,
     /// Null means create only if absent; otherwise match the exact current string.
+    // Both credentials are marked `writeOnly`, as `SetRequest::value` is.
+    #[serde(skip_serializing)]
     pub expected: Option<SecretString>,
+    #[serde(skip_serializing)]
     pub value: SecretString,
     /// Required on creation and must include the caller. Existing grants are preserved.
     pub consumers: Option<Vec<String>>,
+    /// Lets a new secret name other consumers besides the caller.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -137,6 +164,14 @@ pub struct AccessRequest {
     /// variable, whether or not it is set yet).
     #[serde(default)]
     pub store: StoreKind,
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,6 +180,14 @@ pub struct NameRequest {
     /// `vault` (default) or `env`.
     #[serde(default)]
     pub store: StoreKind,
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -155,7 +198,7 @@ pub struct ResolveRequest {
     /// `secret://NAME`, `env://NAME`, or a bare `NAME` (the vault).
     #[serde(rename = "ref")]
     pub reference: String,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -182,6 +225,14 @@ pub struct ImportRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -250,6 +301,18 @@ pub struct StatusResponse {
     pub env_count: usize,
     /// Whether the master key can be used now, and why not.
     pub key: KeyHealth,
+    /// Where the token that lets a call change any secret is.
+    pub manager: ManagerInfo,
+}
+
+/// Where the manager token is, never the token itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ManagerInfo {
+    /// `env` when III_SECRETS_MANAGER_TOKEN supplies it, else `file`.
+    pub token_source: KeySourceKind,
+    /// The file that holds it, when `token_source` is `file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
 }
 
 /// Why the master key cannot be used. A `KEY_UNAVAILABLE` error carries the
@@ -323,6 +386,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The credentials a request carries are marked `writeOnly` in its
+    /// contract, so a reader of the contract (`approval-gate`, before it asks
+    /// a policy function) can keep them out of what it forwards.
+    #[test]
+    fn request_credentials_are_marked_write_only() {
+        let set = serde_json::to_value(schemars::schema_for!(SetRequest)).unwrap();
+        assert_eq!(set["properties"]["value"]["writeOnly"], json!(true));
+        assert!(set["properties"]["name"].get("writeOnly").is_none());
+        let swap = serde_json::to_value(schemars::schema_for!(CompareAndSetRequest)).unwrap();
+        assert_eq!(swap["properties"]["value"]["writeOnly"], json!(true));
+        assert_eq!(swap["properties"]["expected"]["writeOnly"], json!(true));
+        let required = swap["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("expected")), "{required:?}");
+    }
+
     #[test]
     fn compare_and_set_redacts_both_values_and_hides_caller() {
         let request: CompareAndSetRequest = serde_json::from_value(json!({
@@ -354,7 +432,29 @@ mod tests {
             serde_json::from_value::<SetRequest>(payload).unwrap();
         }
         serde_json::from_value::<EmptyRequest>(json!({"_caller_worker_id":"w"})).unwrap();
-        serde_json::from_value::<NameRequest>(json!({"name":"A","_caller_worker_id":"w"})).unwrap();
+        let set: SetRequest =
+            serde_json::from_value(json!({"name":"A","value":"v","_caller_worker_id":"w-2"}))
+                .unwrap();
+        assert_eq!(set.caller_worker_id.as_deref(), Some("w-2"));
+        let access: AccessRequest =
+            serde_json::from_value(json!({"name":"A","consumers":[],"_caller_worker_id":"w-3"}))
+                .unwrap();
+        assert_eq!(access.caller_worker_id.as_deref(), Some("w-3"));
+        let name: NameRequest =
+            serde_json::from_value(json!({"name":"A","_caller_worker_id":"w-4"})).unwrap();
+        assert_eq!(name.caller_worker_id.as_deref(), Some("w-4"));
+        let import: ImportRequest =
+            serde_json::from_value(json!({"name":"A","source":"dotenv","_caller_worker_id":"w-5"}))
+                .unwrap();
+        assert_eq!(import.caller_worker_id.as_deref(), Some("w-5"));
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(SetRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(AccessRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(NameRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(ImportRequest)).unwrap(),
+        ] {
+            assert!(schema["properties"].get("_caller_worker_id").is_none());
+        }
     }
 
     #[test]

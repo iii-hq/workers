@@ -3,11 +3,16 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
+  setHarnessCatalogForTests,
+} from '@/lib/harnesses'
 import { usageFixture } from '@/stories/fixtures/claude-accounts-fixtures'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -73,7 +78,7 @@ function render(props: Partial<Parameters<typeof ProjectDialog>[0]> = {}) {
   root = createRoot(host)
   act(() => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ProjectDialog
           open
           onOpenChange={vi.fn()}
@@ -123,31 +128,36 @@ describe('New project / Edit project (§1.3.2)', () => {
     render()
     const text = dialog().textContent ?? ''
     expect(text).toContain('New project')
-    expect(text).toContain(
-      'A project groups folders and the conversations started in them.',
-    )
+    expect(text).toContain('Group folders and the chats started in them.')
     expect(text).toContain('Name')
     expect(text).toContain('Colour')
     expect(text).toContain('Folders')
     expect(text).toContain('~/work/acme/web')
     // Roots only: the subagent is not counted.
     expect(text).toContain('3 conversations')
-    expect(text).toContain('Add folder…')
+    expect(text).toContain('Add folder')
     expect(button('Create project')).toBeInstanceOf(HTMLButtonElement)
     const swatches = [...dialog().querySelectorAll('[role="radio"]')].map((s) =>
       s.getAttribute('aria-label'),
     )
     // billing-api took blue, so a new project starts on the next colour.
     expect(swatches).toEqual([
-      'Blue',
-      'Violet, selected',
-      'Teal',
-      'Green',
-      'Amber',
+      'Sky',
+      'Lavender, selected',
+      'Peach',
+      'Mint',
       'Rose',
+      'Periwinkle',
+      'Honey',
+      'Aqua',
+      'Coral',
+      'Matcha',
+      'Orchid',
+      'Titanium',
     ])
-    // Two conversations have no project (missing, or "none").
-    expect(text).toContain('Bring the 2 conversations already in these folders')
+    // One conversation has no project yet; the one set to No project ("none")
+    // stays out.
+    expect(text).toContain('Bring the 1 conversation already in these folders')
   })
 
   it('says what is missing before calling the engine', async () => {
@@ -171,7 +181,7 @@ describe('New project / Edit project (§1.3.2)', () => {
       'A project named “billing-api” already exists',
     )
     pickNext.path = '/home/u/work/billing'
-    act(() => button('Add folder…')?.click())
+    act(() => button('Add folder')?.click())
     expect(dialog().textContent).toContain(
       '~/work/billing is already in “billing-api”',
     )
@@ -181,7 +191,7 @@ describe('New project / Edit project (§1.3.2)', () => {
   it('creates with the folders and bring_existing, and removes a folder', async () => {
     const { save, onSaved } = render()
     typeName(' acme-web ')
-    act(() => button('Add folder…')?.click())
+    act(() => button('Add folder')?.click())
     expect(dialog().textContent).toContain('~/work/acme/api')
     expect(dialog().textContent).toContain('1 conversation')
     await act(async () => {
@@ -261,7 +271,7 @@ describe('New project / Edit project (§1.3.2)', () => {
         changed: { name: true, color: false, folders: false },
       }),
     )
-    act(() => button('Remove folder')?.click())
+    act(() => button('Remove ~/work/billing')?.click())
     expect(dialog().textContent).not.toContain('~/work/billing')
   })
 })
@@ -391,20 +401,22 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     render()
     const text = section()?.textContent ?? ''
     expect(text).toContain('Auto-compact')
-    expect(text).toContain('Use the global setting')
-    expect(text).toContain('at 400k')
-    expect(text).toContain('Compact at')
-    expect(text).toContain("Only at the model's limit")
-    expect(text).toContain(
-      "Whichever comes first: this size or the model's own limit. A 200k Claude model's limit is about 116k, so above that it still compacts at its own limit, as it does today.",
+    expect(text).toContain('Global setting')
+    expect(text).toContain('Custom size')
+    expect(text).toContain("Model's limit")
+    expect(text).toContain('Follows the global setting, now at 400k.')
+    // The size and its presets show once a custom size is picked.
+    expect(dialog().querySelector('[data-autocompact-preset]')).toBeNull()
+    act(() => label('Custom size')?.click())
+    expect(section()?.textContent).toContain(
+      'Compacts at this size, or at the model’s own limit if that comes first.',
     )
     expect(
       [...dialog().querySelectorAll('[data-autocompact-preset]')].map(
         (b) => b.textContent,
       ),
     ).toEqual(['100k', '160k', '200k', '400k', '800k'])
-    // A new project follows the global.
-    expect(checked()).toBe(0)
+    expect(checked()).toBe(1)
   })
 
   it('is one clean group of three radios, the field and the sizes beside it', () => {
@@ -415,11 +427,16 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(section()?.querySelector('legend')?.textContent).toBe('Auto-compact')
     expect(radios().map((r) => r.value)).toEqual(['inherit', 'tokens', 'off'])
     expect(new Set(radios().map((r) => r.name)).size).toBe(1)
+    // A new project follows the global.
+    expect(checked()).toBe(0)
+    // Three segments: no radio circle is drawn, the native radio is hidden.
     expect(radios().map((r) => r.labels?.[0]?.textContent)).toEqual([
-      'Use the global setting',
-      'Compact at',
-      "Only at the model's limit",
+      'Global setting',
+      'Custom size',
+      "Model's limit",
     ])
+    expect(radios().every((r) => r.classList.contains('sr-only'))).toBe(true)
+    act(() => label('Custom size')?.click())
     // No radio group owns anything but radios: the field and the presets
     // sit beside the radios, not inside a group of them.
     expect(section()?.querySelector('[role="radiogroup"]')).toBeNull()
@@ -432,6 +449,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     withPhase3()
     const { save } = render()
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     act(() => preset(160_000).click())
     expect(preset(160_000).getAttribute('aria-pressed')).toBe('true')
     expect(field().value).toBe('160k')
@@ -446,7 +464,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     )
   })
 
-  it('typing a size picks "Compact at" and refuses one out of range', async () => {
+  it('a custom size refuses one out of range', async () => {
     withPhase3()
     const { save } = render()
     // The dialog focuses its name once it is open; the refusal's focus
@@ -457,6 +475,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     })
     expect(document.activeElement).toBe(nameInput())
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     typeTokens('3M')
     expect(checked()).toBe(1)
     await act(async () => {
@@ -486,7 +505,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     })
     expect(field().value).toBe('160k')
     expect(checked()).toBe(1)
-    act(() => label("Only at the model's limit")?.click())
+    act(() => label("Model's limit")?.click())
     await act(async () => {
       button('Save')?.click()
     })
@@ -569,10 +588,9 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     setChatCapabilitiesForTests({ autocompact: true, chatSettings: true })
     seedChatSettingsForTests(null)
     render({ project: billing, initialFolders: undefined })
-    // The first choice's row: the label, and no "at …" until it is known.
-    expect(section()?.querySelector('div')?.textContent).toBe(
-      'Use the global setting',
-    )
+    // The hint names no "now at" until the global setting is read.
+    expect(section()?.textContent).toContain('Follows the global setting.')
+    expect(section()?.textContent).not.toContain('now at')
   })
 
   it("shows the harness's typed rejection under the section (D167)", async () => {
@@ -588,6 +606,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     )
     render({ save: failing as never })
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     act(() => preset(800_000).click())
     await act(async () => {
       button('Create project')?.click()
@@ -612,5 +631,273 @@ describe("the project's Auto-compact (§3.3.2)", () => {
         await new Promise((resolve) => requestAnimationFrame(resolve))
     })
     expect(document.activeElement).toBe(radios()[2])
+  })
+})
+
+describe("the project's Permission prompts (claude-code-skip-permissions §5)", () => {
+  const section = () =>
+    dialog().querySelector(
+      '[data-project-skip-permissions]',
+    ) as HTMLElement | null
+  const label = (name: string) =>
+    [...(section()?.querySelectorAll('label') ?? [])].find(
+      (l) => l.textContent === name,
+    ) as HTMLLabelElement | undefined
+  const radios = () => [
+    ...(section()?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ??
+      []),
+  ]
+  const checked = () => radios().find((r) => r.checked)?.value
+  const confirmDialog = () =>
+    document.body.querySelector('[role="alertdialog"]') as HTMLElement | null
+  const confirmButton = (text: string) =>
+    [...(confirmDialog()?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent === text,
+    ) as HTMLButtonElement | undefined
+  const choose = async (name: string) => {
+    act(() => label(name)?.click())
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+  }
+
+  /** `claudeCode: null` is a harness without the setting (D8). */
+  const engineWith = ({
+    claudeCode = { skip_permissions: false } as {
+      skip_permissions: boolean
+    } | null,
+    harness = true,
+  } = {}) => {
+    setChatCapabilitiesForTests({ chatSettings: true, harnesses: true })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        ...(harness
+          ? [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                description: '',
+                worker: 'provider-claude-code',
+                state: 'ready' as const,
+                capabilities: ALL_HARNESS_CAPABILITIES,
+              },
+            ]
+          : []),
+      ],
+    })
+    seedChatSettingsForTests({
+      descriptions: { agent_writes: true },
+      ...(claudeCode ? { claude_code: claudeCode } : {}),
+    })
+  }
+
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    setHarnessCatalogForTests(null)
+    seedChatSettingsForTests(null)
+  })
+
+  it('is absent on a harness without claude_code in its chat settings (D8)', async () => {
+    engineWith({ claudeCode: null })
+    const { save } = render()
+    expect(section()).toBeNull()
+    typeName('acme-web')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    expect(save.mock.calls[0]?.[0]).not.toHaveProperty('skipPermissions')
+  })
+
+  it('is absent on an engine without the claude-code harness (D8)', () => {
+    engineWith({ harness: false })
+    render()
+    expect(section()).toBeNull()
+  })
+
+  it("has the contract's title and three choices, Default naming Ask", () => {
+    engineWith()
+    render()
+    expect(section()?.tagName).toBe('FIELDSET')
+    expect(section()?.querySelector('legend')?.textContent).toBe(
+      'Permission prompts',
+    )
+    expect(radios().map((r) => r.value)).toEqual(['inherit', 'on', 'off'])
+    expect(radios().map((r) => r.labels?.[0]?.textContent)).toEqual([
+      'Default (Ask)',
+      'Skip',
+      'Ask',
+    ])
+    expect(new Set(radios().map((r) => r.name)).size).toBe(1)
+    // The choices speak for themselves: no help line under them.
+    expect(section()?.querySelector('p')).toBeNull()
+    expect(section()?.hasAttribute('aria-describedby')).toBe(false)
+    // A new project follows the global switch.
+    expect(checked()).toBe('inherit')
+  })
+
+  it('names Skip as the default when the global switch is on', () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render()
+    expect(radios()[0]?.labels?.[0]?.textContent).toBe('Default (Skip)')
+  })
+
+  it('asks before Skip, scoped to this project, and Cancel keeps the choice', async () => {
+    engineWith()
+    render()
+    await choose('Skip')
+    expect(confirmDialog()?.textContent).toContain('Skip permission prompts?')
+    expect(confirmDialog()?.textContent).toContain(
+      'Claude Code will edit files, run commands and use tools without asking you first, in this project. Turn this on only for folders and tools you trust. Conversations already open switch at their next message.',
+    )
+    expect(confirmButton('Skip prompts')?.className).toContain('bg-destructive')
+    expect(checked()).toBe('inherit')
+    act(() => confirmButton('Cancel')?.click())
+    await choose('Ask')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('off')
+  })
+
+  it('creates with Skip once confirmed: skip_permissions {mode: "on"}', async () => {
+    engineWith()
+    const { save } = render()
+    typeName('acme-web')
+    await choose('Skip')
+    act(() => confirmButton('Skip prompts')?.click())
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('on')
+    // A click on the chosen Skip is no new choice (a checked radio fires no
+    // change): it must not ask again, which a click handler would.
+    await choose('Skip')
+    expect(confirmDialog()).toBeNull()
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ skipPermissions: { mode: 'on' } }),
+    )
+  })
+
+  it('never asks for Ask, nor for Default when the default is Skip', async () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render({
+      project: { ...billing, skip_permissions: { mode: 'on' } },
+      initialFolders: undefined,
+    })
+    // A project that already skips opens on Skip, asking nothing.
+    expect(checked()).toBe('on')
+    await choose('Ask')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('off')
+    await choose('Default (Skip)')
+    expect(confirmDialog()).toBeNull()
+    expect(checked()).toBe('inherit')
+  })
+
+  it('sends skip_permissions in the create request', async () => {
+    engineWith()
+    engine.calls.length = 0
+    render({ save: saveProject })
+    typeName('acme-web')
+    await choose('Ask')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    const creates = engine.calls.filter(
+      ([fn]) => fn === 'harness::projects::create',
+    )
+    expect(creates).toHaveLength(1)
+    expect(creates[0]?.[1]).toMatchObject({
+      name: 'acme-web',
+      skip_permissions: { mode: 'off' },
+    })
+  })
+
+  it('reads an older project without the field as Default, and a rename leaves it out', async () => {
+    engineWith()
+    engine.calls.length = 0
+    render({ project: billing, initialFolders: undefined, save: saveProject })
+    expect(checked()).toBe('inherit')
+    typeName('billing')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    const updates = engine.calls.filter(
+      ([fn]) => fn === 'harness::projects::update',
+    )
+    expect(updates).toEqual([
+      ['harness::projects::update', { id: 'prj_billing', name: 'billing' }],
+    ])
+  })
+
+  it('reads a stored mode it cannot tell as Ask, even when the default skips (D10)', () => {
+    engineWith({ claudeCode: { skip_permissions: true } })
+    render({
+      project: { ...billing, skip_permissions: { mode: 'sometimes' } },
+      initialFolders: undefined,
+    })
+    expect(checked()).toBe('off')
+  })
+
+  it('edits the choice into the patch', async () => {
+    engineWith()
+    const { save } = render({ project: billing, initialFolders: undefined })
+    await choose('Ask')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipPermissions: { mode: 'off' },
+        changed: {
+          name: false,
+          color: false,
+          folders: false,
+          skipPermissions: true,
+        },
+      }),
+    )
+    engine.calls.length = 0
+    act(() => root?.unmount())
+    host?.remove()
+    render({ project: billing, initialFolders: undefined, save: saveProject })
+    await choose('Ask')
+    await act(async () => {
+      button('Save')?.click()
+    })
+    expect(
+      engine.calls.filter(([fn]) => fn === 'harness::projects::update'),
+    ).toEqual([
+      [
+        'harness::projects::update',
+        { id: 'prj_billing', skip_permissions: { mode: 'off' } },
+      ],
+    ])
+  })
+
+  it("shows the harness's bad_setting about skip_permissions under the section", async () => {
+    engineWith()
+    const failing = vi.fn(() =>
+      Promise.reject({
+        code: 'invocation_failed',
+        message: `handler error: ${JSON.stringify({
+          code: 'bad_setting',
+          message: 'Choose inherit, on or off.',
+          field: 'skip_permissions',
+        })}`,
+      }),
+    )
+    render({ save: failing as never })
+    typeName('acme-web')
+    await act(async () => {
+      button('Create project')?.click()
+    })
+    const alert = section()?.querySelector('[role="alert"]')
+    expect(alert?.textContent).toBe('Choose inherit, on or off.')
+    expect(section()?.getAttribute('aria-describedby')).toBe(alert?.id)
   })
 })

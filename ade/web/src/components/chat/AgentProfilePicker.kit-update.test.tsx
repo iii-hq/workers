@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { AgentEntry } from '@/lib/backend/directory-prompts'
 import { getPanelContext, resetPanelContextForTests } from '@/lib/panel-context'
 import { AgentProfilePicker } from './AgentProfilePicker'

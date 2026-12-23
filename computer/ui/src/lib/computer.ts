@@ -61,6 +61,15 @@ export function isComputerFunction(functionId: string): boolean {
 const screenSchema = z.object({ width: z.number(), height: z.number() })
 export type Screen = z.infer<typeof screenSchema>
 
+/**
+ * Whether the session takes screenshots and coordinate input (a Wayland
+ * desktop does not: only its apps' accessibility). Absent from older workers.
+ */
+const supportSchema = z.object({
+  supported: z.boolean(),
+  reason: z.string().nullish(),
+})
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   endpoint: z.string(),
@@ -69,6 +78,7 @@ export const sessionInfoSchema = z.object({
   created_ms: z.number(),
   last_used_ms: z.number(),
   screencast_active: z.boolean(),
+  coordinates: supportSchema.optional(),
 })
 export type ComputerSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -346,13 +356,22 @@ export async function takeScreenshot(
 
 export type ActPayload = Record<string, unknown> & { action: string }
 
+/** Longest an act from the page may take before its input is dropped. */
+export const ACT_TIMEOUT_MS = 15_000
+
 export async function act(
   iii: ExtensionIii,
   sessionId: string,
   payload: ActPayload,
 ): Promise<void> {
   // Session id last: an action payload cannot retarget another desktop.
-  await iii.call(ACT_FUNCTION_ID, { ...payload, session_id: sessionId })
+  // A short timeout: the page's input waits on each act in turn, so one
+  // lost on a dead socket must not hold it for the client's 5 minutes.
+  await iii.call(
+    ACT_FUNCTION_ID,
+    { ...payload, session_id: sessionId },
+    { timeoutMs: ACT_TIMEOUT_MS },
+  )
 }
 
 export async function startScreencast(

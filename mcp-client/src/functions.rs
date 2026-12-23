@@ -15,8 +15,14 @@ use serde_json::{Value, json};
 use crate::auth;
 use crate::config::{Effects, Issue, check_entry};
 use crate::host::{EventKind, Host, ServerEvent};
+use crate::managed;
 use crate::server::{LoginStart, Logs, Manager, ServersList, State};
 
+pub const MANAGED_BINDING: &str = "mcp-client::managed::binding";
+pub const MANAGED_INVOKE: &str = "mcp-client::managed::invoke";
+pub const MANAGED_PUT: &str = "mcp-client::managed::put";
+pub const MANAGED_REMOVE: &str = "mcp-client::managed::remove";
+pub const MANAGED_LIST: &str = "mcp-client::managed::list";
 pub const SERVERS_LIST: &str = "mcp-client::servers::list";
 pub const SERVERS_APPROVE: &str = "mcp-client::servers::approve";
 pub const SERVERS_RECONNECT: &str = "mcp-client::servers::reconnect";
@@ -45,7 +51,42 @@ const OPERATOR: Flags = Flags {
 
 /// One row per function `register_all` registers. A function whose payloads
 /// carry a credential is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 12] = [
+const FLAGS: [(&str, Flags); 17] = [
+    (
+        MANAGED_BINDING,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        MANAGED_INVOKE,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        MANAGED_PUT,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        MANAGED_REMOVE,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
+    (
+        MANAGED_LIST,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
     (SERVERS_LIST, OPERATOR),
     (SERVERS_APPROVE, OPERATOR),
     (SERVERS_RECONNECT, OPERATOR),
@@ -117,6 +158,34 @@ pub struct EmptyRequest {}
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ServerRequest {
     pub server: String,
+}
+
+/// The guarded form deliberately omits server. A worker predating this
+/// contract rejects it instead of silently ignoring a precondition.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SessionRequest {
+    server: Option<String>,
+    manual_server: Option<String>,
+    manual_fingerprint: Option<String>,
+}
+
+impl SessionRequest {
+    pub async fn select(
+        &self,
+        m: &Manager,
+    ) -> Result<(&str, Option<managed::SessionGuard>), Error> {
+        match (
+            self.server.as_deref(),
+            self.manual_server.as_deref(),
+            self.manual_fingerprint.as_deref(),
+        ) {
+            (Some(name), None, None) => Ok((name, m.access(name, managed::Action::Session).await?)),
+            (None, Some(name), Some(fp)) => Ok((name, Some(m.manual_access(name, fp).await?))),
+            _ => Err(Error::Handler(
+                "expected a server or a manual server and fingerprint".into(),
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -258,7 +327,7 @@ pub async fn handle_callback(
     let denied = query.get("error").is_some_and(|e| e == "access_denied");
     // A denial that also carries a code is refused before any exchange.
     let conflicting = denied && query.contains_key("code");
-    let redirect_uri = auth::redirect_uri(host.http_port().await);
+    let redirect_uri = manager.redirect_uri(host.http_port().await);
     let url = callback_url_from(query, &redirect_uri);
     let wait_until = arrived + manager.callback_wait();
     let outcome = match manager
@@ -273,19 +342,29 @@ pub async fn handle_callback(
     callback_page(outcome)
 }
 
-/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path. The
-/// observer stays pending until the http worker takes it; one warning if it
-/// has not within 30 s.
-pub fn observe_callback_route(iii: &Arc<IIIClient>) -> ObserverHandle {
-    let route = Source::function("http::on-request")
-        .args(json!({"method": "GET", "path": auth::CALLBACK_PATH}));
+/// The callback route's `http::on-request` args. With `public`, it is also
+/// opted in to the http worker's restricted listener (`public_webhook`),
+/// which then serves this one route and nothing else of the worker's.
+pub fn callback_route_args(public: bool) -> Value {
+    let mut args = json!({"method": "GET", "path": auth::CALLBACK_PATH});
+    if public {
+        args["public_webhook"] = json!(true);
+    }
+    args
+}
+
+/// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path, and on
+/// its restricted listener too when `public`. The observer stays pending until
+/// the http worker takes it; one warning if it has not within 30 s.
+pub fn observe_callback_route(iii: &Arc<IIIClient>, public: bool) -> ObserverHandle {
+    let route = Source::function("http::on-request").args(callback_route_args(public));
     let handle = iii.observe(route, OAUTH_CALLBACK);
     let watch = handle.clone();
     tokio::spawn(async move {
         let ready = tokio::time::timeout(Duration::from_secs(30), watch.ready()).await;
         if !matches!(ready, Ok(Ok(()))) {
             tracing::warn!(
-                "the http worker did not take the sign-in callback route; finish sign-in by pasting the address on the MCP client page"
+                "the http worker did not take the sign-in callback route; only manual entries can finish sign-in by pasting the address on the MCP client page"
             );
         }
     });
@@ -420,6 +499,31 @@ fn schema_value<T: JsonSchema>() -> Value {
 pub fn catalog() -> Vec<(&'static str, Value, Value)> {
     vec![
         (
+            MANAGED_BINDING,
+            schema_value::<ServerRequest>(),
+            schema_value::<managed::Reply<managed::Binding>>(),
+        ),
+        (
+            MANAGED_INVOKE,
+            schema_value::<managed::Invoke>(),
+            schema_value::<managed::Reply<managed::Invoked>>(),
+        ),
+        (
+            MANAGED_PUT,
+            schema_value::<managed::Put>(),
+            schema_value::<managed::Reply<managed::Saved>>(),
+        ),
+        (
+            MANAGED_REMOVE,
+            schema_value::<managed::Remove>(),
+            schema_value::<managed::Reply<managed::Removed>>(),
+        ),
+        (
+            MANAGED_LIST,
+            schema_value::<EmptyRequest>(),
+            schema_value::<managed::Reply<managed::List>>(),
+        ),
+        (
             SERVERS_LIST,
             schema_value::<EmptyRequest>(),
             schema_value::<ServersList>(),
@@ -431,7 +535,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             SERVERS_RECONNECT,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<StateResponse>(),
         ),
         (
@@ -456,7 +560,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             LOGIN_START,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<LoginStart>(),
         ),
         (
@@ -471,7 +575,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             LOGIN_SIGN_OUT,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<StateResponse>(),
         ),
         (
@@ -490,6 +594,83 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
     let m = manager.clone();
     register(
         iii,
+        MANAGED_BINDING,
+        "Read the current managed sign-in without its credentials.",
+        RegisterFunction::new_async(move |request: ServerRequest| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Binding>, Error>(
+                    m.managed_binding(actor.as_deref(), &request.server)
+                        .await
+                        .into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_INVOKE,
+        "Call a read-only tool on the expected managed sign-in.",
+        RegisterFunction::new_async(move |request: managed::Invoke| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Invoked>, Error>(
+                    m.managed_invoke(actor.as_deref(), request).await.into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_LIST,
+        "List only entries managed by the calling worker and report console name conflicts.",
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::List>, Error>(
+                    m.managed_list(actor.as_deref()).await.into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_REMOVE,
+        "Sign out and remove an owned entry with the exact reviewed fingerprint.",
+        RegisterFunction::new_async(move |request: managed::Remove| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Removed>, Error>(
+                    m.managed_remove(actor.as_deref(), request).await.into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        MANAGED_PUT,
+        "Save an owned HTTP OAuth entry without changing console settings or approving it.",
+        RegisterFunction::new_async(move |request: managed::Put| {
+            let m = m.clone();
+            async move {
+                let actor = managed::caller();
+                Ok::<managed::Reply<managed::Saved>, Error>(
+                    m.managed_put(actor.as_deref(), request).await.into(),
+                )
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
         SERVERS_LIST,
         "Every configured MCP server: its state, the step it is at or stopped at, its error and the functions it registered. Never returns a token.",
         RegisterFunction::new_async(move |_: EmptyRequest| {
@@ -505,6 +686,12 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: ApproveRequest| {
             let m = m.clone();
             async move {
+                let _guard = m
+                    .access(
+                        &request.server,
+                        managed::Action::Approve(request.fingerprint.as_deref()),
+                    )
+                    .await?;
                 m.approve(&request.server, request.fingerprint.as_deref())
                     .await
                     .map_err(Error::Handler)?;
@@ -517,10 +704,11 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         SERVERS_RECONNECT,
         "Connect an MCP server again now, with a fresh backoff. A disabled, unapproved or invalid entry is returned as it is.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
             async move {
-                let state = m.reconnect(&request.server).await.map_err(Error::Handler)?;
+                let (name, _guard) = request.select(&m).await?;
+                let state = m.reconnect(name).await.map_err(Error::Handler)?;
                 Ok::<StateResponse, Error>(StateResponse { state })
             }
         }),
@@ -573,9 +761,12 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         LOGIN_START,
         "Start the sign-in of an MCP server that asks for one: the authorize URL to open in a browser, the redirect URI and when the sign-in expires. Starting again replaces the pending one.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
-            async move { m.login_start(&request.server).await.map_err(Error::Handler) }
+            async move {
+                let (name, _guard) = request.select(&m).await?;
+                m.login_start(name).await.map_err(Error::Handler)
+            }
         }),
     );
     let m = manager.clone();
@@ -602,6 +793,7 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         RegisterFunction::new_async(move |request: ServerRequest| {
             let m = m.clone();
             async move {
+                let _guard = m.access(&request.server, managed::Action::Session).await?;
                 m.login_cancel(&request.server)
                     .await
                     .map_err(Error::Handler)?;
@@ -614,10 +806,11 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         LOGIN_SIGN_OUT,
         "Sign an MCP server out: its session ends and is cleared from the vault; its functions stay registered and answer that a sign-in is required.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
             async move {
-                let state = m.sign_out(&request.server).await.map_err(Error::Handler)?;
+                let (name, _guard) = request.select(&m).await?;
+                let state = m.sign_out(name).await.map_err(Error::Handler)?;
                 Ok::<StateResponse, Error>(StateResponse { state })
             }
         }),
@@ -835,6 +1028,18 @@ mod tests {
                 .unwrap()
                 .query_params
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_callback_route_is_on_the_restricted_listener_only_when_opted_in() {
+        assert_eq!(
+            callback_route_args(false),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback"})
+        );
+        assert_eq!(
+            callback_route_args(true),
+            json!({"method": "GET", "path": "/mcp-client/oauth/callback", "public_webhook": true})
         );
     }
 

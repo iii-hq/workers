@@ -480,6 +480,8 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         environment_id: None,
         path: None,
         cloud_project_id: None,
+        intent: Intent::Fix,
+        context: None,
     };
     ctx.store.update(|s| {
         s.handoffs.push(Handoff {
@@ -508,6 +510,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             person_check: None,
             person_check_told: None,
             person_check_sent: None,
+            bound_session: None,
         });
     });
     let state = iii_cloud::handoff::poll_now(&ctx, "probe")
@@ -589,6 +592,8 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
                 environment_id: None,
                 path: None,
                 cloud_project_id: None,
+                intent: Intent::Fix,
+                context: None,
             },
             checked: true,
             pending_text: None,
@@ -606,6 +611,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
             person_check: None,
             person_check_told: None,
             person_check_sent: None,
+            bound_session: None,
         });
     });
     register_all(&iii, &ctx);

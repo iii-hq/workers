@@ -87,3 +87,21 @@ describe('automatic Voice setup', () => {
     })
   })
 })
+
+describe('Voice setup and the read-aloud already chosen', () => {
+  it('keeps a read-aloud provider instead of offering Piper', () => {
+    const plan = voiceSetupPlan(portuguese, catalog, live.id, ['pt-BR'], 'openai')
+    expect(plan.piper).toBeUndefined()
+    expect(plan.keepsReadAloud).toBe(true)
+    const tts = { backend: 'openai', openai: { voice: 'alloy' } }
+    expect(voiceSetupConfig({ tts }, plan).tts).toEqual(tts)
+  })
+
+  it('keeps a configured read-aloud backend even when handed a Piper plan', () => {
+    const plan = voiceSetupPlan(portuguese, catalog, live.id, ['pt-BR'])
+    expect(plan.piper?.id).toBe(brazilian.id)
+    for (const backend of ['router', 'off']) {
+      expect(voiceSetupConfig({ tts: { backend } }, plan).tts).toEqual({ backend })
+    }
+  })
+})

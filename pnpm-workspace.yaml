@@ -26,22 +26,29 @@ packages:
   - sandbox-code-runner/ui
   - code-runner/ui
   - computer/ui
+  - computer/native-ui
   - database/ui
   - eval/ui
   - harness/ui
   - memory/ui
+  - memory/native-ui
   - pdf/ui
   - image-resize/ui
   - state/ui
+  - state/native-ui
   - storage/ui
   - cron/ui
+  - cron/native-ui
+  - queue/native-ui
   - ide/ui
   - claude-code/ui
   - pi/ui
   - worktree/ui
   - security-scan/ui
   - sentinel/ui
+  - sentinel/native-ui
   - github/ui
+  - github/native-ui
   - iii-cloud/ui
   - llm-router/ui
   - provider-openai-codex/ui

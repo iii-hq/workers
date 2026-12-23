@@ -1,24 +1,61 @@
 /**
- * The background shells and monitors of a conversation run by an ACP agent
- * (acp-agents §3, §4): Claude Code's `run_in_background` Bash calls and its
- * Monitor tool, as `acp-client::background::*` reports them (acp-client's
- * README, "Background shells and monitors"). The wire is snake_case and
- * comes from another worker, so every reader here is defensive: a field of
- * the wrong type is dropped, an item without its identity is skipped.
+ * The background shells and monitors of a conversation (chat harnesses H26):
+ * Claude Code's `run_in_background` Bash calls and its Monitor tool, as the
+ * conversation's harness reports them through `<harness>::background::*`
+ * (the wire acp-client 0.1.9 had; the workers spec, H26). The wire is
+ * snake_case and comes from another worker, so every reader here is
+ * defensive: a field of the wrong type is dropped, an item without its
+ * identity is skipped.
  */
 
-export const BACKGROUND_LIST_FN = 'acp-client::background::list'
-export const BACKGROUND_READ_FN = 'acp-client::background::read'
-export const BACKGROUND_STOP_FN = 'acp-client::background::stop'
-export const BACKGROUND_ON_CHANGED_FN = 'acp-client::background::on-changed'
+/** The four functions a harness with background work registers, after its id. */
+export const BACKGROUND_FUNCTION_SUFFIXES = {
+  list: '::background::list',
+  read: '::background::read',
+  stop: '::background::stop',
+  onChanged: '::background::on-changed',
+} as const
+
+/** A harness's background functions: `claude-code::background::list`, … */
+export interface BackgroundFunctions {
+  list: string
+  read: string
+  stop: string
+  onChanged: string
+}
+
+/** The ids of `harnessId`'s background functions (H26 §1). */
+export function backgroundFunctions(harnessId: string): BackgroundFunctions {
+  return {
+    list: `${harnessId}${BACKGROUND_FUNCTION_SUFFIXES.list}`,
+    read: `${harnessId}${BACKGROUND_FUNCTION_SUFFIXES.read}`,
+    stop: `${harnessId}${BACKGROUND_FUNCTION_SUFFIXES.stop}`,
+    onChanged: `${harnessId}${BACKGROUND_FUNCTION_SUFFIXES.onChanged}`,
+  }
+}
+
+/**
+ * The harness whose background work a conversation shows, or null (no tray,
+ * chips or cards): its catalogue row declares `capabilities.background`, and
+ * the engine has all four of its functions (the tray calls `list`, `read` and
+ * `stop` and observes `on-changed`; internal, so only the `include_internal`
+ * catalogue, `useChatCapabilities().backgroundHarnesses`, lists them).
+ */
+export function backgroundHarness(
+  harness: { id: string; capabilities: { background: boolean } } | null,
+  backgroundHarnesses: readonly string[],
+): string | null {
+  if (!harness?.capabilities.background) return null
+  return backgroundHarnesses.includes(harness.id) ? harness.id : null
+}
 
 /** An ended item stays in the tray this long (§3.2; `list`'s own window). */
 export const TRAY_LINGER_MS = 60_000
-/** A monitor card keeps at most this many events in memory (acp-client keeps 500). */
+/** A monitor card keeps at most this many events in memory (the harness keeps 500). */
 export const MONITOR_EVENTS_KEPT = 500
 
 export type BackgroundKind = 'shell' | 'monitor'
-/** acp-client's `stopped_by`: this worker's stop, the agent's TaskStop, the deadline. */
+/** The wire's `stopped_by`: the harness's stop, the agent's TaskStop, the deadline. */
 export type StoppedBy = 'user' | 'agent' | 'timeout'
 export type BackgroundState =
   | 'running'
@@ -65,7 +102,7 @@ export interface BackgroundItem {
   /** A monitor's events so far. */
   eventCount?: number
   /**
-   * acp-client's `rev`: up on every change of the item, never back (not even
+   * The wire's `rev`: up on every change of the item, never back (not even
    * across a restart). Orders its notices and `list` answers.
    */
   rev?: number
@@ -80,7 +117,7 @@ export interface MonitorEvent {
 
 export type BackgroundChange = 'added' | 'output' | 'events' | 'state'
 
-/** One `acp-client::background::on-changed` call. */
+/** One `<harness>::background::on-changed` call. */
 export interface BackgroundNotice {
   sessionId: string
   change: BackgroundChange
@@ -398,7 +435,7 @@ function lasted(item: BackgroundItem): string | null {
 }
 
 /**
- * Who stopped it, as acp-client tells (`stopped_by`): "Stopped by you",
+ * Who stopped it, as the harness tells (`stopped_by`): "Stopped by you",
  * "Stopped by Claude", "Timed out", else just "Stopped".
  */
 export function stoppedWords(item: Pick<BackgroundItem, 'stoppedBy'>): string {
@@ -459,7 +496,7 @@ export type ItemTone = 'live' | 'stopping' | 'ended' | 'alert'
 /**
  * The status tone (acp-agents W2-P22): green only while it runs (the
  * header's online green, pulsing); red for what went wrong (a nonzero exit,
- * lost); everything else neutral: "Stopping…" (muted, pulsing), a finished
+ * lost); everything else neutral: "Stopping" (muted, pulsing), a finished
  * "Exited 0", stopped, an unknown exit code.
  */
 export function itemTone(item: BackgroundItem): ItemTone {
@@ -484,7 +521,7 @@ export function itemTone(item: BackgroundItem): ItemTone {
  * shell 2" while it runs, then how it ended.
  */
 export function chipLabel(item: BackgroundItem): string {
-  if (item.state === 'stopping') return `Stopping… · ${itemName(item)}`
+  if (item.state === 'stopping') return `Stopping · ${itemName(item)}`
   if (item.state === 'running') {
     return item.kind === 'monitor'
       ? `Monitoring · ${plural(item.eventCount ?? 0, 'event')}`
@@ -516,7 +553,7 @@ export function itemMetaParts(
   // A stopping item keeps its clock after the words.
   const tail =
     item.state === 'stopping'
-      ? `Stopping… · ${formatClock(now - item.startedAtMs)}`
+      ? `Stopping · ${formatClock(now - item.startedAtMs)}`
       : isLive(item)
         ? formatClock(now - item.startedAtMs)
         : itemOutcome(item)
@@ -577,7 +614,7 @@ export function isEnded(item: Pick<BackgroundItem, 'state'>): boolean {
  * in no set order, so a late one must not undo a newer state:
  * - an ended item never runs again (a `running` output notice that lost the
  *   race with the `exited` one);
- * - "Stopping…" holds against a late `output`, `events` or `added` notice;
+ * - "Stopping" holds against a late `output`, `events` or `added` notice;
  *   only a `state` notice (a stop given back) runs it again;
  * - `bytes`, the event count and the last line never go back; output that
  *   comes after the end (a `[killed]` read late) still moves them on.
@@ -700,9 +737,4 @@ export function formatEventTime(atMs: number): string {
   const d = new Date(atMs)
   const two = (n: number) => String(n).padStart(2, '0')
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
-}
-
-/** Whether the harness is one of acp-client's agents (`acp-<key>`). */
-export function isAcpHarness(harnessId: string | undefined | null): boolean {
-  return typeof harnessId === 'string' && harnessId.startsWith('acp-')
 }

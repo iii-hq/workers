@@ -35,6 +35,21 @@ pub fn fallback_api_url(probed: Option<&str>) -> &str {
     probed.unwrap_or(DEFAULT_API_URL)
 }
 
+/// The chat endpoint for a configured `api_url`. Operators paste the base url
+/// (`http://host:8080/v1`, or the bare server) as often as the endpoint
+/// itself; any other path is a gateway's own route and stays as written.
+pub fn chat_endpoint(api_url: &str) -> String {
+    let base = api_url.trim_end_matches('/');
+    match reqwest::Url::parse(base)
+        .as_ref()
+        .map(|u| (u.path(), u.query()))
+    {
+        Ok(("/", None)) => format!("{base}/v1/chat/completions"),
+        Ok((path, None)) if path.ends_with("/v1") => format!("{base}/chat/completions"),
+        _ => api_url.to_string(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LlamacppConfig {
     /// `None` when the server was resolved with no credential — the normal
@@ -108,7 +123,7 @@ pub fn config_from_resolve(
         max_tokens: effective_max_tokens
             .or(resolved.max_tokens)
             .unwrap_or(DEFAULT_MAX_TOKENS),
-        api_url,
+        api_url: chat_endpoint(&api_url),
     })
 }
 
@@ -189,14 +204,27 @@ mod tests {
     }
 
     #[test]
-    fn api_url_is_trimmed_and_kept() {
-        let cfg = config_from_resolve(
-            "m",
-            None,
-            &resolved_with_url(some_key(), Some(" http://h/v1 ")),
-        )
-        .unwrap();
-        assert_eq!(cfg.api_url, "http://h/v1");
+    fn a_base_api_url_posts_chat_to_the_chat_endpoint() {
+        // Discovery accepted `…/v1` and chat then POSTed to it: a 404 on a
+        // provider the console showed as configured.
+        for (api_url, want) in [
+            (" http://h:8080/v1 ", "http://h:8080/v1/chat/completions"),
+            ("http://h:8080/v1/", "http://h:8080/v1/chat/completions"),
+            ("http://h:8080", "http://h:8080/v1/chat/completions"),
+            ("http://h:8080/", "http://h:8080/v1/chat/completions"),
+            ("https://h/llama/v1", "https://h/llama/v1/chat/completions"),
+            // A full endpoint or a gateway's own route is kept as written.
+            (
+                "http://h/v1/chat/completions",
+                "http://h/v1/chat/completions",
+            ),
+            ("https://h/custom/", "https://h/custom/"),
+            ("https://h/v1?key=a", "https://h/v1?key=a"),
+        ] {
+            let cfg =
+                config_from_resolve("m", None, &resolved_with_url(None, Some(api_url))).unwrap();
+            assert_eq!(cfg.api_url, want, "api_url {api_url:?}");
+        }
     }
 
     #[test]

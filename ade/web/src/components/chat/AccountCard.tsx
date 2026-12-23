@@ -1,4 +1,4 @@
-import { Ellipsis } from 'lucide-react'
+import { Ellipsis, LogIn } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
@@ -8,7 +8,6 @@ import {
 import { RadioGroupItem } from '@/components/shadcn/radio-group'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { FactMeter } from '@/components/ui/FactCard'
-import { QuietIconButton } from '@/components/ui/QuietIconButton'
 import { SplitBar } from '@/components/ui/SplitBar'
 import type {
   AccountSplit,
@@ -36,6 +35,7 @@ import {
   THIS_WEEK,
   type TimeStyle,
   type UsageLevel,
+  type WaitingLine,
 } from '@/lib/claude-accounts-words'
 import { CANCEL_SIGN_IN } from '@/lib/claude-sign-in-words'
 import { cn } from '@/lib/utils'
@@ -81,6 +81,33 @@ const LEVEL_ACCENT: Record<UsageLevel, string | undefined> = {
   normal: undefined,
   high: 'var(--color-warn)',
   full: 'var(--color-alert)',
+}
+
+/**
+ * Under a waiting switch's line, what it waits for that the line doesn't
+ * name: each Claude Code conversation on the account, or why they could not
+ * be listed.
+ */
+export function WaitingLines({ lines }: { lines: WaitingLine[] }) {
+  if (lines.length === 0) return null
+  return (
+    <ul data-waiting-lines="" className="flex flex-col gap-0.5 text-ink-faint">
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: two conversations may read the same
+        <li key={index} title={line.detail}>
+          <span data-waiting-line="">{line.text}</span>
+          {line.detail ? (
+            <span
+              data-waiting-detail=""
+              className="block font-mono text-meta break-all"
+            >
+              {line.detail}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 /** "5 hours 38%" over its meter. */
@@ -249,7 +276,7 @@ export function AccountCard({
           {a.name}
         </span>
         {isGlobal ? (
-          <span className="shrink-0 rounded-full bg-muted px-1.5 text-meta text-ink-faint">
+          <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta text-ink-faint">
             {GLOBAL_TAG}
           </span>
         ) : null}
@@ -277,6 +304,7 @@ export function AccountCard({
           </span>
           {onSignIn ? (
             <Button size="sm" variant="secondary" onClick={onSignIn}>
+              <LogIn aria-hidden />
               {SIGN_IN}
             </Button>
           ) : null}
@@ -288,6 +316,7 @@ export function AccountCard({
           </span>
           {a.tokenExpired && onSignIn ? (
             <Button size="sm" variant="secondary" onClick={onSignIn}>
+              <LogIn aria-hidden />
               {signInLabel(a)}
             </Button>
           ) : null}
@@ -331,7 +360,7 @@ function AccountMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`More actions for ${a.name}`}
-        render={<QuietIconButton className="-my-1" />}
+        render={<Button variant="quiet" size="icon-sm" className="-my-1" />}
       >
         <Ellipsis aria-hidden className="size-4" />
       </DropdownMenuTrigger>

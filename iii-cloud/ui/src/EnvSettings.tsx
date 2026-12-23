@@ -2,14 +2,15 @@ import type { Host } from '@iii-dev/console-ui'
 import {
   Button,
   Checkbox,
-  Chip,
   ConfirmDialog,
   EmptyState,
+  Eyebrow,
+  IconButton,
   Input,
+  Kbd,
   Panel,
   SearchField,
   SegmentedControl,
-  Skeleton,
   Table,
   TableBody,
   TableCell,
@@ -20,18 +21,31 @@ import {
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, ChevronUp, CircleCheck, Cloud, KeyRound } from 'lucide-react'
+import {
+  Braces,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  FileText,
+  KeyRound,
+  Lock,
+  MoreHorizontal,
+  Plus,
+} from '@iii-workers/icons'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'
-import { ConfigHistory } from './ConfigHistory'
+import { ConfigHistory, useConfigVersions } from './ConfigHistory'
+import * as cl from './cloud'
+import { useActions } from './hub'
 import { inWorkspace, OpenInIde } from './ide'
-import { isDatabaseVar, plainMessage, plural, servingDeploy, when } from './model'
-import { ErrorPanel, Mono, Notice, PlaceTitle, SectionCard, useDraft } from './parts'
+import { isDatabaseVar, plainMessage, plural, projectName, servingDeploy, when } from './model'
+import { ErrorPanel, Mono, Notice, useDraft } from './parts'
 import type { EnvTabProps } from './route'
-import { SecretEntry } from './SecretEntry'
+import { SecretEntry, ValueField } from './SecretEntry'
 import type { SecretRequest, Status, Values, WorkerError } from './types'
 import { isVariableName, ReadOnly, useValues, ValuesDialog } from './ValuesEditor'
+import { useWorkerConfig, WorkerConfig } from './WorkerConfig'
 
 /* ── what iii cloud answers (cloud-v1.yaml: Variable) ── */
 
@@ -175,20 +189,16 @@ function secretRows(s: Status, envId: string, values: Values | null, cloud: Clou
   return rows
 }
 
-/** The Kind column: only Secret or Variable. */
-const kindName = (r: Row) => (r.kind === 'variable' ? 'Variable' : 'Secret')
-
-/** What a name that needs a value says: who reads it, and why there is no default or what can fill it. */
-function needsText(r: Row, narrow = false): string {
-  if (r.request?.state === 'waiting') return 'Asked by your agent: type it here.'
-  const reads = r.containers.length ? `${and(r.containers)} reads it` : 'A worker needs it'
-  return `${reads} · ${r.address ? "can be this environment's address" : narrow ? 'no default' : 'your compose file has no default'}`
-}
-
-/** The Value column of a set name: a variable's value, a secret's time. Never a secret's value. */
+/** The Value column of a set name: a variable's value (never a secret's, that is "stored"). */
 function valueText(r: Row): ReactNode {
-  if (r.kind === 'secret') return `Set${r.updated ? ` ${when(r.updated)}` : ''}`
-  return r.value === '' ? 'Left empty' : r.value === null ? 'Set' : <Mono>{r.value}</Mono>
+  if (r.kind === 'secret') return <span className="iii-cloud-set-stored">•••••••• stored</span>
+  return r.value === '' ? (
+    <span className="iii-cloud-desc">Left empty</span>
+  ) : r.value === null ? (
+    'Set'
+  ) : (
+    <Mono>{r.value}</Mono>
+  )
 }
 
 /** When a saved value reaches the running machines. */
@@ -196,47 +206,75 @@ function takesText(r: Row): string {
   if (r.applies === undefined) return '—'
   if (r.applies === 'live') return 'live'
   const g = groupsOf(r.applies)
-  return g.length ? `after ${and(g)} restart${g.length > 1 ? '' : 's'}` : 'next deploy'
+  return g.length ? `after a restart of ${and(g)}` : 'at the next deploy'
 }
 
-/** A phone's line under a set name: "Secret · set 14:38 · after app restarts". */
+/** Who reads a name: the workers iii cloud knows, else the containers of the compose file. */
+const readers = (r: Row) => (r.required_by?.length ? r.required_by : (r.containers ?? []))
+
+/** A phone's line under a set name: "Secret · set 14:38 · after a restart of app". */
 const setLine = (r: Row) =>
   [
-    kindName(r),
+    r.kind === 'variable' ? 'Variable' : 'Secret',
     r.kind === 'secret'
       ? `set${r.updated ? ` ${when(r.updated)}` : ''}`
       : `value ${r.value === '' ? 'empty' : (r.value ?? 'set')}`,
     takesText(r),
   ].join(' · ')
 
+const KINDS: { value: Kind; label: string }[] = [
+  { value: 'secret', label: 'Secret' },
+  { value: 'variable', label: 'Variable' },
+]
+const NO_WORKER = 'Not read by a worker'
+
 /* ── the page ───────────────────────────────────────────────────────── */
 
 /**
- * An environment's Secrets & variables: the one place that lists every name the compose file reads, in three
- * groups (needs a value, set, optional). A secret's value goes only through `iii-cloud::secret::provide`
- * (`SecretEntry`), a variable's through `api::write`, and "Set values" and "Paste a .env" through
+ * An environment's Secrets & variables: the one place that lists every name the compose file reads. Names tab: the
+ * ones that need a value (typed in place, saved from the unsaved bar), then every name in a table; History tab: the
+ * configuration versions. A secret's value goes only through `iii-cloud::secret::provide` (`SecretEntry`, or the
+ * unsaved bar), a variable's through `api::write`, and "Set values" and "Paste a .env" through
  * `iii-cloud::values::save` (`ValuesDialog`).
+ * Worker config tab: each worker's config fields, edited in place and applied from its own bar (`WorkerConfig`); the
+ * History tab restores a version. Each tab owns its pending bar: Names shows values not saved, Worker config the changes
+ * not applied, never both.
  */
 export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTabProps) {
   const vars = useCloud<{ variables: CloudVariable[] }>(host, status, envId, '/variables')
+  const versions = useConfigVersions(host, status, envId)
   const values = useValues(host, status, {})
+  const provide = useActions(host)
   const [dismissed, setDismissed] = usePaneState<string[]>(`iii-cloud:settings-dismissed:${paneKey}`, [])
   const dismiss = (...keys: string[]) => setDismissed((d) => [...d, ...keys])
   const [confirm, setConfirm] = useState<Ask | null>(null)
-  const [open, setOpen] = useState<{ name: string; kind: Kind } | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const [tab, setTab] = useState<'names' | 'config' | 'history'>('names')
+  const wc = useWorkerConfig(host, status, envId, versions.refetch)
+  const [filter, setFilter] = useState<'all' | Kind>('all')
+  const [group, setGroup] = useState<'none' | 'worker'>('none')
+  // The kind chosen for a name that is not set yet, or switched on one that is.
+  const [kinds, setKinds] = useState<Record<string, Kind>>({})
   // What was typed in each row, kept when another row opens: a draft is never dropped without a word.
   const [typed, setTyped] = useState<Record<string, string>>({})
+  const pending = Object.keys(typed).filter((n) => typed[n])
   // A typed value nobody saved yet keeps the route: leaving asks first (`useLeave` counts the drafts).
-  useDraft(Object.values(typed).some(Boolean))
-  const forget = (name: string) => setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== name)))
+  useDraft(pending.length > 0)
+  // The Secrets tab wears "N unsaved" while values wait in the bar.
+  cl.useReportCounts(envId, { secrets: pending.length || undefined, unapplied: wc.unapplied || undefined })
+  const forget = (...names: string[]) =>
+    setTyped((t) => Object.fromEntries(Object.entries(t).filter(([k]) => !names.includes(k))))
   const [adding, setAdding] = useState(false)
   // The Set values dialog; `paste`: it opens on the Paste a .env step.
   const [dialog, setDialog] = useState<{ paste: boolean } | null>(null)
-  // Optional, not set: open while something needs a value, folded when nothing does, until the person chooses.
+  // Optional, not set: folded while a name needs a value, until the person chooses.
   const [fold, setFold] = useState<boolean | null>(null)
   const [query, setQuery] = useState('')
   // What the last save did, said to a screen reader (and shown, so nobody has to guess).
   const [said, setSaid] = useState<ReactNode>('')
+  // Why the bar's last save left some values typed.
+  const [notSaved, setNotSaved] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
   const c: Ctx = { host, status, envId, envName: status.project?.environment?.name ?? 'this environment' }
   const v = values.data
   const rows = secretRows(status, envId, v, vars.data?.variables ?? null)
@@ -245,15 +283,15 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   // iii cloud did not answer: the names the file reads, with no state (nothing is guessed).
   const unanswered = !!vars.error
   const q = query.trim().toLowerCase()
-  const found = (xs: Row[]) => xs.filter((r) => r.name.toLowerCase().includes(q))
+  const kindOf = (r: Row): Kind => kinds[r.name] ?? (r.set && r.kind !== 'managed' ? r.kind : 'secret')
+  const found = (xs: Row[]) =>
+    xs.filter((r) => r.name.toLowerCase().includes(q) && (filter === 'all' || kindOf(r) === filter))
   const listed = rows.filter((r) => r.kind !== 'managed')
   const needs = found(listed.filter((r) => !r.set && !r.optional))
   const done = found(listed.filter((r) => r.set))
   const optional = found(listed.filter((r) => !r.set && r.optional))
   const nNeeds = listed.filter((r) => !r.set && !r.optional).length
-  const nSet = listed.filter((r) => r.set).length
-  const nOptional = listed.filter((r) => !r.set && r.optional).length
-  const optionalOpen = fold ?? nNeeds > 0
+  const optionalOpen = fold ?? false
   // iii cloud's own names: one line, the database it made named apart from the ones it fills at each deploy.
   const databases = rows.filter((r) => r.kind === 'managed' && r.database)
   const builtins = rows.filter((r) => r.kind === 'managed' && !r.database)
@@ -277,20 +315,50 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           run: async () => run(),
         })
       : run()
-  const toggle = (r: Row) => setOpen(open?.name === r.name ? null : { name: r.name, kind: r.kind as Kind })
+  const toggle = (r: Row) => setOpen(open === r.name ? null : r.name)
   const label = (r: Row) => (!r.set ? 'Set' : r.kind === 'secret' ? 'Replace' : 'Edit')
-  const action = (r: Row, variant: 'secondary' | 'ghost' = 'secondary') => (
-    <Button
-      size="sm"
-      variant={variant}
-      disabled={readOnly}
-      aria-label={`${label(r)} ${r.name}`}
-      aria-expanded={open?.name === r.name}
-      onClick={() => toggle(r)}
-    >
-      {label(r)}
-    </Button>
-  )
+  const setValue = (name: string, value: string) => setTyped((t) => ({ ...t, [name]: value }))
+
+  /** Save what the bar holds: each secret through `secret::provide`, each variable with PUT; what fails stays typed. */
+  const saveTyped = async () => {
+    setSaving(true)
+    setNotSaved([])
+    const refused: string[] = []
+    const saved: string[] = []
+    for (const r of listed.filter((x) => typed[x.name])) {
+      const value = typed[r.name]
+      try {
+        if (kindOf(r) === 'variable') {
+          await cloudWrite(host, status, envId, 'PUT', `/variables/${enc(r.name)}`, { type: 'variable', value })
+          saved.push(r.name)
+        } else {
+          const out = await provide.call<SecretRequest>(
+            'provide',
+            'iii-cloud::secret::provide',
+            r.request?.state === 'waiting'
+              ? { request_id: r.request.id, value }
+              : {
+                  name: r.name,
+                  description:
+                    r.request?.description ||
+                    (r.required_by.length ? `Read by ${and(r.required_by)}.` : 'Set on the Secrets & variables page.'),
+                  value,
+                  ...(status.project?.environment?.id ? { environment_id: status.project.environment.id } : {}),
+                },
+          )
+          if (out && (out.state === 'set' || out.cloud === 'set')) saved.push(r.name)
+          else refused.push(`${r.name}: ${out?.error ? plainMessage(out.error) : "iii cloud didn't take it."}`)
+        }
+      } catch (err) {
+        refused.push(`${r.name}: ${errorMessage(err)}`)
+      }
+    }
+    forget(...saved)
+    setNotSaved(refused)
+    setSaving(false)
+    finish(saved.length ? `${plural(saved.length, 'value')} saved.` : undefined)
+  }
+
   const remove = (r: Row) =>
     r.set ? (
       <span className="iii-cloud-set-del">
@@ -319,34 +387,19 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
     ) : null
   /** The row opens in place: Secret or Variable, then the field for the kind chosen; Delete says why it is off. */
   const form = (r: Row) => {
-    const kind = open?.kind ?? 'secret'
-    const extra = (
-      <>
-        <Button
-          variant="secondary"
-          onClick={() =>
-            discard(!!typed[r.name], () => {
-              forget(r.name)
-              setOpen(null)
-            })
-          }
-        >
-          Cancel
-        </Button>
-        {remove(r)}
-      </>
-    )
+    const kind = kindOf(r)
+    const cancel = () =>
+      discard(!!typed[r.name], () => {
+        forget(r.name)
+        setOpen(null)
+      })
     return (
       <div className="iii-cloud-set-form">
-        <SegmentedControl
-          variant="radio"
-          aria-label={`Kind of ${r.name}`}
+        <cl.Segmented
+          label={`Kind of ${r.name}`}
           value={kind}
-          onChange={(k) => setOpen({ name: r.name, kind: k })}
-          options={[
-            { value: 'secret', label: 'Secret', icon: false },
-            { value: 'variable', label: 'Variable', icon: false },
-          ]}
+          onChange={(k) => setKinds((m) => ({ ...m, [r.name]: k }))}
+          options={KINDS}
         />
         {kind === 'secret' ? (
           <SecretEntry
@@ -360,12 +413,19 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             }
             request={r.request?.state === 'waiting' ? r.request : undefined}
             value={typed[r.name]}
-            onValue={(v) => setTyped((t) => ({ ...t, [r.name]: v }))}
+            onValue={(x) => setValue(r.name, x)}
             onSaved={(note) => {
               forget(r.name)
               finish(note)
             }}
-            extra={extra}
+            extra={
+              <>
+                <Button variant="secondary" onClick={cancel}>
+                  Cancel
+                </Button>
+                {remove(r)}
+              </>
+            }
           />
         ) : (
           <VariableForm
@@ -374,13 +434,8 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             name={r.name}
             initial={r.kind === 'variable' ? (r.value ?? '') : ''}
             value={typed[r.name]}
-            onValue={(v) => setTyped((t) => ({ ...t, [r.name]: v }))}
-            onCancel={() =>
-              discard(!!typed[r.name], () => {
-                forget(r.name)
-                setOpen(null)
-              })
-            }
+            onValue={(x) => setValue(r.name, x)}
+            onCancel={cancel}
             onSaved={() => {
               forget(r.name)
               finish(`${r.name} saved.`)
@@ -391,19 +446,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       </div>
     )
   }
-  const opened = (xs: Row[]) => xs.find((r) => r.name === open?.name)
 
   const errorNotice = (headline: string, detail: string, retry: () => void) => (
-    <Notice
-      variant="warn"
-      headline={headline}
-      detail={detail}
-      action={
-        <Button size="sm" variant="secondary" onClick={retry}>
-          Retry
-        </Button>
-      }
-    />
+    <cl.ReadError headline={headline} detail={detail} retry={retry} />
   )
 
   /** A phone's row: 44 px, the name and a line under it; it opens its own form. */
@@ -414,7 +459,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         className="iii-cloud-set-prow"
         disabled={readOnly}
         aria-label={`${label(r)} ${r.name}`}
-        aria-expanded={open?.name === r.name}
+        aria-expanded={open === r.name}
         onClick={() => toggle(r)}
       >
         <span className="iii-cloud-set-ptext">
@@ -423,157 +468,236 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         </span>
         <ChevronRight aria-hidden />
       </button>
-      {open?.name === r.name ? form(r) : null}
+      {open === r.name ? form(r) : null}
     </Fragment>
   )
 
+  /** Who reads a name, as chips. */
+  const chips = (r: Row) =>
+    readers(r).length ? (
+      <span className="iii-cloud-set-chips">
+        {readers(r).map((w) => (
+          <cl.Chip key={w}>{w}</cl.Chip>
+        ))}
+      </span>
+    ) : (
+      <span className="iii-cloud-desc">—</span>
+    )
+
+  /** A name that needs a value: who reads it and why, its kind, and the field. What is typed waits in the bar. */
+  const needRow = (r: Row) => {
+    const kind = kindOf(r)
+    const id = `need-${r.name}`
+    const why =
+      r.request?.state === 'waiting'
+        ? `Asked by your agent${r.request.description ? `: ${r.request.description}` : ''}`
+        : r.address
+          ? "can be this environment's address"
+          : `no default in your compose file`
+    return (
+      <div key={r.name} className="iii-cloud-set-need">
+        <div className="iii-cloud-set-needtext">
+          <Mono>{r.name}</Mono>
+          <span className="iii-cloud-desc iii-cloud-set-why">
+            {readers(r).length ? (
+              <>
+                read by {chips(r)} · {why}
+              </>
+            ) : (
+              <>a worker needs it · {why}</>
+            )}
+          </span>
+        </div>
+        <cl.Segmented
+          label={`Kind of ${r.name}`}
+          value={kind}
+          onChange={(k) => setKinds((m) => ({ ...m, [r.name]: k }))}
+          options={KINDS}
+        />
+        <div className="iii-cloud-set-needfield">
+          <label className="iii-cloud-sr" htmlFor={id}>
+            {r.name}
+          </label>
+          {readOnly ? null : kind === 'secret' ? (
+            <ValueField id={id} value={typed[r.name] ?? ''} onChange={(x) => setValue(r.name, x)} />
+          ) : (
+            <Input id={id} value={typed[r.name] ?? ''} onChange={(x) => setValue(r.name, x)} autoComplete="off" />
+          )}
+        </div>
+      </div>
+    )
+  }
+
   const needsCard = needs.length ? (
-    <SectionCard
+    <cl.Panel
+      tone="warn"
       title="Needs a value"
       count={needs.length}
-      sub={narrow ? undefined : `${c.envName}'s next deploy waits for these; the check asks for them too`}
       className="iii-cloud-set-needs"
+      role="region"
+      aria-label="Needs a value"
+      after={narrow ? undefined : `${c.envName}'s next deploy waits for these; the check asks for them too`}
       end={
-        narrow ? undefined : (
-          <Button size="sm" variant="primary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
-            {`Set ${plural(nNeeds, 'value')}`}
-          </Button>
-        )
-      }
-      flush
-    >
-      {narrow ? (
-        <>
-          {needs.map((r) => phoneRow(r, needsText(r, true)))}
-          <div className="iii-cloud-set-pact">
-            <Button variant="primary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
-              {`Set ${plural(nNeeds, 'value')}`}
-            </Button>
-          </div>
-        </>
-      ) : (
-        needs.map((r) => (
-          <Fragment key={r.name}>
-            <div className="iii-cloud-set-row">
-              <Mono>{r.name}</Mono>
-              <span className="iii-cloud-desc">{needsText(r)}</span>
-              {action(r)}
-            </div>
-            {open?.name === r.name ? form(r) : null}
-          </Fragment>
-        ))
-      )}
-    </SectionCard>
-  ) : null
-
-  const setCard = done.length ? (
-    <SectionCard title="Set" count={done.length} flush>
-      {narrow ? (
-        done.map((r) => phoneRow(r, setLine(r)))
-      ) : (
-        <TableViewport>
-          <Table inset className="iii-cloud-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Kind</TableHead>
-                <TableHead>Value</TableHead>
-                <TableHead>Takes effect</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {done.map((r) => (
-                <Fragment key={r.name}>
-                  <TableRow>
-                    <TableCell>
-                      <Mono>{r.name}</Mono>
-                    </TableCell>
-                    <TableCell>{kindName(r)}</TableCell>
-                    <TableCell>
-                      <span className="iii-cloud-desc">{valueText(r)}</span>
-                    </TableCell>
-                    <TableCell>{takesText(r)}</TableCell>
-                    <TableCell>{action(r)}</TableCell>
-                  </TableRow>
-                  {open?.name === r.name ? (
-                    <TableRow>
-                      <TableCell colSpan={5}>{form(r)}</TableCell>
-                    </TableRow>
-                  ) : null}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
-        </TableViewport>
-      )}
-    </SectionCard>
-  ) : null
-
-  const optionalCard = optional.length ? (
-    <SectionCard
-      title="Optional, not set"
-      count={optional.length}
-      sub={
-        narrow
-          ? undefined
-          : `Your compose file gives each ${optional.every((r) => !r.default) ? 'an empty default' : 'a default'}: ${c.envName} deploys without them`
-      }
-      end={
-        <Button size="sm" variant="ghost" aria-expanded={optionalOpen} onClick={() => setFold(!optionalOpen)}>
-          {optionalOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-          {optionalOpen ? 'Hide' : 'Show'}
+        <Button size="sm" variant="secondary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
+          {`Set ${plural(nNeeds, 'value')}`}
         </Button>
       }
       flush
     >
+      {needs.map(needRow)}
+    </cl.Panel>
+  ) : null
+
+  const rowBody = (r: Row) => (
+    <Fragment key={r.name}>
+      <TableRow>
+        <TableCell>
+          <span className="iii-cloud-set-name">
+            {r.kind === 'secret' ? <Lock aria-label="Secret" /> : <Braces aria-label="Variable" />}
+            <Mono>{r.name}</Mono>
+          </span>
+        </TableCell>
+        <TableCell>
+          <span className="iii-cloud-set-value">
+            {valueText(r)}
+            <button
+              type="button"
+              className="iii-cloud-val-link"
+              disabled={readOnly}
+              aria-label={`${label(r)} ${r.name}`}
+              aria-expanded={open === r.name}
+              onClick={() => toggle(r)}
+            >
+              {label(r)}
+            </button>
+          </span>
+        </TableCell>
+        <TableCell>{chips(r)}</TableCell>
+        <TableCell>
+          <span className="iii-cloud-desc iii-cloud-mono iii-cloud-set-meta">{takesText(r)}</span>
+        </TableCell>
+        <TableCell>
+          <span className="iii-cloud-desc iii-cloud-mono iii-cloud-set-meta">{r.updated ? when(r.updated) : '—'}</span>
+        </TableCell>
+        <TableCell>
+          <IconButton
+            label={`Actions for ${r.name}`}
+            variant="ghost"
+            aria-expanded={open === r.name}
+            disabled={readOnly}
+            onClick={() => toggle(r)}
+          >
+            <MoreHorizontal />
+          </IconButton>
+        </TableCell>
+      </TableRow>
+      {open === r.name ? (
+        <TableRow>
+          <TableCell colSpan={6}>{form(r)}</TableCell>
+        </TableRow>
+      ) : null}
+    </Fragment>
+  )
+
+  const workerOf = (r: Row) => readers(r)[0] ?? NO_WORKER
+  const grouped = group === 'worker' ? [...new Set(done.map(workerOf))].sort() : [null]
+  const table = done.length ? (
+    narrow ? (
+      <div>{done.map((r) => phoneRow(r, setLine(r)))}</div>
+    ) : (
+      <TableViewport>
+        <Table inset className="iii-cloud-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                <Eyebrow>Name</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Value</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Read by</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Applies</Eyebrow>
+              </TableHead>
+              <TableHead>
+                <Eyebrow>Updated</Eyebrow>
+              </TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {grouped.map((g) => (
+              <Fragment key={g ?? 'all'}>
+                {g === null ? null : (
+                  <TableRow>
+                    <TableCell colSpan={6} className="iii-cloud-set-group">
+                      <Eyebrow>{g}</Eyebrow>
+                    </TableCell>
+                  </TableRow>
+                )}
+                {done.filter((r) => g === null || workerOf(r) === g).map(rowBody)}
+              </Fragment>
+            ))}
+          </TableBody>
+        </Table>
+      </TableViewport>
+    )
+  ) : null
+
+  const optionalFold = optional.length ? (
+    <div className="iii-cloud-set-optional">
+      <button
+        type="button"
+        className="iii-cloud-set-fold"
+        aria-expanded={optionalOpen}
+        onClick={() => setFold(!optionalOpen)}
+      >
+        {optionalOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+        <Eyebrow>Optional · not set</Eyebrow>
+        <cl.Count>{optional.length}</cl.Count>
+        <span className="iii-cloud-desc iii-cloud-set-foldnames">
+          {optional
+            .slice(0, 3)
+            .map((r) => r.name)
+            .join(', ')}
+          {optional.length > 3 ? ` and ${optional.length - 3} more` : ''}
+        </span>
+      </button>
       {optionalOpen ? (
         narrow ? (
           optional.map((r) => phoneRow(r, 'optional'))
         ) : (
           <>
+            <p className="iii-cloud-desc iii-cloud-set-foldnote">
+              {`Your compose file gives each ${optional.every((r) => !r.default) ? 'an empty default' : 'a default'}: ${c.envName} deploys without them`}
+            </p>
             <div className="iii-cloud-set-grid">
               {optional.map((r) => (
                 <div key={r.name} className="iii-cloud-set-cell">
                   <Mono>{r.name}</Mono>
-                  {action(r, 'ghost')}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={readOnly}
+                    aria-label={`Set ${r.name}`}
+                    aria-expanded={open === r.name}
+                    onClick={() => toggle(r)}
+                  >
+                    Set
+                  </Button>
                 </div>
               ))}
             </div>
-            {opened(optional) ? form(opened(optional) as Row) : null}
+            {optional.find((r) => r.name === open) ? form(optional.find((r) => r.name === open) as Row) : null}
           </>
         )
       ) : null}
-    </SectionCard>
+    </div>
   ) : null
 
-  // The three groups, or one quiet row when nothing needs a value.
-  const groups = (
-    <>
-      {nNeeds === 0 && nSet + nOptional > 0 && !q ? (
-        <div className="iii-cloud-set-quiet">
-          <CircleCheck aria-hidden />
-          <b>Nothing needs a value</b>
-          <span className="iii-cloud-desc">{`${c.envName} deploys with what is set`}</span>
-        </div>
-      ) : null}
-      {needsCard}
-      {setCard}
-      {optionalCard}
-      {q && !needs.length && !done.length && !optional.length ? (
-        <p className="iii-cloud-desc">{`No name has “${query.trim()}” in it.`}</p>
-      ) : null}
-    </>
-  )
-
   const names = v?.items.map((i) => i.name) ?? rows.map((r) => r.name)
-  const counts = [
-    nNeeds ? `${nNeeds} need a value` : null,
-    nSet ? `${nSet} set` : null,
-    nOptional ? `${nOptional} optional` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
   const dbLine = databases.length ? `${databases.map((r) => r.name).join(', ')} (the database it made)` : ''
   const deployLine = builtins.length
     ? `at each deploy ${builtins
@@ -581,15 +705,106 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         .map((r) => r.name)
         .join(', ')}${builtins.length > 2 ? ` and ${builtins.length - 2} more` : ''}`
     : ''
+  const ownLine =
+    databases.length || builtins.length ? (
+      <p className="iii-cloud-set-iii">
+        <Lock aria-hidden />
+        <Eyebrow>Set by iii cloud</Eyebrow>
+        <cl.Count>{databases.length + builtins.length}</cl.Count>
+        <span className="iii-cloud-desc iii-cloud-mono">{[dbLine, deployLine].filter(Boolean).join(' and ')}</span>
+      </p>
+    ) : null
+
+  // The names: Needs a value, the filter row, the table (set names, optional folded, iii cloud's own in one row).
+  const namesTab = (
+    <>
+      {needsCard}
+      <div className="iii-cloud-set-bar">
+        <span className="iii-cloud-slashfield iii-cloud-set-searchbox" data-slash="own">
+          <SearchField
+            className="iii-cloud-set-search"
+            value={query}
+            onChange={setQuery}
+            placeholder="Filter names or values"
+            aria-label="Find a name"
+          />
+          <Kbd>/</Kbd>
+        </span>
+        <cl.FilterTabs
+          label="Kind"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: 'all', label: 'All', count: listed.length },
+            { value: 'secret', label: 'Secrets', count: listed.filter((r) => kindOf(r) === 'secret').length },
+            { value: 'variable', label: 'Variables', count: listed.filter((r) => kindOf(r) === 'variable').length },
+          ]}
+        />
+        <span className="iii-cloud-set-groupby">
+          <span className="iii-cloud-desc">Group by</span>
+          <cl.Segmented
+            label="Group by"
+            value={group}
+            onChange={setGroup}
+            options={[
+              { value: 'none', label: 'None' },
+              { value: 'worker', label: 'Worker' },
+            ]}
+          />
+        </span>
+      </div>
+      {table || optionalFold || ownLine ? (
+        <cl.Panel
+          role="region"
+          aria-label="Names"
+          flush
+          foot={
+            v ? (
+              <>
+                <Mono>{v.manifest}</Mono>{' '}
+                {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'} in {c.envName}
+                <OpenInIde
+                  host={host}
+                  context={{
+                    type: 'file',
+                    path: inWorkspace(
+                      status,
+                      v.manifest,
+                      v.read_from === 'checkout' ? status.project?.path : undefined,
+                    ),
+                  }}
+                  what={v.manifest}
+                />
+              </>
+            ) : undefined
+          }
+        >
+          {table}
+          {optionalFold}
+          {ownLine}
+        </cl.Panel>
+      ) : null}
+      {q || filter !== 'all' ? (
+        !needs.length && !done.length && !optional.length ? (
+          <p className="iii-cloud-desc">
+            {q ? `No name has “${query.trim()}” in it.` : `No ${filter === 'secret' ? 'secret' : 'variable'} here.`}
+          </p>
+        ) : null
+      ) : null}
+    </>
+  )
+
+  const phone = narrow ? '' : undefined
   return (
-    <div className="iii-cloud-set" data-narrow={narrow ? '' : undefined}>
-      <PlaceTitle
+    <div className="iii-cloud-set" data-narrow={phone}>
+      <cl.PageHead
+        eyebrow={`${projectName(status)} · ${c.envName}`}
         title="Secrets & variables"
-        line={
-          v ? (
+        sub={
+          // With names the file's line is the Names panel's foot; with none there is no panel to hold it.
+          v && !v.items.length ? (
             <>
-              <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'}{' '}
-              in {c.envName}{' '}
+              <Mono>{v.manifest}</Mono> reads no names in {c.envName}{' '}
               <OpenInIde
                 host={host}
                 context={{
@@ -599,130 +814,158 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
                 what={v.manifest}
               />
             </>
-          ) : loading ? (
-            ''
-          ) : (
-            `${plural(rows.length, 'name')} in ${c.envName}`
-          )
+          ) : undefined
         }
-      >
-        <span className="iii-cloud-row iii-cloud-set-head">
-          <Button size="sm" variant="secondary" disabled={!v || readOnly} onClick={() => setDialog({ paste: true })}>
-            Paste a .env
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={readOnly}
-            aria-expanded={adding}
-            onClick={() => setAdding(!adding)}
-          >
-            Add a name
-          </Button>
-        </span>
-      </PlaceTitle>
-      {v && readOnly ? <ReadOnly host={host} status={status} values={v} /> : null}
-      <Restart c={c} vars={vars.data?.variables ?? []} dismissed={dismissed} dismiss={dismiss} ask={setConfirm} />
-      <Asked c={c} />
-      {values.error
-        ? errorNotice(`Couldn't read the names your compose file reads`, plainMessage(values.error), values.refetch)
-        : null}
-      {adding ? (
-        <Panel className="iii-cloud-panel iii-cloud-set-add">
-          <AddForm
-            c={c}
-            discard={discard}
-            onClose={() => setAdding(false)}
-            onSaved={(say) => {
-              setAdding(false)
-              finish(say)
-            }}
-            onSecretSaved={(say) => {
-              setSaid(say)
-              vars.refetch()
-              values.refetch()
-            }}
-          />
-        </Panel>
-      ) : null}
-      {unanswered
-        ? errorNotice(
-            `Couldn't read ${c.envName}'s secrets and variables from iii cloud`,
-            `${plainMessage(vars.error as WorkerError)} The names below are the ones your compose file reads; whether each is set shows once iii cloud answers.`,
-            vars.refetch,
-          )
-        : null}
-      {loading && none ? (
-        <SectionCard title="Secrets & variables" flush>
-          <div className="iii-cloud-set-skels" aria-busy>
-            {[0, 1, 2, 3].map((n) => (
-              <div key={n} className="iii-cloud-set-srow">
-                {[0, 1, 2, 3].map((m) => (
-                  <Skeleton key={m} />
-                ))}
-              </div>
-            ))}
-          </div>
-        </SectionCard>
-      ) : unanswered ? (
-        names.length ? (
-          <SectionCard title="Names your compose file reads" count={names.length}>
-            <div className="iii-cloud-set-chips">
-              {names.slice(0, 6).map((n) => (
-                <Chip key={n} tone="neutral">
-                  <Mono>{n}</Mono>
-                </Chip>
-              ))}
-              {names.length > 6 ? <span className="iii-cloud-desc">{`and ${names.length - 6} more`}</span> : null}
-            </div>
-          </SectionCard>
-        ) : null
-      ) : none && (values.error || !v) ? (
-        // The read failed: the notice above says so; "none yet" would be a guess.
-        <p className="iii-cloud-desc">The list can't be shown until iii cloud has been read.</p>
-      ) : none ? (
-        <Panel className="iii-cloud-panel" role="region" aria-label="Secrets & variables">
-          <EmptyState
-            icon={KeyRound}
-            title={`No secrets or variables in ${c.envName}`}
-            description={`A name your compose file reads as \${NAME} shows here when you push it. You can set one for ${c.envName} now, or bring several from a .env file.`}
-            actions={[
-              { label: 'Add a name', onClick: () => setAdding(true) },
-              { label: 'Paste a .env', onClick: () => setDialog({ paste: true }) },
-            ]}
-          />
-        </Panel>
+        actions={
+          <>
+            <Button variant="secondary" disabled={!v || readOnly} onClick={() => setDialog({ paste: true })}>
+              <FileText aria-hidden />
+              Paste a .env
+            </Button>
+            <Button variant="primary" disabled={readOnly} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+              <Plus aria-hidden />
+              Add name
+            </Button>
+          </>
+        }
+      />
+      <cl.ScopeTabs
+        label="Secrets & variables views"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { value: 'names', label: 'Names', count: listed.length },
+          {
+            value: 'config',
+            label: 'Worker config',
+            count: wc.unapplied ? `${wc.unapplied} unapplied` : wc.view ? wc.fields : undefined,
+            tone: wc.unapplied ? 'warn' : undefined,
+          },
+          { value: 'history', label: 'History', count: versions.data?.versions.length },
+        ]}
+      />
+      {tab === 'config' ? (
+        <WorkerConfig wc={wc} envName={c.envName} narrow={narrow} />
+      ) : tab === 'history' ? (
+        <ConfigHistory
+          host={host}
+          status={status}
+          envId={envId}
+          envName={c.envName}
+          narrow={narrow}
+          go={go}
+          list={versions}
+          current={wc.view?.version ?? null}
+          pending={wc.unapplied > 0}
+          onRestored={() => {
+            wc.config.refetch()
+            versions.refetch()
+          }}
+        />
       ) : (
         <>
-          {narrow ? null : (
-            <div className="iii-cloud-set-bar">
-              <SearchField
-                className="iii-cloud-set-search"
-                value={query}
-                onChange={setQuery}
-                placeholder="Find a name"
-                aria-label="Find a name"
+          {v && readOnly ? <ReadOnly host={host} status={status} values={v} /> : null}
+          <Restart c={c} vars={vars.data?.variables ?? []} dismissed={dismissed} dismiss={dismiss} ask={setConfirm} />
+          <Asked c={c} />
+          {values.error
+            ? errorNotice(`Couldn't read the names your compose file reads`, plainMessage(values.error), values.refetch)
+            : null}
+          {adding ? (
+            <cl.Panel title="Add a name" className="iii-cloud-set-add">
+              <AddForm
+                c={c}
+                discard={discard}
+                onClose={() => setAdding(false)}
+                onSaved={(say) => {
+                  setAdding(false)
+                  finish(say)
+                }}
+                onSecretSaved={(say) => {
+                  setSaid(say)
+                  vars.refetch()
+                  values.refetch()
+                }}
               />
-              {counts ? <span className="iii-cloud-desc">{counts}</span> : null}
-            </div>
+            </cl.Panel>
+          ) : null}
+          {unanswered
+            ? errorNotice(
+                `Couldn't read ${c.envName}'s secrets and variables from iii cloud`,
+                `${plainMessage(vars.error as WorkerError)} The names below are the ones your compose file reads; whether each is set shows once iii cloud answers.`,
+                vars.refetch,
+              )
+            : null}
+          {loading && none ? (
+            <cl.Panel title="Secrets & variables" role="region" aria-label="Secrets & variables" flush>
+              <cl.SkelRows rows={4} />
+            </cl.Panel>
+          ) : unanswered ? (
+            names.length ? (
+              <cl.Panel
+                title="Names your compose file reads"
+                count={names.length}
+                role="region"
+                aria-label="Names your compose file reads"
+              >
+                <div className="iii-cloud-set-chips">
+                  {names.slice(0, 6).map((n) => (
+                    <cl.Chip key={n}>
+                      <Mono>{n}</Mono>
+                    </cl.Chip>
+                  ))}
+                  {names.length > 6 ? <span className="iii-cloud-desc">{`and ${names.length - 6} more`}</span> : null}
+                </div>
+              </cl.Panel>
+            ) : null
+          ) : none && (values.error || !v) ? (
+            // The read failed: the notice above says so; "none yet" would be a guess.
+            <p className="iii-cloud-desc">The list can't be shown until iii cloud has been read.</p>
+          ) : none ? (
+            <Panel className="iii-cloud-panel" role="region" aria-label="Secrets & variables">
+              <EmptyState
+                icon={KeyRound}
+                title={`No secrets or variables in ${c.envName}`}
+                description={`A name your compose file reads as \${NAME} shows here when you push it. You can set one for ${c.envName} now, or bring several from a .env file.`}
+                actions={[
+                  { label: 'Add a name', onClick: () => setAdding(true) },
+                  { label: 'Paste a .env', onClick: () => setDialog({ paste: true }) },
+                ]}
+              />
+            </Panel>
+          ) : (
+            namesTab
           )}
-          {groups}
+          <p className="iii-cloud-desc" role="status">
+            {said}
+          </p>
+          {notSaved.length ? (
+            <Notice variant="alert" headline="Not saved" detail={`${notSaved.join(' ')} They stay typed here.`} />
+          ) : null}
+          {provide.error ? <ErrorPanel error={provide.error} /> : null}
+          <p className="iii-cloud-desc iii-cloud-set-note">
+            Secret values are never shown, here or in iii cloud.
+            {reads ? ` A name a worker reads can't be deleted: ${and(reads.required_by)} reads ${reads.name}.` : ''}
+          </p>
         </>
       )}
-      <p className="iii-cloud-desc" role="status">
-        {said}
-      </p>
-      {databases.length || builtins.length ? (
-        <p className="iii-cloud-set-iii">
-          <Cloud aria-hidden />
-          <span>{`Set by iii cloud, nothing to do: ${[dbLine, deployLine].filter(Boolean).join(' and ')}.`}</span>
-        </p>
+      {tab === 'names' && pending.length ? (
+        <section className="iii-cloud-set-unsaved" aria-label="Unsaved values">
+          <cl.Dot tone="warn" />
+          <b>{`${plural(pending.length, 'value')} not saved`}</b>
+          <span className="iii-cloud-set-unames">
+            {pending.slice(0, 3).map((n) => (
+              <Mono key={n}>{n}</Mono>
+            ))}
+            {pending.length > 3 ? <span className="iii-cloud-desc">{`and ${pending.length - 3} more`}</span> : null}
+          </span>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={() => forget(...pending)}>
+            Discard
+          </Button>
+          <Button variant="primary" size="sm" disabled={saving} onClick={() => void saveTyped()}>
+            {`Save ${plural(pending.length, 'value')}`}
+          </Button>
+        </section>
       ) : null}
-      <ConfigHistory host={host} status={status} envId={envId} envName={c.envName} narrow={narrow} go={go} />
-      <p className="iii-cloud-desc iii-cloud-set-note">
-        Secret values are never shown, here or in iii cloud.
-        {reads ? ` A name a worker reads can't be deleted: ${and(reads.required_by)} reads ${reads.name}.` : ''}
-      </p>
       {dialog && v ? (
         <ValuesDialog
           host={host}
@@ -755,6 +998,28 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
 
 /* ── what became of the agent's asks ────────────────────────────────── */
 
+/** Why a saved value did not reach the run's `.env`, as the worker recorded it. */
+export function localSkipped(why: SecretRequest['local_skipped']): string {
+  switch (why) {
+    case 'tracked':
+      return 'The file is tracked by git, so the value stays in iii cloud only.'
+    case 'no_repository':
+      return "This copy isn't a git repository, so the .env can't be known to stay out of git: the value stays in iii cloud only."
+    case 'not_read':
+      return "The run here doesn't read this name, so the value stays in iii cloud only."
+    case 'multi_line':
+      return "A value of several lines can't go in a .env: it stays in iii cloud only."
+    case 'copied':
+      return 'Copied inside iii cloud from another environment: no value passed through this machine.'
+    case 'vault':
+      return "Read through the secrets worker: iii cloud gives it to that worker's vault, and the run here takes it from your secrets worker, not a .env."
+    case 'write_failed':
+      return "The .env couldn't be written; the value is in iii cloud."
+    default:
+      return 'The value stays in iii cloud only.'
+  }
+}
+
 function Asked({ c }: { c: Ctx }) {
   const mine = c.status.secrets.filter((r) => r.environment_id === c.envId)
   return (
@@ -766,7 +1031,7 @@ function Asked({ c }: { c: Ctx }) {
             key={r.id}
             variant="info"
             headline={`${r.name}: not written to .env`}
-            detail="Not written to .env: the file is tracked by git"
+            detail={localSkipped(r.local_skipped)}
           />
         ))}
       {mine.map((r) =>

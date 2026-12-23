@@ -33,15 +33,22 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/chat/ActiveSubagentChips.tsx': { max: 1, reason: TOUCH },
   'components/chat/AddProviderPanel.tsx': { max: 8, reason: SHEET },
+  'components/chat/AttachmentButton.tsx': { max: 1, reason: TOUCH },
   'components/chat/ChatView.tsx': {
-    max: 6,
+    max: 4,
     reason: 'phone chrome: phone header hides the status dot; touch sizes',
   },
+  'components/chat/checklist/ChecklistDock.tsx': { max: 1, reason: TOUCH },
   'components/chat/Composer.tsx': {
     max: 4,
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',
   },
   'components/chat/CopyMessageButton.tsx': { max: 1, reason: TOUCH },
+  'components/chat/QueuedStrip.tsx': {
+    max: 2,
+    reason:
+      'phone chrome: 16px rows on phones, the keyboard hint only where a keyboard is',
+  },
   'components/chat/DirectoryPicker.tsx': {
     max: 94,
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
@@ -92,7 +99,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/ImageViewer.tsx': { max: 5, reason: TOUCH },
   'components/ui/Input.tsx': { max: 2, reason: TOUCH },
   'components/ui/JumpPill.tsx': { max: 2, reason: TOUCH },
-  'components/ui/SearchField.tsx': { max: 2, reason: TOUCH },
+  'components/ui/SearchField.tsx': { max: 3, reason: TOUCH },
   'components/ui/OpenDetailsAffordance.tsx': { max: 5, reason: TOUCH },
   'components/ui/PageChrome.tsx': { max: 3, reason: TOUCH },
   'components/ui/RawValueInput.tsx': {
@@ -106,7 +113,6 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/ui/Selector.tsx': { max: 2, reason: TOUCH },
   'components/ui/SettingsDeck.tsx': { max: 4, reason: TOUCH },
-  'components/workspace/EmptyPane.tsx': { max: 2, reason: TOUCH },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
   'components/workspace/WorkspaceHeader.tsx': {
     max: 2,

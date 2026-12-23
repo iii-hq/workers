@@ -8,7 +8,7 @@ use crate::types::scenario::Classification;
 pub enum RunPhase {
     Allocate,
     Boot,
-    Arm,
+    Observe,
     Send,
     Intervene,
     Fault,
@@ -24,7 +24,7 @@ impl std::fmt::Display for RunPhase {
         formatter.write_str(match self {
             RunPhase::Allocate => "allocate",
             RunPhase::Boot => "boot",
-            RunPhase::Arm => "arm",
+            RunPhase::Observe => "observe",
             RunPhase::Send => "send",
             RunPhase::Intervene => "intervene",
             RunPhase::Fault => "fault",

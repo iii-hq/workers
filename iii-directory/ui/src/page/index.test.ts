@@ -106,6 +106,7 @@ it('shows only the creation form when a narrow browser starts a new entry', () =
 it('opens a kit plan or an installed kit from a panel context', () => {
   expect(kitsRouteFromContext({ plan_id: 'kp_1' })).toEqual({ view: 'plan', planId: 'kp_1' })
   expect(kitsRouteFromContext({ kit: 'acme/team' })).toEqual({ view: 'kit', kit: 'acme/team' })
+  expect(kitsRouteFromContext({ action: 'install' })).toEqual({ view: 'install' })
   expect(kitsRouteFromContext({})).toEqual({ view: 'home' })
 })
 

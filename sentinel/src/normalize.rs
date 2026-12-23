@@ -101,7 +101,58 @@ pub fn title(exception_type: Option<&str>, function_id: Option<&str>, normalized
         Some(prefix) => format!("{prefix}: {normalized}"),
         None => normalized.to_string(),
     };
-    truncate_chars(&title, 120)
+    truncate_chars(&title, TITLE_CHARS)
+}
+
+const TITLE_CHARS: usize = 120;
+
+/// A title for a person. `<n>` and the like, which stand where the errors of a
+/// group differ, and what was taken out for being a secret become an ellipsis;
+/// a type that is only `Error` goes. The iii app has the same rule
+/// (`titleText`), so a conversation is called what its page is.
+pub fn readable(title: &str) -> String {
+    // One as long as that was cut, in the middle of a word or of a mark.
+    let whole = shorten(title, TITLE_CHARS - 1);
+    let whole = torn_re().replace(&whole, "…");
+    let said = whole.strip_prefix("Error: ").unwrap_or(&whole);
+    let said = without_preamble(said);
+    let said = mark_re().replace_all(&said, "…");
+    ellipses_re().replace_all(&said, "…").trim().to_string()
+}
+
+/// A moment that a message begins with, or an address, an id, a date or an
+/// hour set before it, says nothing masked: `<n>-<n>-<n>T<n>:<n>:<n>Z no route`,
+/// `[<id>] no route`. A number does, and so does any of them in the sentence:
+/// `<n> seconds without an answer`, `<n>-<n>-<n> is not a valid date`.
+fn without_preamble(title: &str) -> String {
+    match preamble_re().captures(title) {
+        Some(at) if at[0].len() < title.len() => format!("{}{}", &at[1], &title[at[0].len()..]),
+        _ => title.to_string(),
+    }
+}
+
+/// The longest that a cut leaves out to end at a word. More than that is a
+/// language that puts no spaces between them, or one long name.
+const WORD_CHARS: usize = 24;
+
+/// Cut with an ellipsis when it is longer than `max` characters, at a word
+/// where there is one.
+pub fn shorten(text: &str, max: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(max) else {
+        return text.to_string();
+    };
+    let head = &text[..end];
+    let head = match head.rfind(char::is_whitespace) {
+        Some(space)
+            if !text[end..].starts_with(char::is_whitespace)
+                && head[space..].chars().count() <= WORD_CHARS + 1 =>
+        {
+            &head[..space]
+        }
+        _ => head,
+    };
+    let said = head.trim_end_matches(|c: char| c.is_whitespace() || ",:;.…".contains(c));
+    format!("{said}…")
 }
 
 fn placeholder(index: usize) -> String {
@@ -197,6 +248,38 @@ fn path_re() -> &'static Regex {
 fn quoted_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#"'[^']*'|"[^"]*""#).expect("quoted pattern compiles"))
+}
+
+fn mark_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]").expect("mark pattern compiles")
+    })
+}
+
+/// A mark that a cut left without its end.
+fn torn_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:<[a-z]*|\[[a-z_:]*)…$").expect("torn pattern compiles"))
+}
+
+/// The exception's type, then moments (a date with its time), and addresses,
+/// ids, dates and hours that a sign sets apart from what follows.
+fn preamble_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        let time = r"(?:<n>-<n>-<n>[T ]<n>:<n>(?::<n>)?Z?)";
+        let place = r"(?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)";
+        Regex::new(&format!(
+            r"^((?:[^\s:<\[(][^\s:]*(?:::[^\s:]+)*: )?)(?:[\[(]?{time}[\])]?[\s:;,|-]+|[\[(]{place}[\])][\s:;,|-]+|{place}\s*[:;,|-]\s+)+"
+        ))
+        .expect("preamble pattern compiles")
+    })
+}
+
+fn ellipses_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"…(?:[\s.,:;/-]*…)+").expect("ellipses pattern compiles"))
 }
 
 fn number_re() -> &'static Regex {
@@ -334,5 +417,87 @@ mod tests {
             title(Some("E"), None, &"x".repeat(200)).chars().count(),
             120
         );
+    }
+
+    #[test]
+    fn a_title_reads_without_the_marks_of_the_worker() {
+        for (title, said) in [
+            (
+                "Error: no reply in <n> s for <str>",
+                "no reply in … s for …",
+            ),
+            (
+                "TypeError: <str> is not a function",
+                "TypeError: … is not a function",
+            ),
+            (
+                "SmtpError: <n> <n>.<n> too many connections from <n>",
+                "SmtpError: … too many connections from …",
+            ),
+            ("Error: too many connections", "too many connections"),
+            (
+                "<n> seconds without an answer",
+                "… seconds without an answer",
+            ),
+            ("Error: <n>: no such mailbox", "…: no such mailbox"),
+            ("<n> of <n> workers failed", "… of … workers failed"),
+            ("DiskError: <n>% used", "DiskError: …% used"),
+            ("[<n>:<n>:<n>] no route to host", "no route to host"),
+            (
+                "<n>-<n>-<n> <n>:<n>:<n> no route to host",
+                "no route to host",
+            ),
+            ("<n>-<n>-<n> is not a valid date", "… is not a valid date"),
+            ("<n>-<n>-<n> is taken", "… is taken"),
+            ("<n>:<n>:<n> is not a time", "… is not a time"),
+            (
+                "<n>-<n>-<n>T<n>:<n>:<n>Z <n> of <n> failed",
+                "… of … failed",
+            ),
+            (
+                "DbError: [<id>] <n>.<n>:<n>: connection refused",
+                "DbError: connection refused",
+            ),
+            (
+                "<n>.<n>:<n> refused the connection",
+                "… refused the connection",
+            ),
+            ("shop::pay: <hex>: not found", "shop::pay: not found"),
+            ("<id> was not found", "… was not found"),
+            ("<id>: ", "…:"),
+            ("HttpError: <n>", "HttpError: …"),
+            ("sent <n>, <n>-<n>. <n>: again", "sent …: again"),
+            ("login of [redacted:email] failed", "login of … failed"),
+            ("a <b> and [x]", "a <b> and [x]"),
+        ] {
+            assert_eq!(readable(title), said);
+        }
+        // The worker cuts one at 120 characters, here within a mark.
+        let long = format!("E: {}", "word <id> ".repeat(20));
+        let cut = title(None, None, &long);
+        assert!(cut.ends_with("<i"), "{cut}");
+        assert!(
+            readable(&cut).ends_with("word … word…"),
+            "{}",
+            readable(&cut)
+        );
+        // Without spaces there is no word to cut at.
+        let cut = title(Some("Error"), None, &"接続が多すぎます".repeat(20));
+        assert_eq!(readable(&cut).chars().count(), 113);
+        let cut = title(None, None, &format!("{}<path>", "x".repeat(116)));
+        assert_eq!(readable(&cut), format!("{}…", "x".repeat(116)));
+    }
+
+    #[test]
+    fn a_text_is_cut_at_a_word() {
+        assert_eq!(shorten("too many connections", 20), "too many connections");
+        assert_eq!(shorten("too many connections", 19), "too many…");
+        assert_eq!(shorten("too many, connections", 9), "too many…");
+        assert_eq!(shorten("too many connections", 8), "too many…");
+        assert_eq!(shorten("connections", 4), "conn…");
+        // Not at a space that far from the end.
+        let long = format!("Error: {}", "接続".repeat(20));
+        assert_eq!(shorten(&long, 37), format!("Error: {}…", "接続".repeat(15)));
+        assert_eq!(shorten("ação longa demais", 10), "ação longa…");
     }
 }

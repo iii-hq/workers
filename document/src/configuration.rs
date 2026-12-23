@@ -50,9 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Document",
-        "description": "Limits for converting documents to markdown: the size ceiling on an \
-                        accepted file, the cap on how much markdown one response returns, and how \
-                        many embedded images an extraction hands back.",
+        "description": "Document reading limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

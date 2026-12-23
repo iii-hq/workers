@@ -1,0 +1,240 @@
+{
+ "House": {
+  "file": "home",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Home",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Image": {
+  "file": "image",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Image",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "ImageOff": {
+  "file": "image-off",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Inbox": {
+  "file": "inbox",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Inbox"
+ },
+ "Infinity": {
+  "file": "infinity",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Info": {
+  "file": "info",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Info Circle",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "KeyRound": {
+  "file": "key-round",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Key"
+ },
+ "Keyboard": {
+  "file": "keyboard",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "keyboard 1"
+ },
+ "Laptop": {
+  "file": "laptop",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Mac laptop",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Layers": {
+  "file": "layers",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Layers"
+ },
+ "LayoutDashboard": {
+  "file": "layout-dashboard",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "LayoutGrid": {
+  "file": "layout-grid",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Category",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "LayoutTemplate": {
+  "file": "layout-template",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Leaf": {
+  "file": "leaf",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Library": {
+  "file": "library",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Link": {
+  "file": "link",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Link",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Link2": {
+  "alias": "Link"
+ },
+ "List": {
+  "file": "list",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListChecks": {
+  "file": "list-checks",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListFilter": {
+  "file": "list-filter",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListOrdered": {
+  "file": "list-ordered",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListTodo": {
+  "file": "list-todo",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "ListTree": {
+  "file": "list-tree",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "LoaderCircle": {
+  "file": "loader-circle",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "LocateFixed": {
+  "file": "locate-fixed",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Lock": {
+  "file": "lock",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Lock",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "LockKeyhole": {
+  "alias": "Lock"
+ },
+ "LogOut": {
+  "file": "log-out",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Logout",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Logs": {
+  "file": "logs",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Mail": {
+  "file": "mail",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Message",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "MailCheck": {
+  "file": "mail-check",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Maximize2": {
+  "file": "maximize-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Menu": {
+  "file": "menu",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageCircle": {
+  "file": "message-circle",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Chat",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "MessageCircleMore": {
+  "file": "message-circle-more",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Chat"
+ },
+ "MessageCircleQuestionMark": {
+  "file": "message-circle-question-mark",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageSquare": {
+  "file": "message-square",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageSquareOff": {
+  "file": "message-square-off",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageSquarePlus": {
+  "file": "message-square-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageSquareQuote": {
+  "file": "message-square-quote",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessageSquareText": {
+  "file": "message-square-text",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MessagesSquare": {
+  "file": "messages-square",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Mic": {
+  "file": "mic",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Voice",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ }
+}

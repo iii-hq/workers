@@ -24,6 +24,7 @@ use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
 use crate::engine_overrides::CatalogCache;
+use crate::instance::FunctionIds;
 use crate::server::ServerHandle;
 
 /// Hot-swappable config snapshot shared with every connection. The
@@ -51,8 +52,6 @@ pub fn config_id() -> &'static str {
     })
     .as_str()
 }
-const CONFIG_FN_ID: &str = "rbac-proxy::on-config-change";
-const FUNCTIONS_CHANGED_FN_ID: &str = "rbac-proxy::on-functions-changed";
 /// The configuration worker's change event.
 const CONFIG_UPDATED_SOURCE: &str = "configuration::on-updated";
 /// The engine's function-set change event.
@@ -79,9 +78,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(),
     let mut payload = json!({
         "id": config_id(),
         "name": "RBAC Proxy",
-        "description": "Boundary-proxy settings: the public RBAC port, the trusted upstream engine URL, \
-                        the RBAC contract (auth function, expose filters, registration hooks), middleware, \
-                        and the worker-internals leak knob.",
+        "description": "Who can reach the engine and which functions.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -234,8 +231,9 @@ fn config_update_filters() -> Value {
     })
 }
 
-/// Register the internal config-change handler and observe
-/// `configuration::on-updated` with it, filtered to this worker's entry. The
+/// Register the internal config-change handler (`ids.on_config_change`) and
+/// observe `configuration::on-updated` with it, filtered to this worker's
+/// entry. The
 /// handler re-fetches via `configuration::get` and ignores the event, so a
 /// direct call can never inject config. Registered LAST in boot so the
 /// handler closes over the fully-built server handle.
@@ -248,13 +246,14 @@ pub fn observe_config_changes(
     cell: ConfigCell,
     server: Arc<ServerHandle>,
     default_engine_url: String,
+    ids: &FunctionIds,
 ) {
     let cell_fn = cell.clone();
     let iii_fn = iii.clone();
     let server_fn = server.clone();
     let url_fn = default_engine_url.clone();
     iii.register_function(
-        CONFIG_FN_ID,
+        ids.on_config_change.clone(),
         RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
             let cell = cell_fn.clone();
             let iii = iii_fn.clone();
@@ -277,7 +276,7 @@ pub fn observe_config_changes(
         Source::function(CONFIG_UPDATED_SOURCE)
             .filters(config_update_filters())
             .capture([Capture::Output]),
-        CONFIG_FN_ID,
+        ids.on_config_change.clone(),
     );
     let iii = iii.clone();
     tokio::spawn(async move {
@@ -357,12 +356,16 @@ pub struct FunctionsChangedAck {
     pub ok: bool,
 }
 
-/// Register the internal `rbac-proxy::on-functions-changed` handler and
-/// observe `engine::on-functions-changed` with it.
-pub fn observe_catalog_changes(iii: &Arc<IIIClient>, catalog: Arc<CatalogCache>) {
+/// Register the internal catalog-cache handler (`ids.on_functions_changed`)
+/// and observe `engine::on-functions-changed` with it.
+pub fn observe_catalog_changes(
+    iii: &Arc<IIIClient>,
+    catalog: Arc<CatalogCache>,
+    ids: &FunctionIds,
+) {
     let c = catalog.clone();
     iii.register_function(
-        FUNCTIONS_CHANGED_FN_ID,
+        ids.on_functions_changed.clone(),
         RegisterFunction::new_async(move |_e: FunctionsChangedEvent| {
             let c = c.clone();
             async move {
@@ -378,7 +381,7 @@ pub fn observe_catalog_changes(iii: &Arc<IIIClient>, catalog: Arc<CatalogCache>)
 
     let observer = iii.observe(
         Source::function(FUNCTIONS_CHANGED_SOURCE).capture(Vec::<Capture>::new()),
-        FUNCTIONS_CHANGED_FN_ID,
+        ids.on_functions_changed.clone(),
     );
     tokio::spawn(async move {
         match observer.ready().await {
@@ -566,6 +569,110 @@ mod tests {
         let stopped = on_config_change(&iii, &cell, &server, &url).await;
         assert!(!stopped.ok, "reload reopened deliberately stopped server");
         assert_eq!(stopped.bound_port, 0);
+        rpc.abort();
+    }
+
+    /// An instance registers its handlers under its own ids, and its
+    /// observers call those ids, never the default ones.
+    #[tokio::test]
+    async fn an_instance_registers_and_observes_with_its_own_ids() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", engine.local_addr().unwrap());
+        let frames = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = frames.clone();
+        let rpc = tokio::spawn(async move {
+            let (stream, _) = engine.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let hello = json!({ "type": "workerregistered", "worker_id": "w",
+                "features": ["observe.v1", "observe.v2", "observe.capture"] });
+            ws.send(Message::text(hello.to_string())).await.unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message
+                    && let Ok(frame) = serde_json::from_str::<Value>(&text)
+                {
+                    seen.lock().unwrap().push(frame);
+                }
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
+            port: 0,
+            ..WorkerConfig::default()
+        })));
+        let state = crate::server::ProxyState::new(cell.clone(), iii.clone());
+        let server = Arc::new(
+            ServerHandle::bind_and_serve(state.clone(), "127.0.0.1", 0)
+                .await
+                .unwrap(),
+        );
+        let ids = FunctionIds::for_instance(Some("second")).unwrap();
+        crate::functions::register_all(&iii, &state, &ids);
+        observe_catalog_changes(&iii, state.catalog.clone(), &ids);
+        observe_config_changes(&iii, cell, server.clone(), url.clone(), &ids);
+
+        // Each observer must pair its own source with this instance's handler: a swap of the two
+        // targets would leave the set of targets unchanged, so compare source-to-target pairs.
+        let mut expected_pairs = vec![
+            (
+                "engine::on-functions-changed".to_string(),
+                ids.on_functions_changed.clone(),
+            ),
+            (
+                "configuration::on-updated".to_string(),
+                ids.on_config_change.clone(),
+            ),
+        ];
+        expected_pairs.sort();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (registered, pairs) = loop {
+            let frames = frames.lock().unwrap().clone();
+            let registered: Vec<String> = frames
+                .iter()
+                .filter(|f| f["type"] == "registerfunction")
+                .filter_map(|f| f.pointer("/id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            let pairs: Vec<(String, String)> = frames
+                .iter()
+                .filter(|f| f["type"] == "observe")
+                .filter_map(|f| {
+                    Some((
+                        f.pointer("/source/function_id")?.as_str()?.to_string(),
+                        f.pointer("/target/function_id")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            if (registered.len() >= 3 && pairs.len() >= 2) || tokio::time::Instant::now() > deadline
+            {
+                break (registered, pairs);
+            }
+            drop(frames);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let mut registered_sorted = registered.clone();
+        registered_sorted.sort();
+        let mut want = vec![
+            ids.status.clone(),
+            ids.on_config_change.clone(),
+            ids.on_functions_changed.clone(),
+        ];
+        want.sort();
+        assert_eq!(registered_sorted, want, "registered: {registered:?}");
+        let mut pairs_sorted = pairs.clone();
+        pairs_sorted.sort();
+        assert_eq!(pairs_sorted, expected_pairs, "observers: {pairs:?}");
+        let default = FunctionIds::default();
+        let targets = pairs.iter().map(|(_, target)| target);
+        for id in registered.iter().chain(targets) {
+            assert!(id.starts_with("rbac-proxy::second::"), "{id}");
+            assert_ne!(id, &default.status);
+        }
+        server.shutdown().await;
         rpc.abort();
     }
 

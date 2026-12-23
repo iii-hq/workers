@@ -1,4 +1,4 @@
-import { Trash2, Undo2 } from 'lucide-react'
+import { Trash2, Undo2 } from '@iii-workers/icons'
 import { useId } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
@@ -59,7 +59,7 @@ export function EnvironmentRow({
             </Badge>
             <Button
               variant="outline"
-              className="wk-press font-inter"
+              className="wk-press"
               disabled={row.removed}
               onClick={() => onChange({ replacing: true, value: '' })}
             >

@@ -44,7 +44,7 @@ import {
   SquareTerminal,
   Table2,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cellText, rowAsTsv } from '../lib/grid-cursor'
 import { type FilterSpec, isComplete, PAGE_SIZE } from '../lib/rpc'

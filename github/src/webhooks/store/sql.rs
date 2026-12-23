@@ -10,9 +10,25 @@ pub(super) const TERMINAL_LIMIT: usize = 1000;
 // Even capacity eviction leaves time for the just-completed watch-status read.
 pub(super) const MIN_TERMINAL_SECONDS: i64 = 300;
 
+// Version 1 writers discard the pause and retry cleanup on startup. Keep them
+// out only while a pause exists. Commit the guard and the repo rows together.
+const PAUSED_CLEANUP_VERSION: i64 = 2;
+
+fn storage_version(data: &Data) -> i64 {
+    if data
+        .repos
+        .values()
+        .any(|h| h.cleanup_blocked_http_status.is_some())
+    {
+        PAUSED_CLEANUP_VERSION
+    } else {
+        1
+    }
+}
+
 pub(super) fn initialize(conn: &mut Connection) -> Result<Data> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 {
+    if version > PAUSED_CLEANUP_VERSION {
         return Err(super::Failure::Invalid(
             "unsupported webhook storage version".into(),
         ));
@@ -88,9 +104,13 @@ pub(super) fn initialize(conn: &mut Connection) -> Result<Data> {
             CREATE TRIGGER state_migrated_insert BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'webhook storage migrated; old binary unsupported'); END;
             CREATE TRIGGER state_migrated_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'webhook storage migrated; old binary unsupported'); END;")?;
     }
-    tx.execute_batch("PRAGMA user_version=1;")?;
+    let data = load(&tx)?;
+    let required = storage_version(&data);
+    if version != required {
+        tx.pragma_update(None, "user_version", required)?;
+    }
     tx.commit()?;
-    load(conn)
+    Ok(data)
 }
 
 pub(super) fn load(conn: &Connection) -> Result<Data> {
@@ -194,6 +214,12 @@ pub(super) fn persist(tx: &Transaction<'_>, old: &Data, data: &mut Data, now: i6
     sync_rows(tx, "event_history", &data.event_history)?;
     sync_rows(tx, "notification_state", &data.notification_state)?;
     sync_rows(tx, "repos", &data.repos)?;
+    if data.repos.dirty().next().is_some() {
+        let required = storage_version(data);
+        if required != storage_version(old) {
+            tx.pragma_update(None, "user_version", required)?;
+        }
+    }
     sync_rows(tx, "subscribers", &data.subscribers)?;
     // Subscriber cancellation can remove jobs without explicitly touching claims.
     let removed_jobs: Vec<_> = data

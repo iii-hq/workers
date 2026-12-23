@@ -10,6 +10,7 @@
 //! sees metadata.
 pub mod access;
 pub mod api;
+pub mod backend;
 pub mod config;
 pub mod configuration;
 pub mod crypto;
@@ -21,6 +22,7 @@ pub mod events;
 pub mod fsutil;
 pub mod functions;
 pub mod keys;
+pub mod manager;
 pub mod names;
 pub mod secret;
 pub mod store;

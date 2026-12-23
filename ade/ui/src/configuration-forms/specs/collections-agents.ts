@@ -27,8 +27,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'acp-client',
     title: 'ACP agents',
-    description:
-      'Agent CLIs that speak the Agent Client Protocol. Each enabled agent is a harness in the Chat (acp-<id>).',
+    description: 'Agent CLIs you can chat with.',
     sections: [
       {
         title: 'Agents',
@@ -39,12 +38,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Agent',
             { name: '', command: '', args: [] },
             [
-              text('name', 'Name', 'Shown in the Chat. At most 48 characters.'),
+              text('name', 'Name', 'Shown in chats. Up to 48 characters.'),
               text('command', 'Command', 'A program on the worker’s PATH, or an absolute path.', {
                 placeholder: 'opencode',
               }),
               stringList('args', 'Arguments', undefined, { itemLabel: 'Argument', placeholder: 'acp' }),
-              dynamicMap('env', 'Environment', 'Plain text, not for secrets: the agent uses its own sign-in.', {
+              dynamicMap('env', 'Environment', 'Stored as plain text. Don’t put secrets here.', {
                 keyLabel: 'Variable name',
                 valueLabel: 'Value',
                 addLabel: 'Add variable',
@@ -52,18 +51,15 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               text(
                 'mode',
                 'Mode',
-                'One of the agent’s own modes. Empty: its default. In a mode that does not ask, such as auto, the agent runs commands on this computer as the worker’s user with no iii approval.',
+                'Empty uses the agent’s default. Modes like auto run commands with no iii approval.',
                 { optional: true },
               ),
-              text(
-                'cwd',
-                'Working folder',
-                'Absolute path (`~` is not expanded), used when a conversation has no folder and the harness has no default folder.',
-                { optional: true },
-              ),
-              toggle('disabled', 'Disabled', 'Keep the entry and register nothing.', { defaultValue: false }),
+              text('cwd', 'Working folder', 'Used when a chat has no folder. Absolute path; `~` isn’t expanded.', {
+                optional: true,
+              }),
+              toggle('disabled', 'Disabled', 'Keeps the entry but turns the agent off.', { defaultValue: false }),
             ],
-            'The agent id: starts with a lowercase letter, then lowercase letters, digits and dashes, at most 60 characters. `client` is reserved.',
+            'Lowercase letters, digits and dashes, starting with a letter. Up to 60 characters. `client` is reserved.',
             { keyLabel: 'Agent id', keySeparator: '-', summaryPaths: [['name'], ['command']] },
           ),
         ],
@@ -71,33 +67,52 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Timeouts',
         fields: [
-          number('idle_timeout_s', 'Idle stop (s)', 'An idle agent process stops after this long.', {
+          number('idle_timeout_s', 'Idle stop (s)', 'Stops an idle agent after this long.', {
             min: 1,
             max: 604800,
             optional: true,
             placeholder: '600',
           }),
-          number(
-            'turn_idle_timeout_s',
-            'Turn stall limit (s)',
-            'A turn fails when the agent says nothing for this long.',
-            {
-              min: 1,
-              max: 604800,
-              optional: true,
-              placeholder: '900',
-            },
-          ),
+          number('turn_idle_timeout_s', 'Turn stall limit (s)', 'Fails a turn when the agent is silent this long.', {
+            min: 1,
+            max: 604800,
+            optional: true,
+            placeholder: '900',
+          }),
           toggle(
             'iii_cli',
-            'Tell agents about the iii command line tool',
-            'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
+            'Tell agents about the iii CLI',
+            'Agents learn to call iii functions with `iii call`. Applies to agents started after the change.',
             { defaultValue: true },
           ),
-          toggle(
+          select(
             'auto_allow',
-            'Allow every permission request',
-            'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+            'Permission requests',
+            [
+              {
+                value: 'true',
+                label: 'Allow every request',
+                description: 'Agents run commands and change files on this computer without asking you.',
+              },
+              {
+                value: '"edits"',
+                label: "Allow file changes in the chat's folder, ask for the rest",
+                description:
+                  "Agents read files, and change files in the chat's folder, without asking you. A command and anything else asks first.",
+              },
+              {
+                value: 'false',
+                label: 'Ask for every request',
+                description: 'Each request shows in the chat for you to answer.',
+              },
+            ],
+            'What an agent may do on this computer without asking you. With "Allow every request" it runs commands and changes files without asking. A chat where you picked a mode asks for every request.',
+            { json: true, defaultValue: 'true', rawFallback: 'false' },
+          ),
+          toggle(
+            'protocol_v2',
+            'Speak ACP version 2 with Codex',
+            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the call card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
             { defaultValue: true },
           ),
         ],
@@ -108,13 +123,13 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle(
             'auto_detect',
             'Find installed agent CLIs',
-            'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
+            'Adds every agent CLI found on this computer. To hide one, add its id with Disabled on.',
             { defaultValue: true },
           ),
           toggle(
             'login_shell_path',
             'Read PATH from the login shell',
-            "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+            'Also looks in the folders your login shell adds to PATH.',
             { defaultValue: true },
           ),
         ],
@@ -132,6 +147,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'turn_idle_timeout_s',
       'iii_cli',
       'auto_allow',
+      'protocol_v2',
       'auto_detect',
       'login_shell_path',
     ],
@@ -139,7 +155,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'approval-gate',
     title: 'Approval gate',
-    description: 'Default permission mode, ordered rules and filesystem re-ask safety.',
+    description: 'When agents must ask before running functions.',
     sections: [
       {
         title: 'Default policy',
@@ -148,12 +164,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'default_mode',
             'Permission mode',
             [choice('manual', 'Manual'), choice('auto', 'Automatic'), choice('full', 'Full access')],
-            'Applied when a session has no stored approval settings.',
+            'Used for chats with no approval setting of their own.',
           ),
           number(
             'grant_reask_limit',
             'Filesystem re-ask limit',
-            'Maximum repeated jail-scope grant prompts for one held call.',
+            'How often one call can ask again for folder access.',
             { min: 0 },
           ),
         ],
@@ -162,14 +178,9 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         title: 'Ordered rules',
         description: 'First match wins. Prefix a function glob with ! to deny it.',
         fields: [
-          permissionRules(
-            'rules',
-            'Permission rules',
-            'Use a shorthand glob or an advanced rule with mode and argument constraints.',
-            {
-              addLabel: 'Add rule',
-            },
-          ),
+          permissionRules('rules', 'Permission rules', 'A function glob, or a rule with modes and argument checks.', {
+            addLabel: 'Add rule',
+          }),
         ],
       },
     ],
@@ -187,7 +198,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'claude-code',
     title: 'Claude Code',
-    description: 'Headless turn defaults, approval routing, streams and terminal experience.',
+    description: 'Claude Code defaults and terminal setup.',
     sections: [
       {
         title: 'Turn defaults',
@@ -216,16 +227,16 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle(
             'approval_gate',
             'Route through approval gate',
-            'Send Claude Code tool calls through the approval-gate worker.',
+            'Checks each Claude Code action against your approval rules.',
           ),
-          text('claude_executable', 'Claude executable', 'Empty resolves claude on PATH.'),
+          text('claude_executable', 'Claude executable', 'Empty finds claude on your PATH.'),
           text('events_stream', 'Events stream'),
           text('raw_events_stream', 'Raw events stream'),
-          toggle('iii_context', 'Prepend iii context', undefined, { defaultValue: true }),
+          toggle('iii_context', 'Add iii context to prompts', undefined, { defaultValue: true }),
           toggle(
             'external_sessions',
             'External sessions',
-            'List every Claude Code session on the terminal host, not only this worker’s, and let background ones there be opened and stopped.',
+            'Shows every Claude Code session on the terminal host, not just this worker’s.',
           ),
         ],
       },
@@ -266,7 +277,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'devin',
     title: 'Devin',
-    description: 'Cloud API credentials and CLI agent runtime.',
+    description: 'Devin API keys and CLI setup.',
     sections: [
       {
         title: 'Cloud API',
@@ -280,11 +291,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'CLI agent',
         fields: [
-          text('devin_executable', 'Devin executable', 'Empty resolves devin on PATH.'),
+          text('devin_executable', 'Devin executable', 'Empty finds devin on your PATH.'),
           stringList('cli_extra_args', 'Extra CLI arguments', 'Inserted before --print --.', { itemLabel: 'Argument' }),
           text('events_stream', 'Events stream'),
           text('raw_events_stream', 'Raw events stream'),
-          toggle('iii_context', 'Prepend iii context', undefined, { defaultValue: true }),
+          toggle('iii_context', 'Add iii context to prompts', undefined, { defaultValue: true }),
         ],
       },
     ],
@@ -303,7 +314,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'harness',
     title: 'Harness',
-    description: 'Turn budgets, RPC limits, dispatch policy, commit attribution and session filesystem defaults.',
+    description: 'How agent turns run and retry.',
     sections: [
       {
         title: 'Turn budgets',
@@ -311,15 +322,15 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number('default_max_turns', 'Default maximum turns', undefined, { min: 1 }),
           number('default_pending_timeout_ms', 'Pending timeout (ms)', undefined, { min: 1 }),
           number('max_depth', 'Maximum sub-agent depth', undefined, { min: 0 }),
-          number('max_children', 'Maximum children per turn', undefined, { min: 0 }),
+          number('max_children', 'Sub-agents per turn', undefined, { min: 0 }),
           number('max_validation_retries', 'Validation retries', undefined, { min: 0 }),
           number('max_transient_resumes', 'Transient resumes', undefined, { min: 0 }),
-          number('idem_ttl_secs', 'Idempotency TTL (seconds)', undefined, { min: 1 }),
-          number('stream_coalesce_ms', 'Stream coalescing (ms)', 'Zero writes every delta.', { min: 0 }),
+          number('idem_ttl_secs', 'Duplicate check window (seconds)', undefined, { min: 1 }),
+          number('stream_coalesce_ms', 'Stream batching (ms)', 'Zero sends every update right away.', { min: 0 }),
         ],
       },
       {
-        title: 'RPC and sweep',
+        title: 'Timeouts and cleanup',
         fields: [
           number('session_timeout_ms', 'Session RPC timeout (ms)', undefined, { min: 1 }),
           number('context_timeout_ms', 'Context RPC timeout (ms)', undefined, { min: 1 }),
@@ -333,9 +344,9 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           select(
             'call_reconciliation',
-            'Argument reconciliation',
-            [choice('off', 'Off'), choice('coerce', 'Coerce'), choice('judge', 'Judge')],
-            'Repairs malformed call arguments before dispatch. Coerce parses stringified JSON the schema rejects (lossless); Judge also asks judge::evaluate about renamed keys, enum values and stray fields when it is deployed. Unset uses Judge.',
+            'Argument repair',
+            [choice('off', 'Off'), choice('coerce', 'Coerce'), choice('judge', 'Decision model')],
+            'Fixes bad arguments before a function runs. Coerce only parses JSON sent as text. Unset uses Decision model.',
             { optional: true },
           ),
         ],
@@ -343,30 +354,27 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Git commits',
         fields: [
-          toggle(
-            'co_author',
-            'Co-author trailer',
-            'Tells agents to end every git commit message with “Co-authored-by: iii harness (<model>)”.',
-            { defaultValue: true },
-          ),
+          toggle('co_author', 'Co-author trailer', 'Adds “Co-authored-by: iii harness (<model>)” to agents’ commits.', {
+            defaultValue: true,
+          }),
         ],
       },
       {
-        title: 'Parentless sessions',
+        title: 'Top-level agents',
         fields: [
           object(
             'default_functions',
             'Default function policy',
             [
-              stringList('allow', 'Allow', 'Function IDs or globs available to the turn.', {
+              stringList('allow', 'Allow', 'Function IDs or globs the agent can call.', {
                 itemLabel: 'Function glob',
               }),
-              stringList('deny', 'Deny', 'Function IDs or globs removed from the allow set.', {
+              stringList('deny', 'Deny', 'Function IDs or globs to block, even if allowed.', {
                 itemLabel: 'Function glob',
               }),
               select('expose', 'Exposure mode', [choice('agent_call', 'Agent call'), choice('native', 'Native')]),
             ],
-            'Policy used by a parentless spawn with no explicit function list. Turning it off stores null (deny all).',
+            'Functions a top-level agent gets when none are listed. Off allows none.',
             {
               optional: true,
               defaultValue: { allow: ['*'], deny: [], expose: 'agent_call' },
@@ -376,7 +384,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text(
             'default_filesystem_root',
             'Default filesystem root',
-            'Unset uses the worker boot directory; “off” disables default scoping.',
+            'Unset uses the worker’s start folder. Enter “off” for none.',
             { optional: true },
           ),
         ],
@@ -407,14 +415,14 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'memory-consolidate',
     title: 'Memory consolidation',
-    description: 'Scheduled consolidation, safety caps and optional model-assisted promotion.',
+    description: 'Cleans up duplicate and outdated memories.',
     sections: [
       {
         title: 'Schedule',
         fields: [
           toggle('enabled', 'Run scheduled passes', undefined, { defaultValue: true }),
           number('interval_hours', 'Interval (hours)', undefined, { min: 1 }),
-          toggle('dry_run', 'Dry run', 'Plan supersedes without writing changes.'),
+          toggle('dry_run', 'Dry run', 'Plans changes without saving them.'),
         ],
       },
       {
@@ -435,7 +443,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           model(
             'llm_model',
             'Model',
-            'Used by the judge, alias, semantic, promote and verify tiers. Automatic uses the default model of the first usable provider.',
+            "Used by every model tier. Automatic uses your first available provider's default model.",
             { automatic: true },
           ),
           toggle('llm_assist_enabled', 'Judge tier', 'Confirms reorder merges and promotes standing instructions.'),
@@ -445,16 +453,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('semantic_enabled', 'Semantic tier', 'Merges paraphrases and outdated states among new memories.', {
             defaultValue: true,
           }),
-          toggle(
-            'promote_decisions_enabled',
-            'Promote tier',
-            'Rewrites a decision tied to a ticket without the ticket key, which moves to its entities, so it outlives the ticket.',
-          ),
+          toggle('promote_decisions_enabled', 'Promote tier', 'Rewrites ticket decisions so they outlive the ticket.'),
           toggle('verify_enabled', 'Verify tier', 'Checks each note against the transcript it came from.'),
           toggle(
             'alias_merge_enabled',
             'Alias merge',
-            'Retags memories whose entity handle is another spelling of a handle in use. A near spelling merges only after the model confirms it.',
+            'Merges different spellings of the same entity. Close matches need model approval.',
             { defaultValue: true },
           ),
         ],
@@ -479,7 +483,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'pi',
     title: 'Pi',
-    description: 'Pi turn defaults, event streams and ADE terminal setup.',
+    description: 'Pi defaults and terminal setup.',
     sections: [
       {
         title: 'Turn defaults',
@@ -498,7 +502,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           text('events_stream', 'Events stream'),
           text('raw_events_stream', 'Raw events stream'),
-          toggle('iii_context', 'Prepend iii context', undefined, { defaultValue: true }),
+          toggle('iii_context', 'Add iii context to prompts', undefined, { defaultValue: true }),
         ],
       },
       {
@@ -535,12 +539,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'provider-xai',
     title: 'xAI provider',
-    description: 'Server-side xAI Agent Tools offered by the provider worker.',
+    description: 'xAI’s server-side Agent Tools.',
     sections: [
       {
         title: 'Agent tools',
         fields: [
-          toggle('tools_enabled', 'Enable Agent Tools', 'Use the xAI Responses API for server-side tools.'),
+          toggle('tools_enabled', 'Enable Agent Tools', 'Lets xAI run search and code on its servers.'),
           stringList('tool_sources', 'Tool sources', undefined, {
             itemLabel: 'Tool',
             options: [
@@ -558,24 +562,24 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'slack',
     title: 'Slack',
-    description: 'Slack API credentials, inbound bridge behavior and Harness defaults.',
+    description: 'Connect a Slack bot to chats.',
     sections: [
       {
-        title: 'Credentials and ingress',
+        title: 'Credentials',
         fields: [
           password('bot_token', 'Bot token', 'Required Slack xoxb token.'),
           password('user_token', 'User token', 'Optional xoxp token for message search.', { optional: true }),
           password('app_token', 'App token', 'Optional xapp token; enables Socket Mode.', { optional: true }),
-          password('signing_secret', 'Signing secret', 'Required for HTTP event ingress.', { optional: true }),
-          text('public_base_url', 'Public engine URL', 'Root used for Slack event and interaction callbacks.', {
+          password('signing_secret', 'Signing secret', 'Needed to receive events over HTTP.', { optional: true }),
+          text('public_base_url', 'Public engine URL', 'Where Slack sends events.', {
             optional: true,
           }),
         ],
       },
       {
-        title: 'Access and conversations',
+        title: 'Access',
         fields: [
-          text('default_channel', 'Default channel', 'Fallback target for proactive sends.', { optional: true }),
+          text('default_channel', 'Default channel', 'Used when a message names no channel.', { optional: true }),
           stringList('allowed_channels', 'Allowed channels', 'Empty allows every channel.', {
             itemLabel: 'Channel ID',
           }),
@@ -594,7 +598,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'default_model',
             'Default model',
             [text('provider', 'Provider'), text('id', 'Model ID')],
-            'Unset uses the first model in the router catalog.',
+            'Unset uses the first available model.',
             { optional: true, defaultValue: { provider: '', id: '' } },
           ),
           text('system_prompt', 'System prompt', undefined, { optional: true }),
@@ -625,13 +629,13 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'telegram-bot',
     title: 'Telegram bot',
-    description: 'Telegram ingress, model defaults, streaming and conversation behavior.',
+    description: 'Connect a Telegram bot to chats.',
     sections: [
       {
-        title: 'Bot and ingress',
+        title: 'Bot',
         fields: [
           password('bot_token', 'Bot token', 'Required Telegram Bot API token.'),
-          variant('updates', 'Update adapter', [
+          variant('updates', 'Receive updates by', [
             variantOption('polling', 'Long polling', { name: 'polling', config: { timeout_seconds: 50 } }, [
               number('config.timeout_seconds', 'Polling timeout (seconds)', undefined, { min: 1, max: 50 }),
             ]),
@@ -665,7 +669,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
-        title: 'Conversation and streaming',
+        title: 'Chat and streaming',
         fields: [
           select('verbosity', 'Transcript verbosity', [
             choice('none', 'None'),

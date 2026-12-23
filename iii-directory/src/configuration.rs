@@ -32,7 +32,7 @@ pub const DEFAULT_CONFIG_ID: &str = "iii-directory";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -106,15 +106,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&SkillsConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "iii-directory",
-        "description": "Skills and agent-skills folders, workers-registry URL, download timeouts, \
-                        skill-visibility filters, and the function-search knobs \
-                        (inject_hint, hint_min_workers, registry_search, function_search_mode, \
-                        function_search_model_path, function_search_judge_timeout_ms, \
-                        function_search_judge_min_relevance, \
-                        function_search_judge_side_lane_min_relevance, \
-                        function_search_judge_question, \
-                        function_search_judge_choice_min_probability) for the \
-                        iii-directory worker.",
+        "description": "Skills, the worker registry and function search.",
         "schema": SkillsConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

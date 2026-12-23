@@ -57,7 +57,7 @@ function GenericObserverSource({
   return (
     <div
       className={cn(
-        'min-w-0 bg-bg',
+        'min-w-0 bg-muted',
         presentation === 'compact' && 'bg-transparent',
       )}
     >
@@ -164,7 +164,7 @@ function SourceJson({
       className={cn(
         'max-h-64 overflow-auto',
         compact
-          ? 'rounded-sm border border-edge bg-bg'
+          ? 'rounded-sm border border-edge bg-muted'
           : 'border-b border-border',
       )}
     >

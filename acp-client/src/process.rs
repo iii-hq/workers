@@ -58,6 +58,16 @@ pub const BASE_ENV: &[&str] = &[
     "USERPROFILE",
 ];
 
+/// What a browser sign-in needs to open a page on the worker's display.
+/// Only a sign-in's process gets them, through `SpawnSpec::also`.
+pub const DISPLAY_ENV: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "BROWSER",
+];
+
 pub const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// How long `wait` lets the stderr reader reach EOF after the agent exits,
@@ -69,8 +79,8 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 const SECRET_MIN_CHARS: usize = 8;
 const REDACTED: &str = "[redacted]";
 
-/// The agent's whole environment, sorted by name: the `BASE_ENV` names the
-/// parent has, `III_URL` and `iii_env` (with `"{III_URL}"` filled in) when
+/// The agent's whole environment, sorted by name: the `BASE_ENV` and `also`
+/// names the parent has, `III_URL` and `iii_env` (with `"{III_URL}"` filled in) when
 /// `engine_url` is given, `III_SESSION_ID` and `III_HARNESS_ID` when
 /// `session` (the iii session id, the harness id) is given, then the
 /// entry's own `env` over them, so an entry can point its agent at another
@@ -81,9 +91,11 @@ pub fn child_env(
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     session: Option<(&str, &str)>,
+    also: &[&str],
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = BASE_ENV
         .iter()
+        .chain(also)
         .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
         .collect();
     if let Some(url) = engine_url {
@@ -139,7 +151,7 @@ pub fn find_on_agent_path(
     agent_path: Option<&str>,
     cwd: &Path,
 ) -> Result<(), String> {
-    let env = child_env(&parent_env(agent_path), entry_env, None, &[], None);
+    let env = child_env(&parent_env(agent_path), entry_env, None, &[], None, &[]);
     let path = path_of(&env);
     // No PATH at all is no lookup, not a lookup in `cwd`.
     let found = !path.is_empty()
@@ -252,6 +264,18 @@ fn as_agent(command: &mut CommandWrap) {
     command.wrap(JobObject);
 }
 
+/// The whole environment of the process `spec` starts.
+pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
+    child_env(
+        &parent_env(spec.path),
+        spec.env,
+        spec.engine_url,
+        spec.iii_env,
+        spec.session,
+        spec.also,
+    )
+}
+
 pub struct SpawnSpec<'a> {
     pub command: &'a str,
     pub args: &'a [String],
@@ -267,6 +291,8 @@ pub struct SpawnSpec<'a> {
     /// The agent PATH, under the entry's own `env`; `None` is no `PATH`.
     pub path: Option<&'a str>,
     pub cwd: &'a Path,
+    /// More names the process inherits from the worker's environment, under the entry's own `env`.
+    pub also: &'a [&'a str],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -303,13 +329,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = child_env(
-        &parent_env(spec.path),
-        spec.env,
-        spec.engine_url,
-        spec.iii_env,
-        spec.session,
-    );
+    let env = env_of(spec);
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
@@ -546,7 +566,7 @@ mod tests {
             ("SECRET", "s3cr3t-value"),
         ]);
         let entry = map(&[("PATH", "/opt/agent/bin"), ("AGENT_KEY", "k")]);
-        let env = child_env(&|k| parent.get(k).cloned(), &entry, None, &[], None);
+        let env = child_env(&|k| parent.get(k).cloned(), &entry, None, &[], None, &[]);
         let expected = map(&[
             ("AGENT_KEY", "k"),
             ("HOME", "/home/me"),
@@ -564,7 +584,7 @@ mod tests {
         let entry = map(&[("ZED", "z")]);
         let iii = [("CODEX_CONFIG", "{}")];
         assert_eq!(
-            child_env(&parent, &entry, engine, &iii, None),
+            child_env(&parent, &entry, engine, &iii, None, &[]),
             vec![
                 ("CODEX_CONFIG".to_string(), "{}".to_string()),
                 ("III_URL".to_string(), "ws://engine:49134".to_string()),
@@ -573,11 +593,11 @@ mod tests {
             ]
         );
         let own = map(&[("III_URL", "ws://rbac-proxy:1"), ("CODEX_CONFIG", "mine")]);
-        let env = child_env(&parent, &own, engine, &iii, None);
+        let env = child_env(&parent, &own, engine, &iii, None, &[]);
         assert!(env.contains(&("III_URL".into(), "ws://rbac-proxy:1".into())));
         assert!(env.contains(&("CODEX_CONFIG".into(), "mine".into())));
         assert_eq!(env.len(), 3);
-        let env = child_env(&parent, &entry, None, &iii, None);
+        let env = child_env(&parent, &entry, None, &iii, None, &[]);
         let named = |k: &String| k == "III_URL" || k == "CODEX_CONFIG";
         assert!(!env.iter().any(|(k, _)| named(k)), "{env:?}");
     }
@@ -588,7 +608,7 @@ mod tests {
         let parent = |k: &str| parent.get(k).cloned();
         let session = Some(("s1", "acp-codex"));
         assert_eq!(
-            child_env(&parent, &BTreeMap::new(), None, &[], session),
+            child_env(&parent, &BTreeMap::new(), None, &[], session, &[]),
             vec![
                 ("III_HARNESS_ID".to_string(), "acp-codex".to_string()),
                 ("III_SESSION_ID".to_string(), "s1".to_string()),
@@ -596,7 +616,7 @@ mod tests {
             ]
         );
         let own = map(&[("III_SESSION_ID", "mine")]);
-        let env = child_env(&parent, &own, None, &[], session);
+        let env = child_env(&parent, &own, None, &[], session, &[]);
         assert!(env.contains(&("III_SESSION_ID".into(), "mine".into())));
         assert_eq!(env.len(), 3);
     }
@@ -683,6 +703,47 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_gets_the_extra_names_the_worker_has() {
+        const HAS: &str = "ACP_CLIENT_TEST_ALSO_HAS";
+        const LACKS: &str = "ACP_CLIENT_TEST_ALSO_LACKS";
+        const OWN: &str = "ACP_CLIENT_TEST_ALSO_OWN";
+        // SAFETY: names no other test reads, and std's env lock orders this
+        // against the other tests' `std::env::var`.
+        unsafe {
+            std::env::set_var(HAS, "worker");
+            std::env::set_var(OWN, "worker");
+        }
+        let args = [
+            "-c".to_string(),
+            format!("echo \"${{{HAS}-none}} ${{{LACKS}-none}} ${{{OWN}-none}}\" >&2"),
+        ];
+        let env = map(&[(OWN, "entry")]);
+        let cwd = std::env::temp_dir();
+        let path = std::env::var("PATH").ok();
+        let printed = async |also: &[&str]| {
+            let spec = SpawnSpec {
+                command: "sh",
+                args: &args,
+                env: &env,
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: path.as_deref(),
+                cwd: &cwd,
+                also,
+            };
+            let (mut process, _inbound) = spawn(&spec).unwrap();
+            timeout(Duration::from_secs(5), process.wait())
+                .await
+                .unwrap();
+            process.stderr_tail(1)
+        };
+        assert_eq!(printed(&[HAS, LACKS, OWN]).await, "worker none entry");
+        assert_eq!(printed(&[]).await, "none none entry");
+    }
+
     /// A shell that ignores SIGTERM, as does the `sleep` it leaves in its group.
     #[cfg(unix)]
     #[tokio::test]
@@ -703,6 +764,7 @@ mod tests {
             session: None,
             path: path.as_deref(),
             cwd: &cwd,
+            also: &[],
         };
         let (process, _inbound) = spawn(&spec).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

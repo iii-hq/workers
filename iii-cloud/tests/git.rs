@@ -766,6 +766,7 @@ async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents
     .unwrap();
     let ws = std::path::PathBuf::from(&w.path);
     let page = || CheckRequest {
+        expected_environment_id: Some(ENV2.into()),
         from_page: true,
         ..CheckRequest::default()
     };

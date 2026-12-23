@@ -1,7 +1,7 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Input, PageHeader, PageShell, Select, SettingsField, SettingsList, Skeleton, StatusBar, StatusPanel, Tabs, TabsContent, TabsList, TabsTrigger, useConfirm, type Host, type PageRenderProps } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Cable, Cloud, Ellipsis, MessageCircle, Plus, RefreshCw, Trash2, Users } from 'lucide-react'
+import { Cable, Cloud, Ellipsis, MessageCircle, Plus, RefreshCw, Trash2, Users } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { RuntimeStatus } from './configuration'
 import { CloudPanel } from './cloud'

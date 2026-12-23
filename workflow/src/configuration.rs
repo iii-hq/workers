@@ -27,7 +27,7 @@ pub const DEFAULT_CONFIG_ID: &str = "workflow";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -45,7 +45,7 @@ pub const SWEEP_ID: &str = "workflow::sweep";
 
 /// The cron worker's tick; the sweep observes it with args `{ expression }`.
 pub const CRON_ON_TICK_FN: &str = "cron::on-tick";
-/// The harness's turn completion; `workflow::wake` observes it.
+/// The harness's turn completion; `workflow::advance` observes it.
 pub const TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 /// The harness hook point around a function call; `workflow::stamp-reply`
 /// observes it scoped to the functions of [`pre_call_hook_args`].
@@ -65,9 +65,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "Workflow",
-        description: "Workflow worker settings: default node-pending timeout, \
-                      cron sweep schedule, RPC dispatch timeout, max node retries, \
-                      and the default run concurrency cap.",
+        description: "How workflow runs time out and retry.",
         schema: WorkerConfig::json_schema(),
         default_value: WorkerConfig::default().to_json(),
     }
@@ -106,7 +104,7 @@ pub struct ObserverHandles {
     pub guidance: config_client::ObserverSlot,
 }
 
-/// Observe the always-on harness functions (turn-completed → wake, pre-call
+/// Observe the always-on harness functions (turn-completed → advance, pre-call
 /// hook → stamp-reply, post-turn hook → validate-result, pre-generate hook →
 /// inject-result-contract). One shot: an
 /// observer of a function the harness has not registered yet stays `pending`
@@ -121,7 +119,7 @@ pub fn setup_harness_hooks(iii: &IIIClient) -> ObserverHandle {
     observe_result_contract_hook(iii);
     let stamp = observe_pre_call_hook(iii);
     tracing::info!(
-        "workflow harness observers created: on-turn-completed → wake, hook::on-pre-call → \
+        "workflow harness observers created: on-turn-completed → advance, hook::on-pre-call → \
          stamp-reply, hook::on-post-turn → validate-result, hook::on-pre-generate → \
          inject-result-contract"
     );
@@ -134,7 +132,7 @@ pub fn setup_harness_hooks(iii: &IIIClient) -> ObserverHandle {
 /// errors or times out must not fail the node's turn.
 pub fn post_turn_hook_args() -> Value {
     json!({
-        "sessions": [format!("{}*", crate::functions::wake::SESSION_PREFIX)],
+        "sessions": [format!("{}*", crate::functions::advance::SESSION_PREFIX)],
         "on_error": "fail_open",
         "timeout_ms": 30000,
         "retry_prompt": crate::functions::validate_result::RETRY_PROMPT,
@@ -158,7 +156,7 @@ fn observe_post_turn_hook(iii: &IIIClient) -> ObserverHandle {
 /// turn and repeats the schema on a deny.
 pub fn result_contract_hook_args() -> Value {
     json!({
-        "sessions": [format!("{}*", crate::functions::wake::SESSION_PREFIX)],
+        "sessions": [format!("{}*", crate::functions::advance::SESSION_PREFIX)],
         "on_error": "fail_open",
         "timeout_ms": 5000,
         "input": ["generate.system_prompt"],
@@ -215,19 +213,19 @@ pub fn report_sweep(handle: ObserverHandle) {
 }
 
 /// The filter of the turn-completed observer: node sessions only, so the
-/// engine does not call `workflow::wake` for every other turn.
+/// engine does not call `workflow::advance` for every other turn.
 pub fn turn_completed_filters() -> Value {
-    json!({ "input.session_id": { "$prefix": crate::functions::wake::SESSION_PREFIX } })
+    json!({ "input.session_id": { "$prefix": crate::functions::advance::SESSION_PREFIX } })
 }
 
-/// Subscribe `workflow::wake` to harness turn completion of node sessions.
+/// Subscribe `workflow::advance` to harness turn completion of node sessions.
 /// The cron sweep is the durable fallback while the harness is down.
 fn observe_turn_completed(iii: &IIIClient) -> ObserverHandle {
     iii.observe(
         Source::function(TURN_COMPLETED_FN)
             .filters(turn_completed_filters())
             .capture([Capture::Output]),
-        crate::functions::wake::WAKE_ID,
+        crate::functions::advance::ADVANCE_ID,
     )
 }
 
@@ -284,7 +282,7 @@ const ORCHESTRATOR_PROFILE_ID: &str = "workflow";
 /// running as [`ORCHESTRATOR_PROFILE_ID`] are left out too.
 pub fn pre_generate_hook_filters() -> Value {
     json!({ "$and": [
-        { "$not": { "input.session_id": { "$prefix": crate::functions::wake::SESSION_PREFIX } } },
+        { "$not": { "input.session_id": { "$prefix": crate::functions::advance::SESSION_PREFIX } } },
         // `$nin` matches an absent path: a harness that sends no `agent_id` keeps the guidance.
         { "input.agent_id": { "$nin": [ORCHESTRATOR_PROFILE_ID] } },
     ] })

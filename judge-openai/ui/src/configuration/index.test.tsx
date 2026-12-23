@@ -182,7 +182,7 @@ describe('OpenAiConfigForm', () => {
     expect(html).toContain('Clear key')
     expect(html).toContain('restart judge-openai')
     expect(html).toContain('Built-in default (gpt-6-luna)')
-    expect(html).toContain('Checking the worker…')
+    expect(html).toContain('Checking the worker')
     const { html: empty } = render({})
     expect(empty).toContain('placeholder="Use OPENAI_API_KEY"')
     expect(empty).not.toContain('Clear key')
@@ -302,7 +302,7 @@ describe('OpenAiConfigForm', () => {
 
   it('keeps an opaque root untouched until it can be edited in the host', () => {
     const { html, onChange } = render(`\${OPENAI_CONFIGURATION}`)
-    expect(html).toContain('configuration is supplied as a single value')
+    expect(html).toContain('stored as a single value')
     expect(html).not.toContain('<input')
     expect(onChange).not.toHaveBeenCalled()
   })
@@ -378,7 +378,7 @@ describe('OpenAiConfigForm catalog', () => {
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')!
     await act(async () => alert.querySelector('button')!.click())
     expect(container.querySelector('[data-chip="warning"]')).toBeNull()
-    expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker…')
+    expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker')
   })
 
   it('checks the worker again once its own entry is saved', async () => {
@@ -428,7 +428,7 @@ describe('OpenAI configuration deep links', () => {
 
   it('survives the host swapping an opaque root for an object while mounted', async () => {
     const { container, iii } = await mount(`\${OPENAI_CONFIGURATION}`)
-    expect(container.innerHTML).toContain('configuration is supplied as a single value')
+    expect(container.innerHTML).toContain('stored as a single value')
     await act(async () =>
       root!.render(
         <OpenAiConfigForm id="judge-openai" schema={{}} value={{ api_key: 'k' }} onChange={vi.fn()} iii={iii} />,
@@ -569,7 +569,7 @@ describe('OpenAiConfigForm credential source', () => {
       expect(container.querySelector('[data-chip="success"]')).toBeNull()
       await act(async () => answerOld(catalog))
       expect(container.querySelector('[data-chip="success"]')).toBeNull()
-      expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker…')
+      expect(container.querySelector('[data-chip="neutral"]')?.textContent).toBe('Checking the worker')
       await act(async () => vi.runAllTimersAsync())
       expect(iii.call).toHaveBeenCalledTimes(3)
       expect(container.querySelector('[data-chip="success"]')).not.toBeNull()

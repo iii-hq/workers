@@ -24,7 +24,7 @@ import { WaterfallChart } from '@iii-dev/traces-ui/src/components/WaterfallChart
 import { WorkerBreakdown } from '@iii-dev/traces-ui/src/components/WorkerBreakdown'
 import { useTraceFilters } from '@iii-dev/traces-ui/src/hooks/useTraceFilters'
 import type { VisualizationSpan } from '@iii-dev/traces-ui/src/lib/traceTransform'
-import { ArrowUp, Paperclip, Plus } from 'lucide-react'
+import { ArrowUp, Paperclip, Plus } from '@iii-workers/icons'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { ContextUsage } from '@/components/chat/ContextUsage'
 import { MessageList } from '@/components/chat/MessageList'
@@ -221,7 +221,7 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
           </div>
           <header className="flex items-center justify-between gap-3 whitespace-nowrap border-b border-border px-5 py-3 lg:px-9">
             <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-meta uppercase tracking-[0.06em] text-ink-faint">
-              <span className="flex-shrink-0 text-accent" aria-hidden>
+              <span className="flex-shrink-0 text-accent-ink" aria-hidden>
                 $
               </span>
               <span className="hidden min-w-0 truncate text-ink sm:inline">
@@ -234,7 +234,7 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
               {player.activeChild ? (
                 <>
                   <span className="flex-shrink-0 text-ink-ghost">·</span>
-                  <span className="flex-shrink-0 text-accent">
+                  <span className="flex-shrink-0 text-accent-ink">
                     subagent · depth 1
                   </span>
                 </>
@@ -471,7 +471,7 @@ function TryItCta() {
         className={cn(
           'demo-shine demo-tilt flex items-center gap-1.5 overflow-hidden',
           'border border-accent bg-accent/10 px-3 py-1 font-mono text-[10px]',
-          'uppercase tracking-[0.14em] text-accent transition-colors',
+          'uppercase tracking-[0.14em] text-accent-ink transition-colors',
           'hover:bg-accent hover:text-accent-fg',
         )}
       >
@@ -535,7 +535,7 @@ function FakeComposer({
               href={CTA_HREF}
               target="_blank"
               rel="noreferrer"
-              className="whitespace-pre-wrap break-words text-accent underline decoration-accent/50 underline-offset-4 hover:decoration-accent"
+              className="whitespace-pre-wrap break-words text-accent-ink underline decoration-accent/50 underline-offset-4 hover:decoration-accent"
             >
               {cta}
               <span className="ml-px inline-block h-[1.05em] w-[1px] translate-y-[3px] animate-pulse bg-accent" />
@@ -597,7 +597,7 @@ function CalloutStrip({
     >
       {callout ? (
         <div className="mx-auto max-w-[760px]">
-          <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-accent">
+          <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-accent-ink">
             {callout.title}
           </div>
           <p className="mt-1.5 text-body leading-[1.5] text-ink">

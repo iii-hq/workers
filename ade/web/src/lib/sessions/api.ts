@@ -7,7 +7,7 @@
  * an export or a compaction hands the whole conversation on and needs every
  * byte. `fetchTranscriptTail` is one page of `session::messages-tail`, the
  * newest blocks first and then backwards from an anchor: what a chat opens
- * on and what scrolling up asks for, with the inside of long tool-call runs
+ * on and what scrolling up asks for, with the inside of long function-call runs
  * left out (`elided`). `fetchTranscriptRange` is `session::messages-range`,
  * whole entries by id or span, and brings those elided parts back when a
  * reader expands a group.
@@ -70,6 +70,15 @@ export function setSessionListHasMoreForTests(next: boolean): void {
   setListHasMore(next)
 }
 
+/**
+ * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
+ * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
+ * which a session-manager that predates `session::archive` ignores (it has no
+ * archived conversations to hide). A row the page leaves out may be archived,
+ * deleted or just past its end, and an archived root is never on it, so after
+ * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * different 50 each time, rather than dropping or keeping it unread.
+ */
 export async function listSessions(): Promise<SessionMeta[]> {
   const client = await getIiiClient()
   const resp = await client.call<{
@@ -77,7 +86,7 @@ export async function listSessions(): Promise<SessionMeta[]> {
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc' },
+    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
     { timeoutMs: 10_000 },
   )
   setListHasMore(Boolean(resp?.next_cursor))
@@ -376,7 +385,7 @@ export interface TranscriptTailPage {
 
 /**
  * One page of the active path counted in BLOCKS (a plain entry, or one whole
- * activity run with its results and wake entries), newest first and then
+ * activity run with its results and observer notification entries), newest first and then
  * backwards from `beforeEntryId` (exclusive — pass the oldest entry held).
  * A page never splits a run, so a call and its result always land together.
  *
@@ -387,7 +396,7 @@ export interface TranscriptTailPage {
  * top.
  *
  * Inside a run, only the last function-calling assistant entry, the results
- * answering its calls, and wake entries arrive whole; every other entry is
+ * answering its calls, and observer notification entries arrive whole; every other entry is
  * `elided` (see `TranscriptItem`). Image bytes are always left out here, as
  * `fetchTranscript` does for the chat: the chips fetch them on view.
  */

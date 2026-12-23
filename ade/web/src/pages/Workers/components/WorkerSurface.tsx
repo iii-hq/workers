@@ -16,8 +16,8 @@
  * the `observers` page.
  */
 
+import { AlertCircle, FunctionSquare, Zap } from '@iii-workers/icons'
 import { useQuery } from '@tanstack/react-query'
-import { AlertCircle, FunctionSquare, Zap } from 'lucide-react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { fetchEngineWorkerInfo } from '../api/workers'
 

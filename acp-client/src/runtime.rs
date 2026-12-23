@@ -8,7 +8,8 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -20,12 +21,14 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use crate::background::{Attached, Background};
+use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
@@ -34,6 +37,7 @@ use crate::subagents::Subagents;
 use crate::task::Task;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
+use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
 
 pub const SESSION_SCOPE: &str = "acp_client_session";
@@ -88,6 +92,15 @@ pub struct SessionRow {
     /// that opened the agent session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_before: Option<String>,
+    /// The agent session was started outside this worker and no prompt from
+    /// here has reached it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
+    /// The `CODEX_HOME` the agent session was opened under (harness-hub
+    /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
+    /// Absent: the agent's own (`~/.codex`), as every row before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl SessionRow {
@@ -103,6 +116,8 @@ impl SessionRow {
             acp_session_id: None,
             fingerprint: String::new(),
             cwd: String::new(),
+            adopted: false,
+            home: None,
             ..self
         }
     }
@@ -164,6 +179,42 @@ pub struct TurnRequest {
     pub thinking_level: Option<String>,
     /// The session's working folder.
     pub cwd: Option<String>,
+    /// The account the harness resolved for the turn, for an agent that
+    /// runs on an account family (harness-hub W8: Codex's). Absent from an
+    /// older harness, or where no worker holds the family: the agent runs
+    /// as before.
+    #[serde(default)]
+    pub account: Option<TurnAccount>,
+}
+
+/// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct TurnAccount {
+    /// The account id in its family.
+    pub id: String,
+    /// `session`, `project`, `global` (the default account) or `fallback`
+    /// (the built-in one, as the family's owner didn't answer, D479).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The account family; absent: Claude Code's.
+    #[serde(default)]
+    pub family: Option<String>,
+    /// The name people gave it, for the turn's words.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why a `fallback` account runs: the family's owner didn't answer.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+impl TurnAccount {
+    /// How a person reads it: its name, else its id.
+    pub fn named(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -183,9 +234,99 @@ pub struct CancelResponse {
     pub cancelling: bool,
 }
 
+/// Every field defaults, so a request without ids is refused, not failed.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SteerRequest {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub turn_id: String,
+    #[serde(default)]
+    pub harness: String,
+    /// The person's message, as the transcript holds it.
+    #[serde(default)]
+    pub message: Value,
+    #[serde(default)]
+    pub user_entry_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SteerResponse {
+    pub accepted: bool,
+    /// Why it was refused, for the harness's log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How long a steer waits for the turn: well under the harness's 3 s, after
+/// which it queues the message anyway, so a late yes cannot deliver it twice.
+const STEER_WAIT: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReleaseRequest {
     pub session_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub session_id: String,
+    /// The agent's own id of the session to continue.
+    pub agent_session_id: String,
+    /// The folder the agent session ran in, where the chat resumes it.
+    pub cwd: String,
+    /// Copies the session's earlier messages, as the agent replays them on ACP `session/load`, into the chat before it is bound, when the chat has no message yet.
+    #[serde(default)]
+    pub history: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AdoptResponse {
+    Adopted {
+        #[serde(flatten)]
+        history: Option<HistoryAnswer>,
+    },
+    Refused {
+        reason: AdoptRefusal,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptRefusal {
+    InvalidId,
+    NoFolder,
+    CannotResume,
+    Started,
+    InUse,
+}
+
+/// An agent session id a client may pass on: the agent's adapter joins it
+/// into a file path unchecked.
+pub(crate) fn is_session_id(id: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(plain)
+}
+
+/// The absolute path of a folder on this machine: where a resumed session
+/// can run.
+pub(crate) fn is_folder(path: &str) -> bool {
+    Path::new(path).is_absolute() && Path::new(path).is_dir()
+}
+
+fn started(name: &str) -> AdoptResponse {
+    AdoptResponse::Refused {
+        reason: AdoptRefusal::Started,
+        message: format!("This chat has already run, so it cannot continue a {name} session."),
+    }
+}
+
+// ade/web/src/lib/turn-failure.ts finds this sentence at a line's end to say it on the failure card: change both together.
+const PREPARING: &str = "This chat is still being prepared. Send the message again in a moment.";
+
+pub(crate) fn cannot_resume(name: &str) -> String {
+    format!("{name} cannot continue a session it started elsewhere.")
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -205,51 +346,39 @@ pub enum BusyReason {
 #[derive(Default)]
 pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
+    /// Held by `Manager::adopt` from its check that the chat never ran to its
+    /// write: two imports of one agent session at once would both pass.
+    adopting: tokio::sync::Mutex<()>,
+    /// The chats an adopt is preparing; their turns are refused until it ends.
+    preparing: Mutex<HashSet<String>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
-    /// What the conversations' background items share.
-    pub(crate) background_shared: Arc<crate::background::Shared>,
 }
 
 impl Runs {
     /// The session's conversation for `key`, and another agent's
-    /// conversation it replaced. A new conversation's background items
-    /// load from the store of `session_id`.
+    /// conversation it replaced.
     fn conversation(
         &self,
         session_id: &str,
         key: &str,
-        host: &Arc<dyn Host>,
-    ) -> (Arc<Conversation>, Option<Arc<Conversation>>) {
+    ) -> Result<(Arc<Conversation>, Option<Arc<Conversation>>), String> {
         let mut convs = lock(&self.conversations);
+        // Under the conversations lock, where adopt marks the chat.
+        if lock(&self.preparing).contains(session_id) {
+            return Err(PREPARING.to_string());
+        }
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
-            return (conv.clone(), None);
+            return Ok((conv.clone(), None));
         }
         let conv = Arc::new(Conversation {
             key: key.to_string(),
             live: Mutex::default(),
             stopping: Mutex::default(),
             turn: Mutex::default(),
-            background: Background::new(host.clone(), session_id, self.background_shared.clone()),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
-        (conv, replaced)
-    }
-
-    /// The background items of the conversation `session_id`, while the
-    /// worker knows it.
-    pub(crate) fn background(&self, session_id: &str) -> Option<Arc<Background>> {
-        lock(&self.conversations)
-            .get(session_id)
-            .map(|c| c.background.clone())
-    }
-
-    /// The background items of every conversation the worker knows.
-    pub(crate) fn backgrounds(&self) -> Vec<Arc<Background>> {
-        lock(&self.conversations)
-            .values()
-            .map(|c| c.background.clone())
-            .collect()
+        Ok((conv, replaced))
     }
 
     /// The conversations of `key` with a process up or a turn running.
@@ -277,8 +406,6 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
-    /// The background shells and monitors of every process it ran.
-    pub(crate) background: Arc<Background>,
 }
 
 /// An agent process with its ACP session open.
@@ -286,6 +413,8 @@ pub(crate) struct Live {
     pub(crate) process: AgentProcess,
     pub(crate) inbound: UnboundedReceiver<Inbound>,
     pub(crate) acp_session_id: String,
+    /// The iii session's id.
+    pub(crate) session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.
@@ -294,9 +423,18 @@ pub(crate) struct Live {
     pub(crate) fingerprint: String,
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
+    /// The agent's sign-in count when the process started.
+    pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
-    /// The session was opened new with the iii note's conditions met, and no
-    /// prompt has carried the note yet.
+    /// The account and folder the process started on (harness-hub W8).
+    pub(crate) placed: crate::account::Placed,
+    /// `metadata.account_in_use` is still to be written for it.
+    pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
+    /// The folder `cwd` led to when the process started. What the level
+    /// `edits` allows is in it, wherever `cwd` leads later.
+    pub(crate) folder: Option<ChatFolder>,
+    /// The session was opened new, or an adopted one was resumed, with the
+    /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
@@ -305,8 +443,9 @@ pub(crate) struct Live {
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
     pub(crate) between: Between,
-    /// Its background shells and monitors, which end as lost when it is dropped.
-    pub(crate) background: Attached,
+    /// What its running tool calls named, which a permission request may
+    /// leave out.
+    pub(crate) named: Named,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -335,6 +474,10 @@ pub(crate) enum TurnEvent {
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
+    /// A message's text blocks the person sent while the turn runs, and the
+    /// person's row, written before the agent gets the message; the turn says
+    /// why it cannot take it now, else sends it to the agent.
+    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -394,7 +537,7 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key, self.host());
+        let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
@@ -445,7 +588,10 @@ impl Manager {
         }
         let host = self.host().as_ref();
         let saved = async {
-            let row = load_row(host, &session_id).await?.unwrap_or_default();
+            // Read before the turn runs, so its first request knows whether the chat asks.
+            let (row, ()) =
+                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
+            let row = row.unwrap_or_default();
             let row = if row.agent == key {
                 row
             } else {
@@ -495,9 +641,63 @@ impl Manager {
         AnswerResponse { delivered }
     }
 
+    /// Hands a message the person sent while `turn_id` runs to that turn,
+    /// which sends it to the agent at once when it can; a refusal makes the
+    /// harness queue it as a turn of its own.
+    pub async fn steer(&self, key: &str, req: SteerRequest) -> SteerResponse {
+        let refuse = |reason: &str| SteerResponse {
+            accepted: false,
+            reason: Some(reason.to_string()),
+        };
+        if req.session_id.is_empty() || req.turn_id.is_empty() || req.user_entry_id.is_empty() {
+            return refuse("missing session, turn or entry ids");
+        }
+        if uploads::has_files(&req.message) {
+            return refuse("a message with files attached waits for a turn of its own");
+        }
+        let content = req.message.get("content").and_then(Value::as_array);
+        let blocks: Vec<&Value> = content.into_iter().flatten().collect();
+        let prompt = uploads::plain(&blocks, false);
+        let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
+        if prompt.iter().all(blank) {
+            return refuse("the message is empty");
+        }
+        if crate::turn::may_read_as_slash(&prompt) {
+            return refuse("a slash command runs as a turn of its own");
+        }
+        let (reply, taken) = oneshot::channel();
+        let row = Write::User {
+            entry_id: req.user_entry_id.clone(),
+            content: content.cloned().unwrap_or_default(),
+        };
+        let event = TurnEvent::Steer(prompt, row, reply);
+        if !self.send_event(key, &req.session_id, &req.turn_id, event) {
+            return refuse("no turn with that id runs in this chat");
+        }
+        match timeout(STEER_WAIT, taken).await {
+            Ok(Ok(Ok(()))) => SteerResponse {
+                accepted: true,
+                reason: None,
+            },
+            Ok(Ok(Err(reason))) => refuse(reason),
+            Ok(Err(_)) => refuse("the turn did not take it: it had not prompted yet, or it ended"),
+            Err(_) => refuse("the turn did not answer in time"),
+        }
+    }
+
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
-    pub async fn release(&self, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    /// `key` is the agent asked.
+    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+        // One that arrives after the chat moved on would stop the next
+        // agent's process and empty what the chat picked there. Asked before
+        // anything is stopped: one that cannot tell leaves the agent session.
+        if self.runs_elsewhere(key, &req.session_id).await? {
+            return Err(MOVED.into());
+        }
+        // The chat's options as they are now: a release that gets to them
+        // after they changed leaves them.
+        let rev = self.options_rev(&req.session_id).await?;
         let conv = {
             let mut convs = lock(&self.runs.conversations);
             let held = convs.get(&req.session_id);
@@ -525,7 +725,154 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
+        // A chat that comes back to this agent starts from the settings.
+        self.release_options(&req.session_id, key, rev).await?;
         Ok(ReleaseResponse::Released)
+    }
+
+    /// Before a chat's first turn, names the agent session, started outside
+    /// this worker, that the turn resumes.
+    pub async fn adopt(&self, key: &str, req: AdoptRequest) -> Result<AdoptResponse, String> {
+        let entry = self
+            .entry(key)
+            .await
+            .ok_or_else(|| format!("acp-client has no agent {key}"))?;
+        let name = &entry.name;
+        let refuse = |reason, message: String| Ok(AdoptResponse::Refused { reason, message });
+        let id = &req.agent_session_id;
+        if !is_session_id(id) {
+            return refuse(
+                AdoptRefusal::InvalidId,
+                format!("{id:?} is not a {name} session id."),
+            );
+        }
+        let cwd = &req.cwd;
+        if !is_folder(cwd) {
+            return refuse(
+                AdoptRefusal::NoFolder,
+                format!("The folder {cwd} that the {name} session ran in is not there."),
+            );
+        }
+        // With nothing cached yet the turn falls back by itself when the agent refuses.
+        let caps = self.cache(key).await.map(|cache| cache.caps);
+        if caps
+            .as_ref()
+            .is_some_and(|caps| !caps.resume && !caps.load_session)
+        {
+            return refuse(AdoptRefusal::CannotResume, cannot_resume(name));
+        }
+        let host = self.host().as_ref();
+        let session_id = &req.session_id;
+        // Until adopt ends no turn starts in the chat, so none runs on a new agent session meanwhile.
+        let _preparing = {
+            let convs = lock(&self.runs.conversations);
+            if convs.contains_key(session_id)
+                || !lock(&self.runs.preparing).insert(session_id.clone())
+            {
+                return Ok(started(name));
+            }
+            Preparing(&self.runs, session_id.clone())
+        };
+        let loaded = if req.history {
+            if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+                return Ok(refused);
+            }
+            Some(match caps {
+                Some(caps) if !caps.load_session => Loaded::CannotLoad,
+                _ => self.load_history(&entry, id, cwd).await,
+            })
+        } else {
+            None
+        };
+        let _adopting = self.runs.adopting.lock().await;
+        if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
+            return Ok(refused);
+        }
+        let nothing = |history| HistoryAnswer {
+            history,
+            messages: 0,
+            first_message: None,
+        };
+        let history = match loaded {
+            None => None,
+            Some(Loaded::Replayed(h)) => {
+                let budget = self.options.probe.history_write;
+                Some(write_history(host, session_id, name, &h, budget).await?)
+            }
+            Some(Loaded::CannotLoad) => Some(nothing(HistoryStatus::Empty)),
+            Some(Loaded::Failed(error)) => {
+                tracing::warn!(agent = %key, %session_id, %error, "the agent could not load the session's earlier messages");
+                Some(nothing(HistoryStatus::Failed))
+            }
+        };
+        let row = SessionRow {
+            session_id: session_id.clone(),
+            agent: key.to_string(),
+            fingerprint: entry.fingerprint(),
+            cwd: cwd.clone(),
+            acp_session_id: Some(id.clone()),
+            adopted: true,
+            ..SessionRow::default()
+        };
+        save_row(host, &row).await?;
+        Ok(AdoptResponse::Adopted { history })
+    }
+
+    /// `started` or `in_use`, when either applies.
+    async fn taken_elsewhere(
+        &self,
+        key: &str,
+        name: &str,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<AdoptResponse>, String> {
+        let host = self.host().as_ref();
+        // Any row counts: a release clears the session and the turn but keeps the row.
+        let ran = lock(&self.runs.conversations).contains_key(session_id)
+            || load_row(host, session_id).await?.is_some();
+        if ran {
+            return Ok(Some(started(name)));
+        }
+        if self.continued_elsewhere(key, id, Some(session_id)).await? {
+            return Ok(Some(AdoptResponse::Refused {
+                reason: AdoptRefusal::InUse,
+                message: format!("Another chat already continues this {name} session."),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// True when a chat other than `except` that still exists continues the agent session `id` of `key`.
+    pub(crate) async fn continued_elsewhere(
+        &self,
+        key: &str,
+        id: &str,
+        except: Option<&str>,
+    ) -> Result<bool, String> {
+        let host = self.host().as_ref();
+        for value in state_list(host, SESSION_SCOPE).await? {
+            // As in the boot sweep: an unreadable row holds no session to protect.
+            let Ok(row) = serde_json::from_value::<SessionRow>(value) else {
+                continue;
+            };
+            if Some(row.session_id.as_str()) == except
+                || row.agent != key
+                || row.acp_session_id.as_deref() != Some(id)
+            {
+                continue;
+            }
+            let chat = host
+                .call(
+                    "session::get",
+                    json!({"session_id": row.session_id}),
+                    10_000,
+                )
+                .await?;
+            if !chat.is_null() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// False when `turn_id` is not running in that session of `key`.
@@ -601,12 +948,6 @@ impl Manager {
     /// stopped. Returns once the rows are read; each turn settles in its own
     /// task, because a report waits for the harness.
     pub async fn boot_sweep(self: &Arc<Self>) {
-        // The agents that ran them stopped with the last worker.
-        // On its own: settling the turns below does not wait for it.
-        tokio::spawn(crate::background::sweep(
-            self.host().clone(),
-            self.runs.background_shared.clone(),
-        ));
         let rows = match state_list(self.host().as_ref(), SESSION_SCOPE).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -691,6 +1032,15 @@ impl Manager {
             stop_reason: StopReason::Error,
         };
         writer.apply(vec![close]).await;
+    }
+}
+
+/// Takes the chat out of `Runs::preparing` when its adopt ends, however it ends.
+struct Preparing<'a>(&'a Runs, String);
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.preparing).remove(&self.1);
     }
 }
 

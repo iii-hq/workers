@@ -116,7 +116,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-20',
     })
-    expect(path()).toContain('Deployment #20')
+    expect(path()).toContain('#20')
   })
 
   it('Read #20’s logs opens Logs, filtered by the deployment', async () => {

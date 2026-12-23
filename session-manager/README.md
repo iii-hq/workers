@@ -97,8 +97,8 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (29 `session::*` functions: lifecycle,
-messages, branching/fork, attachments) is documented in the spec and on each
+The full function surface (32 `session::*` functions: lifecycle,
+messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
@@ -121,7 +121,57 @@ lists; the write and its event happen all the same. Write metadata with
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
 `kinds`, `harnesses` and `metadata` filters before ordering and pagination,
-so `limit` counts matching root sessions.
+so `limit` counts matching root sessions. `side_chats: false` also leaves
+out side chats (metadata `side_chat_of`), which a chat shows inside their
+conversation rather than as rows.
+
+A conversation is archived when its root session has `metadata.archived_at`
+(epoch ms). `session::archive { session_id }` sets it and
+`session::unarchive { session_id }` removes it (`at`, epoch ms and at most
+now, records an earlier date for an import or a demo seed), both under the session's
+write lock without bumping `updated_at` (so an unarchived conversation
+returns to its old place), both answering `{ meta, changed }` and calling
+`session::on-meta-updated` only when something changed; archiving again
+keeps the first date. The event's `timestamp` is read under that lock, so
+a later commit never carries an earlier time; two in the same millisecond
+carry the same one, and a client that gets an archive and an unarchive of
+one session with equal times cannot order them (it re-reads the session).
+They take only a root: a session whose metadata has
+`spawned_by`, `parent_session_id` or `side_chat_of` is
+`session/invalid_request`, an unknown one `session/not_found`. Sub-agents
+and side chats are never marked: a session counts as archived when it or an
+ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
+non-empty string; a cycle or a missing parent ends the walk) has the key.
+Only these two functions write it: `session::patch-meta` (`set` or `unset`),
+`session::create`, `session::ensure` (when it creates) and
+`session::set-harness` (`unset`) refuse `archived_at` with
+`session/invalid_request`; `session::set-meta` keeps the stored value
+whatever map it is given, and `session::fork` drops it.
+
+`session::list` and `session::search` take `archived: "exclude" | "only" |
+"any"` (default `any`, so the harness's tree walk and cascade delete still
+see every child). The mention menus always leave archived conversations out:
+`session::mention::search` never offers a session that counts as archived,
+and `session::attachments::mention::search` offers nothing for one. `session::list` also takes `order: "archived_desc"` (the
+own `archived_at`, newest first, then `updated_at`, then id; the unarchived
+last) and `"size_desc"` (the tree size, largest first, then id),
+`include_size` (each row gets `size`; only the page's trees are read unless
+`size_desc` or `include_totals` needs them all) and `include_totals`
+(`totals: { count, bytes? }` over the whole filtered set; `bytes`, the union
+of the trees, only with `include_size`); `limit: 0` with `include_totals`
+answers the count alone. A cursor carries the keys of its order as they were
+(for `size_desc`, the size read when its page was made): in `size_desc` and
+`archived_desc`, pages can skip or repeat a session whose size or archive
+date changed between calls, so dedupe by id.
+
+`session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
+{ bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
+id: the session's tree (itself, its sub-agents and side chats, found by
+walking down from the id, so the cost follows that tree), each log as
+stored (superseded records included) plus every attachment file, which is
+what `harness::delete-session-tree` frees. Sizes come from a `stat`, never
+a log replay; a bridged instance asks its main
+(`session::store::stored-sizes`).
 
 A session records the harness that runs it: the agent loop, its tools and
 its sign-in. `session::create` and `session::ensure` take `harness` (a worker
@@ -148,6 +198,20 @@ answers `{ meta }`. A call that changes nothing writes nothing.
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
+
+`session::messages { start_at }` opens the first page somewhere on the
+path other than its root: `{ "latest_custom_type": "compaction" }` (the
+latest entry of that custom type), `{ "first_custom_type": "…" }`, or
+`{ "entry_id": "…" }`. The start is found over the entry index, with no
+entry body read, and the page then reads only what it returns, so the
+harness builds a turn's context from its latest compaction record instead
+of paging the whole history. A type with no entry on the path starts at the
+root, and so does an `entry_id` off the path (no error: the first entry
+is not the one asked for). The first
+page answers `start_offset` (path entries before the start); later pages
+follow `next_cursor` as usual. An older session-manager ignores the field
+and sends no `start_offset`, which is how a caller knows it read from the
+root.
 
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
@@ -306,7 +370,13 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii
-  engine, via the internal `session::store::*` protocol.
+  engine, via the internal `session::store::*` protocol. A page read asks
+  the main for the session's entry summaries and then only that page's
+  entries (`session::store::list-entry-summaries`,
+  `session::store::get-entries`). A main from before those functions
+  answers `function_not_found`, and the bridge falls back to downloading
+  the whole transcript (`session::store::list-entries`) once per request.
+  Upgrade the main first to get page-sized reads.
 
 Event propagation in a bridge topology: the main is the single fan-out
 point. A bridged instance publishes each mutation's events to the main
@@ -335,14 +405,15 @@ default to `./data/configuration/session-manager.yaml` (the configuration
 worker's `fs` adapter) — edit that file directly or call `configuration::set`
 and the change propagates. `adapter` is an adjacently tagged enum, so the
 console's worker-config form renders a variant picker (`fs` / `bridge`) and
-only the selected adapter's `config` fields (`data_dir`, or `url` /
-`timeout_ms`), plus the list limits — all as editable inputs.
+only the selected adapter's `config` fields (`data_dir` / `index_cache_mb`,
+or `url` / `timeout_ms`), plus the list limits — all as editable inputs.
 
 ```yaml
 adapter:
   name: fs                                   # fs | bridge
   config:
     data_dir: data/session-manager           # relative to III_COMPOSE_DIR
+    index_cache_mb: 64                       # heap for the session index cache
 
 # adapter:
 #   name: bridge
@@ -352,12 +423,14 @@ adapter:
 
 default_list_limit: 50   # page size when list/messages omit `limit`
 max_list_limit: 500      # hard cap on any requested `limit`
+search_cache_mb: 64      # heap for session::search's cached text
 ```
 
 **Reload policy.** Every field hot-reloads on `configuration:updated`, no
 restart required. `default_list_limit` / `max_list_limit` swap the shared
-snapshot the list/messages calls read. A change to the `adapter` (fs↔bridge, a
-new `data_dir`, a bridge url/timeout) rebuilds the store and event plumbing and
+snapshot the list/messages calls read, and `index_cache_mb` is set on the live
+store. Any other change to the `adapter` (fs↔bridge, a new `data_dir`, a bridge
+url/timeout) rebuilds the store and event plumbing and
 swaps it in atomically; the new store's current state is then replayed through
 the `session::on-*` event functions so open observers (the console
 sidebar/transcript, the harness, ...) stay live without a refetch. A reload that cannot be built
@@ -367,6 +440,36 @@ invalid bridge `config` is still rejected at parse time, and at boot a
 misconfigured bridge is fatal (it never silently falls back to a local fs store).
 Switching `data_dir` or bridge `url` changes the backing storage immediately and
 does not migrate existing sessions.
+
+**Index cache.** The `fs` store keeps, per cached session, where each entry
+sits in its JSONL file and a short summary of it (parent, role, custom type),
+plus the session's metadata. Message bodies are not cached: each request reads
+the entries it returns from the file (the OS page cache keeps hot files fast).
+`index_cache_mb` caps that cache in MiB of heap, counted per entry close to
+what the allocator holds (within a few percent on a 925-session data dir).
+Past it the least recently used sessions are dropped and read again on next
+use; the session in use always stays, and a fork keeps its source cached until
+it finishes (past the cap if need be), so writing the copy never makes it read
+the source from disk again. It is not the whole process: request
+buffers, the search cache and the allocator's free memory come on top.
+
+**Whole-session passes.** With the `fs` adapter, building a session's search
+text, forking a session and checking whether an attachment is still referenced
+read the transcript a chunk at a time, never the whole session at once: a chunk
+targets 4 MiB of stored entries, and an entry larger than that is read by
+itself. The `bridge` adapter reads the session in one call, since each call is
+a round trip to the main. On a 925-session data dir (`fs`) this cut
+the peak of forking the largest session (66 MB file) from +119 MB to +27 MB of
+heap, with the same speed.
+
+**Search cache.** `search_cache_mb` (default 64) caps the heap that
+`session::search` keeps for per-session text; past it the least recently
+searched sessions are dropped and rebuilt from their transcripts on the next
+search. A search visits every session, so a cap below the text of all
+searchable sessions makes each search rebuild the ones that did not fit. A
+lowered cap applies on the next search. On a
+925-session data dir (about 52 MB of text) warm searches took 6-157 ms at
+64 MB and 1.3-1.6 s at 16 MB.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

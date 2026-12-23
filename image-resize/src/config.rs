@@ -6,7 +6,7 @@ use serde_json::Value;
 
 pub const CONFIG_ID: &str = "image-resize";
 pub const CONFIG_NAME: &str = "Image resize";
-pub const CONFIG_DESCRIPTION: &str = "Default box, strategy, JPEG/WebP quality and output limits for image_resize::resize calls that leave them out.";
+pub const CONFIG_DESCRIPTION: &str = "Defaults for resizing images.";
 
 const DEFAULT_SIDE: NonZeroU32 = NonZeroU32::new(200).unwrap();
 

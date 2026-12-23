@@ -88,7 +88,7 @@ describe('ObserverActivityCard', () => {
     expect(new Set(flowCardClasses).size).toBe(1)
     expect(flowCardClasses[0]).not.toContain('border')
     expect(flowCardClasses[0]).not.toContain('rounded')
-    expect(html).not.toContain('text-accent')
+    expect(html).not.toContain('text-accent-ink')
     expect(html).not.toContain('function-call-surface')
     expect(html).not.toContain('Notification called')
   })
@@ -192,7 +192,7 @@ describe('ObserverActivityCard', () => {
     expect(failed).not.toContain('Waiting on condition')
   })
 
-  it('shows the action the observer was armed with in place of its label', () => {
+  it('shows the action the observer was created with in place of its label', () => {
     const html = renderToStaticMarkup(
       createElement(ObserverActivityCard, {
         record: record('e_obsfired_obs_1_1', {
@@ -213,7 +213,7 @@ describe('ObserverActivityCard', () => {
     expect(html).not.toContain('dw KAN-38 r1 w2')
   })
 
-  it('names a workflow run wake armed with no action, never by its label', () => {
+  it('names a workflow run observer created with no action, never by its label', () => {
     const html = renderToStaticMarkup(
       createElement(ObserverActivityCard, {
         record: record('e_obsfired_obs_2_1', {
@@ -277,7 +277,7 @@ describe('ObserverActivityCard', () => {
     expect(html).not.toContain('Notification called')
   })
 
-  it('optimistically consumes an unpaired delivered once wake', () => {
+  it('optimistically consumes an unpaired delivered once observer', () => {
     const registration = registrationFromCall({
       id: 'call-1',
       observerId: 'obs_1',
@@ -319,15 +319,15 @@ describe('ObserverActivityCard', () => {
       }),
     )
     expect(html).toContain('new Explorer message received')
-    expect(html).toContain('lucide-check')
+    expect(html).toContain('data-iii-icon="check"')
     expect(html).toContain('data-timeline-activity-kind="observer-fired"')
     expect(html).toContain('data-icon="observer"')
-    expect(html).toContain('lucide-chevron-down')
+    expect(html).toContain('data-iii-icon="chevron-down"')
     expect(html).not.toContain('left-full')
     expect(html).toContain('class="activity-status-icon" data-status="done"')
     expect(html).toContain('data-activity-status-layer="error"')
     expect(html).toContain('data-activity-status-layer="done"')
-    expect(html.indexOf('lucide-check')).toBeLessThan(
+    expect(html.indexOf('data-iii-icon="check"')).toBeLessThan(
       html.indexOf('data-timeline-activity-kind="observer-fired"'),
     )
     expect(html).toContain('data-expanded="false"')
@@ -361,7 +361,7 @@ describe('ObserverActivityCard', () => {
       id: 'e_condfail_sub_1',
       role: 'user',
       content:
-        '[notification] binding sub_1 `ready` observing `state::on-changed` args {"scope":"ops"} fired but was NOT delivered: condition timed out. The binding stays armed.',
+        '[notification] binding sub_1 `ready` observing `state::on-changed` args {"scope":"ops"} fired but was NOT delivered: condition timed out. The observer stays active.',
       notification: true,
       observerId: 'sub_1',
       createdAt: 1,

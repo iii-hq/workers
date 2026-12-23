@@ -315,9 +315,15 @@ function files(count: number): string {
   return `${count} unsaved ${count === 1 ? 'file' : 'files'}`
 }
 
+/** The last list read for each root, per kind of read: a view that mounts
+    or opens again paints it at once while the fresh read runs. */
+const listCache = new Map<string, { root: string; list: WorktreeList }>()
+const cacheKey = (root: string, dirty: boolean, refs: boolean) => `${dirty ? 'd' : '-'}${refs ? 'r' : '-'}\0${root}`
+
 /** The repository `root` sits in, read while `active` (a closed switcher
     reads nothing). `kind` tells a page's Worktrees view from its menu;
-    `dirty: false` leaves out the dirty marks (a `git status` per worktree). */
+    `dirty: false` leaves out the dirty marks (a `git status` per worktree);
+    `refs: false` leaves out the remote branches, tags and recent checkouts. */
 export function useWorktreeOps(
   host: Host,
   root: string | null,
@@ -325,6 +331,7 @@ export function useWorktreeOps(
   active = true,
   kind: View['kind'] = 'view',
   dirty = true,
+  refs = true,
 ): WorktreeOps {
   const self: View = { page, kind }
   const mine = (from: View | null) =>
@@ -336,7 +343,9 @@ export function useWorktreeOps(
   useEffect(() => (active ? mountKind(page, kind) : undefined), [page, kind, active])
   // Kept with the root they were read for: after the root moves (to another
   // repository, say) the old list is not this view's to act on.
-  const [listed, setListed] = useState<{ root: string; list: WorktreeList } | null>(null)
+  const [read, setListed] = useState<{ root: string; list: WorktreeList } | null>(null)
+  const cached = root === null ? undefined : listCache.get(cacheKey(root, dirty, refs))
+  const listed = read !== null && read.root === root ? read : (cached ?? read)
   const [failed, setFailed] = useState<{ root: string; message: string } | null>(null)
   // Fresh for the root it was read for, or any root inside one of its
   // worktrees (another folder of the same repository).
@@ -374,19 +383,21 @@ export function useWorktreeOps(
   useEffect(() => {
     if (!active || root === null) return
     const seq = ++seqRef.current
-    listWorktrees(host, root, dirty)
+    listWorktrees(host, root, dirty, refs)
       .then((next) => {
         if (seqRef.current !== seq) return
         listedRef.current = next.worktrees[0]?.path ?? null
+        listCache.set(cacheKey(root, dirty, refs), { root, list: next })
         setListed({ root, list: next })
         setFailed(null)
       })
       .catch((err: unknown) => {
         if (seqRef.current !== seq) return
+        listCache.delete(cacheKey(root, dirty, refs))
         setListed(null)
         setFailed({ root, message: errorMessage(err) })
       })
-  }, [host, root, active, dirty, reloadEpoch, epoch])
+  }, [host, root, active, dirty, refs, reloadEpoch, epoch])
 
   const perform = (
     label: string,

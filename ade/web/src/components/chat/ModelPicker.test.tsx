@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
@@ -89,7 +89,7 @@ describe('ModelPickerPanel', () => {
       // The selected row keeps its wash under the pointer; every other row
       // takes the lighter hover wash. Neither draws a ring.
       expect(row).toContain(
-        selected ? 'hover:bg-surface-selected' : 'hover:bg-surface-hover',
+        selected ? 'hover:bg-surface-active' : 'hover:bg-surface-hover',
       )
       expect(row.includes('bg-surface-selected')).toBe(selected)
       expect(row).not.toContain('ring-rule-focus')
@@ -356,5 +356,41 @@ describe('inEffortOrder', () => {
         (option) => option.effort,
       ),
     ).toEqual(['medium', 'turbo'])
+  })
+})
+
+describe('ModelPicker trigger identity', () => {
+  it('marks the provider’s connection on the trigger and spells it in the title', () => {
+    const html = render(
+      <ModelPicker
+        value="openai::gpt-5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('data-connection-kind="api"')
+    expect(html).toContain('title="GPT-5 · OpenAI · API key"')
+  })
+
+  it('keeps naming a model whose provider is missing instead of asking for one', () => {
+    const html = render(
+      <ModelPicker
+        value="openai-codex::gpt-5.5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('GPT-5.5')
+    expect(html).toContain('data-model-unavailable')
+    expect(html).toContain('data-connection-kind="subscription"')
+    expect(html).not.toContain('Choose model')
   })
 })

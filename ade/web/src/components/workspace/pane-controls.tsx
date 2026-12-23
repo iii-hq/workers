@@ -11,7 +11,7 @@
  * preview of the pane a click would add on that side.
  */
 
-import { GripHorizontal, Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import {
   AnimatePresence,
   motion,
@@ -30,6 +30,7 @@ import {
   useState,
 } from 'react'
 import { KeyCombo } from '@/components/ui/KeyCombo'
+import { Pressable } from '@/components/ui/Pressable'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
 
@@ -151,9 +152,8 @@ export function PanelDragHandle({
   }
 
   return (
-    <button
+    <Pressable
       ref={button}
-      type="button"
       draggable={!disabled}
       disabled={disabled}
       aria-label={`reorder panel ${index + 1}`}
@@ -163,15 +163,24 @@ export function PanelDragHandle({
       onDragEnd={onDragEnd}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
+      // A slim pill on the pane's top edge, shown while the pane is
+      // hovered: it used to hang a 20px tab into every header's middle,
+      // over whatever control sat there. The 12px box is the grab area.
       className={cn(
-        'absolute top-0 left-1/2 z-30 hidden h-5 w-10 -translate-x-1/2 items-center justify-center rounded-b-sm border-x border-b border-edge bg-panel text-ink-ghost shadow-sm sm:flex',
-        'cursor-grab opacity-40 transition-[color,opacity,background-color] hover:bg-surface-hover hover:text-ink hover:opacity-100 focus-visible:bg-surface-hover focus-visible:text-ink focus-visible:opacity-100 focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 active:cursor-grabbing',
-        disabled && 'cursor-default opacity-0',
-        dragging && 'cursor-grabbing bg-surface-hover text-ink opacity-100',
+        'group/grip absolute top-0 left-1/2 z-30 hidden h-3 w-12 -translate-x-1/2 items-start justify-center pt-1 outline-none sm:flex',
+        'cursor-grab opacity-0 transition-opacity group-hover/panel:opacity-100 focus-visible:opacity-100 active:cursor-grabbing',
+        disabled && 'cursor-default opacity-0 group-hover/panel:opacity-0',
+        dragging && 'cursor-grabbing opacity-100',
       )}
     >
-      <GripHorizontal aria-hidden className="size-4" />
-    </button>
+      <span
+        aria-hidden
+        className={cn(
+          'h-1 w-8 rounded-full bg-ink-ghost transition-colors group-hover/grip:bg-ink-faint group-focus-visible/grip:bg-ring',
+          dragging && 'bg-ink-faint',
+        )}
+      />
+    </Pressable>
   )
 }
 
@@ -271,7 +280,7 @@ export function ResizeHandle({
       tabIndex={disabled || motionState ? -1 : 0}
       className={cn(
         'relative hidden w-1.5 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none sm:block',
-        'after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] after:-translate-x-1/2 after:rounded-full after:transition-colors',
+        'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:transition-colors',
         disabled && 'pointer-events-none cursor-default',
         motionState === 'entering' &&
           'workspace-panel-divider-enter pointer-events-none',
@@ -463,7 +472,7 @@ export function SplitPreview({
       <span
         aria-hidden
         className={cn(
-          'iii-ui-motion-control flex h-9 items-center gap-[3px] rounded-sm bg-surface px-2.5 transition-colors',
+          'iii-ui-motion-control flex h-9 items-center gap-0.75 rounded-sm bg-surface px-2.5 transition-colors',
           'group-hover/preview:bg-surface-hover group-active/preview:bg-surface-active',
         )}
       >
@@ -495,7 +504,7 @@ export function SplitPreview({
           />
         ))}
       </span>
-      <span className="text-[12.5px] leading-tight font-semibold text-ink">
+      <span className="text-body leading-tight font-semibold text-ink">
         {splitLabel}
       </span>
       {binding ? <KeyCombo binding={binding} /> : null}
@@ -672,9 +681,8 @@ export function EdgeAddZone({
     >
       {/* The tab stays mounted under the card: as the card grows out of it,
  the tab tucks back into the wall, so the edge never blinks empty. */}
-      <button
+      <Pressable
         ref={targetRef}
-        type="button"
         disabled={disabled}
         aria-label={`show ${splitLabel} control`}
         // Touch (and impatient mice): first tap reveals, second adds. A
@@ -687,7 +695,8 @@ export function EdgeAddZone({
         }
         onBlur={() => setEdgeFocused(false)}
         className={cn(
-          'group/edge absolute inset-y-0 w-1.5 cursor-default bg-transparent focus-visible:outline-none sm:w-2',
+          // Focus shows on the pull tab inside, not as a ring on the sliver.
+          'group/edge absolute inset-y-0 w-1.5 cursor-default bg-transparent focus-visible:ring-0 disabled:opacity-100 sm:w-2',
           side === 'left' ? 'left-0' : 'right-0',
         )}
       >
@@ -744,21 +753,21 @@ export function EdgeAddZone({
             onPointerLeave={() => clearTimer(dwellRef)}
             className={cn(
               'pointer-events-auto flex size-full items-center justify-center overflow-hidden',
-              'border border-edge bg-panel-raised text-transparent shadow-sm',
+              'border border-edge bg-panel-raised text-transparent',
               'iii-ui-motion-control transition-colors',
               // Flat against the screen edge, bordered on the other three.
               side === 'left'
                 ? 'rounded-r-sm border-l-0'
                 : 'rounded-l-sm border-r-0',
               'data-[awake]:text-ink-faint',
-              'group-focus-visible/edge:border-accent group-focus-visible/edge:text-accent',
+              'group-focus-visible/edge:border-accent group-focus-visible/edge:text-accent-ink',
               'hover:bg-surface-hover hover:text-ink',
             )}
           >
             <Plus className="size-4 shrink-0" />
           </motion.span>
         </motion.span>
-      </button>
+      </Pressable>
       <AnimatePresence
         custom={instantExit}
         onExitComplete={() =>

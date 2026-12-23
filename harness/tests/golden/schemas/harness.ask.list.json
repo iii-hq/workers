@@ -256,11 +256,14 @@
           "chat",
           "control-plane",
           "kanban",
-          "expiry"
+          "expiry",
+          "notification",
+          "message"
         ],
         "type": "string"
       },
       "Entry": {
+        "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, or a dialog the agent waits on in its terminal. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
         "properties": {
           "about": {
             "$ref": "#/definitions/AskAbout"
@@ -336,6 +339,14 @@
               }
             ]
           },
+          "permission": {
+            "additionalProperties": true,
+            "description": "Permission card v2: `{v: 2, kind, kind_label, tool, plain, details, risk, choices, always, subagent, project, host, request_id, tool_use_id, asked_ms}`. The question's option labels are its choices' labels.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "question_id": {
             "type": "string"
           },
@@ -344,6 +355,17 @@
               "$ref": "#/definitions/AskQuestion"
             },
             "type": "array"
+          },
+          "relay": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Relay"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the answer is reaching the worker's agent (`harness::ask::relay`)."
           },
           "session_id": {
             "type": "string"
@@ -358,8 +380,35 @@
           "state": {
             "$ref": "#/definitions/AskState"
           },
+          "terminal": {
+            "additionalProperties": true,
+            "description": "Terminal card: `{v: 1, reason, attach, dialog}`, for a dialog the agent shows in its terminal with no card of its own.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "trust": {
+            "additionalProperties": true,
+            "description": "Trust card v2: `{v: 2, path, display, first_time, fresh_clone?, outside_projects, found, risk, choices}`.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "turn_id": {
             "type": "string"
+          },
+          "withdraw": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Withdrawal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the card was withdrawn, when its worker said."
           }
         },
         "required": [
@@ -383,6 +432,127 @@
           "not_delivered"
         ],
         "type": "string"
+      },
+      "Relay": {
+        "description": "An answered card's relay state, set by the worker its answer went to through `harness::ask::relay`.",
+        "properties": {
+          "at_ms": {
+            "description": "When the harness took this state (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "attach": {
+            "description": "The command that opens the agent's terminal, on `failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choice": {
+            "description": "The option label the answer chose.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/RelayState"
+          }
+        },
+        "required": [
+          "at_ms",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RelayState": {
+        "description": "How an answer is reaching the asking worker's agent (permission-requests D16).",
+        "oneOf": [
+          {
+            "description": "The worker took the answer and is handing it to its agent.",
+            "enum": [
+              "applying"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent took it.",
+            "enum": [
+              "applied"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent still waits: answer it in its terminal (`attach`).",
+            "enum": [
+              "failed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WithdrawReason": {
+        "description": "Why a worker withdrew its card (permission-requests §6.2).",
+        "oneOf": [
+          {
+            "description": "The person answered in the agent's terminal first.",
+            "enum": [
+              "answered_in_terminal"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn was stopped while the card was open.",
+            "enum": [
+              "turn_stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent stopped asking (it exited or restarted).",
+            "enum": [
+              "hook_gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A reason this harness does not know, kept so the card still closes.",
+            "enum": [
+              "other"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Withdrawal": {
+        "description": "What a withdrawn entry keeps of its withdrawal.",
+        "properties": {
+          "detail": {
+            "description": "`allowed` or `denied` for `answered_in_terminal`, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WithdrawReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {

@@ -1,6 +1,6 @@
 import { Eyebrow, IconButton, StatusDot } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronLeft, Copy, GitMerge, X } from 'lucide-react'
+import { Check, ChevronLeft, Copy, GitMerge, X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   cn,

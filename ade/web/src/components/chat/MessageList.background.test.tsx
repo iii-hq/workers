@@ -60,7 +60,7 @@ function shell(state: BackgroundItem['state']): BackgroundItem {
 
 /** A store holding one item, no engine behind it. */
 function calls(item: BackgroundItem): BackgroundStore {
-  const store = new BackgroundStore('s_1')
+  const store = new BackgroundStore('s_1', 'claude-code')
   store.seed({ items: [item] })
   return store
 }

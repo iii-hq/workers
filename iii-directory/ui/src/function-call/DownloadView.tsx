@@ -1,5 +1,5 @@
 import { ActionLine, Badge, Card, MetaRow } from '@iii-dev/console-ui'
-import { Download } from 'lucide-react'
+import { Download } from '@iii-workers/icons'
 import { kv, Loading, Row, Rows, Section } from '../lib/widgets'
 import {
   type SkillsDownloadRequest,

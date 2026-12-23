@@ -14,7 +14,7 @@ decision made in one profile's session reaches the next profile through the
 ticket and nothing else.
 
 - `kanban-tickets` — address tickets by key or uuid, pass `actor` and
-  `author`, wake on `kanban::on-comment` with `exclude_author`, read the board
+  `author`, observe `kanban::on-comment` with `exclude_author`, read the board
   cheaply, file subtasks and set a project or release, finish by moving to
   `in_review` or `done`, never delete.
 - `feature-planning` — the Product Manager turns a conversation into tickets
@@ -26,9 +26,9 @@ ticket and nothing else.
 - `ticket-orchestration` — the Tech Lead splits a feature on its seam, makes
   the feature ticket the parent of every dispatched ticket, dispatches each
   with `harness::spawn` and a full allow list, and stays reachable on one
-  parent-level wake.
+  parent-level observer.
 - `ticket-worker` — the dispatched engineer's loop: check the parent, claim,
-  arm the wake and its done-watch before reporting, report on your own ticket,
+  observe comments and create the done-watch before reporting, report on your own ticket,
   reap on `done`.
 
 Fetch one with `directory::skills::get { "id": "kanban/tickets/<name>" }`.

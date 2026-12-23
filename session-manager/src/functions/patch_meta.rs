@@ -25,7 +25,9 @@ pub struct PatchMetaRequest {
     /// Keys not named here or in `unset` are left as stored.
     pub set: Option<JsonMap>,
     /// Top-level metadata keys to remove. A key named in both `set` and
-    /// `unset` is refused (`session/invalid_request`).
+    /// `unset` is refused (`session/invalid_request`), and so is
+    /// `archived_at` in either: only `session::archive` and
+    /// `session::unarchive` write it.
     pub unset: Option<Vec<String>>,
     /// Bump `updated_at` (default true, as `session::set-meta` does). `false`
     /// keeps it as it is, for writes that are not activity (a conversation

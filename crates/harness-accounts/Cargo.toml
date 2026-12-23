@@ -1,0 +1,57 @@
+[workspace]
+
+[package]
+name = "iii-harness-accounts"
+version = "0.1.0"
+edition = "2024"
+description = "What a harness's accounts owner needs: the wire types of harness::accounts::*, sign-ins run through a CLI in a hidden terminal, accounts as folders, and the registration of the owner's functions"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path
+# (iii-harness-accounts = { path = "../crates/harness-accounts" }), the same
+# way they link crates/config-client.
+publish = false
+
+[features]
+default = ["owner"]
+# Everything but the wire types. The harness worker, which only speaks to
+# owners, takes the crate without it: no terminal, no SDK.
+owner = [
+  "dep:iii-sdk",
+  "dep:libc",
+  "dep:portable-pty",
+  "dep:tempfile",
+  "dep:tokio",
+  "dep:tracing",
+  "dep:uuid",
+]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Must stay on the same schemars major as iii-sdk so the derived schemas line up.
+schemars = "0.8"
+# The same exact pin as every worker: one iii-sdk per build graph.
+iii-sdk = { version = "=0.27.0", optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"], optional = true }
+tracing = { version = "0.1", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+# The terminal a CLI's sign-in runs in, as in acp-client, ide and tmux.
+portable-pty = { version = "0.9.0", optional = true }
+# Holds the stand-ins for `open` and `xdg-open` while a CLI runs.
+tempfile = { version = "3", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "signal", "test-util"] }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[[example]]
+name = "demo-owner"
+required-features = ["owner"]

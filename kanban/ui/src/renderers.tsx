@@ -4,6 +4,7 @@ import {
   Markdown,
   type MentionRendererProps,
   type MentionRendererRegistration,
+  type ObserverActivityMessage,
   ShadcnBadge,
   ShadcnCard,
   ShadcnProgress,
@@ -13,10 +14,9 @@ import {
   ShadcnTableHead,
   ShadcnTableHeader,
   ShadcnTableRow,
-  type ObserverActivityMessage,
 } from '@iii-dev/console-ui'
 import { formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { ChevronRight, CircleX, FolderOpen, MessageSquare, Milestone } from 'lucide-react'
+import { ChevronRight, CircleX, Folder, MessageSquare, Milestone } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import { formatTarget, observerScope, plural, releaseStatusText } from './plan-rules'
 import {
@@ -35,7 +35,7 @@ import {
   type Ticket,
   type TicketSummary,
 } from './shared'
-import { AssigneeAvatar } from './ui/avatar'
+
 import { StatusIcon } from './ui/glyphs'
 
 const TICKET_FUNCTIONS = [
@@ -262,7 +262,10 @@ function TicketCard({
   if (ticket.project_id === null) facets.push({ label: 'Project', value: none() })
   else if (ticket.project_id && answer)
     facets.push({ label: 'Project', value: lookup?.projects.get(ticket.project_id) ?? ticket.project_id })
-  const step = lookup && columns.length > 0 ? statusGlyph(columns, ticket.status, lookup.doneStatus, lookup.canceledStatus).step : 'unknown'
+  const step =
+    lookup && columns.length > 0
+      ? statusGlyph(columns, ticket.status, lookup.doneStatus, lookup.canceledStatus).step
+      : 'unknown'
   return (
     <ShadcnCard
       className="kb-chat kb-chat-card"
@@ -294,10 +297,7 @@ function TicketCard({
       {ticket.description ? <p className="kb-chat-card__excerpt">{excerpt(ticket.description)}</p> : null}
       <Facts items={facets} label={`${ticket.key} facets`} />
       <div className="kb-chat-card__foot">
-        <span className="kb-chat-card__person">
-          <AssigneeAvatar agents={[]} id={ticket.assignee} />
-          {ticket.assignee ?? 'Unassigned'}
-        </span>
+        <span className="kb-chat-card__person">{ticket.assignee ?? 'Unassigned'}</span>
         {comments > 0 ? (
           <span aria-label={`${comments} comments`} className="kb-chat-card__stat" role="img">
             <MessageSquare size={16} />
@@ -413,12 +413,16 @@ function PlanCard({
   ]
   const percent = entity.total > 0 ? Math.round((entity.done / entity.total) * 100) : 0
   return (
-    <ShadcnCard className="kb-chat kb-chat-card" size="sm" {...cardProps(interactive, open, `Open ${kind} ${entity.name}`)}>
+    <ShadcnCard
+      className="kb-chat kb-chat-card"
+      size="sm"
+      {...cardProps(interactive, open, `Open ${kind} ${entity.name}`)}
+    >
       <div className="kb-chat-card__head">
         {verb ? <span className="kb-chat-card__verb">{verb}</span> : null}
         {project ? (
           <span className="kb-project-dot" data-tone={project.color ?? undefined}>
-            <FolderOpen size={16} />
+            <Folder size={16} />
           </span>
         ) : (
           <Milestone size={16} />
@@ -427,12 +431,18 @@ function PlanCard({
           {entity.name}
         </span>
         <StateBadge
-          tone={archived ? 'ghost' : entity.status === 'released' ? 'ok' : entity.status === 'planned' ? 'ghost' : 'ink'}
+          tone={
+            archived ? 'ghost' : entity.status === 'released' ? 'ok' : entity.status === 'planned' ? 'ghost' : 'ink'
+          }
         >
           {release ? releaseStatusText(release) : titleCase(entity.status)}
         </StateBadge>
       </div>
-      <ShadcnProgress aria-label={`${entity.done} of ${entity.total} done`} className="kb-chat-card__progress" value={percent} />
+      <ShadcnProgress
+        aria-label={`${entity.done} of ${entity.total} done`}
+        className="kb-chat-card__progress"
+        value={percent}
+      />
       <Facts items={facets} label={`${entity.name} facets`} />
       <div className="kb-chat-card__foot">
         <span>

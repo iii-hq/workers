@@ -98,7 +98,7 @@ describe('the fork strip', () => {
         compact: true,
       }),
     ).toMatch(
-      /^Forked from your message at .+ · same model and effort, cached$/,
+      /^Forked from your message at .+\u00a0· same model and effort, cached$/,
     )
   })
 })

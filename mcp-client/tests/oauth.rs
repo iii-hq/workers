@@ -111,6 +111,8 @@ async fn the_full_loop_through_login_complete() {
         ("srv".to_string(), State::Ready)
     );
     assert_eq!(as_mock.registrations().await, 1);
+    // A loopback callback keeps rmcp's native client.
+    assert_eq!(as_mock.registered().await[0]["application_type"], "native");
     let bodies = as_mock.token_requests().await;
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert!(
@@ -803,4 +805,48 @@ async fn nonempty_code_with_denial_gets_the_generic_page_and_ends_only_that_atte
         query(&as_mock.authorize_redirect(authorize_url))["code"].clone()
     })
     .await;
+}
+
+#[tokio::test]
+async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_route() {
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    host.set_http_port(Some(4321));
+    let options = mcp_client::server::ManagerOptions {
+        public_url: Some("https://engine.example.com".into()),
+        stdio_enabled: true,
+        timings: support::fast_timings(),
+        worker_cwd: std::env::temp_dir(),
+    };
+    let m = support::connect_opts(&host, &support::as_mock::open(&mock), options).await;
+    assert!(m.wait_for("srv", State::NeedsLogin, WAIT).await);
+    const PUBLIC: &str = "https://engine.example.com/mcp-client/oauth/callback";
+
+    // What an operator registers and what the provider is asked for, at sign-in and token exchange, agree.
+    assert_eq!(m.list().await.callback_url, PUBLIC);
+    let start = m.login_start("srv").await.unwrap();
+    assert_eq!(start.redirect_uri, PUBLIC);
+    assert_eq!(query(&start.authorize_url)["redirect_uri"], PUBLIC);
+    let back = as_mock.authorize_redirect(&start.authorize_url);
+    assert!(back.starts_with(PUBLIC), "{back}");
+    let query_params = url::Url::parse(&back)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let registered = as_mock.registered().await;
+    assert_eq!(registered[0]["application_type"], "web", "{registered:?}");
+    assert_eq!(registered[0]["redirect_uris"], json!([PUBLIC]));
+    let reply = handle_callback(&m, &*host, CallbackRequest { query_params }).await;
+    assert_eq!(reply.status_code, 200);
+    assert!(m.wait_for("srv", State::Ready, WAIT).await);
+    let token = as_mock.token_requests().await;
+    assert!(
+        token[0].contains(
+            "redirect_uri=https%3A%2F%2Fengine.example.com%2Fmcp-client%2Foauth%2Fcallback"
+        ),
+        "{}",
+        token[0]
+    );
 }

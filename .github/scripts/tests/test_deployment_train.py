@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 import tarfile
 import zipfile
@@ -8,12 +9,14 @@ from pathlib import Path
 
 import pytest
 
+import deployment_targets
 import deployment_train
 from deployment_train import (
     build,
     build_frontends,
     build_oci_layout,
     frontend_metadata,
+    glibc_versions,
     matrix,
     normalized_tar,
     normalized_zip,
@@ -359,6 +362,125 @@ def test_rust_prebuild_features_and_entitlements_drive_the_build(tmp_path: Path,
         build(args)
 
 
+def elf_needing(*versions: str, wide: bool = True) -> bytes:
+    """A minimal little-endian ELF whose .gnu.version_r asks libc.so.6 for `versions`."""
+    strings = b"\0libc.so.6\0"
+    names = []
+    for version in versions:
+        names.append(len(strings))
+        strings += version.encode() + b"\0"
+    # One Verneed (16 bytes) followed by its Vernaux entries (16 bytes each).
+    verneed = struct.pack("<HHIII", 1, len(names), 1, 16, 0) + b"".join(
+        struct.pack("<IHHII", 0, 0, 0, name, 16 if index < len(names) - 1 else 0)
+        for index, name in enumerate(names)
+    )
+    header_size, entry_size = (64, 64) if wide else (52, 40)
+    strings_at = header_size + len(verneed)
+    sections_at = strings_at + len(strings)
+
+    def section(kind: int, offset: int, size: int, link: int, info: int) -> bytes:
+        return struct.pack("<IIQQQQIIQQ" if wide else "<IIIIIIIIII", 0, kind, 0, 0, offset, size, link, info, 0, 0)
+
+    header = bytearray(header_size)
+    header[:7] = b"\x7fELF" + bytes([2 if wide else 1, 1, 1])
+    struct.pack_into("<Q" if wide else "<I", header, 0x28 if wide else 0x20, sections_at)
+    struct.pack_into("<HH", header, 0x3A if wide else 0x2E, entry_size, 3)
+    return bytes(header) + verneed + strings + b"".join([
+        section(0, 0, 0, 0, 0),
+        section(0x6FFFFFFE, header_size, len(verneed), 2, 1),  # SHT_GNU_verneed, strings in section 2
+        section(3, strings_at, len(strings), 0, 0),
+    ])
+
+
+def test_glibc_versions_reads_what_an_elf_asks_of_glibc(tmp_path: Path) -> None:
+    wide = tmp_path / "wide"
+    wide.write_bytes(elf_needing("GLIBC_2.2.5", "GLIBC_2.39", "GLIBC_PRIVATE"))
+    narrow = tmp_path / "narrow"
+    narrow.write_bytes(elf_needing("GLIBC_2.4", "GLIBC_2.43", wide=False))
+    script = tmp_path / "script"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    assert glibc_versions(wide) == {(2, 2), (2, 39)}
+    assert glibc_versions(narrow) == {(2, 4), (2, 43)}
+    assert glibc_versions(script) == set()
+
+
+@pytest.mark.parametrize("target", sorted(deployment_targets.GLIBC_TARGETS))
+def test_build_refuses_a_glibc_target_binary_newer_than_the_build_image(
+    tmp_path: Path, monkeypatch, target: str
+) -> None:
+    # iii-directory 1.4.0 was built on Ubuntu 26.04 and asked for GLIBC_2.43:
+    # it did not start on Ubuntu 24.04 or Debian.
+    source_sha = "a" * 40
+    release = tmp_path / "smoke" / "target" / target / "release"
+    release.mkdir(parents=True)
+    (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(rust_descriptor("smoke", source_sha, [target])), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *command, **kwargs: None)
+    args = argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out")
+
+    (release / "smoke").write_bytes(elf_needing("GLIBC_2.34", "GLIBC_2.43"))
+    with pytest.raises(SystemExit, match=r"needs GLIBC_2\.43, newer than glibc 2\.39"):
+        build(args)
+    assert not (tmp_path / "out" / f"smoke-{target}.tar.gz").exists()
+
+    (release / "smoke").write_bytes(elf_needing("GLIBC_2.34", "GLIBC_2.39"))
+    build(args)
+    assert (tmp_path / "out" / f"smoke-{target}.tar.gz").is_file()
+
+
+def test_build_leaves_musl_binaries_to_their_own_libc(tmp_path: Path, monkeypatch) -> None:
+    source_sha = "a" * 40
+    target = "x86_64-unknown-linux-musl"
+    release = tmp_path / "smoke" / "target" / target / "release"
+    release.mkdir(parents=True)
+    (tmp_path / "smoke" / "Cargo.toml").write_text("[package]\nname='smoke'\n", encoding="utf-8")
+    (release / "smoke").write_bytes(elf_needing("GLIBC_2.43"))
+    descriptor_path = tmp_path / "deployment-descriptor.json"
+    descriptor_path.write_text(json.dumps(rust_descriptor("smoke", source_sha, [target])), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(deployment_train.subprocess, "check_output", lambda *args, **kwargs: source_sha + "\n")
+    monkeypatch.setattr(deployment_train, "run", lambda *command, **kwargs: None)
+
+    build(argparse.Namespace(descriptor=descriptor_path, unit=f"smoke-{target}", out=tmp_path / "out"))
+
+    assert (tmp_path / "out" / f"smoke-{target}.tar.gz").is_file()
+
+
+def test_matrix_builds_every_glibc_target_in_the_pinned_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The container goes with the target, not the pool: a Hetzner runner builds in it too.
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    selected = rust_descriptor("smoke", "a" * 40, [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "armv7-unknown-linux-gnueabihf",
+        "x86_64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ])
+    path = tmp_path / "deployment-descriptor.json"
+    path.write_text(json.dumps(selected), encoding="utf-8")
+
+    assert matrix(argparse.Namespace(descriptor=path)) == 0
+
+    rows = json.loads(capsys.readouterr().out)["include"]
+    image = deployment_targets.GLIBC_BUILD_IMAGE
+    assert image.startswith("ubuntu:24.04@sha256:")
+    assert {row["target"]: row["container"] for row in rows} == {
+        "x86_64-unknown-linux-gnu": image,
+        "aarch64-unknown-linux-gnu": image,
+        "armv7-unknown-linux-gnueabihf": image,
+        "x86_64-unknown-linux-musl": "",
+        "aarch64-apple-darwin": "",
+        "x86_64-pc-windows-msvc": "",
+    }
+
+
 def test_javascript_bundle_preserves_compiler_owned_include_path(tmp_path: Path, monkeypatch) -> None:
     source_sha = "a" * 40
     source = tmp_path / "worker"
@@ -505,20 +627,40 @@ def test_matrix_is_exactly_the_descriptor_build_units_windows_included(
             "kind": "rust-binary",
             "target": "x86_64-unknown-linux-gnu",
             "runner": "workers-release-linux-8core",
+            "container": deployment_targets.GLIBC_BUILD_IMAGE,
         },
         {
             "unit": "smoke-x86_64-pc-windows-msvc",
             "kind": "rust-binary",
             "target": "x86_64-pc-windows-msvc",
             "runner": "windows-latest",
+            "container": "",
         },
         {
             "unit": "smoke-aarch64-pc-windows-msvc",
             "kind": "rust-binary",
             "target": "aarch64-pc-windows-msvc",
             "runner": "windows-latest",
+            "container": "",
         },
     ]}
+
+
+def test_matrix_sends_the_linux_builds_to_the_pool_the_variable_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELEASE_LINUX_BUILD_RUNNER", "hetzner-8cpu-once")
+    selected = rust_descriptor("smoke", "a" * 40, ["x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"])
+    path = tmp_path / "deployment-descriptor.json"
+    path.write_text(json.dumps(selected), encoding="utf-8")
+
+    assert matrix(argparse.Namespace(descriptor=path)) == 0
+
+    rows = json.loads(capsys.readouterr().out)["include"]
+    assert {row["target"]: row["runner"] for row in rows} == {
+        "x86_64-unknown-linux-musl": "hetzner-8cpu-once",
+        "x86_64-pc-windows-msvc": "windows-latest",
+    }
 
 
 def test_matrix_of_a_bundle_is_its_single_untargeted_unit(
@@ -535,6 +677,7 @@ def test_matrix_of_a_bundle_is_its_single_untargeted_unit(
         "kind": "javascript-bundle",
         "target": "none",
         "runner": "workers-release-linux-8core",
+        "container": "",
     }]}
 
 

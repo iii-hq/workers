@@ -203,6 +203,25 @@ mod tests {
     const HAPPY: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n";
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_is_not_followed_so_the_key_stays_home() {
+        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = elsewhere.local_addr().unwrap().port();
+        let url = stub(
+            format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: http://localhost:{port}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .leak(),
+        )
+        .await;
+        let mut a = args(url);
+        a.headers = vec![("api-subscription-key", "sk-test".into())];
+        let rx = spawn_upstream(crate::register::http_client(), a);
+        let followed =
+            tokio::time::timeout(std::time::Duration::from_millis(500), elsewhere.accept()).await;
+        assert!(followed.is_err(), "the redirect target was contacted");
+        let events = drain(rx).await;
+        assert!(format!("{events:?}").contains("http 307"), "{events:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn happy_stream_yields_start_through_stop_and_done() {
         let url = stub(HAPPY).await;
         let events = drain(spawn_upstream(reqwest::Client::new(), args(url))).await;

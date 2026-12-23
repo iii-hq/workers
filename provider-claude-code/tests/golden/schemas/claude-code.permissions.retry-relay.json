@@ -1,0 +1,37 @@
+{
+  "description": "Internal: gives a permission card's answer to Claude Code's terminal again after its relay failed (the card's Try again). Answers { state: applied | failed }; the card's relay state follows through harness::ask::relay. Error not_found when no answer to that card waits to be given.",
+  "function_id": "claude-code::permissions::retry-relay",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::permissions::retry-relay`'s request.",
+    "properties": {
+      "question_id": {
+        "description": "The permission card's question id.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "question_id",
+      "session_id"
+    ],
+    "title": "RetryRelayRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "state": {
+        "description": "applied | failed",
+        "type": "string"
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "title": "RetryAnswer",
+    "type": "object"
+  }
+}

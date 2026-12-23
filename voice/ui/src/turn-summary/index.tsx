@@ -7,7 +7,7 @@
 
 import type { Host, SessionTurnSummaryProps, SessionTurnSummaryRegistration } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Volume2 } from 'lucide-react'
+import { Volume2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { doctor, speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
@@ -40,16 +41,27 @@ const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
 /// number for a linear backoff.
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
+/// How often the connection is looked at. The SDK connects again by itself, 2 s
+/// after it lost one at the earliest, and tells nobody that it did.
+const LOOK: Duration = Duration::from_millis(500);
+/// The same, after an engine that is back didn't take the schema.
+const LOOK_LATER: Duration = Duration::from_secs(5);
+
+/// Gets the settings each time they were read again.
+pub type OnReload = Arc<dyn Fn(Arc<WorkerConfig>) + Send + Sync>;
 
 /// Register the schema without replacing an existing value. The optional seed
 /// or built-in default becomes `initial_value` only on the first registration.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     iii_console_ui::register_configuration_identity(iii, "voice", config_id());
+    ensure_configuration(iii, registration(seed)).await
+}
+
+fn registration(seed: Option<&WorkerConfig>) -> Value {
     let mut payload = json!({
         "id": config_id(),
         "name": "Voice",
-        "description": "Speech-to-text engine and model, utterance endpointing, read-aloud \
-                        engine, and the size and session limits of the voice worker.",
+        "description": "Dictation, read aloud and limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });
@@ -58,7 +70,42 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     // against an absent/null entry, so a stored operator/Compose override is
     // preserved without a client-side read-then-register race.
     payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
-    ensure_configuration(iii, payload).await
+    payload
+}
+
+/// Brings the schema again to an engine that comes back. One that has started
+/// again still has the settings and not their schema, and until their worker
+/// registers it refuses every change to them, by Voice's page or by a form.
+/// They may have been edited in between, so they are read again too.
+pub async fn register_at_each_return(
+    iii: Arc<IIIClient>,
+    seed: Option<WorkerConfig>,
+    cell: ConfigCell,
+    on_reload: OnReload,
+) {
+    let (mut was_away, mut pause) = (false, LOOK);
+    loop {
+        tokio::time::sleep(std::mem::replace(&mut pause, LOOK)).await;
+        let is_there = iii.get_connection_state() == IIIConnectionState::Connected;
+        was_away |= !is_there;
+        if !was_away || !is_there {
+            continue;
+        }
+        if let Err(error) = ensure_configuration(&iii, registration(seed.as_ref())).await {
+            tracing::warn!(%error, "the engine is back and didn't take the schema of the settings");
+            pause = LOOK_LATER;
+            continue;
+        }
+        was_away = false;
+        tracing::info!("the engine is back and has the schema of the settings");
+        let (iii, cell, on_reload) = (iii.clone(), cell.clone(), on_reload.clone());
+        // Not waited for: the engine may go away again meanwhile.
+        tokio::spawn(async move {
+            if let Some(cfg) = on_config_change(&iii, &cell).await {
+                on_reload(cfg);
+            }
+        });
+    }
 }
 
 #[path = "../../crates/config-client/src/initialization.rs"]
@@ -101,6 +148,25 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
+/// The settings as they are written: a `${NAME}` stays one.
+pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
+    let payload = json!({ "id": config_id(), "raw": true });
+    call_configuration_with_retry(iii, "configuration::get", payload)
+        .await
+        .map(|mut reply| reply["value"].take())
+        .map_err(|_| "the settings of voice could not be read".to_string())
+}
+
+/// Keep `value` whole. The error does not repeat it: an old setting may hold a
+/// key in clear.
+pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
+    let payload = json!({ "id": config_id(), "value": value });
+    call_configuration_with_retry(iii, "configuration::set", payload)
+        .await
+        .map(|_| ())
+        .map_err(|_| "the settings of voice could not be saved".to_string())
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
     *cell.write().await = Arc::new(cfg);
@@ -130,7 +196,7 @@ pub struct OnConfigChangeResponse {
 pub fn observe_config_changes(
     iii: &IIIClient,
     cell: ConfigCell,
-    on_reload: Arc<dyn Fn(Arc<WorkerConfig>) + Send + Sync>,
+    on_reload: OnReload,
 ) -> ObserverHandle {
     let cell_for_fn = cell.clone();
     let engine = iii.clone();
@@ -150,7 +216,8 @@ pub fn observe_config_changes(
         .description(
             "Internal: hot-reload the voice worker from the authoritative configuration when \
              it changes, swapping the per-call snapshot.",
-        ),
+        )
+        .metadata(json!({ "title": "Read the voice settings again" })),
     );
 
     iii.observe(

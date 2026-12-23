@@ -8,7 +8,7 @@
 use serde_json::json;
 
 use super::ScenarioDriver;
-use super::dsl::{ControlledFunction, Generation, Model, Request, Response, Scenario, Send};
+use super::dsl::{ControlledFunction, Generation, Model, Request, Response, Scenario, Send, TODO};
 use crate::evidence_data::message_text;
 use crate::fixtures::ScenarioFixture;
 
@@ -52,7 +52,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request()
                     .system_prompt_sha256("{{system_prompt_sha256}}")
                     .messages_exact([super::dsl::Message::user(MESSAGE)])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::function_call(
                 CALL_ID,
@@ -85,7 +85,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                             "details": { "error": "interrupted" }
                         }),
                     ])
-                    .tools_exact([record.tool()]),
+                    .tools_exact_after_controls([TODO], [record.tool()]),
             )
             .respond(Response::text("recovered", 20, 2)),
     )

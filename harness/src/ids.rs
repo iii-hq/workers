@@ -40,6 +40,28 @@ pub fn idem_user_entry_id(key: &str) -> String {
     format!("e_idem_{}", sanitize(key))
 }
 
+/// The idempotency key of an [`idem_user_entry_id`], `None` for any other id.
+pub fn idem_key_of(entry_id: &str) -> Option<String> {
+    let encoded = entry_id.strip_prefix("e_idem_")?.as_bytes();
+    let mut key = Vec::with_capacity(encoded.len());
+    let mut at = 0;
+    while at < encoded.len() {
+        match encoded[at] {
+            b'~' => {
+                let hex = std::str::from_utf8(encoded.get(at + 1..at + 3)?).ok()?;
+                key.push(u8::from_str_radix(hex, 16).ok()?);
+                at += 3;
+            }
+            byte if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => {
+                key.push(byte);
+                at += 1;
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(key).ok()
+}
+
 /// The opening task entry of a direct (agent-called) spawn (`e_spawn_<uuid>`).
 /// Same pattern as `e_spawned_`: the prefix survives transcript reads so the
 /// console renders the task as machine-sent, not something the human typed.
@@ -65,7 +87,7 @@ pub fn function_result_entry_id(turn_id: &str, function_call_id: &str) -> String
     format!("e_{turn_id}_{}", sanitize(function_call_id))
 }
 
-/// The report wake an in-turn spawn arms for its parent. The turn id makes it
+/// The report observer an in-turn spawn adds for its parent. The turn id makes it
 /// unique per spawn, because call ids are unique only per turn.
 pub fn child_report_binding_id(turn_id: &str, function_call_id: &str) -> String {
     format!("cr_{turn_id}_{}", sanitize(function_call_id))
@@ -119,6 +141,12 @@ pub fn validation_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
 /// retry loops remain idempotent when they occur in the same turn.
 pub fn transient_resume_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_transient_resume_{attempt}")
+}
+
+/// The note after step `step`'s reply was cut at the output limit before any
+/// call or text: `e_<turn_id>_<step>_length_cut`.
+pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_length_cut")
 }
 
 /// User-visible lifecycle entries for one transient recovery attempt.
@@ -221,6 +249,22 @@ mod tests {
         assert_eq!(function_result_entry_id("t_1", "a/b c"), "e_t_1_a~2Fb~20c");
         assert_ne!(sanitize("a/"), sanitize("a~2F"));
         assert_ne!(sanitize("é"), sanitize("__"));
+    }
+
+    #[test]
+    fn an_idempotency_key_comes_back_from_its_entry_id() {
+        for key in ["msg-1", "ask:s/q", "é ~2F", ""] {
+            assert_eq!(idem_key_of(&idem_user_entry_id(key)).as_deref(), Some(key));
+        }
+        for id in [
+            "e_q_1",
+            "e_idem_a~2",
+            "e_idem_a~ZZ",
+            "e_idem_a b",
+            "e_idem_~FF",
+        ] {
+            assert_eq!(idem_key_of(id), None, "{id}");
+        }
     }
 
     #[test]

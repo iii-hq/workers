@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Pressable } from '@/components/ui/Pressable'
 import { isAutoAcceptable } from '@/lib/backend/auto-accept-policy'
 import type { FunctionEntry } from '@/lib/functions'
 import { cn } from '@/lib/utils'
@@ -147,7 +148,7 @@ export function FunctionAllowlistTree({
 
   return (
     <>
-      <ul className="font-mono text-[12.5px]">
+      <ul className="font-mono text-xs">
         {tree.map((node) => (
           <TreeBranch
             key={node.path}
@@ -211,12 +212,11 @@ function TreeBranch({
   return (
     <li className="select-none">
       <div
-        className="flex items-center gap-2 py-[2px] hover:bg-paper-2"
+        className="flex items-center gap-2 py-0.5 hover:bg-surface-hover"
         style={indent}
       >
         {hasChildren ? (
-          <button
-            type="button"
+          <Pressable
             onClick={() => onToggleBranch(node.path)}
             aria-label={
               isOpen ? `collapse ${node.segment}` : `expand ${node.segment}`
@@ -227,7 +227,7 @@ function TreeBranch({
             )}
           >
             ▸
-          </button>
+          </Pressable>
         ) : (
           <span className="w-3 shrink-0" aria-hidden />
         )}

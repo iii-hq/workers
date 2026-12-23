@@ -1,13 +1,14 @@
-import { FolderOpen, X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
-import { Hint } from '@/components/ui/Hint'
+import { IconButton } from '@/components/ui/IconButton'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
 import { getShellHostRoots } from '@/lib/backend/shell-roots'
 
@@ -81,11 +82,7 @@ export function FilesystemAccessDialog({
           <FolderGroup title="workspace">
             {workingDir ? (
               <div className="flex items-start gap-2 px-2 py-1.5">
-                <FolderOpen
-                  size={16}
-                  className="mt-0.5 shrink-0 text-ink-faint"
-                  aria-hidden
-                />
+                <FolderGlyph className="mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <span
                     dir="rtl"
@@ -125,13 +122,9 @@ export function FilesystemAccessDialog({
                   {grants.map((dir) => (
                     <div
                       key={dir}
-                      className="group flex items-center gap-2 px-2 py-1.5 hover:bg-panel"
+                      className="group flex items-center gap-2 px-2 py-1.5 hover:bg-surface-hover"
                     >
-                      <FolderOpen
-                        size={16}
-                        className="shrink-0 text-ink-faint"
-                        aria-hidden
-                      />
+                      <FolderGlyph />
                       <span
                         dir="rtl"
                         className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
@@ -139,16 +132,16 @@ export function FilesystemAccessDialog({
                       >
                         {dir}
                       </span>
-                      <Hint label="Revoke this session's access">
-                        <button
-                          type="button"
-                          aria-label={`revoke access to ${dir}`}
+                      <span className="flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
+                        <IconButton
+                          label={`revoke access to ${dir}`}
+                          tooltip="Revoke this session's access"
+                          size="xs"
                           onClick={() => void onRevoke(dir)}
-                          className="shrink-0 p-1 text-ink-ghost opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
                         >
-                          <X size={16} aria-hidden />
-                        </button>
-                      </Hint>
+                          <X className="size-4" aria-hidden />
+                        </IconButton>
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -172,11 +165,7 @@ export function FilesystemAccessDialog({
                     key={dir}
                     className="flex items-center gap-2 px-2 py-1.5"
                   >
-                    <FolderOpen
-                      size={16}
-                      className="shrink-0 text-ink-faint"
-                      aria-hidden
-                    />
+                    <FolderGlyph />
                     <span
                       dir="rtl"
                       className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
@@ -191,7 +180,7 @@ export function FilesystemAccessDialog({
             <a
               href={SHELL_HOST_ROOTS_HASH}
               onClick={() => onOpenChange(false)}
-              className="mt-1 inline-block px-2 font-mono text-meta text-accent hover:underline"
+              className="mt-1 inline-block px-2 font-mono text-meta text-accent-ink hover:underline"
             >
               Edit in IDE configuration →
             </a>
@@ -212,7 +201,7 @@ function FolderGroup({
   return (
     <section>
       <h3 className="mb-1 iii-ui-eyebrow">{title}</h3>
-      <div className="border border-border bg-bg">{children}</div>
+      <div className="border border-border">{children}</div>
     </section>
   )
 }

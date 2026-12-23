@@ -1,17 +1,19 @@
-//! Test support: a store that counts its listings.
+//! Test support: a store that counts its listings and the sizes it stats.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 
-use super::{CommitAppendResult, FsStore, SessionStore, StoreError};
+use super::{CommitAppendResult, FsStore, SessionStore, StoreError, StoredSize};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
-/// An [`FsStore`] that counts the listings a resync makes.
+/// An [`FsStore`] that counts the listings a resync makes and the sessions
+/// a size read stats.
 pub(crate) struct CountingStore {
     inner: FsStore,
     list_metas: AtomicUsize,
     list_entries: AtomicUsize,
+    sized: AtomicUsize,
 }
 
 impl CountingStore {
@@ -20,7 +22,13 @@ impl CountingStore {
             inner,
             list_metas: AtomicUsize::new(0),
             list_entries: AtomicUsize::new(0),
+            sized: AtomicUsize::new(0),
         }
+    }
+
+    /// How many session ids `stored_sizes` was asked for so far.
+    pub(crate) fn sized(&self) -> usize {
+        self.sized.load(Ordering::SeqCst)
     }
 
     /// `(list_metas calls, list_entries calls)` so far.
@@ -110,5 +118,12 @@ impl SessionStore for CountingStore {
     }
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
         self.inner.attachment_owners(attachment_id).await
+    }
+    async fn stored_sizes(
+        &self,
+        session_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, StoredSize>, StoreError> {
+        self.sized.fetch_add(session_ids.len(), Ordering::SeqCst);
+        self.inner.stored_sizes(session_ids).await
     }
 }

@@ -101,6 +101,8 @@ export type Launch =
   | { kind: 'error'; retry: () => void }
   /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
   | { kind: 'refused'; error: WorkerError }
+  /** No model to start the agent's chat on: the person picks one in a chat, then `retry` asks the worker again. */
+  | { kind: 'model'; retry: () => void }
   | null
 let launch: Launch = null
 

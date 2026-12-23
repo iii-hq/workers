@@ -1,5 +1,5 @@
+import { Boxes, MessageSquareText, Radio, Terminal } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Boxes, MessageSquareText, Radio, Terminal } from 'lucide-react'
 import type { EngineSnapshot, PaletteEntry } from '@/lib/palette/sources'
 import { CommandPalette } from './CommandPalette'
 

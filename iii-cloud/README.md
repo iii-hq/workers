@@ -184,7 +184,7 @@ auto_fix: false                    # true: a check the person starts hands the a
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in
-use was removed: nothing is selected. Wake an agent only on the end of something:
+use was removed: nothing is selected. Notify an agent only on the end of something:
 
 ```bash
 iii call harness::observe function_id=iii-cloud::on-change \
@@ -223,6 +223,18 @@ evidence goes back to your agent.
 Secret values never enter your agent's context. You type them on the page. They
 go to iii cloud and to the `.env` of the copy your agent works in (the page
 shows that copy's path), and the agent only sees that they were saved.
+
+A key your compose file reads through the `secrets` worker (`secret://NAME` or
+`env://NAME` in a container's `config_override` or `environment:`; not the
+connection of `database`, `storage`, `queue` or `state`, which iii cloud
+replaces) is a value of the environment too: the page asks for it, marked "read
+through the secrets worker", and iii cloud gives it to the environment's
+`secrets` worker with the containers that name it as its readers. It never goes
+to the `.env`. The run here works in your agent's copy, whose `secrets` worker
+keeps a vault of its own there (empty unless values were stored in it), so a
+container that resolves such a key at start fails in the run with the `secrets`
+worker's `SECRET_NOT_FOUND` (`SECRET_FORBIDDEN` for an `env://` no grant lists);
+your own vault is never copied into the run.
 
 The skill and the profile ship in this worker: see the
 [skill](https://github.com/iii-hq/workers/blob/main/iii-cloud/skills/SKILL.md)

@@ -1,7 +1,7 @@
 /** The configuration form's field rows: a label, the control, an error and a hint. */
 
 import { Checkbox, IconButton, Input, Select } from '@iii-dev/console-ui'
-import { Eye, EyeOff } from 'lucide-react'
+import { Eye, EyeOff } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 
 export function Field({

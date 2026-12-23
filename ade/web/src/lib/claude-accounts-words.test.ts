@@ -3,7 +3,11 @@ import {
   splitsFixture,
   usageFixture,
 } from '@/stories/fixtures/claude-accounts-fixtures'
-import type { ClaudeAccount } from './backend/claude-accounts'
+import type {
+  ClaudeAccount,
+  SwitchWait,
+  WaitingSession,
+} from './backend/claude-accounts'
 import {
   accountUse,
   accountWeek,
@@ -53,6 +57,32 @@ const usage = usageFixture(NOW)
 const [work, personal, side] = usage.claude.accounts
 const nameOf = (id: string) =>
   usage.claude.accounts.find((a) => a.id === id)?.name ?? id
+
+/** What a waiting switch waits for: windows pinned to it, conversations on it. */
+function wait({
+  windows = 0,
+  sessions = [],
+  error = null,
+}: {
+  windows?: number
+  sessions?: WaitingSession[]
+  error?: string | null
+}): SwitchWait {
+  return {
+    waitingFor: Array.from({ length: windows }, (_, i) => `%${i + 3}`),
+    waitingForSessions: sessions,
+    sessionsError: error,
+  }
+}
+
+function session(
+  id: string,
+  state: WaitingSession['state'],
+  name: string | null,
+  cwd: string | null,
+): WaitingSession {
+  return { id, name, cwd, sessionId: null, state }
+}
 
 describe('levels', () => {
   it('rounds, clamps and colours a window', () => {
@@ -217,9 +247,101 @@ describe('the global switch', () => {
     expect(globalToast('Personal', 0, 1, 2)).toBe(
       'New Claude Code sessions start on Personal. 1 pinned window restarts. 2 restart when their turn ends.',
     )
-    expect(waitingBanner('Work', 1)).toBe(
-      'Switching to Work when 1 window pinned to it finishes its turn.',
+    expect(waitingBanner('Work', wait({ windows: 1 }))).toEqual({
+      text: 'Switching to Work when 1 window pinned to it finishes its turn.',
+      lines: [],
+    })
+  })
+
+  it('names the Claude Code conversations a waiting switch waits for', () => {
+    const login = session(
+      '0b1c',
+      'working',
+      'Fix the login',
+      '/home/dev/acme-web',
     )
+    const answer = session(
+      '1c2d',
+      'waiting',
+      'Add search',
+      '/home/dev/acme-api',
+    )
+    const unnamed = session('2d3e', 'working', null, '/home/dev/acme-web')
+    const bare = session('3e4f', 'waiting', null, null)
+    expect(waitingBanner('Work', wait({ windows: 2 }))).toEqual({
+      text: 'Switching to Work when 2 windows pinned to it finish their turn.',
+      lines: [],
+    })
+    // One conversation: the line names it, and says when it waits for you.
+    expect(waitingBanner('Work', wait({ sessions: [login] }))).toEqual({
+      text: 'Switching to Work when "Fix the login" (/home/dev/acme-web) finishes its turn.',
+      lines: [],
+    })
+    expect(waitingBanner('Work', wait({ sessions: [answer] })).text).toBe(
+      'Switching to Work when "Add search" (/home/dev/acme-api) gets your answer and finishes its turn.',
+    )
+    expect(waitingBanner('Work', wait({ sessions: [unnamed] })).text).toBe(
+      'Switching to Work when the conversation in /home/dev/acme-web finishes its turn.',
+    )
+    expect(waitingBanner('Work', wait({ sessions: [bare] })).text).toBe(
+      'Switching to Work when a conversation gets your answer and finishes its turn.',
+    )
+    // More: a count, then a line each.
+    expect(waitingBanner('Work', wait({ sessions: [login, answer] }))).toEqual({
+      text: 'Switching to Work when 2 conversations on it finish their turn.',
+      lines: [
+        { text: '"Fix the login" · /home/dev/acme-web · working' },
+        { text: '"Add search" · /home/dev/acme-api · waiting for you' },
+      ],
+    })
+    expect(
+      waitingBanner('Work', wait({ windows: 1, sessions: [unnamed] })),
+    ).toEqual({
+      text: 'Switching to Work when 1 window pinned to it and 1 conversation on it finish their turn.',
+      lines: [{ text: '/home/dev/acme-web · working' }],
+    })
+    expect(
+      waitingBanner('Work', wait({ windows: 2, sessions: [login, bare] })),
+    ).toEqual({
+      text: 'Switching to Work when 2 windows pinned to it and 2 conversations on it finish their turn.',
+      lines: [
+        { text: '"Fix the login" · /home/dev/acme-web · working' },
+        { text: 'A conversation · waiting for you' },
+      ],
+    })
+  })
+
+  it('says when the conversations on the account could not be listed', () => {
+    const why = 'claude agents --json answered no JSON array.'
+    // Claude Code's own words only beneath the sentence, never as it.
+    const unlisted = {
+      text: "Claude Code couldn't tell whether its conversations on Work are busy.",
+      detail: why,
+    }
+    expect(waitingBanner('Work', wait({ error: why }))).toEqual({
+      text: 'Switching to Work once its conversations can be checked.',
+      lines: [unlisted],
+    })
+    expect(waitingBanner('Work', wait({ windows: 1, error: why }))).toEqual({
+      text: 'Switching to Work when 1 window pinned to it finishes its turn.',
+      lines: [unlisted],
+    })
+    const login = session(
+      '0b1c',
+      'working',
+      'Fix the login',
+      '/home/dev/acme-web',
+    )
+    expect(
+      waitingBanner('Work', wait({ sessions: [login], error: why })).lines,
+    ).toEqual([unlisted])
+  })
+
+  it('says a switch that waits for nothing it can name goes on shortly', () => {
+    expect(waitingBanner('Work', wait({}))).toEqual({
+      text: 'Switching to Work shortly.',
+      lines: [],
+    })
   })
 
   it('writes the suggestion card', () => {

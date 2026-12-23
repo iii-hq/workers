@@ -57,9 +57,9 @@ function Card({
       query={query}
       onQuery={setQuery}
       picked={at}
-      onPick={setAt}
+      onPick={(id) => setAt(at === id ? null : id)}
       empty={empty}
-      detail={<h3 id="iii-cloud-cs-dh">{at ?? 'none'}</h3>}
+      peek={(id) => <p>{`peek of ${id}`}</p>}
     />
   )
 }
@@ -77,10 +77,10 @@ describe('What the check found', () => {
     await mount(<Card rows={many(0, 1, 3)} />)
     expect(text()).toContain('None of them locks Deploy')
     expect([...el.querySelectorAll('.iii-cloud-cs-fgroup h3')].map((h) => h.textContent)).toEqual([
-      "Doesn't lock Deploy · 1",
-      'Notes · 3',
+      "Doesn't lock Deploy1",
+      'Notes3',
     ])
-    expect(el.querySelector('[role=tab]')).toBeNull()
+    expect(el.querySelector('.cl-ftab')).toBeNull()
     expect(el.querySelector('input[aria-label="Find in the findings"]')).toBeNull()
     await mount(<Card rows={many(2, 0, 0)} />)
     expect(text()).toContain('2 of them lock Deploy')
@@ -88,14 +88,14 @@ describe('What the check found', () => {
 
   it(`from ${FILTER_FROM}: a pill per kind with its count, a find box, and every group named`, async () => {
     await mount(<Card rows={many(0, 2, 4)} />)
-    const pills = [...el.querySelectorAll('.iii-cloud-cs-ftools [role=tab]')].map((p) => p.textContent)
-    expect(pills).toEqual(['All 6', 'Locks Deploy 0', 'Warnings 2', 'Notes 4'])
-    expect(el.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('All 6')
+    const pills = [...el.querySelectorAll('.cl-ftab')].map((p) => p.textContent)
+    expect(pills).toEqual(['All6', 'Locks Deploy0', 'Warnings2', 'Notes4'])
+    expect(el.querySelector('.cl-ftab[aria-pressed=true]')?.textContent).toBe('All6')
     expect(el.querySelector('input[aria-label="Find in the findings"]')?.getAttribute('placeholder')).toBe('Find in 6')
-    // Nothing locks Deploy: a quiet row says so, not a fold that opens nothing.
-    expect(el.querySelector('.iii-cloud-cs-clear')?.textContent).toBe('Nothing locks Deploy')
+    // Nothing locks Deploy: one all-clear line says so, not a fold that opens nothing.
+    expect(el.querySelector('.iii-cloud-cs-clear')?.textContent).toContain('Nothing locks Deploy.')
     const heads = [...el.querySelectorAll('.iii-cloud-cs-fhead')]
-    expect(heads.map((h) => h.textContent)).toEqual(['Warnings· 2', 'Notes· 4'])
+    expect(heads.map((h) => h.textContent)).toEqual(['Warnings2', 'Notes4'])
     expect(heads.map((h) => h.getAttribute('aria-expanded'))).toEqual(['true', 'true'])
   })
 
@@ -115,7 +115,7 @@ describe('What the check found', () => {
 
   it('opens the rest by itself for the one in evidence', async () => {
     await mount(<Card rows={many(0, 8, 0)} picked="w7" />)
-    expect(titles(groups()[1])).toHaveLength(8)
+    expect(titles(groups()[0])).toHaveLength(8)
   })
 
   it('folds a group by its head and opens it again', async () => {
@@ -123,24 +123,27 @@ describe('What the check found', () => {
     const head = () => el.querySelectorAll('.iii-cloud-cs-fhead')[0] as HTMLElement
     await click(head())
     expect(head().getAttribute('aria-expanded')).toBe('false')
-    expect(groups()[1].querySelectorAll('.iii-cloud-cs-found')).toHaveLength(0)
+    expect(groups()[0].querySelectorAll('.iii-cloud-cs-found')).toHaveLength(0)
     await click(head())
-    expect(groups()[1].querySelectorAll('.iii-cloud-cs-found').length).toBeGreaterThan(0)
+    expect(groups()[0].querySelectorAll('.iii-cloud-cs-found').length).toBeGreaterThan(0)
   })
 
   it('narrows by a pill and by a word, says when nothing matches, and picks a row for the detail', async () => {
     await mount(<Card rows={many(0, 6, 6)} />)
-    await click([...el.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Notes 6'))
+    await click([...el.querySelectorAll('.cl-ftab')].find((t) => t.textContent === 'Notes6'))
     expect(groups()).toHaveLength(1)
-    expect(el.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('Notes 6')
+    expect(el.querySelector('.cl-ftab[aria-pressed=true]')?.textContent).toBe('Notes6')
     await type(el.querySelector('input[aria-label="Find in the findings"]'), 'note 3')
     expect(groups().flatMap(titles)).toEqual(['Note 3'])
     await click(el.querySelector('.iii-cloud-cs-found'))
-    expect(el.querySelector('#iii-cloud-cs-dh')?.textContent).toBe('n3')
+    expect(el.querySelector('#iii-cloud-cs-detail')?.textContent).toBe('peek of n3')
+    // Pressing the open row again closes it.
+    await click(el.querySelector('.iii-cloud-cs-found'))
+    expect(el.querySelector('#iii-cloud-cs-detail')).toBeNull()
     await type(el.querySelector('input[aria-label="Find in the findings"]'), 'nothing like this')
     expect(text()).toContain('Nothing matches.')
     // The header still counts all of them.
-    expect(el.querySelector('.iii-cloud-count')?.textContent).toBe('12')
+    expect(el.querySelector('.cl-ftab .cl-count')?.textContent).toBe('12')
   })
 
   it('says what it has nothing to list in its own words', async () => {

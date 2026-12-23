@@ -39,7 +39,8 @@ pub fn entry_schema() -> Value {
             "idle_timeout_s": { "type": "integer" },
             "turn_idle_timeout_s": { "type": "integer" },
             "iii_cli": { "type": "boolean" },
-            "auto_allow": { "type": "boolean" },
+            "auto_allow": { "enum": [true, false, "edits"] },
+            "protocol_v2": { "type": "boolean" },
             "login_shell_path": { "type": "boolean" },
             "auto_detect": { "type": "boolean" }
         }
@@ -57,7 +58,7 @@ pub fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "acp-client",
-        description: "ACP agent CLIs this worker launches, each one a Chat harness.",
+        description: "Agent CLIs you can use in chat.",
         schema: entry_schema(),
         default_value: default_value(),
     }

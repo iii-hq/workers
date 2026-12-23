@@ -1,28 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, PanelHeader } from '@iii-dev/console-ui'
-import {
-  ArrowUp,
-  Ban,
-  Bot,
-  Check,
-  CircleCheck,
-  CirclePause,
-  CircleX,
-  GitCommitHorizontal,
-  GitMerge,
-  GitPullRequest,
-  Info,
-  type LucideIcon,
-  Play,
-  Plus,
-  RotateCcw,
-  TriangleAlert,
-} from 'lucide-react'
+import { Button, Eyebrow, PanelHeader } from '@iii-dev/console-ui'
+import { Rocket, RotateCcw, TriangleAlert } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
+import * as cl from './cloud'
 import { sameCommit } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
@@ -67,6 +51,7 @@ import {
   when,
   workingOnIds,
 } from './model'
+import { openDeploy } from './openDeploy'
 import {
   Dot,
   monoShas,
@@ -105,17 +90,6 @@ export const StateChip = ({ live }: { live: { label: string; tone: Tone } }) => 
 
 export type { Health }
 export { Section }
-
-/** "11 of 11 workers up", or that it is stopped, with the dot it gets. */
-export function healthOf(h: Health, envName: string): { text: string; tone: Tone } {
-  if (h.status === 'stopped') return { text: `${envName} is stopped`, tone: 'ghost' }
-  const all = h.workers ?? []
-  const up = all.filter((w) => w.ready).length
-  return {
-    text: `${up} of ${all.length} workers up`,
-    tone: h.status === 'healthy' ? 'ok' : h.status === 'degraded' ? 'warn' : 'alert',
-  }
-}
 
 // ---- the next-action card ----
 
@@ -254,7 +228,7 @@ export function nextAction(
       primary: true,
       title: planHeld(held) ? `Deployment #${held.number} can't start` : `Deployment #${held.number} needs your action`,
       detail: `${planHeld(held) ? "iii cloud's plan blocks it: a fixed commit replaces it." : 'iii cloud holds it until you approve what it would change.'}${serves ? ` ${serves} until then.` : ''}`,
-      action: { label: 'Review it', kind: 'go', to: { at: 'deploy', env: envId, deploy: held.id } },
+      action: { label: 'Review it', kind: 'go', to: openDeploy(held) },
     }
   }
   const running = mine.find((d) => d.outcome === 'running')
@@ -345,7 +319,7 @@ export function nextAction(
     }
   }
   if (waiting) {
-    // An ended turn that armed a wake is not work: say what it waits for, and that the chat or a new check moves it.
+    // An ended turn that left the agent observing is not work: say what it waits for, and that the chat or a new check moves it.
     return {
       state: 'agent',
       wait: false,
@@ -378,6 +352,7 @@ export function nextAction(
   if (
     c?.ready &&
     !s.check_stale &&
+    !s.check_values_changed &&
     !(live && sameCommit(live.sha, c.commit)) &&
     !(failed && sameCommit(failed.commit.sha, c.commit))
   ) {
@@ -465,7 +440,7 @@ export function nextAction(
               (d) =>
                 d.type !== 'rollback' &&
                 d.number < liveCloud.number &&
-                notServed.some((c) => sameCommit(c.sha, d.commit.sha)),
+                notServed.some((c) => sameCommit(c.sha, d.commit?.sha ?? '')),
             )
             .sort((x, y) => y.number - x.number)[0]
         : undefined
@@ -519,7 +494,7 @@ export function nextAction(
     detail: `${
       p && sameCommit(live.sha, p.checkout.head)
         ? `${name} serves ${branch ?? 'your branch'} at ${sha7(p.checkout.head)}, its newest commit.`
-        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit.branch ?? env?.branch ?? `${name}'s branch`}.`
+        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit?.branch ?? env?.branch ?? `${name}'s branch`}.`
     }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }
@@ -538,22 +513,25 @@ export function useBars(status: Status, envId: string) {
   }
 }
 
-/** Each state's round icon, and the mark on it: a failed deployment's red, a held one's amber. */
-const NEXT_ICON: Record<NextState, [LucideIcon, ('alert' | 'warn')?]> = {
-  held: [CirclePause, 'warn'],
-  running: [GitCommitHorizontal],
-  you: [Info],
-  agent: [Bot],
-  passed: [CircleCheck],
-  failed: [CircleX, 'alert'],
-  blocked: [Ban],
-  'pull-request': [GitPullRequest],
-  deploy: [GitCommitHorizontal],
-  promote: [GitMerge],
-  elsewhere: [ArrowUp],
-  empty: [Plus],
-  current: [Check],
+/** The dot each state wears on the Next panel: what it waits for is amber, a failure red, a deploy going blue. */
+const NEXT_TONE: Record<NextState, cl.CloudTone> = {
+  held: 'warn',
+  running: 'info',
+  you: 'warn',
+  agent: 'info',
+  passed: 'ok',
+  failed: 'alert',
+  blocked: 'alert',
+  'pull-request': 'info',
+  deploy: 'info',
+  promote: 'info',
+  elsewhere: 'info',
+  empty: 'idle',
+  current: 'ok',
 }
+
+/** The states whose primary action ships something: it carries the rocket (canvas b03). */
+const RUNS = new Set<Next['state']>(['passed', 'deploy', 'promote'])
 
 /** The next-action card: the title, one sentence, and one action or none. */
 export function NextCard({
@@ -602,13 +580,12 @@ export function NextCard({
     void call('check', 'iii-cloud::check', retryPayload(host, status))
     go({ at: 'deploy', env: envId })
   }
-  const variant = next.primary ? 'primary' : 'secondary'
+  const variant = next.primary ? 'primary' : 'ghost'
   // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
   // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
   const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
-  const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
-  // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
+  // Canvas b03: the header band, then one row (a state dot, the title and its line, the buttons at the right).
   return (
     <section
       className="iii-cloud-next"
@@ -619,13 +596,16 @@ export function NextCard({
       data-first={next.first ? '' : undefined}
     >
       <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
-        <span className="iii-cloud-next-label">{label}</span>
+        <Eyebrow className="iii-cloud-next-label">{label}</Eyebrow>
         {again && !again.checking && (again.error || again.at) ? (
           <span className="iii-cloud-desc" role="status">
             {again.error
               ? `Couldn't check again: ${again.error.message || again.error.code}`
               : `Checked ${clock(again.at ?? '')}`}
           </span>
+        ) : null}
+        {label === 'Next' && status.refreshed_at ? (
+          <span className="iii-cloud-desc">{`as of ${clock(status.refreshed_at)}`}</span>
         ) : null}
         {again ? (
           <Button variant="secondary" size="sm" disabled={again.checking} onClick={again.refetch}>
@@ -639,9 +619,7 @@ export function NextCard({
             {next.elsewhere.initial}
           </span>
         ) : (
-          <span className="iii-cloud-next-icon" data-mark={mark} aria-hidden>
-            <Icon />
-          </span>
+          <cl.Dot tone={next.first ? 'info' : NEXT_TONE[next.state]} />
         )}
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
@@ -656,18 +634,19 @@ export function NextCard({
           </p>
         ) : null}
         {buttons || act || auto ? (
-          <div className="iii-cloud-next-actions">
+          <div className="iii-cloud-next-actions" data-auto={auto ? '' : undefined}>
             {auto}
             {buttons ??
               (act?.kind === 'link' ? (
-                <Button variant={variant} asChild>
+                <Button variant={variant} size="sm" asChild>
                   <a href={act.href} target="_blank" rel="noreferrer">
                     {act.label}
                     <NewTabHint />
                   </a>
                 </Button>
               ) : act ? (
-                <Button variant={variant} disabled={blocked} onClick={press}>
+                <Button variant={variant} size="sm" disabled={blocked} onClick={press}>
+                  {RUNS.has(next.state) ? <Rocket aria-hidden /> : null}
                   {act.label}
                 </Button>
               ) : null)}
@@ -706,8 +685,8 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
     return {
       id: c.id,
       number: c.number,
-      sha: c.commit.sha,
-      message: c.commit.message ?? null,
+      sha: c.commit?.sha ?? '',
+      message: c.commit?.message ?? null,
       since: c.finished_at ?? c.created_at,
       rollbackOf: c.type === 'rollback' ? (c.rollback_of ?? null) : null,
     }
@@ -753,7 +732,6 @@ export function useEnvReads(host: Host, status: Status, envId: string, serving: 
   const histogram = useCloud<LogHistogram>(host, status, envId, logs ? '/logs/histogram' : null)
   return { health, machines: machines.data, histogram: histogram.data }
 }
-export type EnvReads = ReturnType<typeof useEnvReads>
 
 // ---- the watch: the first 10 minutes of what went live ----
 

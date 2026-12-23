@@ -250,7 +250,7 @@ pub(crate) fn normalize_functions(functions: Option<Value>) -> Option<Value> {
     };
     // Hard-deny the LLM-router GENERATE calls for every node. A node IS already an
     // LLM turn (the harness runs it via router::chat internally); it must never
-    // call router::chat / router::complete AS A TOOL — a confused agent does that to
+    // call router::chat / router::complete ITSELF — a confused agent does that to
     // "generate" its output, guessing unregistered model ids and burning turns. The
     // harness evaluates `allow && !deny`, so this wins even over `allow:["*"]`. (We
     // only deny the generate calls, not read-only router::models::* discovery.)
@@ -611,7 +611,7 @@ pub(crate) fn adopt(cp: &mut NodeCheckpoint, turn_id: Option<String>, now: i64) 
 }
 
 /// A node that failed in this tick's Fire pass, or a probe that adopted a session
-/// (its turn may be over and its wake already spent), needs a follow-up tick so the
+/// (its turn may be over and its turn-completed event already delivered), needs a follow-up tick so the
 /// run advances now instead of waiting for the sweep. Pure.
 fn needs_follow_up(record: &WorkflowRunRecord, uids: &[String], probes: &BTreeSet<&str>) -> bool {
     uids.iter().any(|uid| {
@@ -654,7 +654,7 @@ pub(crate) async fn fire_node(
 
     let dispatch_timeout_ms = deps.cfg().await.dispatch_timeout_ms;
 
-    // Reverse-index sid -> run_id so workflow::wake can map a harness
+    // Reverse-index sid -> run_id so workflow::advance can map a harness
     // turn-completed event for this session back to its run.
     state::put_session_index(&deps.iii, &sid, &record.run_id).await?;
 
@@ -781,6 +781,8 @@ async fn finalize(
     // Record the stop in the run: a sibling left Running on a terminal run would
     // otherwise show as "running" in workflow::status forever.
     cancel_running_checkpoints(&mut record.nodes);
+    // After the status and the node states are final, so the event carries them.
+    record_outcome(def, record, results);
 
     // Emit terminal callbacks CONCURRENTLY (independent best-effort calls — was
     // serial awaits holding the per-run lock for their sum). This stays BEFORE
@@ -797,6 +799,18 @@ async fn finalize(
     );
 
     Ok(())
+}
+
+/// Writes the ended run's `loop_ends` and `acceptance` from its definition, its
+/// final status and node states, and `results`. Pure: a second call, after a
+/// restart or for a duplicate completion, writes the same values.
+pub fn record_outcome(
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+) {
+    record.loop_ends = dag::loop_ends(def, record, results, record.status);
+    record.acceptance = dag::acceptance(def, record, results, record.status, &record.loop_ends);
 }
 
 /// Stamp `finished_at = now` on every ended checkpoint (`NodeState::has_ended`) that has none.
@@ -893,15 +907,15 @@ pub(crate) fn node_errors(
 /// `record.step + 1`) or the run is already terminal. This IS the crash-resume /
 /// at-least-once redelivery guard, pulled out as a pure fn so it's unit-testable
 /// without a live engine. Note the comparison is strict `<`: a duplicate tick at
-/// the SAME step (e.g. two fast-wakes firing `step+1` before either persists)
-/// is NOT stale and runs a redundant-but-idempotent reconcile pass. A `wake` tick
-/// skips the step check: `workflow::wake` reads the step without the run lock, so
-/// a wake raced by a running tick would otherwise be dropped.
-fn tick_is_stale(req_step: u64, record_step: u64, run_is_terminal: bool, wake: bool) -> bool {
-    run_is_terminal || (!wake && req_step < record_step)
+/// the SAME step (e.g. two `workflow::advance` calls firing `step+1` before either persists)
+/// is NOT stale and runs a redundant-but-idempotent reconcile pass. An `observer` tick
+/// skips the step check: `workflow::advance` reads the step without the run lock, so
+/// its tick, raced by a running tick, would otherwise be dropped.
+fn tick_is_stale(req_step: u64, record_step: u64, run_is_terminal: bool, observer: bool) -> bool {
+    run_is_terminal || (!observer && req_step < record_step)
 }
 
-/// The dequeue floor after running tick `req_step`; a wake tick below the floor
+/// The dequeue floor after running tick `req_step`; an observer tick below the floor
 /// must not move it back.
 fn next_step(record_step: u64, req_step: u64) -> u64 {
     record_step.max(req_step + 1)
@@ -1029,7 +1043,12 @@ pub async fn handle(
     };
 
     // 3. Stale guard.
-    if tick_is_stale(req.step, record.step, record.status.is_terminal(), req.wake) {
+    if tick_is_stale(
+        req.step,
+        record.step,
+        record.status.is_terminal(),
+        req.observer,
+    ) {
         return Ok(super::TickResponse { skipped: true });
     }
 
@@ -1172,6 +1191,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1196,6 +1216,9 @@ mod tests {
             from_run: None,
             idem_key: None,
             usage: Default::default(),
+            loop_ends: Vec::new(),
+            acceptance: None,
+            profile_digests: BTreeMap::new(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1463,7 +1486,7 @@ mod tests {
     #[test]
     fn normalize_functions_always_denies_router_generate() {
         // Even `allow:["*"]` (the un-narrowed default) cannot reach the router:
-        // deny wins over allow in the harness, so a node can't call it as a tool.
+        // deny wins over allow in the harness, so a node can't call it.
         let got = normalize_functions(Some(json!(["*"]))).unwrap();
         let deny = got["deny"].as_array().unwrap();
         assert!(deny.iter().any(|v| v == "router::chat"));
@@ -1509,6 +1532,7 @@ mod tests {
             },
             default_functions,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -1681,23 +1705,23 @@ mod tests {
         assert!(tick_is_stale(0, 0, true, false));
     }
 
-    // Prevents: a wake enqueued from a step read while a tick held the run lock
+    // Prevents: an observer tick enqueued from a step read while a tick held the run lock
     // being dropped as stale, leaving the run parked until the next sweep.
     #[test]
-    fn wake_tick_is_not_stale_below_step() {
+    fn observer_tick_is_not_stale_below_step() {
         assert!(!tick_is_stale(4, 5, false, true));
         assert!(!tick_is_stale(0, 9, false, true));
     }
 
     #[test]
-    fn wake_tick_on_terminal_run_is_stale() {
+    fn observer_tick_on_terminal_run_is_stale() {
         assert!(tick_is_stale(4, 5, true, true));
         assert!(tick_is_stale(9, 5, true, true));
     }
 
     #[test]
     fn step_never_moves_backwards() {
-        assert_eq!(next_step(5, 4), 5, "a late wake tick keeps the floor");
+        assert_eq!(next_step(5, 4), 5, "a late observer tick keeps the floor");
         assert_eq!(next_step(5, 5), 6);
         assert_eq!(next_step(0, 7), 8);
     }
@@ -1839,7 +1863,7 @@ mod tests {
         mark_running(record.nodes.get_mut("b").unwrap(), None, 1);
         assert!(
             !needs_follow_up(&record, &uids, &probes),
-            "a fresh send waits for its wake"
+            "a fresh send waits for its turn-completed event"
         );
         mark_running(record.nodes.get_mut("a").unwrap(), None, 1);
         assert!(needs_follow_up(&record, &uids, &probes));
@@ -1995,7 +2019,7 @@ mod tests {
         WorkflowRunRecord {
             budget: Some(crate::budget::RunBudget {
                 max_total_tokens: Some(1000),
-                max_cost_usd: None,
+                ..Default::default()
             }),
             ..record
         }
@@ -2029,7 +2053,8 @@ mod tests {
                     "harness::send",
                     "router::chat",
                     "router::complete",
-                    "workflow::start"
+                    "workflow::start",
+                    "workflow::objective::raise"
                 ]),
                 "{uid}"
             );
@@ -2041,7 +2066,13 @@ mod tests {
             payload["options"]["functions"],
             json!({
                 "allow": ["workflow::start", "harness::send"],
-                "deny": ["router::chat", "router::complete", "workflow::start", "harness::send"]
+                "deny": [
+                    "router::chat",
+                    "router::complete",
+                    "workflow::start",
+                    "harness::send",
+                    "workflow::objective::raise"
+                ]
             })
         );
         // A run without a ceiling sends no ledger.
@@ -2382,15 +2413,15 @@ mod tests {
         let def = one_node_def();
         let mut record = fresh_record();
         record.nodes.insert("only".into(), running_cp());
-        // Disposed wake, cancel not yet recorded: the parked turn's wiring ack.
-        let resp = json!({"status": "completed", "expects_wake": false, "result": "wiring ack"});
+        // Disposed observer, cancel not yet recorded: the parked turn's wiring ack.
+        let resp = json!({"status": "completed", "observing": false, "result": "wiring ack"});
         assert_eq!(
             status_outcome(&resp, false, false),
             NodeOutcome::Done(json!("wiring ack"))
         );
-        let armed = json!({"status": "completed", "expects_wake": true, "result": "wiring ack"});
+        let observing = json!({"status": "completed", "observing": true, "result": "wiring ack"});
         assert_eq!(
-            status_outcome(&armed, false, false),
+            status_outcome(&observing, false, false),
             NodeOutcome::StillRunning
         );
         assert_eq!(
@@ -2591,6 +2622,7 @@ mod tests {
             },
             default_functions: None,
             max_concurrency: None,
+            accept: None,
         }
     }
 
@@ -2639,6 +2671,8 @@ mod tests {
                     result,
                     result_error,
                     failed_nodes: vec![],
+                    acceptance: None,
+                    loop_ends: Vec::new(),
                 }
             );
         }
@@ -2758,6 +2792,72 @@ mod tests {
         let event: RunCompletedEvent =
             serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
         assert_eq!(event.status, RunStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn finalize_stores_and_emits_the_outcome_and_accepts_only_a_completed_run() {
+        use crate::types::{AcceptanceState, LoopEnd, LoopEndReason};
+        let mut def = loop_def();
+        def.accept = Some(
+            serde_json::from_value(json!({"when": [{"field": "v.verdict", "equals": "pass"}],
+                                          "subject": "w", "reviewer": "v"}))
+            .expect("accept"),
+        );
+        let big = json!("x".repeat(crate::reconcile::MAX_RESULT_BYTES));
+        let cases = [
+            (RunStatus::Completed, done_cp(), json!("report"), None),
+            (
+                RunStatus::Failed,
+                failed_cp(Some("boom")),
+                Value::Null,
+                Some("run failed"),
+            ),
+            (
+                RunStatus::Cancelled,
+                done_cp(),
+                json!("report"),
+                Some("run cancelled"),
+            ),
+            // Refused as oversized: finalize turns it Failed before the outcome.
+            (RunStatus::Completed, done_cp(), big, Some("run failed")),
+        ];
+        for (status, out, out_result, unmet) in cases {
+            let (deps, events) = recording_deps(true);
+            let mut record = fresh_record();
+            record.nodes.insert("w".into(), done_cp());
+            record.nodes.insert("v".into(), done_cp());
+            record.nodes.insert("out".into(), out);
+            let results = BTreeMap::from([
+                ("w".to_string(), json!("work")),
+                ("v".to_string(), json!({"verdict": "pass"})),
+                ("out".to_string(), out_result),
+            ]);
+
+            finalize(&deps, &def, &mut record, status, &results)
+                .await
+                .expect("finalize");
+
+            let acceptance = record.acceptance.clone().expect("acceptance");
+            let state = match unmet {
+                None => AcceptanceState::Accepted,
+                Some(_) => AcceptanceState::NotAccepted,
+            };
+            assert_eq!(acceptance.state, state, "{status:?}: {acceptance:?}");
+            assert_eq!(acceptance.unmet, Vec::from_iter(unmet), "{status:?}");
+            assert_eq!(
+                record.loop_ends,
+                [LoopEnd {
+                    node: "v".into(),
+                    passes: 1,
+                    reason: LoopEndReason::Condition,
+                    last_done: Some("v".into()),
+                }]
+            );
+            let event: RunCompletedEvent =
+                serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
+            assert_eq!(event.acceptance, record.acceptance, "{status:?}");
+            assert_eq!(event.loop_ends, record.loop_ends, "{status:?}");
+        }
     }
 
     #[tokio::test]

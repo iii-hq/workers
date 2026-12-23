@@ -22,13 +22,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { useEffect, useRef } from 'react'
-import {
-  eventsEnabledFor,
-  type JsonObject,
-  persistenceModeFor,
-  withEventsEnabled,
-  withPersistenceMode,
-} from './model'
+import { eventsEnabledFor, type JsonObject, persistenceModeFor, withEventsEnabled, withPersistenceMode } from './model'
 
 function asObject(value: JsonValue | undefined): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {}
@@ -116,20 +110,13 @@ export function StateConfigForm(props: ConfigFormProps) {
 
   return (
     <div className="state-ui-form" ref={rootRef}>
-      <SettingsSection
-        title="Storage adapter"
-        description="Choose where state is stored and configure the selected adapter."
-      >
+      <SettingsSection title="Storage adapter">
         <SettingsList>
           <SettingsRow
             data-field="adapter"
             data-path="adapter"
             label="Adapter"
-            description={
-              <span id="state-cfg-adapter-description">
-                Use the local key-value store or connect to a shared Redis instance.
-              </span>
-            }
+            description={<span id="state-cfg-adapter-description">Local store, or a shared Redis.</span>}
             meta={<Chip tone="warning">Restart required</Chip>}
             control={
               <div className="state-ui-config-select">
@@ -153,11 +140,7 @@ export function StateConfigForm(props: ConfigFormProps) {
                 data-field="store_method"
                 data-path="adapter.config.store_method"
                 label="Persistence"
-                description={
-                  <span id="state-cfg-store-method-description">
-                    Keep values in memory or persist them to a local file.
-                  </span>
-                }
+                description={<span id="state-cfg-store-method-description">Memory or a local file.</span>}
                 meta={<Chip tone="warning">Restart required</Chip>}
                 control={
                   <div className="state-ui-config-select">
@@ -187,9 +170,7 @@ export function StateConfigForm(props: ConfigFormProps) {
                   data-path="adapter.config.file_path"
                   label={<label htmlFor="state-cfg-file-path">File path</label>}
                   description={
-                    <span id="state-cfg-file-path-description">
-                      Uses the engine built-in format. Point to an existing state file to keep its data.
-                    </span>
+                    <span id="state-cfg-file-path-description">Point to an existing file to keep its data.</span>
                   }
                   meta={<Chip tone="warning">Restart required</Chip>}
                   control={
@@ -219,9 +200,7 @@ export function StateConfigForm(props: ConfigFormProps) {
               data-field="redis_url"
               data-path="adapter.config.redis_url"
               label={<label htmlFor="state-cfg-redis-url">Redis URL</label>}
-              description={
-                <span id="state-cfg-redis-url-description">Connection URL for the shared Redis instance.</span>
-              }
+              description={<span id="state-cfg-redis-url-description">URL of the shared Redis.</span>}
               meta={<Chip tone="warning">Restart required</Chip>}
               control={
                 <Input
@@ -247,19 +226,14 @@ export function StateConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Runtime behavior"
-        description="Set write notifications, payload limits, and file persistence cadence."
-      >
+      <SettingsSection title="Runtime behavior">
         <SettingsList>
           <SettingsRow
             data-field="events_enabled"
             data-path="events_enabled"
             label={<label htmlFor="state-cfg-events">State change events</label>}
             description={
-              <span id="state-cfg-events-description">
-                Call state::on-changed after writes, which notifies the live State page and every observer.
-              </span>
+              <span id="state-cfg-events-description">Notifies the State page and observers after each write.</span>
             }
             layout="inline"
             control={
@@ -276,11 +250,7 @@ export function StateConfigForm(props: ConfigFormProps) {
             data-field="max_value_bytes"
             data-path="max_value_bytes"
             label={<label htmlFor="state-cfg-max-bytes">Maximum value size</label>}
-            description={
-              <span id="state-cfg-max-bytes-description">
-                Reject values larger than this number of bytes. Leave empty for no limit.
-              </span>
-            }
+            description={<span id="state-cfg-max-bytes-description">In bytes. Empty means no limit.</span>}
             control={
               <Input
                 id="state-cfg-max-bytes"
@@ -301,7 +271,7 @@ export function StateConfigForm(props: ConfigFormProps) {
             label={<label htmlFor="state-cfg-save-interval">Save interval</label>}
             description={
               <span id="state-cfg-save-interval-description">
-                Flush cadence in milliseconds for the file-backed KV adapter. Leave empty to use the default.
+                How often the file store saves, in ms. Empty uses the default.
               </span>
             }
             control={

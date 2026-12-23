@@ -32,7 +32,7 @@ import {
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { CircleAlert, History, LoaderCircle, Play, SquareTerminal, WandSparkles, X } from 'lucide-react'
+import { CircleAlert, History, LoaderCircle, Play, SquareTerminal, WandSparkles, X } from '@iii-workers/icons'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { errText } from '../lib/errors'
 import { type ExplainResult, explain, formatSql } from '../lib/rpc'

@@ -18,7 +18,7 @@
   max-height: 360px;
   overflow: hidden;
   background: var(--color-surface, var(--color-panel));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='provider-openai-codex'] .oai-image-img {
@@ -102,7 +102,7 @@
 }
 
 [data-iii-ui='provider-openai-codex'] .oai-image-fn-op {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 
@@ -114,142 +114,239 @@
   font-family: var(--font-sans, sans-serif);
 }
 
+/* One account card: title + status, the plan line, the facts, then the
+   actions on a footer band — the same layout as the API key card. */
 [data-iii-ui='provider-openai-codex'] .codex-provider-card {
-  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 16px 0;
+  overflow: hidden;
   color: var(--color-ink);
   background: var(--color-surface, var(--color-panel));
   border: 1px solid var(--color-edge, var(--color-rule));
-  border-radius: 6px;
+  border-radius: var(--radius-xl);
 }
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 12px;
+  gap: 12px;
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-head + p {
-  margin-top: 8px;
+[data-iii-ui='provider-openai-codex'] .codex-provider-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-card p,
-[data-iii-ui='provider-openai-codex'] .codex-provider-card li,
-[data-iii-ui='provider-openai-codex'] .codex-provider-action span {
-  font-size: 14px;
-  line-height: 1.55;
+[data-iii-ui='provider-openai-codex'] .codex-provider-title svg,
+[data-iii-ui='provider-openai-codex'] .codex-provider-wait svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
   color: var(--color-ink-faint);
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-status {
+  flex: 0 0 auto;
 }
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-card p {
   margin: 0;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-card p + p {
-  margin-top: 8px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-card ol {
-  margin: 12px 0;
-  padding-left: 22px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-card code {
-  padding: 2px 5px;
-  font-family: var(--font-code, monospace);
-  color: var(--color-ink);
-  background: var(--color-panel-raised, var(--color-bg));
-  border: 1px solid var(--color-edge, var(--color-rule));
-  border-radius: 6px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-status,
-[data-iii-ui='provider-openai-codex'] .codex-provider-action {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-status {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--text-sm);
+  line-height: 1.55;
   color: var(--color-ink-faint);
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-dot {
-  width: 8px;
-  height: 8px;
+[data-iii-ui='provider-openai-codex'] .codex-provider-card .codex-provider-lede {
+  margin-top: -8px;
+}
+
+/* Label / value rows: who is signed in and which CLI the worker speaks. */
+[data-iii-ui='provider-openai-codex'] .codex-provider-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--color-edge, var(--color-rule));
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-facts > div {
+  display: contents;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-facts dt {
+  font-size: var(--text-body);
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-facts dd {
+  margin: 0;
+  min-width: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-card code {
+  padding: 1px 5px;
+  font-family: var(--font-code, monospace);
+  font-size: var(--text-body);
+  color: var(--color-ink);
+  background: var(--color-panel-raised, var(--color-bg));
+  border-radius: var(--radius-sm);
+}
+
+/* The device sign-in: two numbered steps, the code in a well, then the
+   wait with its countdown. */
+[data-iii-ui='provider-openai-codex'] .codex-provider-login {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-steps > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  background: var(--color-ink-ghost);
+  width: 22px;
+  height: 22px;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+  background: var(--color-surface-selected);
   border-radius: 9999px;
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-dot[data-active='true'] {
-  background: var(--color-ok);
+[data-iii-ui='provider-openai-codex'] .codex-provider-step-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-top: 1px;
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-action {
-  flex-wrap: wrap;
+[data-iii-ui='provider-openai-codex'] .codex-provider-step-body > p {
+  color: var(--color-ink);
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-codebox {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-top: 12px;
+  gap: 12px;
+  align-self: stretch;
+  padding: 8px 8px 8px 14px;
+  background: var(--color-panel-raised, var(--color-bg));
+  border: 1px solid var(--color-edge, var(--color-rule));
+  border-radius: var(--radius-lg);
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-login {
-  margin: 16px 0;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-login ol {
-  list-style: decimal;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-action:empty {
-  display: none;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-login .codex-provider-code {
-  font-size: 18px;
+[data-iii-ui='provider-openai-codex'] .codex-provider-codebox .codex-provider-code {
+  padding: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.08em;
+  background: none;
   user-select: all;
   overflow-wrap: anywhere;
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-card a {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-card a:hover {
-  color: var(--color-accent, var(--color-ink));
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-card a:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 3px;
-}
-
-[data-iii-ui='provider-openai-codex'] .codex-provider-account {
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
+[data-iii-ui='provider-openai-codex'] .codex-provider-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: var(--text-body);
   color: var(--color-ink-faint);
-  overflow-wrap: anywhere;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-wait-status,
+[data-iii-ui='provider-openai-codex'] .codex-provider-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-timer {
+  font-variant-numeric: tabular-nums;
 }
 
 [data-iii-ui='provider-openai-codex'] .codex-provider-card .codex-provider-help {
-  margin-top: 12px;
+  font-size: var(--text-body);
 }
 
-[data-iii-ui='provider-openai-codex'] .codex-provider-card .codex-provider-meta {
-  margin-top: 12px;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  color: var(--color-ink-ghost);
+/* The actions band: the main actions on the left, Log out on its own. */
+[data-iii-ui='provider-openai-codex'] .codex-provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px -16px 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--color-edge, var(--color-rule));
 }
 
-@container (min-width: 640px) {
-  [data-iii-ui='provider-openai-codex'] .codex-provider-card p,
-  [data-iii-ui='provider-openai-codex'] .codex-provider-card li,
-  [data-iii-ui='provider-openai-codex'] .codex-provider-action span {
-    font-size: 13px;
+[data-iii-ui='provider-openai-codex'] .codex-provider-actions:not(:has(button, a)) {
+  display: none;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-iii-ui='provider-openai-codex'] .codex-provider-action-group:empty {
+  display: none;
+}
+
+/* A narrow pane (the model picker's provider page): the secondary actions
+   keep their icon and tooltip and drop the word, so the band stays one row. */
+@container (max-width: 440px) {
+  [data-iii-ui='provider-openai-codex'] .codex-provider-collapsible .codex-provider-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  [data-iii-ui='provider-openai-codex'] .codex-provider-collapsible {
+    width: 32px;
+    padding-inline: 0;
+    justify-content: center;
   }
 }

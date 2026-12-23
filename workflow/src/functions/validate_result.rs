@@ -7,8 +7,8 @@
 //! (`configuration::observe_post_turn_hook`): a turn whose attempt submitted
 //! passes; otherwise a final message that is itself a valid JSON value passes
 //! (the older answer style), and anything else is denied with the reason, so the
-//! harness re-prompts the turn, at most `max_validation_retries` times. A turn that ends with a wake armed (`harness::status` `expects_wake`)
-//! is a parking turn and passes whatever it says; the woken turn that settles
+//! harness re-prompts the turn, at most `max_validation_retries` times. A turn that ends while observing (`harness::status` `observing`)
+//! is a parking turn and passes whatever it says; the turn the observer's notification starts, which settles
 //! the node is checked. Reconcile parses and checks the settled result again
 //! (`reconcile::json_node_outcome`), so this hook only corrects: it is bound
 //! `on_error: fail_open`, and every failed lookup lets the turn complete.
@@ -25,14 +25,14 @@ use crate::reconcile::{NOT_SUBMITTED, correction_reason, json_node_result, outpu
 pub const VALIDATE_RESULT_ID: &str = "workflow::validate-result";
 pub const VALIDATE_RESULT_DESC: &str = "Internal post_turn hook on workflow node sessions: a JSON node's turn that delivered no \
      result with workflow-result::submit (and whose final message is not a valid result either) \
-     is denied, so the harness re-prompts it; a turn that ends with a wake armed passes. Not \
+     is denied, so the harness re-prompts it; a turn that ends while observing passes. Not \
      called directly.";
 
 /// The corrective prompt the harness sends on a deny (`{reason}` is the deny reason).
 pub const RETRY_PROMPT: &str = "This workflow node is not settled: {reason}. Deliver the result by \
      calling workflow-result::submit with {\"result\": <the JSON value the node's output schema \
-     requires>}, then end the turn with one short line. If you are still waiting on work, arm a \
-     wake with harness::observe before ending the turn.";
+     requires>}, then end the turn with one short line. If you are still waiting on work, observe \
+     it with harness::observe before ending the turn.";
 
 /// The slice of the post_turn hook input this hook reads.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -61,7 +61,7 @@ pub async fn handle(
         Some((_, true)) => None,
         Some((output, false)) => {
             deny_reason(&output, event.result, || {
-                expects_wake(deps, &event.session_id)
+                session_observing(deps, &event.session_id)
             })
             .await
         }
@@ -74,15 +74,15 @@ pub async fn handle(
 }
 
 /// Why the turn's result does not settle a JSON node with contract `output`, or
-/// `None` when it passes. `expects_wake` is asked only for an invalid result.
-async fn deny_reason<W, Wf>(output: &Value, result: Value, expects_wake: W) -> Option<String>
+/// `None` when it passes. `observing` is asked only for an invalid result.
+async fn deny_reason<W, Wf>(output: &Value, result: Value, observing: W) -> Option<String>
 where
     W: FnOnce() -> Wf,
     Wf: Future<Output = bool>,
 {
     let error = json_node_result(output_schema(output), result).err()?;
-    // A parking turn ends on a status line; the woken turn that settles the node answers.
-    if expects_wake().await {
+    // A parking turn ends on a status line; the notified turn that settles the node answers.
+    if observing().await {
         return None;
     }
     Some(correction_reason(
@@ -99,7 +99,7 @@ where
 /// submit is the one that may. Takes no run lock: a tick holds it across
 /// `harness::send`.
 pub(crate) async fn node_output(deps: &Deps, session_id: &str) -> Option<(Value, bool)> {
-    if !crate::functions::wake::is_workflow_session(session_id) {
+    if !crate::functions::advance::is_workflow_session(session_id) {
         return None;
     }
     let lookup = async {
@@ -127,8 +127,8 @@ pub(crate) async fn node_output(deps: &Deps, session_id: &str) -> Option<(Value,
     })
 }
 
-/// Whether the session still holds an armed wake. A failed read passes the turn.
-async fn expects_wake(deps: &Deps, session_id: &str) -> bool {
+/// Whether the session is still observing. A failed read passes the turn.
+async fn session_observing(deps: &Deps, session_id: &str) -> bool {
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     match deps
         .iii
@@ -140,7 +140,7 @@ async fn expects_wake(deps: &Deps, session_id: &str) -> bool {
         })
         .await
     {
-        Ok(status) => status["expects_wake"].as_bool().unwrap_or(false),
+        Ok(status) => crate::reconcile::session_observing(&status),
         Err(e) => {
             tracing::warn!(session_id, error = %e, "validate-result: harness::status failed; passing the turn");
             true
@@ -156,12 +156,12 @@ mod tests {
         json!({"type": "json", "schema": {"type": "object", "required": ["answer"]}})
     }
 
-    /// The deny reason and whether `expects_wake` was asked.
-    async fn reason(result: Value, armed: bool) -> (Option<String>, bool) {
+    /// The deny reason and whether `observing` was asked.
+    async fn reason(result: Value, observing: bool) -> (Option<String>, bool) {
         let asked = std::cell::Cell::new(false);
         let reason = deny_reason(&output(), result, || {
             asked.set(true);
-            std::future::ready(armed)
+            std::future::ready(observing)
         })
         .await;
         (reason, asked.get())
@@ -227,5 +227,6 @@ mod tests {
             json!({"decision": "continue"})
         );
         assert!(RETRY_PROMPT.contains("{reason}"));
+        assert!(RETRY_PROMPT.contains("observe it with harness::observe"));
     }
 }

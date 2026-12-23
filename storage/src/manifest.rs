@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 
-const DESCRIPTION: &str = "Object storage across AWS S3, GCS, Cloudflare R2, and a native local filesystem backend. Streamed uploads, signed URLs, and observable object change events.";
+const DESCRIPTION: &str = "Object storage across AWS S3, GCS, Cloudflare R2, a native local filesystem backend, and buckets served by another worker. Streamed uploads, signed URLs, and observable object change events.";
 
 #[derive(Serialize)]
 pub struct ModuleManifest {

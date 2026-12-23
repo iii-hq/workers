@@ -27,6 +27,12 @@ on:
       runner:
         required: true
         type: string
+      # The pinned image a glibc target builds in (deployment_targets.py,
+      # GLIBC_BUILD_IMAGE); empty builds on the runner itself.
+      container:
+        required: false
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -41,6 +47,7 @@ jobs:
   build:
     name: ${{ inputs.worker }} / ${{ inputs.unit }}
     runs-on: ${{ inputs.runner }}
+    container: ${{ inputs.container }}
     # Successful builds finish within 25 minutes. Without a cap, a stalled
     # apt mirror held paid release runners for the 6-hour default.
     timeout-minutes: 60
@@ -54,6 +61,23 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A job container starts bare. Give it what the steps below expect of a
+      # runner (git before the checkout, so the checkout is a repository).
+      - name: Prepare the build container
+        if: inputs.container != ''
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            sudo git ca-certificates curl jq python3 build-essential pkg-config lsb-release xz-utils zstd unzip
+          # The container runs as root over a workspace the runner's user owns.
+          # actions/checkout trusts it only in a temporary HOME it drops again,
+          # so every later git call (the SSH rewrite, the build's rev-parse)
+          # would refuse it as dubious ownership. Trust it for the whole job.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          getconf GNU_LIBC_VERSION
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: runner.os != 'Windows' || inputs.worker != 'voice'
         with:
@@ -218,7 +242,8 @@ jobs:
         if: inputs.kind == 'rust-binary'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: release-${{ inputs.worker }}-${{ steps.metadata.outputs.toolchain_version }}-${{ inputs.target }}
+          # A build script cached from a newer glibc would not run in the container.
+          shared-key: release-${{ inputs.worker }}-${{ steps.metadata.outputs.toolchain_version }}-${{ inputs.target }}${{ inputs.container != '' && format('-{0}', inputs.container) || '' }}
           workspaces: ${{ inputs.worker }} -> target
 
       - name: Probe optional sccache backend

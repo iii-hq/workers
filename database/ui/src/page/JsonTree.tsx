@@ -10,7 +10,7 @@
  * same here as it does in the table it came from.
  */
 
-import { ChevronRight, Copy } from 'lucide-react'
+import { ChevronRight, Copy } from '@iii-workers/icons'
 import { useState } from 'react'
 import { cellText } from '../lib/grid-cursor'
 

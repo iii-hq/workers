@@ -64,11 +64,15 @@ pub fn temp_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 /// An executable `/bin/sh` script with `body`, in a fresh directory; its path.
+/// Another process writes it: a file this one had open for writing can't run
+/// (ETXTBSY) while a process another test just started still holds it.
 pub fn script(body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = temp_dir("provider-antigravity-script").join("agy");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = path.with_extension("txt");
+    std::fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let mut install = std::process::Command::new("install");
+    let installed = install.args(["-m", "755"]).arg(&text).arg(&path).status();
+    assert!(installed.unwrap().success());
     path.to_string_lossy().into_owned()
 }
 

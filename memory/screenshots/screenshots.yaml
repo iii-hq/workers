@@ -1,0 +1,52 @@
+# Store screenshots of the memory worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). Each comes from the iii app over a
+# made-up memory of 46 sentences about Ana, acme/shop and acme/site, dark on
+# black. A phone's status bar says 14:26, and nothing else. A caption says what
+# the person gets, in up to 28 letters and without a period at its end.
+#
+# The iPhone's and the iPad's are still to come, and go after the Android
+# phone's and before the computer's. The first picture is the worker's cover: a
+# phone's, that can be read there.
+#
+# What each shows:
+#   book     the opening: the sentences about you, the most said ones larger
+#   today    the five of today, one at a time, with "That's right" under the
+#            first
+#   ask      "Why did the stock sync fail?" typed, and what the chat is told
+#            with it, word for word
+#   learnt   the last seven days on a computer: which chat taught what to which
+#            place, and each memory beside it
+#   knows    all of it as a table, and the memory picked beside it
+#   told     the same question on a computer: what is told, why, and what came
+#            close
+#
+- file: android-book.webp
+  platform: android
+  caption: What it knows about you
+- file: android-today.webp
+  platform: android
+  caption: What is new today
+- file: android-ask.webp
+  platform: android
+  caption: What it would be told
+# - file: iphone-book.webp
+#   platform: iphone
+#   caption: What it knows about you
+# - file: iphone-today.webp
+#   platform: iphone
+#   caption: What is new today
+# - file: iphone-ask.webp
+#   platform: iphone
+#   caption: What it would be told
+# - file: ipad-learnt.webp
+#   platform: ipad
+#   caption: What each chat taught it
+- file: mac-learnt.webp
+  platform: mac
+  caption: What each chat taught it
+- file: mac-knows.webp
+  platform: mac
+  caption: What it knows about you
+- file: mac-told.webp
+  platform: mac
+  caption: What it would be told

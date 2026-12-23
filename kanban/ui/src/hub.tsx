@@ -13,7 +13,7 @@ import {
   ShadcnTabsList,
   ShadcnTabsTrigger,
 } from '@iii-dev/console-ui'
-import { ChevronsUpDown, Columns3, Folders, LayoutGrid, Milestone, Network, Plus } from 'lucide-react'
+import { ChevronsUpDown, Columns3, LayoutGrid, Milestone, Network, Plus } from '@iii-workers/icons'
 import { useState } from 'react'
 import { FolderGlyph } from './plan/parts'
 import type { ProjectView } from './shared'
@@ -76,7 +76,7 @@ export function ProjectSwitcher({
             type="button"
             variant="ghost"
           >
-            {value ? <FolderGlyph color={value.color} /> : <Folders size={16} />}
+            <FolderGlyph color={value?.color ?? null} />
             <span className="kb-hub-switcher__name">{value?.name ?? 'All projects'}</span>
             <ChevronsUpDown className="kb-hub-switcher__chevron" size={16} />
           </ShadcnButton>
@@ -92,7 +92,7 @@ export function ProjectSwitcher({
         >
           <ShadcnDropdownMenuGroup>
             <ShadcnDropdownMenuRadioItem className="kb-menu__row" value={ALL}>
-              <Folders size={16} />
+              <FolderGlyph color={null} />
               <span className="kb-menu__label">All projects</span>
               <span className="kb-menu__hint">{totals}</span>
             </ShadcnDropdownMenuRadioItem>

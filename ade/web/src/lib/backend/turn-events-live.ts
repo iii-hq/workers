@@ -25,6 +25,7 @@ const TURN_COMPLETED_HANDLER = 'iii::console::turn_completed'
 const TURN_STARTED_HANDLER = 'iii::console::turn_started'
 const MESSAGE_QUEUED_HANDLER = 'iii::console::message_queued'
 const OBSERVERS_CHANGED_HANDLER = 'iii::console::observers_changed'
+const ANY_OBSERVERS_CHANGED_HANDLER = 'iii::console::observers_changed_any'
 const ASK_CHANGED_HANDLER = 'iii::console::ask_changed'
 const ON_TURN_COMPLETED_FN = 'harness::on-turn-completed'
 const ON_TURN_STARTED_FN = 'harness::on-turn-started'
@@ -152,6 +153,30 @@ export function startObserversChangedSubscription(
     sessionId,
     onChanged,
   )
+}
+
+/**
+ * Observe `harness::on-observers-changed` for every session: the chat list's
+ * doorbell to refetch `harness::observers::waiting`. Its own handler id, so
+ * the per-session streams above never see these deliveries. Returns a cleanup.
+ */
+export function startAnyObserversChangedSubscription(
+  client: ClientSubset,
+  onChanged: () => void,
+): () => void {
+  const off = client.on(ANY_OBSERVERS_CHANGED_HANDLER, () => onChanged())
+  const offObserver = client.observe(
+    { function_id: ON_OBSERVERS_CHANGED_FN },
+    `${ANY_OBSERVERS_CHANGED_HANDLER}::${client.browserId}`,
+  )
+  return () => {
+    off()
+    try {
+      offObserver()
+    } catch {
+      // SDK already disposed; nothing to do.
+    }
+  }
 }
 
 /**

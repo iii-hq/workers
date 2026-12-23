@@ -16,7 +16,7 @@ esac
 
 
 def recipe():
-    block = (KIT / "agents/workflow-verifier.md").read_text().split("## Stack recipe", 1)[1].split("```\n", 2)[1]
+    block = (KIT / "agents/workflow-verifier-batch.md").read_text().split("## Stack recipe", 1)[1].split("```\n", 2)[1]
     return dict(re.findall(r"^(P|SWEEP|UP|WAIT|CALL): (.+)$", block, re.M))
 
 

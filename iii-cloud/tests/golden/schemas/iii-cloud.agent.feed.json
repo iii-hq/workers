@@ -5,6 +5,16 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "description": "`iii-cloud::agent::feed` input.",
+    "properties": {
+      "handoff_id": {
+        "default": null,
+        "description": "The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
     "title": "AgentFeedRequest",
     "type": "object"
   },
@@ -14,23 +24,29 @@
       "FeedAsk": {
         "description": "A question of the agent's that is open (`harness::ask`).",
         "properties": {
-          "answerable": {
-            "description": "One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.",
-            "type": "boolean"
-          },
           "choices": {
             "items": {
               "$ref": "#/definitions/FeedChoice"
             },
             "type": "array"
           },
+          "header": {
+            "default": "",
+            "description": "The first question's header: its answer names it.",
+            "type": "string"
+          },
           "more": {
             "default": [],
-            "description": "The ask's other questions, for the page to show read-only: an ask with more than one is answered in the chat.",
+            "description": "The ask's other questions, answered together with the first in one `answers` list.",
             "items": {
               "$ref": "#/definitions/FeedQuestion"
             },
             "type": "array"
+          },
+          "multi_select": {
+            "default": false,
+            "description": "The first question takes several picks.",
+            "type": "boolean"
           },
           "question": {
             "type": "string"
@@ -40,7 +56,6 @@
           }
         },
         "required": [
-          "answerable",
           "choices",
           "question",
           "question_id"
@@ -73,11 +88,11 @@
         "description": "One compact line of the agent's chat, secrets redacted.",
         "properties": {
           "id": {
-            "description": "The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.",
+            "description": "The chat entry's id (a call line: its call's id); the page keeps the newest it has seen.",
             "type": "string"
           },
           "path": {
-            "description": "A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
+            "description": "A call line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
             "type": [
               "string",
               "null"
@@ -105,6 +120,14 @@
               "$ref": "#/definitions/FeedChoice"
             },
             "type": "array"
+          },
+          "header": {
+            "default": "",
+            "type": "string"
+          },
+          "multi_select": {
+            "default": false,
+            "type": "boolean"
           },
           "question": {
             "type": "string"

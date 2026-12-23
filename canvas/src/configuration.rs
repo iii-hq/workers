@@ -50,9 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Canvas",
-        "description": "Limits for storing diagrams: the size ceiling on one canvas source \
-                        (mermaid text or an excalidraw scene) and the cap on how many records \
-                        one canvas::list response returns.",
+        "description": "Canvas size limits.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

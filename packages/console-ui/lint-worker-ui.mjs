@@ -22,9 +22,10 @@ export const rules = Object.freeze({
   'icon-size': ['error', 'application icons are 16px'],
   'accent-selection': ['error', 'selection is neutral: --color-surface-selected + --color-ink (+ --color-edge)'],
   'no-inline-svg': ['warning', 'import from lucide-react'],
-  radius: ['warning', 'one 6px radius'],
+  radius: ['warning', 'use var(--radius-sm|md|lg|xl|2xl) (the preset scale)'],
   'font-family': ['warning', 'use --font-sans/--font-mono/--font-code'],
   'font-size': ['warning', 'UI text floor is 11px'],
+  'font-weight': ['error', 'use var(--font-weight-normal|medium|semibold); there is no bold'],
   'case-transform': ['warning', 'use the Eyebrow/.iii-ui-eyebrow recipe; no case transforms on interface copy'],
   'focus-stroke': ['warning', 'use --color-rule-focus'],
   shadow: ['warning', 'elevation is --shadow-raised/floating/lift/keycap'],
@@ -36,7 +37,7 @@ export const rules = Object.freeze({
 })
 
 const SELECTION_RE = /selected|\.active\b|current|is-on|is-active|aria-selected|aria-current|data-selected|data-state=/
-const RADIUS_OK = /^(?:0|0px|6px|9999px|50%|inherit|initial|unset|var\(--radius-[\w-]+\))$/
+const RADIUS_OK = /^(?:0|0px|1px|2px|999px|9999px|50%|100%|inherit|initial|unset|var\(--radius(?:-[\w-]+)?\))$/
 const ICON_SIZE_RES = [
   // Mirrors ade/web/src/lib/icon-size-conformance.test.ts.
   /<[A-Z][^>]*\bsize=(?:\{(?:[0-9]|1[0-5])\}|["'](?:[0-9]|1[0-5])["'])/g,
@@ -160,6 +161,7 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
             const rem = value.match(/^(\d*\.?\d+)rem$/)
             if ((px && +px[1] < 11) || (rem && +rem[1] < 0.6875)) report('font-size', index, decl)
           }
+          if (prop === 'font-weight' && !/^(?:var\(--font-weight-(?:normal|medium|semibold)\)|inherit|initial|unset)(?:\s*!important)?$/.test(value)) report('font-weight', index, decl)
           if (prop === 'text-transform' && /uppercase|lowercase|capitalize/.test(value)) report('case-transform', index, decl)
           if (focus && /^(?:outline|box-shadow|border)/.test(prop) && value.includes('var(--color-accent')) report('focus-stroke', index, decl)
           if (prop === 'box-shadow') {

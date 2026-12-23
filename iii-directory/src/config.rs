@@ -42,8 +42,17 @@ pub const DEFAULT_GLOBAL_AGENTS_FOLDER: &str = "~/.iii/agents";
 pub const DEFAULT_AGENTS_SKILLS_FOLDER: &str = ".agents/skills";
 
 /// User-global root for agent skills (the home-directory side of the
-/// `~/.agents/skills` convention). Read-only; never written by this worker.
+/// `~/.agents/skills` convention). Only read here; kits copy skills there
+/// through [`DEFAULT_KIT_AGENTS_SKILLS_FOLDER`].
 pub const DEFAULT_GLOBAL_AGENTS_SKILLS_FOLDER: &str = "~/.agents/skills";
+
+/// Where kits install their Claude Code skills (Claude Code's user-level
+/// skills folder).
+pub const DEFAULT_CLAUDE_SKILLS_FOLDER: &str = "~/.claude/skills";
+
+/// Where kits install the same skills for every other coding agent: the
+/// user-level folder of the `~/.agents/skills` convention.
+pub const DEFAULT_KIT_AGENTS_SKILLS_FOLDER: &str = "~/.agents/skills";
 
 fn default_skills_folder() -> String {
     iii_worker_paths::default_path(DEFAULT_SKILLS_FOLDER)
@@ -71,6 +80,16 @@ fn default_global_agents_skills_folder() -> String {
     // Kept `~`-prefixed (not pre-resolved): resolve_path expands it at use
     // time, so the default follows the user's home, never the compose dir.
     DEFAULT_GLOBAL_AGENTS_SKILLS_FOLDER.to_string()
+}
+
+fn default_claude_skills_folder() -> Option<String> {
+    // Kept `~`-prefixed (not pre-resolved): resolve_path expands it at use
+    // time, so the default follows the user's home, never the compose dir.
+    Some(DEFAULT_CLAUDE_SKILLS_FOLDER.to_string())
+}
+
+fn default_kit_agents_skills_folder() -> Option<String> {
+    Some(DEFAULT_KIT_AGENTS_SKILLS_FOLDER.to_string())
 }
 
 fn default_registry_url() -> String {
@@ -297,14 +316,40 @@ pub struct SkillsConfig {
     #[serde(default = "default_agents_skills_folder")]
     pub agents_skills_folder: String,
 
-    /// Read-only root for USER-GLOBAL agent skills — the home-directory side
+    /// Root for reading USER-GLOBAL agent skills — the home-directory side
     /// of the `~/.agents/skills` convention, shared by every project on the
-    /// machine. Same shallow `<skill>/SKILL.md` scan and read-only contract
-    /// as `agents_skills_folder`; a namespace present there (or under
+    /// machine. Same shallow `<skill>/SKILL.md` scan as
+    /// `agents_skills_folder`; a namespace present there (or under
     /// `skills_folder` / `local_skills_folder`) shadows the same namespace
-    /// here. Supports the same three resolution forms as `skills_folder`.
+    /// here. The copies kits install there (`kit_agents_skills_folder`) are
+    /// not listed: a project sees a kit's skills through its own install.
+    /// Supports the same three resolution forms as `skills_folder`.
     #[serde(default = "default_global_agents_skills_folder")]
     pub global_agents_skills_folder: String,
+
+    /// Where kits install their Claude Code skills (a kit's
+    /// `skills/claude-code/<name>/` folders become `<this>/<name>/SKILL.md`
+    /// plus the skill's other files, recorded in `kits.lock` as
+    /// `claude-skills/<name>/…`). Default `~/.claude/skills`, Claude Code's
+    /// user-level folder on the host this worker runs on, used only when
+    /// Claude Code is on that machine (`~/.claude` exists); any other folder
+    /// is always used. `null` or `""`
+    /// disables the target: plans then leave those files out. Supports the
+    /// same three resolution forms as `skills_folder` (a relative path such
+    /// as `.claude/skills` gives project-scoped Claude Code skills).
+    /// Hot-reloadable.
+    #[serde(default = "default_claude_skills_folder")]
+    pub claude_skills_folder: Option<String>,
+
+    /// Where kits install the same skills for the other coding agents on
+    /// this machine (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi, …):
+    /// the folder of the `~/.agents/skills` convention, recorded in
+    /// `kits.lock` as `agents-skills/<name>/…`. The default is used only when
+    /// one of them (or `~/.agents`) is on the machine; any other folder is
+    /// always used. `null` or `""` disables the target. Supports the same
+    /// three resolution forms as `skills_folder`. Hot-reloadable.
+    #[serde(default = "default_kit_agents_skills_folder")]
+    pub kit_agents_skills_folder: Option<String>,
 
     /// Workers registry base URL — used by `directory::skills::download`
     /// and the `directory::registry::*` proxies when a `worker=` source
@@ -343,7 +388,9 @@ pub struct SkillsConfig {
     /// When `true` (default), the worker runs a boot-time reconcile to
     /// auto-download skills for `compose::status` workers that are missing
     /// from the global skills folder, and runs it again whenever a worker
-    /// connects (it observes `engine::on-workers-changed`).
+    /// connects (it observes `engine::on-workers-changed`). In a project
+    /// Compose runs it also installs the base kit (`iii/base`) by itself,
+    /// once, unless the project removed it.
     #[serde(default = "default_auto_download")]
     pub auto_download: bool,
 
@@ -478,6 +525,8 @@ impl Default for SkillsConfig {
             global_agents_folder: default_global_agents_folder(),
             agents_skills_folder: default_agents_skills_folder(),
             global_agents_skills_folder: default_global_agents_skills_folder(),
+            claude_skills_folder: default_claude_skills_folder(),
+            kit_agents_skills_folder: default_kit_agents_skills_folder(),
             registry_url: default_registry_url(),
             registry_web_url: None,
             download_timeout_ms: default_download_timeout_ms(),
@@ -557,6 +606,19 @@ impl SkillsConfig {
         roots
     }
 
+    /// Absolute Claude Code skills folder kits install into; `None` when the
+    /// target is disabled (`claude_skills_folder: null` or empty).
+    pub fn resolved_claude_skills_folder(&self) -> Option<PathBuf> {
+        optional_folder(self.claude_skills_folder.as_deref())
+    }
+
+    /// Absolute folder kits install the other coding agents' skills into;
+    /// `None` when the target is disabled (`kit_agents_skills_folder: null`
+    /// or empty).
+    pub fn resolved_kit_agents_skills_folder(&self) -> Option<PathBuf> {
+        optional_folder(self.kit_agents_skills_folder.as_deref())
+    }
+
     /// Registry base URL with any trailing slash trimmed so callers can
     /// build URLs as `format!("{base}/w/{worker}/skills")`.
     pub fn registry_base(&self) -> &str {
@@ -633,6 +695,14 @@ impl SkillsConfig {
     pub fn into_shared(self) -> SharedConfig {
         Arc::new(ArcSwap::from_pointee(self))
     }
+}
+
+/// A folder setting that `null` or `""` turns off.
+fn optional_folder(value: Option<&str>) -> Option<PathBuf> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(iii_worker_paths::resolve_path)
 }
 
 /// Restart-requiring subset of [`SkillsConfig`] (see [`SkillsConfig::topology`]).
@@ -1019,6 +1089,60 @@ auto_download: false
         // If it doesn't, the warning fallback is exercised instead.
         if let Some(home) = dirs::home_dir() {
             assert_eq!(cfg.resolved_skills_folder(), home.join(".iii/skills"),);
+        }
+    }
+
+    #[test]
+    fn claude_skills_folder_defaults_to_claude_codes_and_can_be_disabled() {
+        let cfg = SkillsConfig::default();
+        assert_eq!(
+            cfg.claude_skills_folder.as_deref(),
+            Some("~/.claude/skills")
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                cfg.resolved_claude_skills_folder(),
+                Some(home.join(".claude/skills"))
+            );
+        }
+        let off = SkillsConfig::from_yaml("claude_skills_folder: null\n").unwrap();
+        assert_eq!(off.resolved_claude_skills_folder(), None);
+        let empty = SkillsConfig::from_yaml("claude_skills_folder: \"\"\n").unwrap();
+        assert_eq!(empty.resolved_claude_skills_folder(), None);
+        let missing = SkillsConfig::from_yaml("auto_download: false\n").unwrap();
+        assert_eq!(
+            missing.claude_skills_folder.as_deref(),
+            Some("~/.claude/skills")
+        );
+        let abs = SkillsConfig::from_yaml("claude_skills_folder: /tmp/cs\n").unwrap();
+        assert_eq!(
+            abs.resolved_claude_skills_folder(),
+            Some(PathBuf::from("/tmp/cs"))
+        );
+        // Hot-reloadable: not part of the restart topology.
+        assert_eq!(cfg.topology(), off.topology());
+    }
+
+    #[test]
+    fn kit_agents_skills_folder_defaults_to_the_shared_one_and_can_be_disabled() {
+        let cfg = SkillsConfig::default();
+        assert_eq!(
+            cfg.kit_agents_skills_folder.as_deref(),
+            Some("~/.agents/skills")
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                cfg.resolved_kit_agents_skills_folder(),
+                Some(home.join(".agents/skills"))
+            );
+        }
+        for off in ["null", "\"\""] {
+            let off =
+                SkillsConfig::from_yaml(&format!("kit_agents_skills_folder: {off}\n")).unwrap();
+            assert_eq!(off.resolved_kit_agents_skills_folder(), None);
+            // Turning one off leaves the other, and needs no restart.
+            assert!(off.resolved_claude_skills_folder().is_some());
+            assert_eq!(cfg.topology(), off.topology());
         }
     }
 

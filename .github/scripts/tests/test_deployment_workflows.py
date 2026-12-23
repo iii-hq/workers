@@ -126,6 +126,37 @@ def test_release_build_validates_rust_targets_and_oci_platforms():
     assert '(.target // .platform // "none") == $target' in text
 
 
+def test_glibc_targets_build_in_the_container_the_matrix_names():
+    # The glibc a binary needs is the build system's; the matrix pins it
+    # (deployment_targets.GLIBC_BUILD_IMAGE) instead of the runner pool's image.
+    build = yaml.safe_load(body(BUILD))["jobs"]["build"]
+    assert build["with"]["container"] == "${{ matrix.container }}"
+
+    reusable = yaml.safe_load(body("_deploy-build.yml"))
+    assert reusable[True]["workflow_call"]["inputs"]["container"] == {
+        "required": False, "type": "string", "default": "",
+    }
+    job = reusable["jobs"]["build"]
+    assert job["container"] == "${{ inputs.container }}"
+    # The bare image gets git before the checkout, or the checkout is no repository.
+    prepare, checkout = job["steps"][:2]
+    assert prepare["name"] == "Prepare the build container"
+    assert prepare["if"] == "inputs.container != ''"
+    for tool in ("sudo", "git", "python3", "jq", "build-essential", "lsb-release"):
+        assert tool in prepare["run"]
+    # Root in the container over the runner user's workspace: without a trust
+    # that outlives the checkout's temporary HOME, `git config --local` and
+    # `git rev-parse HEAD` refuse the checkout (operation b95baf87, 2026-12-14).
+    assert 'git config --system --add safe.directory "$GITHUB_WORKSPACE"' in prepare["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    # Rust caches restored from a runner image with a newer glibc hold build
+    # scripts the container cannot run.
+    cache = next(step for step in job["steps"] if step.get("name") == "Cache Rust build")
+    assert cache["with"]["shared-key"].endswith(
+        "${{ inputs.container != '' && format('-{0}', inputs.container) || '' }}"
+    )
+
+
 def test_aarch64_gnu_unit_points_capng_at_the_arm64_library():
     # capng's build.rs reads only LIBCAPNG_LIB_PATH; LIBRARY_PATH alone may not link.
     text = body("_deploy-build.yml")
@@ -331,13 +362,19 @@ def test_build_manifest_is_attested_and_only_written_after_every_upload_succeeds
     assert "if" not in manifest
     assert "always()" not in str(manifest)
     steps = manifest["steps"]
-    attest = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
-    assert attest["with"] == {"subject-path": "manifest.json"}
+    attest, again = [step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@")]
+    assert attest["with"] == again["with"] == {"subject-path": "manifest.json"}
+    assert attest["uses"] == again["uses"]
+    # Only the first try may fail softly; the retry runs only after it failed
+    # and its own failure fails the job, so no manifest goes out unattested.
+    assert attest["continue-on-error"] is True and attest["id"] == "attest"
+    assert again["if"] == "steps.attest.outcome == 'failure'"
+    assert "continue-on-error" not in again
     upload = next(step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@"))
     assert upload["with"]["name"] == "build-manifest"
     assert upload["with"]["path"] == "manifest.json"
     assert upload["with"]["if-no-files-found"] == "error"
     assert upload["with"]["retention-days"] == 90
-    assert steps.index(attest) < steps.index(upload)
+    assert steps.index(attest) < steps.index(again) < steps.index(upload)
     for name in ("resolve", "assemble", "upload"):
         assert "always()" not in str(workflow["jobs"][name]), name

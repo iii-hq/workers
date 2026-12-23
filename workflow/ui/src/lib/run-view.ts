@@ -45,6 +45,9 @@ const nodeDetailSchema = z
     finished_at: count,
     last_generate_at: count,
     harness_status: z.string().nullish(),
+    /** The session is observing: it waits on an observer's notification. */
+    observing: z.boolean().nullish(),
+    /** Deprecated alias of `observing`, sent by workers built before the rename. */
     expects_wake: z.boolean().nullish(),
     /** The longest `depends_on` path from a source: orders waiting nodes. */
     depth: count,
@@ -143,7 +146,7 @@ export interface WorkflowNodeView {
   startedAt?: number
   finishedAt?: number
   lastGenerateAt?: number
-  /** Running, its session waiting on an armed wake. */
+  /** Running, its session observing (waiting on an observer's notification). */
   parked: boolean
   /** Running, its turn waiting on deferred calls: quiet, not idle. */
   awaitingFunctions: boolean
@@ -245,7 +248,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         startedAt: detail.started_at ?? undefined,
         finishedAt: detail.finished_at ?? undefined,
         lastGenerateAt: detail.last_generate_at ?? undefined,
-        parked: detail.state === 'running' && detail.expects_wake === true,
+        parked: detail.state === 'running' && (detail.observing === true || detail.expects_wake === true),
         awaitingFunctions: detail.harness_status === 'awaiting_functions',
         tokens: usageTokens(detail.usage),
         costUsd: detail.usage?.cost_usd ?? null,

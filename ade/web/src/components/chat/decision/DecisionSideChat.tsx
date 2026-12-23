@@ -1,8 +1,8 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Lock, X } from 'lucide-react'
+import { Lock, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChatView } from '@/components/chat/ChatView'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -75,12 +75,12 @@ export function DecisionSideChat({
   }, [contextUsage, sourceId])
   const watch = ctx?.watchConversation
   useEffect(() => watch?.(sessionId), [sessionId, watch])
-  const conversation = ctx?.conversations.find((row) => row.id === sessionId)
+  const records = ctx?.conversationRecords ?? ctx?.conversations
+  const conversation = records?.find((row) => row.id === sessionId)
   // A side chat is created by session::fork or session::create, so it starts
   // without a model and would open on "Choose model". It takes the asker's
   // model, else the model a new chat would start on.
-  const sourceModel =
-    ctx?.conversations.find((row) => row.id === sourceId)?.model ?? null
+  const sourceModel = records?.find((row) => row.id === sourceId)?.model ?? null
   const options = ctx?.modelOptions
   const setModel = ctx?.setModel
   const needsModel = Boolean(conversation && !conversation.model)
@@ -254,16 +254,23 @@ export function DecisionSideChatPanel({
           </span>
         </div>
         <div className="decision-side-chat-actions">
+          {/* Keep gives way (its label truncates) before the ✕ ever does. */}
           <Button
-            variant="ghost"
-            size="sm"
+            variant="quiet"
             disabled={!canKeep || kept || keeping}
             aria-pressed={kept}
             onClick={onKeep}
+            className="min-w-0 shrink"
           >
-            {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            <span className="truncate">
+              {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+            </span>
           </Button>
-          <IconButton label="Close the side chat" onClick={onClose}>
+          <IconButton
+            label="Close the side chat"
+            onClick={onClose}
+            className="shrink-0"
+          >
             <X className="size-4" />
           </IconButton>
         </div>
@@ -308,8 +315,7 @@ export function DecisionSideChatPanel({
             />
           ) : null}
           <Button
-            variant="pill"
-            size="sm"
+            variant="secondary"
             title="Uses selected text, or the latest reply."
             disabled={!onUseAnswer || (!held && !proposal)}
             onClick={() => {

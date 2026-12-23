@@ -35,6 +35,16 @@ pub struct UpdateMessageRequest {
     /// value. The entry's `timestamp` (append time, the ordering anchor)
     /// never changes.
     pub timestamp: Option<i64>,
+    /// Who served an `assistant` message: the provider the router resolved.
+    /// The final write of a streamed reply sends it, because the placeholder
+    /// appended before generation may not know it (a turn that names only a
+    /// model). Omit or send empty to keep the stored value.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The model that served an `assistant` message, as the provider named
+    /// it. Same rules as `provider`.
+    #[serde(default)]
+    pub model: Option<String>,
     /// Optimistic concurrency: when supplied and it does not match the
     /// entry's current revision, nothing is written and
     /// `{ updated: false, revision }` returns the current revision.

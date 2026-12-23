@@ -1,0 +1,97 @@
+{
+  "function_id": "harness::todo",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TodoItem": {
+        "properties": {
+          "detail": {
+            "description": "What to do in the step and how to tell it is done, one line, up to 300 characters.",
+            "maxLength": 300,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "The phase the step belongs to, one line, up to 40 characters.",
+            "maxLength": 40,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The step, one line, up to 120 characters.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/definitions/TodoStatus"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "TodoStatus": {
+        "description": "Where a step stands: pending, in_progress or completed.",
+        "enum": [
+          "pending",
+          "in_progress",
+          "completed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "items": {
+        "description": "The whole list, in order, up to 50 items; it replaces the previous one.",
+        "items": {
+          "$ref": "#/definitions/TodoItem"
+        },
+        "maxItems": 50,
+        "type": "array"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "TodoRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "completed": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "in_progress": {
+        "description": "Labels of the items in progress, in list order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "total": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "completed",
+      "ok",
+      "total"
+    ],
+    "title": "TodoResponse",
+    "type": "object"
+  }
+}

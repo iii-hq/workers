@@ -861,33 +861,475 @@ async fn the_runs_env_is_written_only_where_git_says_it_is_untracked() {
     let w = world(false, "developer").await;
     put_ok(&w.server).await;
     let mut sel = iii_cloud::check::selected(&w.h.ctx).unwrap();
-    let write = |sel: iii_cloud::check::Selected| {
+    let write = |sel: iii_cloud::check::Selected, name: &'static str| {
         let ctx = w.h.ctx.clone();
         async move {
-            iii_cloud::secret::write_value(
+            let w = iii_cloud::secret::write_value(
                 &ctx,
                 &sel,
-                "GH_TOKEN",
+                name,
                 "secret",
                 "v-1",
                 Some(MANIFEST),
                 true,
             )
-            .await
-            .local
+            .await;
+            (w.local, w.skipped)
         }
     };
-    assert_eq!(write(sel.clone()).await, LocalOutcome::Set);
+    assert_eq!(
+        write(sel.clone(), "GH_TOKEN").await,
+        (LocalOutcome::Set, None)
+    );
+    // A name the run here does not read (it has its own default): iii cloud only, and said so.
+    assert_eq!(
+        write(sel.clone(), "RELEASE_SHA").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::NotRead))
+    );
     // Tracked: left alone.
     git(&w.ws, &["add", "api/.env"]);
-    assert_eq!(write(sel.clone()).await, LocalOutcome::Skipped);
-    // No repository at all: unknown, so not written either.
+    assert_eq!(
+        write(sel.clone(), "GH_TOKEN").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::Tracked))
+    );
+    // No repository at all: unknown, so not written either, and not called "tracked".
     let plain = w.checkout.parent().unwrap().join("plain");
     std::fs::create_dir_all(plain.join("api")).unwrap();
     std::fs::write(plain.join(MANIFEST), COMPOSE).unwrap();
     sel.workspace = plain.clone();
-    assert_eq!(write(sel).await, LocalOutcome::Skipped);
+    assert_eq!(
+        write(sel, "GH_TOKEN").await,
+        (LocalOutcome::Skipped, Some(LocalSkip::NoRepository))
+    );
     assert!(!plain.join("api/.env").exists());
+}
+
+/// An env file the repository does not commit (a gitignored `.env`) with its example committed beside it:
+/// iii cloud delivers each name of the example to the container once it is saved (`ENV_FILE_MISSING`), so
+/// the values card asks for them, the agent may ask for one, and a value typed for one reaches the run's
+/// `.env`, the file compose reads. easy-ponto's keys were in such a file and the page said every name was set.
+#[tokio::test]
+async fn an_uncommitted_env_files_example_names_are_values_the_container_needs() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: [./.env]\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n  web:\n    worker: path://./workers/web\n    env_file: ./web.env\n  vm:\n    worker: package://sandbox-libkrun\n    env_file: ./vm.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    std::fs::write(
+        w.ws.join("api/.env.example"),
+        "# the app's keys\nAPP_KEY=\nexport SIGNING_KEY=\"\"\nIII_URL=ws://x\nIII_CLOUD_TOKEN=x\nIII_TELEMETRY_ENABLED=false\nbad-name=1\nAPP_KEY=again\nGH_TOKEN=\n",
+    )
+    .unwrap();
+    // A committed env file: its names come from the file itself, never asked for.
+    std::fs::write(w.ws.join("api/web.env"), "FROM_FILE=1\n").unwrap();
+    std::fs::write(w.ws.join("api/web.env.example"), "FROM_EXAMPLE=\n").unwrap();
+    // The sandbox adapter's env file: the cloud leaves the adapter out before it reads anything.
+    std::fs::write(w.ws.join("api/vm.env.example"), "VM_ONLY=\n").unwrap();
+    git(
+        &w.ws,
+        &[
+            "add",
+            "api/web.env",
+            "api/web.env.example",
+            "api/.env.example",
+            "api/vm.env.example",
+        ],
+    );
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["GH_TOKEN", "APP_KEY", "SIGNING_KEY"]);
+    let key = item(&v, "APP_KEY");
+    assert_eq!(key.need, Need::Required);
+    assert_eq!(key.containers, ["api"]);
+    assert_eq!(key.line, Some(4), "the env_file line");
+    // The agent may ask the person for one: the file reads it through the env file.
+    iii_cloud::secret::ask(&w.h.ctx, ask_of("APP_KEY", None))
+        .await
+        .unwrap();
+    put_ok(&w.server).await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([
+            {"name": "APP_KEY", "from": "typed", "type": "secret", "value": "typed-app-key-0005"}
+        ])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    let env = std::fs::read_to_string(w.ws.join("api/.env")).unwrap();
+    assert!(env.contains("APP_KEY=typed-app-key-0005"), "{env}");
+    let asked =
+        w.h.ctx
+            .store
+            .read(|s| s.secrets.iter().find(|r| r.name == "APP_KEY").cloned())
+            .unwrap();
+    assert_eq!(asked.local, Some(LocalOutcome::Set));
+    assert_eq!(asked.local_skipped, None);
+    // The run's own `.env` written there is not committed: the example still counts.
+    assert!(item(&read(&w).await, "SIGNING_KEY").need == Need::Required);
+    // A value reached iii cloud: a check made before now is not the plan a deploy would get.
+    assert!(w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)));
+}
+
+/// A name only an env file's example lists reaches its container from that env file, never from the compose process:
+/// the run here takes no value for it from the folder's `.env` files (`.env.production` included), and the values
+/// card does not say it comes from one. A `${NAME}` still does.
+#[tokio::test]
+async fn an_example_only_name_is_never_taken_from_the_folders_env_files() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n    environment:\n      GH_TOKEN: ${GH_TOKEN}\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    // Both names are in the folder's `.env.production` and `.env`.
+    std::fs::write(
+        w.ws.join("api/custom.env.example"),
+        "SLACK_CHANNEL=\nLOCAL_API=\n",
+    )
+    .unwrap();
+    git(&w.ws, &["add", "api/custom.env.example"]);
+    let env = EnvironmentInfo {
+        id: ENV.into(),
+        name: "test".into(),
+        production: false,
+        branch: "main".into(),
+        manifest: Some(MANIFEST.into()),
+        url: None,
+    };
+    let filled: Vec<String> =
+        iii_cloud::values::here_values(&w.checkout, &w.ws, Some(MANIFEST), &env, &[])
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect();
+    assert_eq!(filled, ["GH_TOKEN"]);
+    let v = read(&w).await;
+    assert_eq!(item(&v, "GH_TOKEN").here, Here::FromFile);
+    for name in ["SLACK_CHANNEL", "LOCAL_API"] {
+        // Its container takes it from its env file: nothing is needed from the run's `.env`.
+        assert_eq!(item(&v, name).here, Here::NotNeeded, "{name}");
+        assert_eq!(item(&v, name).here_file, None, "{name}");
+    }
+}
+
+/// iii cloud takes an env file's example from the repository: an ignored `.env.example` beside a committed
+/// `.env.sample` is not it, so the sample's names are the ones asked for.
+#[tokio::test]
+async fn an_ignored_example_gives_way_to_the_committed_one_after_it() {
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    std::fs::write(w.ws.join(".gitignore"), ".env\n.env.example\n").unwrap();
+    std::fs::write(w.ws.join("api/.env.example"), "LOCAL_ONLY=\n").unwrap();
+    std::fs::write(w.ws.join("api/.env.sample"), "SAMPLE_KEY=\n").unwrap();
+    git(&w.ws, &["add", ".gitignore", "api/.env.sample"]);
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["SAMPLE_KEY"]);
+}
+
+/// A name the compose file reads through the `secrets` worker (`secret://NAME`, `env://NAME` in a container's
+/// `config_override` or `environment:`): iii cloud gives it to the environment's `secrets` worker, with the containers
+/// that name it as readers, so the values card asks for it and the agent may ask for one; the run here takes it from
+/// the person's own `secrets` worker, so it is never needed here nor written to the run's `.env`. A resource worker's
+/// reference is its local connection, which iii cloud replaces: never asked.
+#[tokio::test]
+async fn a_name_read_through_the_secrets_worker_is_a_value_for_its_vault_never_the_runs_env() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  database:\n",
+        "    worker: package://database\n",
+        "    config_override:\n",
+        "      databases:\n",
+        "        primary: { password: secret://PG_PASSWORD }\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      GH_TOKEN: ${GH_TOKEN}\n",
+        "    config_override:\n",
+        "      deepkey:\n",
+        "        chave_secreta: secret://DEEPKEY_SECRET_KEY\n",
+        "      keys: [env://SIGNING_KEY]\n",
+        "  web:\n",
+        "    worker: path://./workers/web\n",
+        "    environment:\n",
+        "      KEY: secret://DEEPKEY_SECRET_KEY\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["GH_TOKEN", "DEEPKEY_SECRET_KEY", "SIGNING_KEY"]);
+    let key = item(&v, "DEEPKEY_SECRET_KEY");
+    assert_eq!(key.need, Need::Required);
+    assert_eq!(key.containers, ["api", "web"]);
+    assert_eq!(key.vault.as_deref(), Some("secret://DEEPKEY_SECRET_KEY"));
+    assert_eq!(key.line, Some(13));
+    assert_eq!(
+        key.here,
+        Here::NotNeeded,
+        "the run takes it from the secrets worker"
+    );
+    assert_eq!(
+        item(&v, "SIGNING_KEY").vault.as_deref(),
+        Some("env://SIGNING_KEY")
+    );
+    assert_eq!(item(&v, "GH_TOKEN").vault, None);
+    // The agent may ask the person for one; a typed value goes to iii cloud only.
+    iii_cloud::secret::ask(&w.h.ctx, ask_of("DEEPKEY_SECRET_KEY", None))
+        .await
+        .unwrap();
+    put_ok(&w.server).await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([
+            {"name": "DEEPKEY_SECRET_KEY", "from": "typed", "type": "secret", "value": "typed-vault-key-0007"}
+        ])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    let env = std::fs::read_to_string(w.ws.join("api/.env")).unwrap_or_default();
+    assert!(!env.contains("typed-vault-key-0007"), "{env}");
+    let asked =
+        w.h.ctx
+            .store
+            .read(|s| {
+                s.secrets
+                    .iter()
+                    .find(|r| r.name == "DEEPKEY_SECRET_KEY")
+                    .cloned()
+            })
+            .unwrap();
+    assert_eq!(asked.local, Some(LocalOutcome::Skipped));
+    assert_eq!(asked.local_skipped, Some(LocalSkip::Vault));
+}
+
+/// A name read with a real default in one container and through the `secrets` worker in another: the row needs a
+/// value (for the vault), but the run here takes the default, so nothing is needed for the local run, as
+/// `required_variables` says.
+#[tokio::test]
+async fn a_name_the_run_reads_with_a_default_and_the_vault_reads_is_not_needed_here() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      TOKEN: ${TOKEN:-fallback}\n",
+        "  web:\n",
+        "    worker: path://./workers/web\n",
+        "    environment:\n",
+        "      KEY: secret://TOKEN\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    let token = item(&v, "TOKEN");
+    assert_eq!(
+        token.need,
+        Need::Required,
+        "the vault's read has no default"
+    );
+    assert_eq!(token.here, Here::NotNeeded);
+}
+
+/// A copy is marked as a saved value before iii cloud is asked for it: a deploy while the copy goes refuses a
+/// check made before it.
+#[tokio::test]
+async fn a_copy_is_marked_saved_before_it_is_asked_for() {
+    struct SeesMark {
+        ctx: Arc<iii_cloud::ctx::Ctx>,
+        seen: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl wiremock::Respond for SeesMark {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            let marked = self.ctx.store.read(|s| s.values_saved_at.contains_key(ENV));
+            self.seen.store(marked, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"copied": ["SESSION_SECRET"], "skipped": []}))
+        }
+    }
+    let w = world(false, "developer").await;
+    let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v1{}/copy", vars(ENV))))
+        .respond_with(SeesMark {
+            ctx: w.h.ctx.clone(),
+            seen: seen.clone(),
+        })
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let out = save(
+        &w.h.ctx,
+        request(json!([{"name": "SESSION_SECRET", "from": "copy", "environment_id": PROD}])),
+    )
+    .await
+    .unwrap();
+    assert!(out.results[0].ok, "{:?}", out.results[0]);
+    assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A copy whose answer is a failing cloud (5xx) may still have landed: it is marked again after it, so a check that
+/// started after the first mark is stale too. A copy iii cloud refuses (4xx) is not marked again.
+#[tokio::test]
+async fn a_copy_with_an_unknown_outcome_is_marked_again() {
+    struct ClearsMark {
+        ctx: Arc<iii_cloud::ctx::Ctx>,
+        status: u16,
+    }
+    impl wiremock::Respond for ClearsMark {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            // A check made while the copy goes: the mark before the copy is older than it.
+            self.ctx.store.update(|s| s.values_saved_at.clear());
+            ResponseTemplate::new(self.status).set_body_json(json!({"message": "no"}))
+        }
+    }
+    for (status, marked) in [(503, true), (403, false)] {
+        let w = world(false, "developer").await;
+        Mock::given(method("POST"))
+            .and(path(format!("/api/v1{}/copy", vars(ENV))))
+            .respond_with(ClearsMark {
+                ctx: w.h.ctx.clone(),
+                status,
+            })
+            .mount(&w.server)
+            .await;
+        let out = save(
+            &w.h.ctx,
+            request(json!([{"name": "SESSION_SECRET", "from": "copy", "environment_id": PROD}])),
+        )
+        .await
+        .unwrap();
+        assert!(!out.results[0].ok, "{status}: {:?}", out.results[0]);
+        assert_eq!(
+            w.h.ctx.store.read(|s| s.values_saved_at.contains_key(ENV)),
+            marked,
+            "{status}"
+        );
+    }
+}
+
+/// A name read only through the `secrets` worker is a credential of its vault: its row is a secret even when its name
+/// is shaped like the environment's address, as the request-answer path saves it. The same name read as `${NAME}`
+/// is still the address, a variable.
+#[tokio::test]
+async fn a_vault_only_name_shaped_like_the_address_is_a_secret() {
+    let w = world(false, "developer").await;
+    let compose = concat!(
+        "containers:\n",
+        "  api:\n",
+        "    worker: path://./workers/api\n",
+        "    environment:\n",
+        "      KEY: secret://APP_BASE_URL\n",
+        "      SITE_URL: ${SITE_URL}\n",
+    );
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    let v = read(&w).await;
+    assert_eq!(item(&v, "APP_BASE_URL").kind, ValueKind::Secret);
+    assert_eq!(item(&v, "SITE_URL").kind, ValueKind::Variable);
+    // Nor is the environment's address suggested for it: saving that would write a variable.
+    let env_url = |name: &str| {
+        item(&v, name)
+            .suggestions
+            .iter()
+            .any(|s| matches!(s, Suggestion::EnvUrl { .. }))
+    };
+    assert!(!env_url("APP_BASE_URL"));
+    assert!(env_url("SITE_URL"));
+}
+
+/// A name only an env file's example lists reaches its container from that file, never from the run's `.env`: the row
+/// is not needed here, so a value iii cloud already has can be replaced from the page, whatever this machine has.
+#[tokio::test]
+async fn an_example_only_name_is_not_needed_here_so_its_cloud_value_can_be_replaced() {
+    let w = world(false, "developer").await;
+    let compose =
+        "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    // SET_ONE is set in iii cloud (the world's variables); EXAMPLE_ONLY is not.
+    std::fs::write(
+        w.ws.join("api/custom.env.example"),
+        "SET_ONE=\nEXAMPLE_ONLY=\n",
+    )
+    .unwrap();
+    git(&w.ws, &["add", "api/custom.env.example"]);
+    let v = read(&w).await;
+    let set = item(&v, "SET_ONE");
+    assert_eq!(set.need, Need::Required);
+    assert_eq!(set.in_cloud, InCloud::Set);
+    assert_eq!(set.here, Here::NotNeeded, "not missing on this machine");
+    assert_eq!(item(&v, "EXAMPLE_ONLY").here, Here::NotNeeded);
+}
+
+/// A value iii cloud refused falls back to the run's `.env` only for a name the run reads from there: a name read
+/// only through the `secrets` worker never lands on disk, neither on the refusal nor on the retry that iii cloud takes.
+#[tokio::test]
+async fn a_vault_only_value_never_falls_back_to_the_runs_env() {
+    use iii_cloud::secret::provide;
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      KEY: secret://VAULT_KEY\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    Mock::given(method("PUT"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"message": "This API key can't call this route."})),
+        )
+        .mount(&w.server)
+        .await;
+    let value = "vault-only-value-0042";
+    let refused = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            name: Some("VAULT_KEY".into()),
+            value: Some(value.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(refused.cloud, Some(CloudOutcome::Set), "{refused:?}");
+    assert_eq!(
+        (refused.local, refused.local_skipped),
+        (Some(LocalOutcome::Skipped), Some(LocalSkip::Vault))
+    );
+    let on_disk = || std::fs::read_to_string(w.ws.join("api/.env")).unwrap_or_default();
+    assert!(!on_disk().contains(value), "{}", on_disk());
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    let done = provide(
+        &w.h.ctx,
+        ProvideRequest {
+            request_id: refused.id,
+            value: Some(value.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (done.state, done.local, done.local_skipped),
+        (
+            SecretState::Set,
+            Some(LocalOutcome::Skipped),
+            Some(LocalSkip::Vault)
+        )
+    );
+    assert!(!on_disk().contains(value), "{}", on_disk());
 }
 
 fn ask_of(name: &str, mode: Option<SecretMode>) -> SecretAsk {
@@ -922,7 +1364,7 @@ async fn a_secret_request_is_for_a_secret_the_compose_file_reads() {
     assert_eq!(
         e.message,
         format!(
-            "`NOT_IN_THE_FILE` is not read by {MANIFEST}. Add `${{NOT_IN_THE_FILE}}` where it is used first, or ask the person with `harness::ask`."
+            "`NOT_IN_THE_FILE` is not read by {MANIFEST}. Add `${{NOT_IN_THE_FILE}}` where it is used first (or `secret://NOT_IN_THE_FILE` where the project's `secrets` worker resolves it), or ask the person with `harness::ask`."
         )
     );
     assert_eq!(stored(), 0);

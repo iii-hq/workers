@@ -223,12 +223,12 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain("Nothing to do: you can leave this screen, this page tells you when it's live.")
   })
 
-  it('a deployment iii cloud holds for approval needs you: Review it, on the Deploy place', () => {
+  it('a deployment iii cloud holds for approval needs you: Review it, on Review plan', () => {
     const n = next(dev({ deploys: [held7, ...devDeploys] }))
     expect(n).toMatchObject({
       state: 'held',
       wait: true,
-      action: { label: 'Review it', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
+      action: { label: 'Review it', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7', review: true } },
     })
   })
 
@@ -355,7 +355,7 @@ describe('the next-action card: the same count and the same agent states as the 
     expect(next(s, { valuesPending: true }).title).toMatch(/^Things need you before dev can get /)
   })
 
-  it('an agent waiting on a wake is not "working": the card says what it waits for', () => {
+  it('an agent that is observing is not "working": the card says what it waits for', () => {
     const n = next(dev({ agent: { ...agent('waiting'), waiting_for: 'the run here to end' } }))
     expect(n.title).toBe('Your agent waits for the run here to end')
     expect(n.detail).toContain('Waiting')
@@ -516,9 +516,11 @@ describe('the environment page', () => {
     // The commit in the card is mono; "Next" is the label, not a note.
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    // Something serves: its logs' counts are the card's foot (the machines are each group's, in Workers); how dev
-    // deploys moves beside the Next card.
-    expect(liveNow).toContain('Logs6 errors · 227 warnings, last 7 days')
+    // Something serves: its logs' counts are the strip's last cell (the machines are each group's, in Workers).
+    const kpis = el.querySelector('section[aria-label="Environment"]')?.textContent ?? ''
+    expect(kpis).toContain('Logs · 7 days')
+    expect(kpis).toContain('6 errors')
+    expect(kpis).toContain('227 warnings')
     // Logs opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
     expect(byText('button', 'Logs')).toBeTruthy()
     expect(liveNow).not.toContain('Deploys from')
@@ -530,10 +532,11 @@ describe('the environment page', () => {
     expect(side('Data')).toContain('Postgres primaryShared · used by databaseReady')
     expect(side('Data')).toContain('State defaultused by stateReady')
     expect(side('Other environments')).toContain('production')
-    // Activity closes the overview (canvas Ov1), the secrets under it with their count.
-    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toBe(
-      'The newest entries of dev: checks here and deployments.Secrets & variables · 22',
+    // Activity closes the left column (canvas b03); the secrets are a tab with their count.
+    expect(el.querySelector('[aria-label="Activity"] .cl-panel-foot')?.textContent).toBe(
+      'The newest entries of dev: checks here and deployments.',
     )
+    expect(el.querySelector('.cl-tabs')?.textContent).toContain('Secrets & variables22')
     expect(text()).not.toContain("iii cloud's console")
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
     const hrefs = [...el.querySelectorAll('a')]
@@ -556,10 +559,10 @@ describe('the environment page', () => {
       { name: 'MINE', type: 'variable' },
     ])
     await settle()
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets & variables · 1')
+    expect(el.querySelector('.cl-tabs')?.textContent).toContain('Secrets & variables1')
     await vars([{ name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' }])
     await settle()
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toMatch(/Secrets & variables$/)
+    expect(el.querySelector('.cl-tabs')?.textContent).toMatch(/Secrets & variables(?!\d)/)
   })
 
   it('an environment that deploys from a pull request and has nothing live says so on the Ov18 card', async () => {
@@ -613,7 +616,7 @@ describe('the environment page', () => {
       'They show here once test runs.',
     )
     expect(el.querySelector('section[aria-label="Other environments"]')).toBeNull()
-    expect(el.querySelector('.iii-cloud-ovhead-line')?.textContent).toContain('Not deployed yet')
+    expect(el.querySelector('.cl-pagehead-title')?.textContent).toContain('Not deployed yet')
     await click(btn('Check now'))
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
   })
@@ -623,10 +626,8 @@ describe('the environment page', () => {
     const solo: Status = { ...b.status, project: { ...b.status.project!, environments: [DEV] } }
     await mount(solo, ctx(b.context), cloudAnswers(b.cloud))
     await settle()
-    const row = el.querySelector('.iii-cloud-ovcols')
-    expect(row?.querySelector('[aria-label="Data"]')).toBeTruthy()
-    // manage.css gives the row the full width when no panel (Other environments) is a child of it.
-    expect(row?.querySelector(':scope > .iii-cloud-panel')).toBeNull()
+    expect(el.querySelector('.cl-ov-cols [aria-label="Data"]')).toBeTruthy()
+    expect(el.querySelector('[aria-label="Other environments"]')).toBeNull()
   })
 
   it('Do it for me on a new environment reads its plan first: the whole way starts from a check (Ov18)', async () => {
@@ -754,7 +755,7 @@ describe('the environment page', () => {
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     const once = reads.filter((p) => /machines|domains|logs|resources/.test(p)).map((p) => p.split(DEV.id)[1])
-    expect(once.sort()).toEqual(['/domains', '/logs/histogram', '/machines', '/resources'])
+    expect(once.sort()).toEqual(['/domains', '/logs/histogram', '/machines', '/machines/usage', '/resources'])
     expect(reads.some((p) => /rollback/.test(p))).toBe(false)
     // Rolling back is on this page now, as the person's action: its way is in the list, not in the console's words.
     expect(btn('Roll back to #5')).toBeTruthy()
@@ -889,13 +890,14 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
       'It deploys when a pull request into main is merged.',
     )
     // iii cloud's own log, who · what (canvas Ov5); this machine's check of production would lead it.
-    const rows = [...el.querySelectorAll('[aria-label="Activity"] li')].map(
-      (r) => r.querySelector('.iii-cloud-acttext')?.textContent,
-    )
+    const rows = [...el.querySelectorAll('[aria-label="Activity"] li')].map((r) => [
+      r.querySelector('.cl-ov-title')?.textContent,
+      r.querySelector('.cl-ov-when')?.textContent?.split(' · ')[1],
+    ])
     expect(rows).toEqual([
       // One entry per deployment, in its state now: #19's expiry stands for its start and its wait.
-      'iii cloud · Deployment #19 expired after 24 hours.',
-      'You · Changed settings of production.',
+      ['Deployment #19 expired after 24 hours.', 'iii cloud'],
+      ['Changed settings of production.', 'You'],
     ])
     expect(el.querySelector('[aria-label="Workers"]')).toBeNull()
   })
@@ -978,13 +980,20 @@ describe('Activity (canvas Ov5)', () => {
     })
     expect(asked[0]).toEqual({ environment: ENV.id })
     const rows = [...(panel()?.querySelectorAll('li') ?? [])]
-    expect(rows.map((r) => r.querySelector('.iii-cloud-acttext')?.textContent)).toEqual([
-      'An API key · Started deployment #30 of a2b244d.',
-      'iii cloud · Deployment #29 is live.',
-      'Dana · Rolled back to #28.',
+    expect(rows.map((r) => r.querySelector('.cl-ov-title')?.textContent)).toEqual([
+      'Started deployment #30 of a2b244d.',
+      'Deployment #29 is live.',
+      'Rolled back to #28.',
+    ])
+    expect(rows.map((r) => r.querySelector('.cl-ov-when')?.textContent?.split(' · ')[1])).toEqual([
+      'An API key',
+      'iii cloud',
+      'Dana',
     ])
     expect(rows[0].querySelector('.iii-cloud-mono')?.textContent).toBe('a2b244d')
-    expect(rows[1].querySelector('.iii-cloud-acticon')?.getAttribute('data-mark')).toBe('ok')
+    // The stamp says what it was, and how it went.
+    expect(rows.map((r) => r.querySelector('.cl-stamp')?.textContent)).toEqual(['Deploy', 'Deploy', 'Rollback'])
+    expect(rows[1].querySelector('.cl-stamp')?.getAttribute('data-tone')).toBe('ok')
   })
 
   it('loading is three skeleton rows; empty says what comes; a failed read says so, with a retry', async () => {
@@ -1049,7 +1058,7 @@ describe('"Do it for me" on the Next card: every state, while no agent is at wor
 
   it('while a deploy-fix agent works, the window is open on the Overview too', async () => {
     const working = { ...dev(), agent: { ...agent('working'), kind: 'deploy_fix' as const } } as Status
-    await mount(working, ctx({ at: 'env', env: ENV.id }), cloudAnswers({}))
+    await mount(working, ctx({ at: 'env', env: working.project?.environment?.id ?? '' }), cloudAnswers({}))
     await settle()
     expect(el.querySelector('section[aria-label="Your agent"].iii-cloud-mini')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-pill')).toBeNull()

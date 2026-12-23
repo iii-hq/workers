@@ -1,8 +1,8 @@
-// The head of the Check place: its name, the verdict under it and the way on at the end (canvas Ov9), then the pipeline
-// as a card of its own.
-import { Fragment, type ReactNode } from 'react'
+// The head of the Check place (canvas b04): eyebrow, the title with the verdict as a pill, a mono line under it and the
+// way on at the end; then the pipeline as one strip of cells (iii cloud's plan, the run here, Deploy).
+import type { ReactNode } from 'react'
+import * as cl from './cloud'
 import { type Mark, MarkIcon } from './marks'
-import { PlaceTitle } from './parts'
 
 export type PipeStep = {
   id: string
@@ -15,77 +15,79 @@ export type PipeStep = {
   /** The step shown in the detail pane now, or the one the finding in evidence belongs to. */
   on?: boolean
   linked?: boolean
+  /** The step waits for the person (Deploy, ready to go): its ring is the page's blue. */
+  you?: boolean
   onPick: () => void
 }
 
-/** The way a check ran, as a card (Ov9): done steps ticked and joined in green, the next one an empty ring. Each step opens its detail. */
+/** The way a check ran, as one strip: a cell per step with its state icon, its name and its time. Each cell opens its detail. */
 export function PipeLine({ steps, busy }: { steps: PipeStep[]; busy?: boolean }) {
   return (
     <ol className="iii-cloud-pipe" aria-label="Stages, in the order they run" aria-busy={busy || undefined}>
-      {steps.map((st, n) => (
-        <Fragment key={st.id}>
-          {n > 0 ? (
-            <li
-              className="iii-cloud-pipe-rule"
-              data-done={steps[n - 1].mark === 'ok' || undefined}
-              aria-hidden="true"
-            />
-          ) : null}
-          <li>
-            <button
-              type="button"
-              className="iii-cloud-pipe-step"
-              data-mark={st.mark}
-              aria-pressed={st.on}
-              data-linked={st.linked || undefined}
-              onClick={st.onPick}
-            >
+      {steps.map((st) => (
+        <li key={st.id}>
+          <button
+            type="button"
+            className="iii-cloud-pipe-step"
+            data-mark={st.mark}
+            aria-pressed={st.on}
+            data-linked={st.linked || undefined}
+            data-you={st.you || undefined}
+            onClick={st.onPick}
+          >
+            {st.mark === 'wait' ? (
+              <cl.Dot tone={st.you ? 'info' : 'idle'} />
+            ) : (
               <MarkIcon mark={st.mark} ring decorative />
-              <span className="iii-cloud-pipe-text">
-                <span className="iii-cloud-pipe-name">{st.name}</span>
-                {st.text ? <span className="iii-cloud-pipe-time">{st.text}</span> : null}
-              </span>
-              {st.detail ? <span className="iii-cloud-sr">{`: ${st.detail}`}</span> : null}
-            </button>
-          </li>
-        </Fragment>
+            )}
+            <span className="iii-cloud-pipe-text">
+              <span className="iii-cloud-pipe-name">{st.name}</span>
+              {st.text ? <span className="iii-cloud-pipe-time">{st.text}</span> : null}
+            </span>
+            {st.detail ? <span className="iii-cloud-sr">{`: ${st.detail}`}</span> : null}
+          </button>
+        </li>
       ))}
     </ol>
   )
 }
 
-/** The place's title row: "Check", the verdict (and what else is worth saying under it), and the actions at the end. */
+/** The place's head: "Check" with the verdict pill, the verdict sentence (and what else is worth saying under it), and the actions. */
 export function CheckHead({
+  eyebrow,
   verdict,
-  chip,
+  pill,
   lines,
   pipe,
   actions,
 }: {
+  /** "project · environment". */
+  eyebrow?: ReactNode
+  /** The verdict in a sentence, under the title. */
   verdict: ReactNode
-  chip?: ReactNode
+  /** The verdict in a word, beside the title (a `cl.StatePill`). */
+  pill?: ReactNode
   /** Under the verdict: what goes, a pull request, what was not checked, why Deploy waits. */
   lines?: ReactNode
   pipe?: ReactNode
-  /** Not on a phone: its bar at the foot has them. */
   actions?: ReactNode
 }) {
   return (
     <>
-      <PlaceTitle
+      <cl.PageHead
+        eyebrow={eyebrow}
         title="Check"
-        className="iii-cloud-placetitle iii-cloud-cs-head"
-        lineClass="iii-cloud-cs-verdict"
-        line={
+        pill={pill}
+        sub={
           <>
-            <span>{verdict}</span>
-            {chip}
+            <span className="iii-cloud-cs-verdict">
+              <span>{verdict}</span>
+            </span>
+            {lines}
           </>
         }
-        below={lines}
-      >
-        {actions}
-      </PlaceTitle>
+        actions={actions}
+      />
       {pipe}
     </>
   )

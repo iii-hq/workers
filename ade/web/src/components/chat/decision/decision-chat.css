@@ -34,13 +34,15 @@
   flex: 1;
   min-width: 0;
 }
+/* The actions shrink (Keep truncates) so the ✕ always stays in the bar. */
 .decision-side-chat-actions {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
 }
 .decision-side-chat-header h2 {
   flex-shrink: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 .decision-side-chat-heading > .decision-meta {
   flex: 1;

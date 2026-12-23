@@ -1,8 +1,9 @@
+import { ArrowUp, Check, Copy, X } from '@iii-workers/icons'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, Check, Copy, X } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useFunctionCallRenderers, useTraceSource } from '../host'
 import { spanRawRedactor } from '../lib/functionCallFromSpan'
+import { selfTimeMs } from '../lib/selfTime'
 import { formatSpanLabel } from '../lib/spanLabel'
 import { getWorkerColor } from '../lib/traceColors'
 import type { VisualizationSpan, WaterfallData } from '../lib/traceTransform'
@@ -11,9 +12,9 @@ import {
   getWorkerName,
   useCopyToClipboard,
 } from '../lib/traceUtils'
-import { Hint } from '../ui/Hint'
 import { Button } from '../ui/shadcn/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/shadcn/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 import { cn } from '../ui/utils'
 import { SpanBaggageTab } from './SpanBaggageTab'
 import { SpanErrorsTab } from './SpanErrorsTab'
@@ -77,13 +78,55 @@ export function SpanPanel({
   const source = useTraceSource()
   const { copiedKey: copiedField, copy: copyToClipboard } = useCopyToClipboard()
 
+  // No Escape listener of its own: the page owns Escape and walks back
+  // out one layer per press (span panel, then the trace). A second
+  // listener here closed the panel first, and the page's handler — by then
+  // re-rendered without a span — closed the trace on the same keypress.
+
+  // Closing hands focus back to the bar or row of the span on show, when
+  // the close took it with it (the ✕ or Escape from inside the panel).
+  // Left alone, it fell to the page and the next Tab started over.
+  const shownSpanIdRef = useRef<string | null>(null)
+  shownSpanIdRef.current = span?.span_id ?? null
+
+  // Opening takes focus into the panel when the opener can no longer hold
+  // it: a panel covering a narrow pane makes the trace behind it inert, so
+  // the clicked bar lost focus to the page and Tab started from the top.
+  // Beside a wide trace the bar keeps focus and the panel leaves it alone.
+  const rootRef = useRef<HTMLElement>(null)
+  const hasSpan = span != null
   useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handleEscape)
-    return () => document.removeEventListener('keydown', handleEscape)
-  }, [onClose])
+    if (!hasSpan) return
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement
+      const lost =
+        !active || active === document.body || active.closest('[inert]')
+      if (lost) rootRef.current?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [hasSpan])
+  useEffect(
+    () => () => {
+      const id = shownSpanIdRef.current
+      if (!id) return
+      // A covering panel (narrow pane) left the trace zero-wide, and the
+      // timeline drops its bars at zero width: they come back a frame or
+      // two after the panel goes, so look for a few frames.
+      const sel = CSS.escape(id)
+      let frames = 10
+      const tryFocus = () => {
+        const active = document.activeElement
+        if (active && active !== document.body) return
+        const target = document.querySelector<HTMLElement>(
+          `button[data-trace-span-id="${sel}"], [data-waterfall-span-id="${sel}"]`,
+        )
+        if (target) target.focus()
+        else if (--frames > 0) requestAnimationFrame(tryFocus)
+      }
+      requestAnimationFrame(tryFocus)
+    },
+    [],
+  )
 
   const traceContext = useMemo(() => {
     if (!span || !traceData) return null
@@ -97,8 +140,13 @@ export function SpanPanel({
       (sum, child) => sum + child.duration_ms,
       0,
     )
-    // Note: self-time is approximate when child spans overlap (parallel execution)
-    const selfTime = Math.max(0, span.duration_ms - childDuration)
+    // Overlapping (parallel) children count once — the same self time the
+    // header's "Most self time" and the Waterfall's tag are worked out from.
+    const selfTime = selfTimeMs(
+      span,
+      childSpans,
+      traceData.total_duration_ms || 1,
+    )
     return { parentSpan, childSpans, selfTime, childDuration }
   }, [span, traceData])
 
@@ -144,8 +192,11 @@ export function SpanPanel({
   const childCount = traceContext?.childSpans.length ?? 0
 
   return (
-    <div
-      className="flex h-full flex-col overflow-hidden bg-card font-inter"
+    <section
+      ref={rootRef}
+      aria-label={`span ${title}`}
+      tabIndex={-1}
+      className="flex h-full flex-col overflow-hidden bg-card font-inter outline-none"
       data-span-panel
       data-span-id={span.span_id}
       data-span-name={span.name}
@@ -170,38 +221,48 @@ export function SpanPanel({
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
               <span className="truncate">{worker}</span>
               <span aria-hidden>·</span>
-              <Hint label="Copy span id">
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard('spanId', span.span_id)}
-                  className="group/id inline-flex shrink-0 items-center gap-1 rounded-sm font-mono tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  aria-label="copy span id"
-                >
-                  {span.span_id.slice(0, 12)}
-                  {copiedField === 'spanId' ? (
-                    <Check className="size-4 text-ok" aria-hidden />
-                  ) : (
-                    <Copy
-                      className="size-4 opacity-0 transition-opacity group-hover/id:opacity-100 group-focus-visible/id:opacity-100"
-                      aria-hidden
-                    />
-                  )}
-                </button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard('spanId', span.span_id)}
+                      className="group/id inline-flex shrink-0 items-center gap-1 rounded-sm font-mono tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      aria-label="copy span id"
+                    >
+                      {span.span_id.slice(0, 12)}
+                      {copiedField === 'spanId' ? (
+                        <Check className="size-4 text-ok" aria-hidden />
+                      ) : (
+                        <Copy
+                          className="size-4 opacity-0 transition-opacity group-hover/id:opacity-100 group-focus-visible/id:opacity-100"
+                          aria-hidden
+                        />
+                      )}
+                    </button>
+                  }
+                />
+                <TooltipContent side="bottom">Copy span id</TooltipContent>
+              </Tooltip>
             </div>
           </div>
-          <Hint label="Close (Esc)">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label="close panel (esc)"
-              className="-mt-0.5 -mr-1.5"
-            >
-              <X />
-            </Button>
-          </Hint>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={onClose}
+                  aria-label="close panel (esc)"
+                  className="-mt-0.5 -mr-1.5"
+                >
+                  <X />
+                </Button>
+              }
+            />
+            <TooltipContent side="bottom">Close (Esc)</TooltipContent>
+          </Tooltip>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -229,6 +290,7 @@ export function SpanPanel({
             }
             className="group/parent mt-2.5 flex h-8 w-full items-center gap-1.5 rounded-md border border-border px-2 text-left text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             title="open the parent span"
+            aria-label={`open the parent span, ${formatSpanLabel(traceContext.parentSpan)}, ${formatDuration(traceContext.parentSpan.duration_ms)}`}
           >
             <ArrowUp
               className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/parent:text-foreground"
@@ -327,6 +389,6 @@ export function SpanPanel({
           </div>
         </Tabs>
       </div>
-    </div>
+    </section>
   )
 }

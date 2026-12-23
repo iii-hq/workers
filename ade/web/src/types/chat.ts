@@ -86,7 +86,7 @@ export const THINKING_LOWEST: ThinkingLevel = 'lowest'
 /**
  * A chat message's role. Roles live only in memory: transcripts are
  * session-manager entries, and lib/sessions/entry-mapper.ts derives each
- * message's role from its entry as it reads them (a tool call reads as
+ * message's role from its entry as it reads them (a function call reads as
  * `function-call`), so no stored conversation carries a chat role.
  */
 export type Role = 'user' | 'assistant' | 'thought' | 'function-call'
@@ -134,6 +134,14 @@ export interface Attachment {
    * `file` above never could after a reload.
    */
   attachmentId?: string
+  /**
+   * Where the chip sits in its message's text, as a UTF-16 index: the
+   * composer records it on send, and a transcript read takes it back from
+   * where the `file` block sits among the text blocks. Copy puts it on the
+   * clipboard so a paste lays the chip back in the same place. Absent when
+   * the place is not known.
+   */
+  offset?: number
 }
 
 interface BaseMessage {
@@ -173,11 +181,34 @@ export interface UserMessage extends BaseMessage {
    * the session working or seed its title.
    */
   command?: boolean
+  /**
+   * Client-only, never persisted: the send is still storing the message's
+   * files (`uploading`, `done` of `total`) or reading them for the model
+   * (`reading`). The bubble shows it so a slow upload never looks like a
+   * dropped message; cleared the moment the turn starts or the send fails.
+   */
+  upload?: UploadProgress
+}
+
+export interface UploadProgress {
+  phase: 'uploading' | 'reading'
+  done: number
+  total: number
+  /** The attachment ids not stored yet: their chips shimmer. */
+  pendingIds?: string[]
 }
 
 export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
+  /**
+   * The pictures that follow this segment's prose in the reply (an `image`
+   * block of the assistant message: an ACP agent's picture). Each is drawn
+   * under the prose, in order; one with an `attachmentId` and no `dataUrl`
+   * was read without its bytes and is fetched when it scrolls into view.
+   * A reply that opens with a picture has a segment with empty `content`.
+   */
+  pictures?: Attachment[]
   /**
    * The agent worker that produced the turn (`claude-code`, `pi`), when it
    * says so. A model id alone does not identify an agent: two agents can run
@@ -193,7 +224,7 @@ export interface AssistantMessage extends BaseMessage {
   streaming?: boolean
   /**
    * Why the provider ended this assistant entry. `function_call` marks an
-   * intermediate update that continues into tools; `end` marks the turn's
+   * intermediate update that continues into function calls; `end` marks the turn's
    * final prose. Older/local fixtures may omit it.
    */
   stopReason?: 'end' | 'length' | 'function_call' | 'aborted' | 'error'
@@ -284,6 +315,11 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   unloaded?: boolean
   /**
+   * The call's result was an error: the one fact an elided result keeps
+   * (`is_error`), so an unloaded row still knows it.
+   */
+  failed?: boolean
+  /**
    * The transcript entry id of this call's `function_result`, when a read has
    * shown it. It is what lets an open or expand name the exact entries to
    * fetch instead of guessing at ids.
@@ -298,12 +334,20 @@ export interface FunctionCallMessage extends BaseMessage {
  * it is disposed. Records written before 0.26 (`trigger_fired`) are read
  * into this shape by the transcript mapper.
  */
+/** The live observers that will notify a session, as the chat list shows them. */
+export interface ObserverWaiting {
+  /** How many live observers will notify it. */
+  observers: number
+  /** Their event text or label, oldest first; unnamed ones are only counted. */
+  labels: string[]
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
   /**
-   * The observer's target function id (`harness::send` for a wake, else the
-   * called function). Records written before the delivery hop carry the
+   * The observer's target function id (`harness::send` for an observer that
+   * notifies the session, else the called function). Records written before the delivery hop carry the
    * legacy words `'notify'` / `'spawn'`; historical spawn records may also
    * carry `model` / `child_session_id`.
    */
@@ -343,8 +387,9 @@ export interface ObserverFiredData {
   /**
    * What the fire delivered: the payload sent to a ƒ-call target (post
    * conditions/projection/stamping; the attempted payload when dispatch
-   * failed), or the post-conditions event of a wake. Absent on skip/expiry/gc
-   * records and on records from before this field existed.
+   * failed), or the post-conditions event of an observer that notifies the
+   * session. Absent on skip/expiry/gc records and on records from before this
+   * field existed.
    */
   payload?: unknown
   fired_at: number
@@ -492,6 +537,9 @@ export interface SkillCatalogEntry {
 export interface SkillCatalogUpdate {
   available: boolean
   entries: SkillCatalogEntry[]
+  /** Set when the harness sent only what changed ("Available skills
+   *  changed: added …; removed …") instead of the whole index. */
+  change?: { added: string[]; removed: string[] }
 }
 
 export type Message =
@@ -509,6 +557,8 @@ export type Message =
 export interface MessagePatch {
   content?: string
   attachments?: Attachment[]
+  /** UserMessage variant; `undefined` clears it. */
+  upload?: UploadProgress
   model?: ModelId
   streaming?: boolean
   durationMs?: number
@@ -660,6 +710,12 @@ export interface Conversation {
    */
   workingDir?: string | null
   /**
+   * A new chat the person set to "No project": it starts unscoped, and the
+   * last-used folder is never pre-filled into it. Local to the draft;
+   * picking a folder clears it.
+   */
+  noProject?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
@@ -745,6 +801,12 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /**
+   * Live observers that will notify this session (`harness::observers::waiting`):
+   * a finished chat that has them is waiting on an observation, not idle.
+   * Joined onto the list by the chat panel; absent when none.
+   */
+  waitingOn?: ObserverWaiting
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

@@ -1,0 +1,220 @@
+/* The Machines tab in the cloud's look: the groups table with its meters, the peek, the scale events. Parts come
+   from cloud.css; every rule starts with [data-iii-ui='iii-cloud']. */
+
+[data-iii-ui='iii-cloud'] .cl-mch-row {
+  display: grid;
+  grid-template-columns:
+    minmax(120px, 1.1fr) minmax(88px, 0.7fr) 88px minmax(140px, 1.6fr) minmax(130px, 1.2fr) minmax(130px, 1.2fr)
+    minmax(112px, 1fr) 32px;
+  align-items: start;
+  column-gap: 16px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 14px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-head {
+  align-items: center;
+  padding-block: 0;
+  min-height: 36px;
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-group + .cl-mch-group {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-group:hover > .cl-mch-row,
+[data-iii-ui='iii-cloud'] .cl-mch-group[data-open] > .cl-mch-row {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-row > * {
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-name,
+[data-iii-ui='iii-cloud'] .cl-mch-size,
+[data-iii-ui='iii-cloud'] .cl-mch-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-state-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-sub {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-more {
+  display: flex;
+  justify-content: flex-end;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-chev:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-chev:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-chev[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+/* A meter: the share and what it is of, a track, and a sparkline of the recent readings. Amber from 90 %. */
+[data-iii-ui='iii-cloud'] .cl-mch-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-meter-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-meter-num {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-meter-text {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-track {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-meter[data-near] .cl-mch-fill {
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-meter[data-near] .cl-mch-meter-num {
+  color: var(--cl-warn-ink);
+}
+/* Bars are shares of the size (the whole height is the limit), so a flat low line stays low. */
+[data-iii-ui='iii-cloud'] .cl-mch-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-spark-bar {
+  flex: 1;
+  min-width: 0;
+  background: var(--color-ink-faint);
+  opacity: 0.6;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-spark-bar[data-near] {
+  background: var(--color-warn);
+  opacity: 1;
+}
+[data-iii-ui='iii-cloud'] .cl-panel-end > .iii-cloud-linkbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+[data-iii-ui='iii-cloud'] .cl-mch-note {
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-skel-kpi {
+  width: 56px;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-events {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-events > li {
+  padding: 10px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .cl-mch-events > li + li {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .cl-mch-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+/* A phone: a group is a stacked row; the heads go, each meter says what it is. */
+@container iii-cloud (max-width: 760px) {
+  [data-iii-ui='iii-cloud'] .cl-mch-head {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
+    grid-template-areas:
+      'name state more'
+      'size reps reps'
+      'chips chips chips'
+      'cpu mem mem';
+    row-gap: 10px;
+    padding: 12px 14px;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-name {
+    grid-area: name;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-state {
+    grid-area: state;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-more {
+    grid-area: more;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-size {
+    grid-area: size;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-reps {
+    grid-area: reps;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-row > .cl-mch-chips {
+    grid-area: chips;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-cell[data-label='CPU'] {
+    grid-area: cpu;
+  }
+  [data-iii-ui='iii-cloud'] .cl-mch-cell[data-label='Memory'] {
+    grid-area: mem;
+  }
+}

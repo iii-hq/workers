@@ -111,13 +111,15 @@ pub fn runtime_line(language: &ResponseLanguage) -> String {
     )
 }
 
+/// The language clause of a user-facing schema field while no response
+/// language is pinned.
+pub const UNPINNED_LANGUAGE: &str = "in the response language named in the session context (else the language of the user's own prose); never inferred from names, paths or locale";
+
 /// The `agent_call` `description` field's schema text for `language`.
 pub fn description_field_text(language: Option<&ResponseLanguage>) -> String {
     let language = match language {
         Some(language) => format!("written in {}", language.name),
-        None => "in the response language named in the session context (else the language of \
-                 the user's own prose); never inferred from names, paths or locale"
-            .to_string(),
+        None => UNPINNED_LANGUAGE.to_string(),
     };
     format!(
         "Short user-facing description of the action, {language}. Describe the work, not the \

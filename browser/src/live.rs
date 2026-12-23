@@ -1,0 +1,329 @@
+//! The WebRTC live view (`live_view: webrtc`).
+//!
+//! The screencast live view asks Chromium for a JPEG per frame
+//! (`Page.startScreencast`), base64s it into an iii call, and the console
+//! decodes it into an `<img>`: every frame crosses the worker and the
+//! engine, and input goes back the same way as `browser::act` calls. This
+//! replaces both paths:
+//!
+//! - **Capture** happens inside Chromium, at the compositor: a small
+//!   extension (`live-view/`, loaded into the worker's own browser only)
+//!   captures a tab with `chrome.tabCapture`, which hands it the frames the
+//!   GPU compositor produces, at the page's real pixel density.
+//! - **Encode and transport** are Chromium's own WebRTC stack: H.264 on the
+//!   hardware encoder where there is one (VideoToolbox on macOS), VP8
+//!   otherwise, congestion-controlled and sent peer-to-peer to the viewer,
+//!   which renders it in a `<video>`.
+//! - **Input** comes back on the same peer connection's data channels and
+//!   the extension dispatches it with `chrome.debugger` (CDP `Input.*`),
+//!   coalescing moves and wheel ticks while one is in flight.
+//!
+//! The worker's part is signaling, over iii: `browser::stream::start`
+//! returns the extension's offer, `browser::stream::answer` hands it the
+//! viewer's answer, and leases, resizes and teardown follow the tab like a
+//! screencast viewer does. No frame or input event crosses the bus.
+//!
+//! Incognito tabs run in their own browser context, which the extension
+//! cannot capture; they (and Lightpanda/Obscura, and attached browsers)
+//! stay on the screencast.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chromiumoxide::Page;
+use chromiumoxide::cdp::js_protocol::runtime;
+use futures::StreamExt;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The extension's id: Chromium derives it from the public `key` in
+/// `live-view/manifest.json` (see the test below), so it is the same in
+/// every profile, which `--allowlisted-extension-id` needs.
+pub const EXTENSION_ID: &str = "pddpnepbfijhlfiemdbenoonphcocgpl";
+
+const MANIFEST: &str = include_str!("../live-view/manifest.json");
+const HOST_HTML: &str = include_str!("../live-view/host.html");
+const HOST_JS: &str = include_str!("../live-view/host.js");
+
+/// The CDP binding the host reports stream events through.
+pub const EVENT_BINDING: &str = "__iiiLiveEvent";
+
+/// How long one host call may take. Opening a stream waits for its ICE
+/// candidates (at most 1.5 s in the host).
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn host_url() -> String {
+    format!("chrome-extension://{EXTENSION_ID}/host.html")
+}
+
+/// Chromium flags the live view needs: extensions may be loaded over CDP
+/// (`Extensions.loadUnpacked`, the way that works on branded Chrome, which
+/// ignores `--load-extension`), the extension may capture tabs without a
+/// click on its action, and `chrome.debugger` shows no infobar (one would
+/// shrink a headful window's viewport).
+///
+/// The field trial stamps every frame the host sends with a playout delay
+/// of zero (the `playout-delay` RTP header extension the viewer already
+/// negotiates). Without it a viewer's jitter buffer holds each frame for
+/// 30-40 ms, more at high density, waiting for a smoothness nobody
+/// watching a live page wants; with it the viewer shows a frame the moment
+/// it decodes.
+pub fn chromium_flags() -> Vec<(&'static str, Option<String>)> {
+    vec![
+        ("enable-unsafe-extension-debugging", None),
+        ("allowlisted-extension-id", Some(EXTENSION_ID.to_string())),
+        ("silent-debugger-extension-api", None),
+    ]
+    .into_iter()
+    .chain(field_trials().map(|trials| ("force-fieldtrials", Some(trials))))
+    .collect()
+}
+
+/// `FIELD_TRIALS`, or `III_BROWSER_FIELD_TRIALS` when set (empty: none),
+/// to measure the live view with and without them.
+fn field_trials() -> Option<String> {
+    let trials =
+        std::env::var("III_BROWSER_FIELD_TRIALS").unwrap_or_else(|_| FIELD_TRIALS.to_string());
+    (!trials.is_empty()).then_some(trials)
+}
+
+/// Chromium field trials of the live view's sender (see `chromium_flags`).
+pub const FIELD_TRIALS: &str = "WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/";
+
+/// Write the extension under `<data_dir>/live-view/<version hash>/` and
+/// return that folder. A folder per content hash: a worker upgrade never
+/// loads an older host, and two workers sharing a data dir write the same
+/// bytes.
+pub fn install(data_dir: &Path) -> Result<PathBuf, String> {
+    let dir = data_dir.join("live-view").join(content_hash());
+    let files = [
+        ("manifest.json", MANIFEST),
+        ("host.html", HOST_HTML),
+        ("host.js", HOST_JS),
+    ];
+    let complete = files.iter().all(|(name, body)| {
+        std::fs::read(dir.join(name)).is_ok_and(|on_disk| on_disk == body.as_bytes())
+    });
+    if complete {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for (name, body) in files {
+        let path = dir.join(name);
+        // Each writer stages its own file, so two workers installing at once
+        // never rename the other's half-written copy away.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let partial = dir.join(format!(".{name}.{}.{nonce}.partial", std::process::id()));
+        std::fs::write(&partial, body)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(dir)
+}
+
+fn content_hash() -> String {
+    use std::hash::Hasher;
+    let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
+    for part in [MANIFEST, HOST_HTML, HOST_JS] {
+        hasher.write(part.as_bytes());
+        hasher.write_u8(0);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// What the host reports through [`EVENT_BINDING`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum HostEvent {
+    /// A stream ended on the host's side: the tab closed, the connection
+    /// failed or closed, or it was replaced.
+    Closed { stream_id: String, reason: String },
+    /// The peer connection's state moved.
+    State { stream_id: String, state: String },
+    /// The encoder warm-up finished.
+    Warm {
+        ms: i64,
+        #[serde(default)]
+        encoder: Option<String>,
+    },
+}
+
+/// The extension's host page in the worker's browser, driven over CDP.
+pub struct LiveHost {
+    page: Page,
+    events: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LiveHost {
+    fn drop(&mut self) {
+        self.events.abort();
+    }
+}
+
+impl LiveHost {
+    /// Take over an opened host page: install the event binding and pump
+    /// its events into `on_event`.
+    pub async fn attach(
+        page: Page,
+        on_event: impl Fn(HostEvent) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        // Dropping a `Page` leaves its target open: a host that fails to
+        // set up is closed here, or every retry would leave another behind.
+        let cleanup = page.clone();
+        match Self::setup(page, on_event).await {
+            Ok(host) => Ok(host),
+            Err(error) => {
+                let _ = cleanup.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn setup(
+        page: Page,
+        on_event: impl Fn(HostEvent) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let mut events = page
+            .event_listener::<runtime::EventBindingCalled>()
+            .await
+            .map_err(|e| format!("live-view host events: {e}"))?;
+        page.execute(runtime::AddBindingParams::new(EVENT_BINDING))
+            .await
+            .map_err(|e| format!("live-view host binding: {e}"))?;
+        let events = tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if event.name != EVENT_BINDING {
+                    continue;
+                }
+                match serde_json::from_str::<HostEvent>(&event.payload) {
+                    Ok(event) => on_event(event),
+                    Err(error) => {
+                        tracing::debug!(%error, payload = %event.payload, "unknown live-view host event");
+                    }
+                }
+            }
+        });
+        let host = Self { page, events };
+        // The host script defines `iiiLive` as it loads; a page that is
+        // not the host (an extension that failed to load shows an error
+        // page) is refused here instead of on the first stream.
+        // (`list` answers at once; the encoder warm-up runs on its own.)
+        if let Err(error) = host.call("list", Value::Null).await {
+            return Err(format!("live-view host did not load: {error}"));
+        }
+        Ok(host)
+    }
+
+    /// `iiiLive.<method>(<args>)` on the host, awaited, by value.
+    pub async fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+        let expression = format!(
+            "globalThis.iiiLive.{method}({})",
+            serde_json::to_string(&args).unwrap_or_else(|_| "null".to_string())
+        );
+        let params = runtime::EvaluateParams::builder()
+            .expression(expression)
+            .await_promise(true)
+            .return_by_value(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let evaluated = tokio::time::timeout(CALL_TIMEOUT, self.page.execute(params))
+            .await
+            .map_err(|_| format!("live-view host call {method} timed out"))?
+            .map_err(|e| format!("live-view host call {method}: {e}"))?;
+        if let Some(exception) = &evaluated.result.exception_details {
+            let message = exception
+                .exception
+                .as_ref()
+                .and_then(|e| e.description.clone())
+                .unwrap_or_else(|| exception.text.clone());
+            return Err(first_line(&message).to_string());
+        }
+        Ok(evaluated.result.result.value.clone().unwrap_or(Value::Null))
+    }
+
+    pub async fn close(&self) {
+        let _ = self.page.clone().close().await;
+    }
+}
+
+fn first_line(message: &str) -> &str {
+    message.lines().next().unwrap_or(message).trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    /// Chromium's id for an unpacked extension with a `key`: the first 128
+    /// bits of SHA-256 over the DER public key, each hex digit mapped to
+    /// a..p. Pinned so the allowlist flag and the key cannot drift apart.
+    #[test]
+    fn the_extension_id_is_the_one_its_key_derives() {
+        use base64::Engine;
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let key = manifest["key"].as_str().unwrap();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(key)
+            .unwrap();
+        let digest = sha2::Sha256::digest(&der);
+        let id: String = digest[..16]
+            .iter()
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .map(|nibble| char::from(b'a' + nibble))
+            .collect();
+        assert_eq!(id, EXTENSION_ID);
+    }
+
+    #[test]
+    fn install_writes_the_extension_once_per_version() {
+        let tmp = std::env::temp_dir().join(format!("iii-live-{}", uuid::Uuid::new_v4()));
+        let dir = install(&tmp).unwrap();
+        assert!(dir.join("manifest.json").is_file());
+        assert!(dir.join("host.js").is_file());
+        let modified = std::fs::metadata(dir.join("host.js"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(install(&tmp).unwrap(), dir);
+        assert_eq!(
+            std::fs::metadata(dir.join("host.js"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            modified
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Without the zero playout delay a viewer's jitter buffer holds every
+    /// frame 30-40 ms (measured at density 2).
+    #[test]
+    fn the_sender_stamps_a_zero_playout_delay() {
+        if std::env::var_os("III_BROWSER_FIELD_TRIALS").is_some() {
+            return;
+        }
+        let flags = chromium_flags();
+        let trials = flags
+            .iter()
+            .find(|(flag, _)| *flag == "force-fieldtrials")
+            .and_then(|(_, value)| value.as_deref());
+        assert_eq!(
+            trials,
+            Some("WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/")
+        );
+    }
+
+    #[test]
+    fn host_events_parse() {
+        let closed: HostEvent =
+            serde_json::from_str(r#"{"event":"closed","stream_id":"s","reason":"failed"}"#)
+                .unwrap();
+        assert!(matches!(closed, HostEvent::Closed { reason, .. } if reason == "failed"));
+        let warm: HostEvent =
+            serde_json::from_str(r#"{"event":"warm","ms":2300,"encoder":"VideoToolbox"}"#).unwrap();
+        assert!(matches!(warm, HostEvent::Warm { ms: 2300, .. }));
+    }
+}

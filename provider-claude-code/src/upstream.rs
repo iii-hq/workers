@@ -851,11 +851,13 @@ mod tests {
                 assert_eq!(error.error_kind, Some(ErrorKind::AuthExpired));
                 assert_eq!(
                     error.error_message.as_deref(),
-                    Some(
-                        "Claude Code rejected the current sign-in. Run `claude` and /login, \
-                         then try again. (invalid x-api-key)"
-                    )
+                    Some(format!("{SIGN_IN_REJECTED} (invalid x-api-key)").as_str())
                 );
+                // Where the sign-ins are managed, never Claude Code's own way.
+                let message = error.error_message.as_deref().unwrap_or_default();
+                assert!(message.contains("Claude Code accounts in the iii app or the ADE"));
+                assert!(message.contains("tmux worker"));
+                assert!(!message.contains("/login") && !message.contains("`claude`"));
             }
             other => panic!("want error, got {other:?}"),
         }

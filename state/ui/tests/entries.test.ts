@@ -19,7 +19,9 @@ function fakeState(initial: Record<string, Record<string, unknown>> = {}) {
       const scope = store.get(data.scope) ?? new Map()
       switch (id) {
         case 'state::compare-and-set': {
-          if (scope.has(data.key)) return { swapped: false, current: scope.get(data.key) } as T
+          // Without `create`, a stored null is as good as no key.
+          const current = scope.get(data.key)
+          if (data.create ? scope.has(data.key) : current != null) return { swapped: false, current } as T
           scope.set(data.key, data.value)
           store.set(data.scope, scope)
           return { swapped: true } as T
@@ -54,17 +56,22 @@ describe('new state entry', () => {
     const created = await createEntry(iii, { scope: ' fresh ', key: ' first ', value: '{"a":1}' })
     assert.deepEqual(created, { scope: 'fresh', key: 'first' })
     assert.deepEqual(calls, [
-      { id: 'state::compare-and-set', data: { scope: 'fresh', key: 'first', value: { a: 1 } } },
+      {
+        id: 'state::compare-and-set',
+        data: { scope: 'fresh', key: 'first', value: { a: 1 }, create: true },
+      },
     ])
     assert.deepEqual(store.get('fresh')?.get('first'), { a: 1 })
   })
 
   it('never overwrites a key that already exists', async () => {
-    const { iii, store } = fakeState({ qa: { k: 'kept' } })
-    await assert.rejects(createEntry(iii, { scope: 'qa', key: 'k', value: '"new"' }), {
-      message: KEY_EXISTS,
-    })
-    assert.equal(store.get('qa')?.get('k'), 'kept')
+    for (const kept of ['kept', null]) {
+      const { iii, store } = fakeState({ qa: { k: kept } })
+      await assert.rejects(createEntry(iii, { scope: 'qa', key: 'k', value: '"new"' }), {
+        message: KEY_EXISTS,
+      })
+      assert.equal(store.get('qa')?.get('k'), kept)
+    }
   })
 
   it('does not call the worker for an invalid draft', async () => {

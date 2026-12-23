@@ -4,6 +4,8 @@ import type { Host, SessionTurnSummaryProps } from '@iii-dev/console-ui'
 import { DictationController } from './dictation'
 import { startCapture, type CaptureHandle } from './capture'
 import { MicButton, useMicPointer } from './mic'
+import { useBarTail } from './bar-tail'
+import type { DictationStatus } from './dictation'
 import { createVoiceTurnSummary } from '../turn-summary'
 import { speak } from './client'
 import { subscribeAutoReplies } from './voice-chat'
@@ -37,7 +39,12 @@ vi.mock('react', async (original) => {
   }
 })
 vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
-vi.mock('./capture', () => ({ startCapture: vi.fn() }))
+vi.mock('./capture', () => ({
+  startCapture: vi.fn(),
+  micUnavailableReason: () => null,
+  MIC_DENIED: 'microphone access was denied',
+  MIC_INSECURE: 'the microphone needs a secure (https) page',
+}))
 vi.mock('./client', () => ({
   speak: vi.fn(),
   // The footer row asks the worker whether it should show at all.
@@ -81,6 +88,88 @@ afterEach(() => {
   vi.useRealTimers(); vi.unstubAllGlobals()
 })
 
+describe('slow taps on the mic', () => {
+  const setup = () => {
+    vi.useFakeTimers()
+    vi.mocked(startCapture).mockResolvedValue({ stop: vi.fn(async () => {}) })
+    const remoteStop = vi.fn(async () => ({ text: '' }))
+    const iii = { on: () => () => {}, browserId: 'browser', call: (id: string) => id.endsWith('::start')
+      ? Promise.resolve({ session_id: 'session' }) : remoteStop() }
+    const controller = new DictationController({ iii } as unknown as Host)
+    const control = () => MicButton({ pointer: useMicPointer(controller, vi.fn()), className: 'mic' })
+    return { controller, control, remoteStop }
+  }
+
+  it('a slow tap that starts dictation leaves it listening', async () => {
+    const { controller, control, remoteStop } = setup()
+    render(control).props.onPointerDown()
+    await vi.advanceTimersByTimeAsync(400 + 200)
+    render(control).props.onPointerUp()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(remoteStop).not.toHaveBeenCalled()
+    expect(controller.getState().status).toBe('listening')
+  })
+
+  it('a long press on a running dictation still stops it', async () => {
+    const { controller, control, remoteStop } = setup()
+    const first = render(control)
+    first.props.onPointerDown()
+    first.props.onPointerUp()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(controller.getState().status).toBe('listening')
+    render(control).props.onPointerDown()
+    await vi.advanceTimersByTimeAsync(400 + 200)
+    render(control).props.onPointerUp()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(remoteStop).toHaveBeenCalledOnce()
+  })
+})
+
+describe('recording bar tail', () => {
+  const kept = () => false
+
+  it('outlives a kept dictation by 600 ms, from the very render that reads idle', async () => {
+    vi.useFakeTimers()
+    let status: DictationStatus = 'listening'
+    const view = () => useBarTail(status, kept)
+    expect(render(view).tail).toBe(false)
+    status = 'stopping'
+    expect(render(view).tail).toBe(false)
+    status = 'idle'
+    expect(render(view).tail).toBe(true)
+    expect(render(view).tail).toBe(true)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(render(view).tail).toBe(false)
+  })
+
+  it('keeps the bar when Stop failed but the committed text was delivered', () => {
+    let status: DictationStatus = 'stopping'
+    const view = () => useBarTail(status, kept)
+    render(view)
+    status = 'error'
+    expect(render(view).tail).toBe(true)
+  })
+
+  it('gives a dictation discarded by any path no tail', () => {
+    let status: DictationStatus = 'stopping'
+    const view = () => useBarTail(status, () => true)
+    render(view)
+    status = 'idle'
+    expect(render(view).tail).toBe(false)
+  })
+
+  it('counts dictations, so one started during a tail gets a fresh bar', () => {
+    let status: DictationStatus = 'idle'
+    const view = () => useBarTail(status, kept)
+    const first = render(view).run
+    status = 'starting'
+    const second = render(view).run
+    status = 'listening'
+    expect(render(view).run).toBe(second)
+    expect(second).toBe(first + 1)
+  })
+})
+
 describe('microphone button gestures with unresolved permission', () => {
   it.each(['click', 'hold-release', 'hold-cancel'])('%s stops without waiting for permission', async (gesture) => {
     vi.useFakeTimers()
@@ -97,6 +186,8 @@ describe('microphone button gestures with unresolved permission', () => {
     initial.props.onPointerDown()
     if (gesture === 'click') initial.props.onPointerUp()
     else await vi.advanceTimersByTimeAsync(400)
+    // Push-to-talk needs a real hold; a release sooner is a slow tap that keeps listening.
+    if (gesture === 'hold-release') await vi.advanceTimersByTimeAsync(600)
     await requested.promise
     const opening = render(control)
     expect(opening.props['aria-pressed']).toBe(true)

@@ -677,7 +677,7 @@ describe('read-only', () => {
     expect(text()).toContain(
       "An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser.",
     )
-    const link = byText('a', "Open test's values in iii cloud")
+    const link = byText('a', "test's values in iii cloud")
     expect(link?.getAttribute('href')).toMatch(/\/test\/config$/)
     expect(el.querySelector('select, input, textarea')).toBeNull()
     expect(btn('Paste a .env')).toBeNull()
@@ -718,6 +718,49 @@ describe('what the dialog does with a name', () => {
     await more()
     expect(rowOf('GH_ORG')?.textContent).toContain('the local run takes it from api/.env.test')
     expect(rowOf('GH_ORG')?.textContent).not.toContain('needed for the local run')
+  })
+
+  it('a name read through the secrets worker says so and is never needed for the local run', async () => {
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('DEEPKEY_SECRET_KEY', {
+          need: 'required',
+          default: null,
+          in_cloud: 'unset',
+          here: 'not_needed',
+          vault: 'secret://DEEPKEY_SECRET_KEY',
+        }),
+      ],
+    }
+    await editor(v)
+    expect(names()).toEqual(['DEEPKEY_SECRET_KEY'])
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).toContain(
+      'read through the secrets worker (secret://DEEPKEY_SECRET_KEY)',
+    )
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).not.toContain('needed for the local run')
+  })
+
+  it('a copy says the local run needs the value typed only when the run reads it from its .env', async () => {
+    const copy = { source: 'copy', environment_id: RC_PROD.id, environment: RC_PROD.name, preselect: false } as const
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('VAULT_KEY', {
+          need: 'required',
+          default: null,
+          here: 'not_needed',
+          vault: 'secret://VAULT_KEY',
+          suggestions: [copy],
+        }),
+        valueItem('RUN_KEY', { need: 'required', default: null, here: 'unset', suggestions: [copy] }),
+      ],
+    }
+    await editor(v)
+    await pick('VAULT_KEY', `copy:${RC_PROD.id}`)
+    await pick('RUN_KEY', `copy:${RC_PROD.id}`)
+    expect(rowOf('VAULT_KEY')?.textContent).not.toContain('the local run needs it typed')
+    expect(rowOf('RUN_KEY')?.textContent).toContain('iii cloud only; the local run needs it typed.')
   })
 
   it('a name iii cloud could not read says so, is not preselected from a file, and writes nothing', async () => {
@@ -941,6 +984,25 @@ describe('Paste a .env: what it says (GP-06)', () => {
     await click(btn('Use these 1'))
     expect(input('SESSION_SECRET').value).toBe('')
     expect(input('GH_ORG').value).toBe('iii-hq')
+  })
+
+  it('a set name the run here does not read (an env file example, the vault) can be replaced; only a run-read one waits for this machine', async () => {
+    const set = { need: 'required', default: null, in_cloud: 'set' } as const
+    await editor({
+      ...rcValues,
+      items: [
+        valueItem('EXAMPLE_KEY', { ...set, here: 'not_needed' }),
+        valueItem('RUN_KEY', { ...set, here: 'unset' }),
+      ],
+    })
+    await click(btn('Paste a .env'))
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'EXAMPLE_KEY=new-value-1\nRUN_KEY=new-value-2\n')
+    expect(steps()).toContain('RUN_KEY')
+    expect(steps()).toContain('set in iii cloud, missing on this machine')
+    await click(btn('Use these 1'))
+    expect(input('EXAMPLE_KEY').value).toBe('new-value-1')
+    expect(rowOf('EXAMPLE_KEY')?.textContent).not.toContain('missing on this machine')
+    expect([...select('EXAMPLE_KEY').options].map((o) => o.textContent)).toContain('Replace')
   })
 
   it('names that are lower case or not read are listed with why, and no line says every name is a secret', async () => {

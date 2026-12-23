@@ -20,8 +20,15 @@ export type Status = {
    * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
    */
   check_stale?: boolean
+  /**
+   * A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan reads another set of
+   * names now, so Deploy refuses the check (`VALUES_CHANGED`) until the next one. Absent from older workers: false.
+   */
+  check_values_changed?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
+  /** The scoped findings at the start of this fix, even after the agent checks again. */
+  check_baseline?: (BriefProblem & { id: string })[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
   problems?: WorkerError[]
   secrets: SecretRequest[] // open first, then the latest 20 resolved
@@ -117,7 +124,10 @@ export type CloudDeployment = {
   status: 'queued' | 'in_progress' | 'needs_action' | 'ready' | 'failed' | 'replaced' | 'canceled'
   /** The one that serves the environment. */
   current: boolean
-  commit: { sha: string; branch?: string; message?: string }
+  /** Where its code came from: a commit of the repository, or code the team's CI uploaded. */
+  source?: { kind: 'commit' | 'upload'; size?: number | null; upload_id?: string | null }
+  /** Null for uploaded code unless the CI named a commit. */
+  commit: { sha: string; branch?: string | null; message?: string } | null
   triggered_by: { user_id: string | null; api_key_id: string | null }
   /** The deployment a rollback brings back (`type: 'rollback'`); null for any other. */
   rollback_of?: string | null
@@ -234,8 +244,10 @@ export type Problem = {
   variable?: string | null
 }
 
-/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker wakes a waiting agent only for such a check). */
+/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker notifies a waiting agent only for such a check). */
 export type CheckRequest = {
+  /** Refuse the check if the selected environment changed since the caller read it. */
+  expected_environment_id?: string
   run?: boolean
   push?: boolean
   manifest?: string | null
@@ -354,6 +366,16 @@ export type SecretRequest = {
   state: 'waiting' | 'set' | 'left_empty' | 'noted' | 'failed'
   cloud: 'set' | 'skipped' | 'failed' | null
   local: 'set' | 'skipped' | null
+  /** Why `local` is `skipped` (absent on records made before the worker kept it). */
+  local_skipped?:
+    | 'not_read'
+    | 'tracked'
+    | 'no_repository'
+    | 'multi_line'
+    | 'cloud_failed'
+    | 'write_failed'
+    | 'copied'
+    | 'vault'
   asked_at: string
   resolved_at: string | null
   error: WorkerError | null
@@ -481,7 +503,7 @@ export type AgentRun = {
   kind?: HandoffKind
   /** A short plain line about what it is doing. */
   note?: string | null
-  /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
+  /** What it waits for when `state` is `waiting` (it is observing): "the run here to end". */
   waiting_for?: string | null
   /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
   problem_ids?: string[]
@@ -502,9 +524,35 @@ export type AgentRun = {
   path?: string
   /** The iii cloud project the hand-off is for (in `Status.agents`). */
   cloud_project_id?: string | null
+  /** What the person authorized now: a question (`ask`, `investigate`) pauses a fix until they say to go on. */
+  intent?: Intent
+  /** Where the person was when they last talked to it (never the log lines). */
+  context?: ChatContext | null
 }
 
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
+/** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker
+    enforces it (the turn's function policy, its own checks and continues), never the prompt. */
+export type Intent = 'ask' | 'investigate' | 'fix'
+export type ChatPlace = 'overview' | 'check' | 'deployment' | 'logs' | 'settings' | 'secrets'
+/** Where the person is when they talk to the agent: references the worker resolves from its own records, never a value. */
+export type ChatContext = {
+  place: ChatPlace
+  check_id?: string
+  /** A problem of that check (`Problem.id`), or `local_run`. */
+  problem_id?: string
+  stage?: string
+  deployment_id?: string
+  worker?: string
+  since?: string
+  until?: string
+  /** Log lines the person selected: sent once, quoted, cut and redacted by the worker; never kept. */
+  excerpt?: string[]
+  /** Settings: the setting. Secrets & variables: the name. */
+  name?: string
+}
+
+/** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
+export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
@@ -644,6 +692,8 @@ export type ValueItem = {
   skipped?: boolean
   /** The agent had the worker fill it (test mode): until the person saves their own value, it is not a real one. */
   filled_by_agent?: AutoHow | null
+  /** `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker: iii cloud gives the value to that worker's vault, with the containers as its readers. */
+  vault?: string | null
 }
 
 export type Suggestion =
@@ -661,9 +711,6 @@ export type SaveItem =
   /** Written as the variable `""`. */
   | { name: string; from: 'leave_empty' }
   | { name: string; from: 'copy'; environment_id: string }
-
-/** What `iii-cloud::values::skip` answers: the environment's skipped names after the call, sorted. */
-export type ValuesSkipped = { environment_id: string; names: string[] }
 
 export type ValuesSaved = {
   environment_id: string
@@ -763,6 +810,8 @@ export type Machines = {
   }[]
   /** What the team's plan allows: how many groups, replicas per group, and the sizes. */
   limits?: { groups: number; replicas_per_group: number; sizes: string[] }
+  /** The engine, as `EnvMachines` says it. */
+  engine?: { status: 'ready' | 'restarting' | 'down' | 'stopped'; version: string; restarted_at: string | null }
 }
 
 /** One issue of a cloud plan (`GET /plan`); `block` stops a deploy. */
@@ -850,14 +899,397 @@ export type Proposal = {
 export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
 
 /** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
-export type FeedAsk = {
-  question_id: string
+export type FeedQuestion = {
+  /** Its answer names it (`AskAnswer.header`). */
+  header?: string
   question: string
   choices: { label: string; description?: string; recommended: boolean }[]
-  /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
-  answerable: boolean
-  /** The ask's other questions, read-only: an ask with more than one question is answered in the chat. */
-  more?: { question: string; choices: { label: string; description?: string; recommended: boolean }[] }[]
+  /** Takes several picks. */
+  multi_select?: boolean
 }
+/** An open ask: its first question, then the others, answered together (`iii-cloud::agent::answer` `answers`). */
+export type FeedAsk = FeedQuestion & { question_id: string; more?: FeedQuestion[] }
+/** One question's answer: one pick, several picks, own words, or skipped. */
+export type AskAnswer = { header: string; choice?: string; choices?: string[]; other?: string; skipped?: boolean }
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
+/** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
+export type AgentSent = { session_id: string; intent?: Intent }
+
+// ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
+// Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,
+// Config, Domains, the held plan). Written from the contract and checked against production's live answers.
+// Reuses `Health`, `PlanIssue`, `CloudDeployment` above; the others here are the whole contract shape, where the
+// hand-written ones above keep only what their first screen read.
+
+/** `projects.summary`'s and `traffic.get`'s period. */
+export type TrafficPeriod = '1h' | '24h' | '7d'
+
+/** Requests and 5xx per bar (oldest first) and, over the whole period, the timed requests under each bound. */
+export type TrafficSeries = {
+  requests: number[]
+  errors: number[]
+  timed: number
+  under_100ms: number
+  under_300ms: number
+  under_1200ms: number
+  under_5s: number
+}
+export type TrafficBucket = {
+  start: string
+  requests: number
+  errors: number
+  timed: number
+  under_100ms: number
+  under_300ms: number
+  under_1200ms: number
+  under_5s: number
+}
+/** `GET /traffic`: the environment's ingress counters in buckets of `step_seconds`. */
+export type EnvTraffic = {
+  period: TrafficPeriod
+  step_seconds: number
+  since: string
+  as_of: string | null
+  buckets: TrafficBucket[]
+}
+
+export type NeedKind = 'deployment_waits' | 'deployment_failed' | 'start_failed' | 'crash_loop' | 'included_use_spent'
+export type EnvironmentSummary = {
+  id: string
+  name: string
+  production: boolean
+  branch: string | null
+  deploy_trigger: 'push' | 'ci' | 'prebuilt'
+  status: 'active' | 'stopped' | 'deleting'
+  url: string | null
+  start_failure: { code: string; message: string; fix: string; retrying: boolean } | null
+  stopped_for: { code: string; message: string; fix: string; starts_on: string } | null
+  starting?: boolean
+  paused_idle?: boolean
+  /** Null when this server does not know its environments' health. */
+  health: { status: Health['status']; checked_at: string; crashlooping: string[] } | null
+  current: CloudDeployment | null
+  latest: CloudDeployment | null
+  waiting: number
+  needs: { kind: NeedKind; count: number }[]
+  traffic: TrafficSeries
+}
+export type ProjectSummary = {
+  id: string
+  name: string
+  endpoint_slug: string
+  repository: { id: number; full_name: string; default_branch: string } | null
+  created_at: string
+  needs: number
+  traffic: TrafficSeries
+  environments: EnvironmentSummary[]
+}
+/** `GET /teams/{team}/projects/summary`: the Projects board in one read. */
+export type ProjectsSummary = {
+  period: TrafficPeriod
+  step_seconds: number
+  since: string
+  as_of: string | null
+  team: {
+    traffic: TrafficSeries
+    environments: { total: number; live: number; not_live: number; stopped: number; paused_idle: number }
+    deployments: DeploymentCounts & { since: string; total: number }
+  }
+  projects: ProjectSummary[]
+}
+
+/** `GET /health` whole: `Health` with the engine's own state. */
+export type EnvHealth = Health & { engine: 'ready' | 'restarting' | 'down' | 'stopped' }
+
+export type MachineSize = '0.25x' | '0.5x' | '1x' | '2x' | '4x'
+export type MachineGroup = {
+  name: string
+  /** The saved selection, from the next deployment. */
+  workers: string[]
+  /** What the serving deployment runs; null when unknown or not serving. */
+  current_workers: string[] | null
+  size: MachineSize
+  /** What the serving replicas run; null when unknown. */
+  effective_size?: MachineSize | null
+  operation?: {
+    generation: string
+    state: 'queued' | 'applying' | 'ready' | 'failed'
+    requested_size: MachineSize
+    applied_size: MachineSize | null
+  } | null
+  waiting_for_machine?: boolean
+  replicas: { current: number }
+  fixed_reason: string | null
+  /** The release's own pods (`iii`, `iii-cron`): nothing to size or restart. */
+  platform?: boolean
+  pending: boolean
+}
+/** `GET /machines`: the engine, the groups and the plan's limits. Sizes are the customer's: read, never written here. */
+export type EnvMachines = {
+  groups_version?: string
+  status: 'running' | 'stopped'
+  current_deployment_id?: string | null
+  engine: { status: 'ready' | 'restarting' | 'down' | 'stopped'; version: string; restarted_at: string | null }
+  groups: MachineGroup[]
+  limits: { groups: number; sizes: MachineSize[]; default_size: MachineSize }
+}
+export type ScaleEvent = { at: string; group: string; from: number; to: number; reason: string }
+/** `GET /machines/scale-events`, newest first. */
+export type ScaleEvents = { events: ScaleEvent[]; next_cursor: string | null }
+export type MachineUsagePoint = {
+  at: string
+  cpu_millicores: number
+  replica_cpu_millicores: number
+  replica_memory_bytes: number | null
+  replicas: number
+}
+/** `GET /machines/usage`: 5-minute buckets of the last 48 hours, per group. */
+export type MachineUsage = {
+  step_seconds: number
+  since: string
+  groups: { name: string; points: MachineUsagePoint[] }[]
+}
+
+export type DeploymentCounts = {
+  queued: number
+  in_progress: number
+  needs_action: number
+  ready: number
+  failed: number
+  replaced: number
+  canceled: number
+}
+export type DeploymentSpread = { count: number; median_seconds: number; p90_seconds: number }
+/** `GET /deployments/stats`. */
+export type DeploymentStats = {
+  period: '7d' | '30d'
+  utc_offset: number
+  since: string
+  counts: DeploymentCounts
+  days: {
+    date: string
+    counts: DeploymentCounts
+    duration: DeploymentSpread | null
+    recovery: DeploymentSpread | null
+  }[]
+  summary: {
+    counts: DeploymentCounts
+    failed_at: {
+      validation: number
+      build: number
+      resources: number
+      config_secrets: number
+      workers: number
+      routes_tls: number
+    }
+    duration: DeploymentSpread | null
+    recovery: DeploymentSpread | null
+    last_failure: { number: number; fixed_by: number | null; recovery_seconds: number | null } | null
+  }
+}
+
+/** `GET /logs/facets`: the counts each filter would leave. */
+export type LogFacets = {
+  total: number
+  levels: { value: 'error' | 'warn' | 'info' | 'debug'; count: number }[]
+  sources: { value: string; count: number }[]
+  workers: {
+    values: {
+      value: string
+      count: number
+      errors: number
+      last_error: { time: string; message: string | null } | null
+    }[]
+    other: { values: number; count: number }
+  }
+  deployments: { values: { value: string; count: number }[]; other: { values: number; count: number } }
+}
+
+export type ConfigField = {
+  key: string
+  value: unknown
+  draft: unknown
+  source: 'default' | 'manifest' | 'managed' | 'ui'
+  editable: boolean
+  /** `live`, or `restart:<groups>`. */
+  applies: string
+}
+/** `GET /config`, and the answer of a draft edit. */
+export type ConfigView = {
+  version: number
+  draft_changed: boolean
+  source_commit?: string | null
+  workers: {
+    name: string
+    origin?: 'path' | 'registry' | null
+    role?: 'code' | 'http' | 'cron' | 'resource' | null
+    fields: ConfigField[]
+  }[]
+}
+export type ConfigVersion = {
+  number: number
+  status: 'pending' | 'good' | 'failed'
+  deployment_id: string | null
+  applied_by: string | null
+  applied_at: string
+  /** The groups the version restarted. */
+  restarts: string[]
+}
+export type ConfigVersionList = { versions: ConfigVersion[] }
+export type ConfigDiff = {
+  from: number
+  to: number
+  changes: { worker: string; key: string; before: unknown; after: unknown }[]
+}
+/** A draft edit: by worker, then by field key; `null` resets a field to its source. */
+export type ConfigDraftEdit = Record<string, Record<string, unknown>>
+
+export type Domain = {
+  id: string
+  hostname: string
+  status: 'pending_dns' | 'verifying' | 'active' | 'failed'
+  verification: { type: 'TXT'; name: string; value: string }
+  created_at: string
+}
+export type DomainList = { domains: Domain[] }
+
+export type ResourceKind = 'database' | 'storage' | 'queue' | 'state'
+export type PostgresPlacement = 'database' | 'same' | 'schema'
+export type PostgresTier = 'shared' | 'dedicated'
+export type PlanConnection = { name: string; status: 'set' | 'missing'; source: 'manifest' | 'ui'; required?: boolean }
+/** One resource of `GET /resources`: never a connection value, only names and state. */
+export type CloudResource = {
+  id: string
+  kind: ResourceKind
+  alias: string
+  mode: 'managed' | 'external'
+  status: 'planned' | 'provisioning' | 'ready' | 'unused' | 'deleting' | 'deleted' | 'failed'
+  used_by: string[]
+  size: string | null
+  tier?: PostgresTier
+  reading?: {
+    read_at: string
+    bytes: number
+    connections: number | null
+    busiest_login: { connections: number; limit: number } | null
+    messages_ready: number | null
+    messages_unacknowledged: number | null
+    objects: number | null
+    schemas?: { name: string; bytes: number }[] | null
+  } | null
+  read_only_since?: string | null
+  memory_mib?: number
+  memory_kept?: boolean
+  backup_retention_days: number | null
+  cors_origins: string[] | null
+  connection: PlanConnection[]
+  credentials: { rotated_at: string | null; rotating: boolean } | null
+  bindings?: { environment_id: string; alias: string; credential_id: string }[]
+  credential_options?: {
+    id: string
+    preset: 'owner' | 'read_write' | 'read_only'
+    status: string
+    schema?: string | null
+  }[]
+  rotation?: {
+    id: string
+    state: 'delivering' | 'delivered' | 'stalled' | 'done'
+    credential_id: string
+    generation: number
+    delivery_done: boolean
+    overlap_until: string | null
+    affected_deployment_ids: string[]
+  } | null
+  snapshot: { last_at: string | null } | null
+  delete_after: string | null
+  created_at: string
+}
+export type ResourceList = { resources: CloudResource[] }
+/** One alias's place in the project's Postgres layout; `anchor` for `same` and `schema`, never the alias itself. */
+export type PostgresLayoutEntry = { alias: string; placement: PostgresPlacement; anchor?: string }
+
+/** A plan issue as the plan carries it: `PlanIssue` with the sentence and the file lines around it. */
+export type PlanIssueFull = PlanIssue & { fix?: string; excerpt?: { start_line: number; lines: string[] } }
+export type PlanResource = {
+  kind: ResourceKind
+  alias: string
+  mode: 'managed' | 'external'
+  action: 'create' | 'reuse' | 'unused' | 'rename_candidate'
+  via: string
+  binding: string | null
+  connection?: PlanConnection[]
+  also_declared_by?: string[]
+  rename_from?: string
+  direct_binding?: string
+  schema_binding?: string
+  postgres?: {
+    database?: 'new' | 'attach'
+    tier?: PostgresTier
+    tier_fixed?: boolean
+    placement?: PostgresPlacement
+    anchor?: string
+    placement_fixed?: boolean
+    same_locally_as?: string
+  }
+}
+/** A setting the compose file would replace although the console changed it; the deployment waits for `confirm_overrides`. */
+export type PlanOverride = {
+  setting: 'web' | 'build' | 'runtimes' | 'release' | 'healthcheck' | 'groups'
+  console: unknown
+  file: unknown
+}
+export type SettingSource = 'ui' | 'file' | 'detected' | 'default'
+/** `plan` of `GET /plan`: what a deployment will create, reuse, change and block on. `settings` stays loose: it is shown, never edited, here. */
+export type FullPlan = {
+  overrides?: PlanOverride[]
+  environment: string
+  source: {
+    commit: string
+    branch: string | null
+    manifest: string | null
+    manifest_sha256?: string
+    lock_sha256?: string
+  }
+  settings: Record<string, unknown>
+  workers: {
+    name: string
+    kind: 'path' | 'binary' | 'bundle' | 'image'
+    runtime: string | null
+    runtime_source: string | null
+  }[]
+  groups: {
+    name: string
+    workers: string[]
+    size: MachineSize
+    fixed_reason: string | null
+    source: { workers: SettingSource; size: SettingSource }
+  }[]
+  resources: PlanResource[]
+  variables: {
+    name: string
+    type: 'secret' | 'variable' | 'builtin'
+    required_by: string[]
+    applies: string
+    status: 'set' | 'missing' | 'empty_default'
+    default?: string
+  }[]
+  issues: PlanIssueFull[]
+  deploy_issues: { code: string; step: string; context: Record<string, unknown>; outcome: 'failed' }[]
+}
+/** `POST /plan/*`'s answer: the recomputed plan, without the fingerprint (read `GET /plan` again to approve). */
+export type PlanResult = { plan: FullPlan; can_deploy: boolean }
+/** `GET /plan`: `PlanResult` and the fingerprint the approval sends as `If-Match`. */
+export type PlanReview = PlanResult & { fingerprint: string }
+/** The run of the team's CI that asked for a deployment (only shown; every field but `provider` is optional). */
+export type CiRun = {
+  provider: 'github_actions' | 'gitlab' | 'bitbucket' | 'jenkins' | 'azure_devops' | 'other'
+  provider_name?: string
+  run_id?: string
+  run_url?: string
+  repository?: string
+  commit?: string
+  message?: string
+  branch?: string
+  author?: string
+}

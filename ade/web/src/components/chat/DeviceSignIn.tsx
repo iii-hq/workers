@@ -3,12 +3,14 @@ import {
   Copy,
   ExternalLink,
   LoaderCircle,
+  LogIn,
   RefreshCw,
   RotateCw,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Chip } from '@/components/ui/Chip'
+import { Pressable } from '@/components/ui/Pressable'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { readableError } from '@/lib/onboarding/api'
 import type { DeviceProvider } from '@/lib/onboarding/catalog'
@@ -294,8 +296,7 @@ export function DeviceSignIn({
           <span className="font-sans text-xs font-medium text-ink-faint">
             Your one-time code
           </span>
-          <button
-            type="button"
+          <Pressable
             onClick={() => void copy(code)}
             aria-label={
               copied
@@ -303,11 +304,11 @@ export function DeviceSignIn({
                 : `Copy code ${code.user_code}`
             }
             className={cn(
-              'group flex h-12 items-center justify-between gap-3 rounded-md border bg-panel-raised pr-2 pl-4 text-left transition-[border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+              'group flex h-12 items-center justify-between gap-3 rounded-md border bg-panel-raised pr-2 pl-4 text-left transition-[border-color,background-color] duration-150',
               copied ? 'border-ok/50' : 'border-edge hover:border-input ',
             )}
           >
-            <span className="select-all font-mono text-[18px] font-semibold tracking-[0.18em] text-ink">
+            <span className="select-all font-mono text-lg font-semibold tracking-[0.18em] text-ink">
               {code.user_code}
             </span>
             <span
@@ -326,7 +327,7 @@ export function DeviceSignIn({
               )}
               {copied ? 'Copied' : 'Copy'}
             </span>
-          </button>
+          </Pressable>
           <span className="font-sans text-xs text-ink-faint">
             Paste it at{' '}
             <a
@@ -368,6 +369,7 @@ export function DeviceSignIn({
         <span className="flex flex-wrap items-center gap-2">
           {phase === 'idle' ? (
             <Button size="sm" onClick={() => void fetchCode()}>
+              <LogIn aria-hidden />
               Get code
             </Button>
           ) : null}

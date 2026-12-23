@@ -30,7 +30,7 @@ pub fn functions_to_responses_wire(tools: &[AgentFunction]) -> Vec<Value> {
                 "name": encode_tool_name(&tool.name),
                 "description": tool.description,
                 "parameters": tool.parameters,
-                // Responses may normalize an unspecified schema into strict mode. iii tools
+                // Responses may normalize an unspecified schema into strict mode. iii functions
                 // accept ordinary JSON Schema, including optional arguments.
                 "strict": false,
             })

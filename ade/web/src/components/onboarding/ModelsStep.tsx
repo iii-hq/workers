@@ -1,4 +1,4 @@
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
@@ -551,7 +551,7 @@ function DeviceRow({
       data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
-        selected && 'bg-muted ',
+        selected && 'bg-surface-selected',
       )}
     >
       <div className="flex items-start gap-3">
@@ -671,7 +671,7 @@ function KeyCard({
     <div
       ref={ref}
       data-setup-target={choice.providerId}
-      className="flex flex-col rounded-lg border border-input bg-muted @sm:col-span-2"
+      className="flex flex-col rounded-lg border border-input bg-surface-selected @sm:col-span-2"
     >
       <Checkbox
         aria-label={`Connect ${choice.title}`}
@@ -783,9 +783,9 @@ function ProviderTile({
       disabled={disabled}
       onChange={(event) => onToggle(event.currentTarget.checked)}
       className={cn(
-        'flex h-10 flex-row-reverse rounded-lg border px-3 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
-        selected ? 'border-input bg-muted  ' : 'border-border bg-card  ',
-        !disabled && !selected && 'hover:bg-muted',
+        'flex h-10 flex-row-reverse rounded-md border px-3 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
+        selected ? 'border-input bg-surface-selected' : 'border-border bg-card',
+        !disabled && !selected && 'hover:bg-surface-hover',
       )}
       label={
         <span className="flex min-w-0 items-center gap-2.5">
@@ -840,7 +840,7 @@ function SubscriptionRow({
       data-setup-target={choice.providerId}
       className={cn(
         'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
-        selected && 'bg-muted ',
+        selected && 'bg-surface-selected',
       )}
     >
       <div className="flex items-start gap-3">

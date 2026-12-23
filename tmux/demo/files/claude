@@ -8,6 +8,10 @@ one), shows --dangerously-skip-permissions, and `auth login` behaves like
 Claude Code 2.1.323's (see auth_login: `demo-ok#demo-state` signs in, any
 other code is refused). `claude-state <pane> working|waiting|idle|limit`
 changes what it shows. SIGTERM ends it cleanly, as it does Claude Code.
+`claude agents --json [--all]` lists the background sessions written in
+<config>/jobs/fake-agents.json (rows as Claude Code 2.1.348 lists them; none
+without it), and fails as a daemon that does not answer while
+<config>/jobs/fake-agents.fail exists.
 
 Each line typed into it is a request: like Claude Code, it reads
 <config>/.credentials.json again right then, answers with the account its
@@ -498,11 +502,40 @@ class Session:
         os._exit(143)
 
 
+def agents(args):
+    """`claude agents --json [--all]`: the rows in
+    <config>/jobs/fake-agents.json, only the running ones (a pid or a status)
+    without --all. Each call is noted in <config>/jobs/fake-agents.calls."""
+    if "--json" not in args:
+        sys.stderr.write("this fake claude lists background sessions only with --json\n")
+        return 1
+    jobs = os.path.join(CONFIG, "jobs")
+    try:
+        with open(os.path.join(jobs, "fake-agents.calls"), "a") as f:
+            f.write(" ".join(args) + "\n")
+    except OSError:
+        pass
+    if os.path.exists(os.path.join(jobs, "fake-agents.fail")):
+        sys.stderr.write("the background service did not answer\n")
+        return 1
+    try:
+        with open(os.path.join(jobs, "fake-agents.json")) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        rows = []
+    if "--all" not in args:
+        rows = [row for row in rows if row.get("pid") or row.get("status")]
+    print(json.dumps(rows))
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--version"]:
         print("2.1.322 (Claude Code)")
         return 0
+    if args[:1] == ["agents"]:
+        return agents(args[1:])
     if args[:2] == ["auth", "login"]:
         return auth_login(args[2:])
     if args[:2] == ["auth", "status"]:

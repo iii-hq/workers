@@ -3,7 +3,9 @@
  * hover as well as click/keyboard — hover is sugar, not the only path).
  * Three sections: "Workers" hides a worker's own spans, "Spans" hides one
  * span group, and "Internal" toggles the call-site-tagged plumbing families
- * (`iii.tag.hidden` — hidden by DEFAULT, so entries start checked). All
+ * (`iii.tag.hidden` — hidden by DEFAULT, so entries start unchecked). Each
+ * entry is a checkbox that is checked while its spans SHOW, so a screen
+ * reader's "checked" means what it says. All
  * list entries most-populated first. Hiding removes ONLY the matched spans
  * — their children stay visible, re-attached to the hidden span's parent
  * (see `spanVisibility.ts`). Built on the shadcn dropdown-menu (Base UI),
@@ -11,7 +13,7 @@
  * open across toggles.
  */
 
-import { EyeOff, Funnel } from 'lucide-react'
+import { Funnel } from '@iii-workers/icons'
 import { Button } from '../../ui/shadcn/button'
 import {
   DropdownMenu,
@@ -24,14 +26,18 @@ import {
   DropdownMenuTrigger,
 } from '../../ui/shadcn/dropdown-menu'
 import { cn } from '../../ui/utils'
+import { MiddleTruncate } from '../MiddleTruncate'
 import type { SpanGroup } from './spanVisibility'
 
 interface FilterSectionProps {
   label: string
   /** Menu entries, already ranked (see `deriveSpanGroups`). */
   groups: readonly SpanGroup[]
-  /** Group keys currently hidden — rendered as checked items. */
+  /** Group keys currently hidden — rendered as unchecked items. */
   hiddenKeys: ReadonlySet<string>
+  /** Group keys hidden with their worker: unchecked and disabled, since
+   *  ticking them can't bring them back while the worker is hidden. */
+  coveredKeys?: ReadonlySet<string>
   onToggle: (key: string) => void
 }
 
@@ -39,6 +45,7 @@ function FilterSection({
   label,
   groups,
   hiddenKeys,
+  coveredKeys,
   onToggle,
 }: FilterSectionProps) {
   if (groups.length === 0) return null
@@ -46,29 +53,35 @@ function FilterSection({
     <DropdownMenuGroup>
       <DropdownMenuLabel>{label}</DropdownMenuLabel>
       {groups.map((group) => {
-        const hidden = hiddenKeys.has(group.key)
+        const covered = coveredKeys?.has(group.key) ?? false
+        const hidden = covered || hiddenKeys.has(group.key)
         return (
           <DropdownMenuCheckboxItem
             key={group.key}
-            checked={hidden}
+            checked={!hidden}
+            disabled={covered}
             onCheckedChange={() => onToggle(group.key)}
             // Keep the menu open across toggles — filtering is multi-select.
             closeOnClick={false}
-            // Checked here means HIDDEN — the eye-off reads that state
-            // better than a checkmark would.
-            indicator={<EyeOff aria-hidden className="size-4" />}
             title={
-              hidden
-                ? `hidden — click to show ${group.key}`
-                : `hide ${group.key} spans (their children stay, re-attached to the parent)`
+              covered
+                ? 'Hidden with its worker. Show the worker to show these spans.'
+                : hidden
+                  ? `Show ${group.key} spans`
+                  : `Hide ${group.key} spans. Their children stay, attached to the parent.`
             }
             className={cn(hidden && 'text-muted-foreground')}
           >
-            <span className="min-w-0 flex-1 truncate font-mono">
-              {group.key}
-            </span>
+            {/* Middle truncation keeps the distinguishing tail: two long
+                names sharing a prefix (github::webhooks::process and
+                ::receive) still read apart. */}
+            <MiddleTruncate
+              text={group.key}
+              title={group.key}
+              className="min-w-0 flex-1 font-mono"
+            />
             <span className="ml-3 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-              {group.count}
+              {group.count.toLocaleString()}
             </span>
           </DropdownMenuCheckboxItem>
         )
@@ -88,6 +101,8 @@ export interface SpanFilterMenuProps {
   internalGroups?: readonly SpanGroup[]
   /** Span-group keys currently hidden. */
   hiddenKeys: ReadonlySet<string>
+  /** Span groups whose every span belongs to a hidden worker. */
+  coveredKeys?: ReadonlySet<string>
   /** Worker names currently hidden. */
   hiddenWorkerKeys: ReadonlySet<string>
   /** Internal families the user revealed. */
@@ -106,6 +121,7 @@ export function SpanFilterMenu({
   workerGroups,
   internalGroups = [],
   hiddenKeys,
+  coveredKeys,
   hiddenWorkerKeys,
   shownInternalKeys,
   hiddenSpanCount,
@@ -128,13 +144,12 @@ export function SpanFilterMenu({
     hiddenKeys.size > 0 ||
     hiddenWorkerKeys.size > 0 ||
     hiddenInternalKeys.size > 0
-  if (
+  // The button stays while there is nothing to list (the first read, a
+  // quiet minute), so the header doesn't shift when spans arrive.
+  const empty =
     groups.length === 0 &&
     workerGroups.length === 0 &&
-    internalGroups.length === 0 &&
-    !filtering
-  )
-    return null
+    internalGroups.length === 0
 
   return (
     <DropdownMenu modal={false}>
@@ -148,12 +163,12 @@ export function SpanFilterMenu({
             size="xs"
             aria-label={
               filtering
-                ? `filter spans — ${hiddenSpanCount} hidden`
-                : 'filter spans'
+                ? `Filter spans, ${hiddenSpanCount.toLocaleString()} hidden`
+                : 'Filter spans'
             }
             title={
               filtering
-                ? `${hiddenSpanCount} spans hidden by the filter`
+                ? `${hiddenSpanCount.toLocaleString()} spans hidden by the filter`
                 : 'Hide workers or span groups'
             }
             className={cn('gap-1 px-1.5 font-mono tabular-nums', className)}
@@ -161,12 +176,20 @@ export function SpanFilterMenu({
         }
       >
         <Funnel className="size-4" aria-hidden />
-        {filtering ? <span>{hiddenSpanCount}</span> : null}
+        {filtering ? <span>{hiddenSpanCount.toLocaleString()}</span> : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="max-h-72 w-64 overflow-y-auto overscroll-contain rounded-lg"
+        // As tall as the room below the trigger allows (Base UI's
+        // --available-height), so the last rows and "Show all spans" are
+        // never cut off; wide enough for most span names whole.
+        className="max-h-[min(28rem,var(--available-height))] w-80 overflow-y-auto overscroll-contain rounded-lg"
       >
+        {empty && (
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>No spans in the last minute</DropdownMenuLabel>
+          </DropdownMenuGroup>
+        )}
         <FilterSection
           label="Workers"
           groups={workerGroups}
@@ -180,6 +203,7 @@ export function SpanFilterMenu({
           label="Spans"
           groups={groups}
           hiddenKeys={hiddenKeys}
+          coveredKeys={coveredKeys}
           onToggle={onToggle}
         />
         {internalGroups.length > 0 &&

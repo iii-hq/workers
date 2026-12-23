@@ -98,6 +98,13 @@ async fn main() -> Result<()> {
         )
     })?;
 
+    let seed_origins = cfg
+        .allowed_origins
+        .iter()
+        .map(|origin| config::normalize_origin(origin))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| anyhow::anyhow!(error))?;
+
     let engine_url = cli.url;
 
     let iii = register_worker(
@@ -146,6 +153,19 @@ async fn main() -> Result<()> {
     // local seed (`127.0.0.1` unless the seed file says otherwise).
     let bind_host = bind_host_for(host_from_cli, seed_host, runtime_config.http_host);
     server::set_bind_host(bind_host);
+    // The stored list wins, then the local seed; a change applies live.
+    server::set_seed_allowed_origins(seed_origins.clone());
+    let allowed_origins = runtime_config
+        .allowed_origins
+        .clone()
+        .unwrap_or(seed_origins);
+    server::set_allowed_origins(allowed_origins.clone());
+    server::set_seed_port_up_to(cfg.http_port_up_to);
+    server::set_port_up_to(
+        runtime_config
+            .http_port_up_to
+            .unwrap_or(cfg.http_port_up_to),
+    );
 
     // Ephemeral per-instance state (the workspace tabs/panes layout) lives
     // under `data_dir`, never in the committed configuration YAML. Entries
@@ -161,6 +181,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         http_host = %bind_host,
         http_port = cfg.http_port,
+        allowed_origins = ?allowed_origins,
         data_dir = %workspace.dir().await.display(),
         engine_url = %redact_url(&engine_url),
         "starting ade worker"
@@ -244,6 +265,8 @@ async fn main() -> Result<()> {
         ready_addr,
         engine_url_redacted,
     );
+    // `[stdout]` asks iii compose to surface this line on the CLI.
+    println!("[stdout] {}", ready_message(ready_addr));
 
     wait_for_shutdown_signal().await?;
     tracing::info!("ade shutting down");
@@ -275,6 +298,16 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     }
 }
 
+/// The operator-facing ready line. An unspecified bind is shown as the
+/// loopback of the same family (`127.0.0.1` or `[::1]`) so the URL can be
+/// opened as printed.
+fn ready_message(addr: std::net::SocketAddr) -> String {
+    format!(
+        "The ADE is running, open {}/ to use it.",
+        ade::functions::status::local_url(addr)
+    )
+}
+
 /// The interface to bind: an explicit `--http-host` first, then the stored
 /// configuration value, then the local seed.
 fn bind_host_for(
@@ -291,6 +324,20 @@ fn bind_host_for(
 #[cfg(test)]
 mod tests {
     use super::bind_host_for;
+
+    #[test]
+    fn ready_message_keeps_the_address_family() {
+        let v4: std::net::SocketAddr = "0.0.0.0:3113".parse().unwrap();
+        let v6: std::net::SocketAddr = "[::]:3113".parse().unwrap();
+        assert_eq!(
+            super::ready_message(v4),
+            "The ADE is running, open http://127.0.0.1:3113/ to use it."
+        );
+        assert_eq!(
+            super::ready_message(v6),
+            "The ADE is running, open http://[::1]:3113/ to use it."
+        );
+    }
 
     #[test]
     fn bind_host_prefers_cli_then_stored_then_seed() {

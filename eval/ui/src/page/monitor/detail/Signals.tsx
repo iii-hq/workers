@@ -1,7 +1,7 @@
 // The deterministic findings, recorded by rules before any model ran. The
 // analyst may add an advisory verdict; it never removes or hides a signal.
 import { Chip } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp, Info, Minus } from 'lucide-react'
+import { ChevronDown, ChevronUp, Info, Minus } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { assessmentFor, shortHash, suggestionsUsing } from '../../../model'

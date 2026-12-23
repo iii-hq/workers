@@ -2,7 +2,7 @@ import { useDraftRegistration, useDraftScope, useDraftState, usePageState } from
 import { Button, EmptyState, IconButton, Input, List, ListItem, LiveRegion, PageBody, PageMain, PageSidebar, SearchField, Skeleton, StatusPanel, type Host, type LiveAnnouncement } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { ArrowLeft, Check, ChevronDown, ChevronUp, History, Info, MessageCircle, MessageSquarePlus, Paperclip, PencilLine, RefreshCw, Send, UserRound, Users, WifiOff } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, ChevronUp, History, Info, MessageCircle, MessageSquarePlus, Paperclip, PencilLine, RefreshCw, Send, UserRound, Users, WifiOff } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { coverageText, identityLabel, isMediaMessage, mergeChats, mergeMessages, messageKey, messageLabel, messageStatus, type ChatPage, type ChatTarget, type Coverage, type MessagePage, type MessageView } from './inbox-model'
 import { normalizeRecipient, requestScope, validateMessage, type SentMessage } from './model'

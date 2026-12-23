@@ -116,7 +116,7 @@ fn debounce_loop(
 }
 
 /// Fold one notify event into the per-kind set: markdown files only
-/// (which also drops our `.md.tmp` staging — its extension is `tmp`),
+/// (which also drops our `.<file>.<pid>.<uuid>.tmp` staging files),
 /// self-writes suppressed, paths classified relative to whichever root
 /// contains them.
 fn collect(

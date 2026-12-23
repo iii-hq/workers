@@ -40,6 +40,7 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Arc<Shared> {
             let cfg = WorkerConfig {
                 adapter: StorageAdapter::Fs(FsBackendConfig {
                     data_dir: data_dir.display().to_string(),
+                    ..FsBackendConfig::default()
                 }),
                 ..WorkerConfig::default()
             };

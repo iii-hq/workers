@@ -1,6 +1,6 @@
 import { IconToggleButton } from '@iii-dev/traces-ui/src/components/IconToggleButton'
+import { Eye } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Eye } from 'lucide-react'
 import { useState } from 'react'
 
 // `active` is a controlled prop, so Storybook args can't drive the toggle on

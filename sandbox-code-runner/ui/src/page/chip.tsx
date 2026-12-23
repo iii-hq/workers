@@ -23,7 +23,7 @@ import {
   type SessionChipRegistration,
   StatusDot,
 } from '@iii-dev/console-ui'
-import { Box } from 'lucide-react'
+import { Box } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { jumpToSandbox } from '../lib/selection'
 import { formatAgeSecs, truncateId } from './format'

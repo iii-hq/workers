@@ -82,6 +82,10 @@
             ],
             "description": "Present only when `kind == \"filesystem_access\"`."
           },
+          "approved": {
+            "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
+            "type": "boolean"
+          },
           "arguments_excerpt": {
             "default": null,
             "description": "Redacted — safe to forward to notification channels."

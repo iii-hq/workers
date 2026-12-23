@@ -42,13 +42,13 @@ pub const ENGINE_CHANGE_FN_ID: &str = "harness::on-engine-change";
 /// its metadata (`engine::workers::register`).
 pub const ON_WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
 
-/// Wake-ups for the passes the change feed drives. Each is consumed by one
+/// Signals for the passes the change feed drives. Each is consumed by one
 /// long-lived driver task; see [`crate::bindings::expiry::run`],
 /// [`crate::inflight::run`], and [`run_catalog`].
 #[derive(Clone, Default)]
 pub struct RecoveryKicks {
-    /// Binding reconciliation: orphan delivery observers, Compose wake
-    /// recovery, and re-arming every stored binding's deadline timer.
+    /// Binding reconciliation: orphan delivery observers, Compose observer
+    /// recovery, and setting every stored binding's deadline timer again.
     pub bindings: Arc<Notify>,
     /// Orphaned-turn re-drive.
     pub turns: Arc<Notify>,
@@ -57,6 +57,9 @@ pub struct RecoveryKicks {
     /// The liveness check of turns other harnesses run; a started foreign
     /// turn rings it too.
     pub ext_turns: Arc<Notify>,
+    /// The Needs-you index's reconcile with approval-gate's held calls; see
+    /// [`crate::needs_you::approvals`].
+    pub needs_you: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -109,6 +112,7 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.bindings.notify_one();
     kicks.turns.notify_one();
     kicks.ext_turns.notify_one();
+    kicks.needs_you.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }

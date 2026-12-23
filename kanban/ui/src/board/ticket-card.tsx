@@ -1,9 +1,9 @@
 import { ShadcnCard } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { ArrowUpRight, ChevronRight, ListTree, MessageSquare } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, ListTree, MessageSquare } from '@iii-workers/icons'
 import { type DragEvent, memo } from 'react'
 import { type AgentProfile, type Column, NeedsYouMark, Pills, type TicketSummary } from '../shared'
-import { AssigneeAvatar } from '../ui/avatar'
+import { AssigneeName } from '../ui/avatar'
 import { PriorityIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
 import { LabelList } from '../ui/label-badge'
@@ -149,7 +149,7 @@ export const TicketCard = memo(function TicketCard({
             </IconAction>
           </span>
         ) : null}
-        <AssigneeAvatar agents={agents} id={ticket.assignee} />
+        <AssigneeName agents={agents} id={ticket.assignee} />
       </div>
       <div className="tw:flex tw:items-start tw:gap-2">
         <StatusMenu
@@ -162,7 +162,10 @@ export const TicketCard = memo(function TicketCard({
         />
         <p className={TITLE}>{ticket.title}</p>
       </div>
-      <div className="tw:mt-1 tw:flex tw:flex-wrap tw:items-center tw:gap-1.5" data-empty={hasMeta ? undefined : 'true'}>
+      <div
+        className="tw:mt-1 tw:flex tw:flex-wrap tw:items-center tw:gap-1.5"
+        data-empty={hasMeta ? undefined : 'true'}
+      >
         <span className={`tw:w-8 tw:justify-center ${CHIP}`} title={`Priority: ${ticket.priority}`}>
           <PriorityIcon priorities={priorities} priority={ticket.priority} />
         </span>
@@ -180,7 +183,11 @@ export const TicketCard = memo(function TicketCard({
           </span>
         ) : null}
         {ticket.comment_count > 0 ? (
-          <span aria-label={`${ticket.comment_count} comments`} className={`tw:rounded-full tw:px-2 ${CHIP} ${MUTED}`} role="img">
+          <span
+            aria-label={`${ticket.comment_count} comments`}
+            className={`tw:rounded-full tw:px-2 ${CHIP} ${MUTED}`}
+            role="img"
+          >
             <MessageSquare size={16} />
             {ticket.comment_count}
           </span>
@@ -196,5 +203,8 @@ function createdDay(iso: string, now: number): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
   const sameYear = date.getFullYear() === new Date(now).getFullYear()
-  return date.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', year: 'numeric' })
+  return date.toLocaleDateString(
+    'en-US',
+    sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', year: 'numeric' },
+  )
 }

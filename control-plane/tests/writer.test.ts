@@ -568,7 +568,7 @@ describe('ControlPlaneWriter', () => {
     expect(iii.sent()).toHaveLength(0)
   })
 
-  it('uses the worker clock checkpoint in the wake message', async () => {
+  it('uses the worker clock checkpoint in the update message', async () => {
     const iii = new FakeIii()
     iii.state.set('control-plane/summary:all', {
       result: result('2026-11-22T10:00:00Z'),

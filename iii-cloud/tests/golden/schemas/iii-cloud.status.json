@@ -35,7 +35,7 @@
             "type": "string"
           },
           {
-            "description": "The turn ended on a wake the agent armed (an observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
+            "description": "The turn ended while the agent is observing (an active observer that notifies its chat, unfired and unexpired): it waits on an event, not on the person.",
             "enum": [
               "waiting"
             ],
@@ -44,7 +44,7 @@
         ]
       },
       "AgentState": {
-        "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, tool input or result is ever copied here.",
+        "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, call input or result is ever copied here.",
         "properties": {
           "chat_unsupported": {
             "description": "This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.",
@@ -56,6 +56,17 @@
               "string",
               "null"
             ]
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChatContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the person was when they last talked to it (no log line is kept)."
           },
           "current": {
             "description": "The last call's description, plain text, at most 120 characters.",
@@ -78,6 +89,15 @@
           },
           "handoff_id": {
             "type": "string"
+          },
+          "intent": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Intent"
+              }
+            ],
+            "default": "fix",
+            "description": "What the person authorized now. `ask` or `investigate` on a fix kind: the fix waits (no check, no continue of the worker's) until the person says to go on."
           },
           "kind": {
             "anyOf": [
@@ -451,6 +471,92 @@
           "path"
         ],
         "type": "object"
+      },
+      "ChatContext": {
+        "additionalProperties": false,
+        "description": "Where the person is when they talk to the agent: references the worker resolves from its own records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.",
+        "properties": {
+          "check_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "description": "Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Settings: the setting. Secrets & variables: the name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ChatPlace"
+              }
+            ],
+            "default": "overview"
+          },
+          "problem_id": {
+            "description": "A problem of that check (`Problem.id`), or `local_run`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "description": "A stage of the check's local run (`install` … `healthcheck`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "description": "Logs: the worker the lines are of, and the window.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ChatPlace": {
+        "description": "The place of the page the person talks from.",
+        "enum": [
+          "overview",
+          "check",
+          "deployment",
+          "logs",
+          "settings",
+          "secrets"
+        ],
+        "type": "string"
       },
       "Check": {
         "properties": {
@@ -1076,7 +1182,7 @@
             "type": "string"
           },
           "log_tail": {
-            "description": "The last ~40 lines of the failing stage's log, oldest first, redacted.",
+            "description": "Up to 40 diagnostic lines from the failing stage, oldest first and redacted.",
             "items": {
               "type": "string"
             },
@@ -1370,6 +1476,14 @@
               "null"
             ]
           },
+          "context": {
+            "default": null,
+            "description": "Where the person was on the page, in the worker's words (ids, titles, names; never a value).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deploy": {
             "anyOf": [
               {
@@ -1386,6 +1500,15 @@
           },
           "handoff_id": {
             "type": "string"
+          },
+          "intent": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Intent"
+              }
+            ],
+            "default": "fix",
+            "description": "What the person authorized now: only `fix` lets you change, check or deploy anything."
           },
           "kind": {
             "$ref": "#/definitions/HandoffKind"
@@ -1494,6 +1617,13 @@
             "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
             "enum": [
               "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person asks about the environment (`intent` ask or investigate): the agent explains and changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.",
+            "enum": [
+              "ask"
             ],
             "type": "string"
           }
@@ -1607,12 +1737,99 @@
         ],
         "type": "object"
       },
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "LocalOutcome": {
         "enum": [
           "set",
           "skipped"
         ],
         "type": "string"
+      },
+      "LocalSkip": {
+        "description": "Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page says this, never a guess.",
+        "oneOf": [
+          {
+            "description": "The run here does not read the name (the compose file reads it with a default, or not at all).",
+            "enum": [
+              "not_read"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "git tracks the `.env`: a value there would be committed.",
+            "enum": [
+              "tracked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The folder is not a git repository (or git did not answer): whether the `.env` is tracked is unknown.",
+            "enum": [
+              "no_repository"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A value of several lines: a `.env` line can't hold it.",
+            "enum": [
+              "multi_line"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud did not take the value, so the run's copy was not written either.",
+            "enum": [
+              "cloud_failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The `.env` could not be written (its error is the record's).",
+            "enum": [
+              "write_failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Copied from another environment inside iii cloud: no value passed through here.",
+            "enum": [
+              "copied"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The compose file reads it only through the `secrets` worker (`secret://NAME`, `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from the `secrets` worker, never from its `.env`.",
+            "enum": [
+              "vault"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Method": {
         "enum": [
@@ -2289,7 +2506,7 @@
           },
           "log_path": {
             "default": null,
-            "description": "The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).",
+            "description": "The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).",
             "type": [
               "string",
               "null"
@@ -2549,6 +2766,17 @@
                 "type": "null"
               }
             ]
+          },
+          "local_skipped": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LocalSkip"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why `local` is `skipped`, when it is (absent in records made before it was kept)."
           },
           "mode": {
             "$ref": "#/definitions/SecretMode"
@@ -3010,9 +3238,22 @@
         ],
         "description": "The selected environment's latest check."
       },
+      "check_baseline": {
+        "default": [],
+        "description": "The original scoped agent problems of the selected environment's Ready hand-off.",
+        "items": {
+          "$ref": "#/definitions/BriefProblem"
+        },
+        "type": "array"
+      },
       "check_stale": {
         "default": false,
         "description": "The latest check was made for a source the copy is no longer on (another branch, folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.",
+        "type": "boolean"
+      },
+      "check_values_changed": {
+        "default": false,
+        "description": "A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan now reads another set of names, so Deploy refuses the check (`VALUES_CHANGED`) until the next one.",
         "type": "boolean"
       },
       "checks": {

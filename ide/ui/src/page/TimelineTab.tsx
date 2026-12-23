@@ -7,7 +7,7 @@
    from the worker's pre-image store. */
 
 import { ConfirmDialog, EmptyState, IconButton } from '@iii-dev/console-ui'
-import { Bot, ChevronDown, ChevronRight, FolderTree, List, RefreshCw, Undo2 } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, FolderTree, List, RefreshCw, Undo2 } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useState } from 'react'
 import { ChangeEntries, treeInset } from './ChangeEntries'
 import { readScmViewMode, relativeDisplayPath, type ScmViewMode, writeScmViewMode } from './scm-view'

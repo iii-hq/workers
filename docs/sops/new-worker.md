@@ -82,6 +82,13 @@ or external backend. Add a focused schema/catalog test for the worker and a
 dedicated E2E workflow when behavior, sidecars, or external protocols need
 coverage.
 
+Give each public function a `metadata.title`: what a person calls it, where the
+description is for agents. It is 1 to 40 characters on one line, without a
+period, and begins with a verb ("Skip only the next run"); an event's says what
+happened ("A run ended"). In Rust, test them with
+[`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
+and `state` do in `tests/titles.rs`.
+
 If registration needs safe startup defaults, add `config.collect.yaml` beside
 `iii.worker.yaml`. The compiler records its SHA-256 in the immutable descriptor;
 release prepare reads those exact bytes from the selected source SHA and passes

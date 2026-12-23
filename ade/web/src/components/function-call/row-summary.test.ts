@@ -21,6 +21,11 @@ describe('resultSummary', () => {
     expect(resultSummary({ people: [{}, {}] })).toBe('2 people')
   })
 
+  it('keeps a noun that ends in ss whole', () => {
+    expect(resultSummary({ in_progress: ['A'] })).toBe('1 in progress')
+    expect(resultSummary({ classes: [{}] })).toBe('1 class')
+  })
+
   it('says the state of a status report instead of counting its side list', () => {
     // harness::status on a child session: its own `children` is empty,
     // which read as "0 childrens" beside a sub-agent that exists.
@@ -32,7 +37,7 @@ describe('resultSummary', () => {
         step: 3,
         turn_count: 1,
         children: [],
-        expects_wake: false,
+        observing: false,
         result: 'pong',
       }),
     ).toBe('completed')

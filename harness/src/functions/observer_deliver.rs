@@ -26,7 +26,7 @@
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
 //! event finds the budget already spent and stops. Retirement lands AFTER, so a
 //! crash mid-dispatch loses nothing that was not already claimed. Dispatch has
-//! exactly two shapes — wake the owner, or call a plain function — and never
+//! exactly two shapes — notify the owner, or call a plain function — and never
 //! creates an agent.
 
 use iii_sdk::Observed;
@@ -48,7 +48,7 @@ use crate::types::message::AgentMessage;
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
      binding's conditions, projects the observed call's output into the target's payload, and \
-     dispatches it (a wake into the owner session, or a plain function call). Receives the \
+     dispatches it (a notification into the owner session, or a plain function call). Receives the \
      Observed envelope from iii's delivery, or the payload as sent from a call through the \
      observer (a source's deliver hook); never called directly.";
 
@@ -409,7 +409,7 @@ pub async fn handle(
     // stops two SIMULTANEOUS fires taking the same ordinal, which lost a
     // delivery and let a bounded lifecycle over-spend.
     // Marked before the claim, so no binding pass here sees the spent record
-    // without it: a claimed wake keeps its session parked until `retire` below.
+    // without it: a claimed observer keeps its session parked until `retire` below.
     let in_flight = deps.deliveries.enter(&binding.id);
     let claimed = match store.claim_fire(&binding).await {
         Ok(crate::bindings::ClaimOutcome::Claimed(b)) => *b,
@@ -429,7 +429,7 @@ pub async fn handle(
             // failure (store down, `state::compare-and-set` missing from the
             // stack), and it silently eats EVERY fire of EVERY binding. Tell
             // the owner once per binding — the entry id makes the injection
-            // idempotent — so the failure surfaces where the wake was
+            // idempotent — so the failure surfaces where the notification was
             // expected, not only in worker logs nobody is tailing.
             tracing::error!(binding = %binding.id, error = %e, "claim failed; dropping fire");
             let watch = binding
@@ -438,7 +438,7 @@ pub async fn handle(
                 .unwrap_or_default();
             let notice = format!(
                 "[notification] binding {}{watch} is DROPPING fires: the delivery claim \
-                 failed with `{e}`. Nothing this binding watches can be delivered until \
+                 failed with `{e}`. Nothing this binding observes can be delivered until \
                  the store dependency recovers (is a state worker providing \
                  `state::compare-and-set` in the stack?).",
                 binding.id
@@ -521,15 +521,15 @@ pub async fn handle(
     })
 }
 
-/// Dispatch the projected event to the binding's target: a wake into the
-/// owner session, or a plain function call. The selection depends ONLY on the
+/// Dispatch the projected event to the binding's target: a notification into
+/// the owner session, or a plain function call. The selection depends ONLY on the
 /// target function id — never on the event's source or shape, which is what
 /// keeps delivery generic across state, database, queue, cron, timer, and
 /// functions that do not exist yet. Returns the best-known delivered
 /// payload alongside the outcome so the fired record can carry it.
 async fn dispatch(deps: &Deps, binding: &Binding, event: &Value) -> (Value, Result<(), String>) {
     match binding.target.function_id.as_str() {
-        crate::functions::SEND_ID => (event.clone(), wake_target(deps, binding, event).await),
+        crate::functions::SEND_ID => (event.clone(), notify_target(deps, binding, event).await),
         other => call_target(deps, binding, other, project(binding, event)).await,
     }
 }
@@ -572,11 +572,11 @@ pub(crate) fn inject_at(payload: Value, pointer: &str, value: Value) -> Value {
     root
 }
 
-/// A wake: the event becomes a message in the owner's session. Routed through
+/// Notify: the event becomes a message in the owner's session. Routed through
 /// `send::inject` rather than an engine call to `harness::send` so it keeps the
 /// notification origin marker (clients must not render it as human-typed) and a
 /// deterministic entry id (a redelivered event appends nothing new).
-async fn wake_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<(), String> {
+async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<(), String> {
     let session_id = binding
         .target
         .payload
@@ -593,16 +593,16 @@ async fn wake_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<()
         &session_id,
         message,
         Some(&entry_id),
-        Some(&wake_origin(binding, child_report)),
+        Some(&notification_origin(binding, child_report)),
     )
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
 
-/// A wake message's origin: a notification of `binding`, with the ended
+/// A notification message's origin: a notification of `binding`, with the ended
 /// sub-agent's `child_report` when it is a child report (chat-ux W3.6).
-pub(crate) fn wake_origin(binding: &Binding, child_report: Option<Value>) -> Value {
+pub(crate) fn notification_origin(binding: &Binding, child_report: Option<Value>) -> Value {
     let mut origin = json!({ "notification": true, "binding": binding.id });
     if let Some(report) = child_report {
         origin["child_report"] = report;
@@ -674,7 +674,8 @@ async fn call_target(
         payload,
         root,
         &grants,
-        deps.filesystem_boundary(target).await,
+        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
+            .await,
     );
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
@@ -739,12 +740,12 @@ async fn call_target(
     (payload, outcome.map_err(|e| e.to_string()))
 }
 
-/// Ceiling on the rendered event inside a wake (the label prefix is extra).
+/// Ceiling on the rendered event inside a notification (the label prefix is extra).
 /// Fits 100 UUID primary keys — the native `database::on-row-changed` cap —
 /// whole; only wider rows or larger composite keys shrink.
-pub(crate) const WAKE_TEXT_MAX: usize = 8_000;
+pub(crate) const NOTIFICATION_TEXT_MAX: usize = 8_000;
 
-/// What the woken owner reads. Bounded by [`WAKE_TEXT_MAX`]; the shape rules
+/// What the notified owner reads. Bounded by [`NOTIFICATION_TEXT_MAX`]; the shape rules
 /// (array shedding vs. plain cut) are [`render_bounded`]'s.
 fn notification_text(binding: &Binding, event: &Value) -> String {
     if crate::child_report::mode(binding).is_some()
@@ -755,11 +756,11 @@ fn notification_text(binding: &Binding, event: &Value) -> String {
     let (summary, shortened) = match event {
         Value::Null => ("event fired".to_string(), false),
         Value::String(s) => (
-            truncate_chars(s, WAKE_TEXT_MAX),
-            s.chars().nth(WAKE_TEXT_MAX).is_some(),
+            truncate_chars(s, NOTIFICATION_TEXT_MAX),
+            s.chars().nth(NOTIFICATION_TEXT_MAX).is_some(),
         ),
         other => {
-            let out = render_bounded(other, WAKE_TEXT_MAX);
+            let out = render_bounded(other, NOTIFICATION_TEXT_MAX);
             // Only the plain char cut needs the hint: shed arrays stay valid
             // JSON (the ADE parses it) and carry their own omitted markers.
             let shortened =
@@ -778,7 +779,7 @@ fn notification_text(binding: &Binding, event: &Value) -> String {
     }
 }
 
-/// Appended to a wake whose event did not fit: agents answered from the
+/// Appended to a notification whose event did not fit: agents answered from the
 /// preview instead of reading the rest, so say plainly where the rest lives.
 /// The cut may drop `scope`, so the exact read comes from the event or the
 /// binding's filters, not from the preview.
@@ -814,7 +815,7 @@ fn shortened_hint(binding: &Binding, event: &Value) -> String {
 /// its top-level arrays — longest first, by a share proportional to the
 /// overshoot — until it does; each shrunk array ends in ONE marker string
 /// `"…N more entries omitted (array shortened for this notification; JSON is
-/// complete)"` — N is what the wake dropped, separate from any cap the producer
+/// complete)"` — N is what the notification dropped, separate from any cap the producer
 /// applied, and the tail says out loud that nothing was cut mid-structure (a
 /// weaker model read a bare ellipsis as a broken array). The text stays valid
 /// JSON with every scalar field intact. Elements are atomic: nested arrays are never descended.
@@ -897,11 +898,11 @@ fn fire_entry_id(binding_id: &str, ordinal: u64) -> String {
 
 /// The delivery RECORD's id for the same delivery. Distinct from [`fire_entry_id`]
 /// by construction, and the distinction is load-bearing: session-manager is
-/// idempotent on entry ids, so when the wake message and its record shared one
+/// idempotent on entry ids, so when the notification message and its record shared one
 /// id, exactly one of the two appends survived per fire. Worse, WHICH one
-/// depended on timing — an idle session appended the wake first and the record
-/// was swallowed; a running turn PARKED the wake while the record appended
-/// immediately, and the drained wake was then deduped as a replay. A burst of
+/// depended on timing — an idle session appended the notification first and the record
+/// was swallowed; a running turn PARKED the notification while the record appended
+/// immediately, and the drained notification was then deduped as a replay. A burst of
 /// three fires surfaced as one notification and two records.
 fn record_entry_id(binding_id: &str, ordinal: u64) -> String {
     format!("e_obsfired_{binding_id}_{ordinal}")
@@ -976,12 +977,12 @@ enum SpentAttempt {
     /// the live call and a Compose recovery replay, an at-least-once
     /// redelivery). The claiming delivery retires the binding
     /// and writes its one record; this one stops without touching either,
-    /// so a once wake never shows a second, "skipped" outcome. A spent
+    /// so a once observer never shows a second, "skipped" outcome. A spent
     /// record whose claimer died is cleaned up by the binding pass.
     Duplicate,
     /// The budget is left but the deadline passed: retire it, and only the
-    /// compare-and-delete winner reports the expiry (the wake-lost notice
-    /// for an unfired wake).
+    /// compare-and-delete winner reports the expiry (the observer-lost notice
+    /// for an unfired observer).
     Expired,
 }
 
@@ -1080,7 +1081,7 @@ fn delivery_retirement_reason(
 /// record lands in a transcript a parked session never reads — three
 /// receiving-op runs slept forever next to a binding whose barrier config
 /// could never resolve. Same doctrine as the claim-failure notice: the
-/// failure surfaces where the wake was expected. The stable entry id makes
+/// failure surfaces where the notification was expected. The stable entry id makes
 /// re-injection idempotent — one notice per binding, while every later skip
 /// still writes its own record.
 async fn notify_condition_failure(deps: &Deps, binding: &Binding, skip: &Skip) {
@@ -1101,9 +1102,9 @@ async fn notify_condition_failure(deps: &Deps, binding: &Binding, skip: &Skip) {
     }
 }
 
-/// What the woken owner reads. It must be actionable without any lookup:
-/// which binding, what it watches, why the fire was dropped, that the binding
-/// is still armed but starving — and the reconcile step, because a
+/// What the notified owner reads. It must be actionable without any lookup:
+/// which binding, what it observes, why the fire was dropped, that the binding
+/// is still active but starving — and the reconcile step, because a
 /// re-registered binding never fires for events that preceded it.
 fn condition_failure_text(binding: &Binding, skip: &Skip) -> String {
     const MAX_REASON: usize = 400;
@@ -1115,18 +1116,18 @@ fn condition_failure_text(binding: &Binding, skip: &Skip) -> String {
         .source_text()
         .map(|source| format!(" observing {source}"))
         .unwrap_or_default();
-    // Only a wake that parks the session must be dropped once its writes landed.
-    let parked = if crate::bindings::is_armed_wake(binding, AgentMessage::now_ms()) {
+    // Only an observer that parks the session must be dropped once its writes landed.
+    let parked = if crate::bindings::is_active_observer(binding, AgentMessage::now_ms()) {
         " If that read shows every write the condition awaits has already landed, unobserve \
-         the new observer before answering: an armed one-shot wake keeps this session parked."
+         the new observer before answering: an active one-shot observer keeps this session parked."
     } else {
         ""
     };
     format!(
         "[notification] binding {}{label}{watch} fired but was NOT delivered: {reason}. The \
-         binding stays armed and every fire will keep skipping until the condition call \
+         binding stays active and every fire will keep skipping until the condition call \
          succeeds. If the condition is misconfigured, unobserve it, observe again corrected, \
-         and then read the watched state once — events from before the new observer will \
+         and then read the observed state once — events from before the new observer will \
          never reach it.{parked}",
         binding.id
     )
@@ -1223,17 +1224,17 @@ mod tests {
         assert!(head.ends_with("…(truncated)"));
         assert_eq!(
             head.chars().count(),
-            "[notification] ".len() + WAKE_TEXT_MAX + " …(truncated)".chars().count()
+            "[notification] ".len() + NOTIFICATION_TEXT_MAX + " …(truncated)".chars().count()
         );
         assert_eq!(hint, shortened_hint(&b, &big));
     }
 
-    /// Prevents: a woken agent answering from a cut preview. Every shortened
-    /// wake names its source and says to read the full value; a wake that
+    /// Prevents: a notified agent answering from a cut preview. Every shortened
+    /// notification names its source and says to read the full value; one that
     /// fits carries no hint.
     #[test]
     fn notification_text_tells_how_to_read_a_shortened_event() {
-        let b = wake_binding("state::on-changed");
+        let b = notify_binding("state::on-changed");
         // Keys print sorted, so the char cut drops `scope`: the hint names it.
         let long = json!({ "key": "facts", "new_value": "y".repeat(20_000), "scope": "run" });
         let text = notification_text(&b, &long);
@@ -1244,8 +1245,11 @@ mod tests {
             "{hint}"
         );
 
-        let other = wake_binding("cron::tick");
-        let text = notification_text(&other, &Value::String("z".repeat(WAKE_TEXT_MAX + 1)));
+        let other = notify_binding("cron::tick");
+        let text = notification_text(
+            &other,
+            &Value::String("z".repeat(NOTIFICATION_TEXT_MAX + 1)),
+        );
         assert!(
             text.ends_with(&shortened_hint(&other, &Value::Null)),
             "{text}"
@@ -1255,7 +1259,7 @@ mod tests {
 
         assert!(!notification_text(&b, &json!({ "new_value": "short" })).contains("[shortened"));
         // Shed arrays stay one parseable JSON line: no hint.
-        let rows = notification_text(&wake_binding("database::on-row-changed"), &row_event(400));
+        let rows = notification_text(&notify_binding("database::on-row-changed"), &row_event(400));
         assert!(!rows.contains("[shortened"), "{rows}");
     }
 
@@ -1269,8 +1273,10 @@ mod tests {
         })
     }
 
-    fn wake_json(text: &str) -> Value {
-        let json = text.strip_prefix("[notification] ").expect("wake prefix");
+    fn notification_json(text: &str) -> Value {
+        let json = text
+            .strip_prefix("[notification] ")
+            .expect("notification prefix");
         serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"))
     }
 
@@ -1289,13 +1295,13 @@ mod tests {
     }
 
     /// Prevents: the MOT-4778 regression — the native row-changed cap (100
-    /// keys) must ride the wake whole, or the agent never learns which rows
+    /// keys) must ride the notification whole, or the agent never learns which rows
     /// changed without a second lookup.
     #[test]
     fn notification_text_keeps_a_hundred_uuid_keys_whole() {
-        let b = wake_binding("database::on-row-changed");
+        let b = notify_binding("database::on-row-changed");
         let text = notification_text(&b, &row_event(100));
-        let event = wake_json(&text);
+        let event = notification_json(&text);
         assert_eq!(event["returning"].as_array().unwrap().len(), 100);
         assert!(!text.contains("omitted"), "{text}");
     }
@@ -1305,10 +1311,10 @@ mod tests {
     /// survives — the text parses, and the reader knows what is missing.
     #[test]
     fn notification_text_shrinks_returning_to_parseable_json() {
-        let b = wake_binding("database::on-row-changed");
+        let b = notify_binding("database::on-row-changed");
         let text = notification_text(&b, &row_event(400));
-        assert!(text.chars().count() <= WAKE_TEXT_MAX + "[notification] ".len());
-        let event = wake_json(&text);
+        assert!(text.chars().count() <= NOTIFICATION_TEXT_MAX + "[notification] ".len());
+        let event = notification_json(&text);
         let returning = event["returning"].as_array().unwrap();
         assert_eq!(
             returning.len() - 1 + omitted(returning.last().unwrap()),
@@ -1346,7 +1352,7 @@ mod tests {
     /// does not; a null event still reads "event fired".
     #[test]
     fn notification_text_bounds_a_string_event_and_keeps_a_short_one_raw() {
-        let b = wake_binding("state::on-changed");
+        let b = notify_binding("state::on-changed");
         assert_eq!(
             notification_text(&b, &json!("plain")),
             "[notification] plain"
@@ -1397,7 +1403,7 @@ mod tests {
         assert!(out.ends_with("…(truncated)"), "{out}");
     }
 
-    /// The marker counts what the wake dropped from the REAL length, and a
+    /// The marker counts what the notification dropped from the REAL length, and a
     /// shrunk array that still overflows on its scalars falls to the char cut
     /// with the marker already in place.
     #[test]
@@ -1427,7 +1433,7 @@ mod tests {
         assert!(render_bounded(&ev, exact.chars().count() - 1).contains("omitted"));
     }
 
-    /// Prevents: the wake renderer becoming a CPU amplifier on writer-shaped
+    /// Prevents: the notification renderer becoming a CPU amplifier on writer-shaped
     /// input. Thousands of one-element arrays (the marker outgrows what it
     /// replaces) and a huge array of tiny scalars both end within the pass
     /// ceiling, bounded and — for the array — still parseable.
@@ -1435,17 +1441,17 @@ mod tests {
     fn render_bounded_stays_bounded_on_adversarial_shapes() {
         let many: serde_json::Map<String, Value> =
             (0..3_000).map(|i| (format!("k{i}"), json!([0]))).collect();
-        let out = render_bounded(&Value::Object(many), WAKE_TEXT_MAX);
-        assert!(out.chars().count() <= WAKE_TEXT_MAX + " …(truncated)".chars().count());
+        let out = render_bounded(&Value::Object(many), NOTIFICATION_TEXT_MAX);
+        assert!(out.chars().count() <= NOTIFICATION_TEXT_MAX + " …(truncated)".chars().count());
 
         let out = render_bounded(
             &json!({ "a": vec![0u8; 200_000], "table": "t" }),
-            WAKE_TEXT_MAX,
+            NOTIFICATION_TEXT_MAX,
         );
         let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {}", &out[..80]));
         assert_eq!(v["table"], "t");
         assert!(
-            out.chars().count() <= WAKE_TEXT_MAX,
+            out.chars().count() <= NOTIFICATION_TEXT_MAX,
             "{}",
             out.chars().count()
         );
@@ -1461,7 +1467,7 @@ mod tests {
 
     #[test]
     fn notification_text_and_records_preserve_the_label() {
-        let mut b = wake_binding("state::on-changed");
+        let mut b = notify_binding("state::on-changed");
         b.target.payload = Some(json!({ "session_id": "s_owner", "label": "orders-ready" }));
         b.dedup_key.as_mut().unwrap()["label"] = json!("orders-ready");
         assert_eq!(binding_label(&b), Some("orders-ready"));
@@ -1485,7 +1491,7 @@ mod tests {
     /// watch, the reason, the standing consequence, and the reconcile step.
     #[test]
     fn the_condition_failure_notice_is_actionable_without_lookup() {
-        let mut b = wake_binding("state::on-changed");
+        let mut b = notify_binding("state::on-changed");
         b.dedup_key.as_mut().unwrap()["label"] = json!("All couriers complete");
         let skip = Skip {
             gate: "condition-error",
@@ -1499,14 +1505,14 @@ mod tests {
         assert!(text.contains("`All couriers complete`"), "{text}");
         assert!(text.contains("NOT delivered"), "{text}");
         assert!(text.contains("no arrival key at `/supplier`"), "{text}");
-        assert!(text.contains("stays armed"), "{text}");
+        assert!(text.contains("stays active"), "{text}");
         assert!(
-            text.contains("read the watched state once"),
+            text.contains("read the observed state once"),
             "the reconcile step is the half agents keep missing: {text}"
         );
         assert!(
             text.contains("unobserve the new observer before answering"),
-            "an armed one-shot wake that can no longer fire keeps the session parked: {text}"
+            "an active one-shot observer that can no longer fire keeps the session parked: {text}"
         );
 
         // A runaway reason is bounded, never dropped.
@@ -1521,22 +1527,22 @@ mod tests {
     }
 
     /// Prevents: telling the owner to unobserve a working observer. Only an
-    /// armed one-shot `harness::send` wake parks the session; a recurring
+    /// active one-shot `harness::send` observer parks the session; a recurring
     /// binding or a function-call target keeps the general recovery step only.
     #[test]
-    fn only_a_parking_wake_is_told_to_unobserve_after_the_reconcile_read() {
+    fn only_a_parking_observer_is_told_to_unobserve_after_the_reconcile_read() {
         let skip = Skip {
             gate: "condition-error",
             reason: "boom".into(),
             retire: false,
         };
-        let mut recurring = wake_binding("state::on-changed");
+        let mut recurring = notify_binding("state::on-changed");
         recurring.lifecycle.once = false;
-        let mut call = wake_binding("state::on-changed");
+        let mut call = notify_binding("state::on-changed");
         call.target = crate::bindings::BindingTarget::new("fp::pipe");
         for b in [recurring, call] {
             let text = condition_failure_text(&b, &skip);
-            assert!(text.contains("read the watched state once"), "{text}");
+            assert!(text.contains("read the observed state once"), "{text}");
             assert!(
                 !text.contains("unobserve the new observer before answering"),
                 "{text}"
@@ -1564,7 +1570,7 @@ mod tests {
 
     #[test]
     fn retirement_retries_only_an_id_only_attach() {
-        let expected = wake_binding("state::on-changed");
+        let expected = notify_binding("state::on-changed");
         let mut attached = expected.clone();
         attached.observer_id = Some("sub_w".into());
         assert!(differs_only_by_observer_id(&expected, &attached));
@@ -1576,13 +1582,13 @@ mod tests {
 
     #[test]
     fn delivered_retirement_names_once_and_fire_budget_consumption() {
-        let once = wake_binding("state::on-changed");
+        let once = notify_binding("state::on-changed");
         assert_eq!(
             delivery_retirement_reason(&once, 1),
             Some(fired::RetirementReason::OnceConsumed)
         );
 
-        let mut bounded = wake_binding("cron::on-tick");
+        let mut bounded = notify_binding("cron::on-tick");
         bounded.lifecycle.once = false;
         bounded.lifecycle.max_fires = Some(3);
         assert_eq!(delivery_retirement_reason(&bounded, 2), None);
@@ -1603,49 +1609,49 @@ mod tests {
 
     #[test]
     fn a_spent_budget_is_a_silent_duplicate_and_only_a_deadline_reports() {
-        // A once wake its delivery already consumed: any further attempt
+        // A once observer its delivery already consumed: any further attempt
         // (a recovery replay of the same event) is a duplicate — even past
         // its deadline, it was delivered, not expired.
-        let mut consumed = wake_binding("compose::on-operation-progress");
+        let mut consumed = notify_binding("compose::on-operation-progress");
         consumed.fires = 1;
         assert_eq!(spent_attempt(&consumed), SpentAttempt::Duplicate);
         consumed.lifecycle.expires_at = Some(100);
         assert_eq!(spent_attempt(&consumed), SpentAttempt::Duplicate);
 
-        let mut bounded = wake_binding("cron::on-tick");
+        let mut bounded = notify_binding("cron::on-tick");
         bounded.lifecycle.once = false;
         bounded.lifecycle.max_fires = Some(2);
         bounded.fires = 2;
         assert_eq!(spent_attempt(&bounded), SpentAttempt::Duplicate);
 
-        // An unfired wake past its deadline is an expiry: reported once, by
+        // An unfired observer past its deadline is an expiry: reported once, by
         // the retirement CAS winner.
-        let mut expired = wake_binding("harness::on-timer");
+        let mut expired = notify_binding("harness::on-timer");
         expired.lifecycle.expires_at = Some(100);
         assert!(expired.is_exhausted(100));
-        assert!(crate::bindings::expiry::is_unfired_wake(&expired));
+        assert!(crate::bindings::expiry::is_unfired_observer(&expired));
         assert_eq!(spent_attempt(&expired), SpentAttempt::Expired);
     }
 
     #[test]
-    fn the_delivery_record_never_shares_the_wake_entry_id() {
+    fn the_delivery_record_never_shares_the_notification_entry_id() {
         // The regression this pins: both appends carried `e_fire_<b>_<n>`, and
         // session-manager's entry-id idempotence swallowed whichever landed
-        // second — the record on an idle session, the WAKE when the turn was
-        // running (the record claimed the id while the wake sat parked, and
+        // second — the record on an idle session, the NOTIFICATION when the turn was
+        // running (the record claimed the id while the notification sat parked, and
         // the drain was then deduped as a replay). One binding, three fires,
         // one notification.
         for ordinal in [0, 1, 7] {
-            let wake = fire_entry_id("sub_1", ordinal);
+            let notification = fire_entry_id("sub_1", ordinal);
             let record = record_entry_id("sub_1", ordinal);
-            assert_ne!(wake, record, "ordinal {ordinal}");
+            assert_ne!(notification, record, "ordinal {ordinal}");
         }
         assert_eq!(record_entry_id("sub_1", 2), "e_obsfired_sub_1_2");
         // Redelivery of the same ordinal still dedupes against itself.
         assert_eq!(record_entry_id("sub_1", 2), record_entry_id("sub_1", 2));
     }
 
-    fn wake_binding(function_id: &str) -> Binding {
+    fn notify_binding(function_id: &str) -> Binding {
         use crate::bindings::{BindingTarget, Lifecycle, OwnerScope, SourceSpec};
         let mut target = BindingTarget::new(crate::functions::SEND_ID);
         target.payload = Some(json!({ "session_id": "s_owner", "label": null }));
@@ -1677,16 +1683,16 @@ mod tests {
         }
     }
 
-    /// The medium-agnostic claim, pinned: nothing in the wake path reads the
+    /// The medium-agnostic claim, pinned: nothing in the notification path reads the
     /// event's source or shape, so a function that does not exist yet
     /// delivers through the identical owner-notification path as state,
     /// database, cron, and timer do today.
     #[test]
-    fn a_wake_binding_delivers_any_source_shape() {
-        let b = wake_binding("sensor::on-motion-detected");
+    fn a_notify_binding_delivers_any_source_shape() {
+        let b = notify_binding("sensor::on-motion-detected");
         assert!(
-            crate::bindings::is_armed_wake(&b, 0),
-            "a once send-target binding is an armed wake whatever its source type"
+            crate::bindings::is_active_observer(&b, 0),
+            "a once send-target binding is an active observer whatever its source type"
         );
         let event = json!({ "sensor": "porch", "confidence": 0.93, "at": 1234 });
         let text = notification_text(&b, &event);
@@ -1707,7 +1713,7 @@ mod tests {
     #[test]
     fn a_call_dispatch_is_checked_against_the_frozen_capability() {
         use crate::types::turn::FunctionPolicy;
-        let mut b = wake_binding("state::on-changed");
+        let mut b = notify_binding("state::on-changed");
         b.target = crate::bindings::BindingTarget::new("run::record");
         b.capability = Some(FunctionPolicy {
             allow: vec!["run::*".into(), "state::get".into()],
@@ -1735,7 +1741,7 @@ mod tests {
     #[test]
     fn a_stored_workflow_start_binding_does_not_fire() {
         use crate::types::turn::FunctionPolicy;
-        let mut b = wake_binding("state::on-changed");
+        let mut b = notify_binding("state::on-changed");
         b.target = crate::bindings::BindingTarget::new("workflow::start");
         b.capability = Some(FunctionPolicy {
             allow: vec!["workflow::*".into()],
@@ -1752,7 +1758,7 @@ mod tests {
     /// explicit pointer places it verbatim, template fields untouched.
     #[test]
     fn a_call_payload_is_the_template_with_the_event_at_its_pointer() {
-        let mut b = wake_binding("database::on-row-changed");
+        let mut b = notify_binding("database::on-row-changed");
         b.target = crate::bindings::BindingTarget::new("receiving::check_completion");
         let event = json!({ "db": "primary", "table": "courier_status", "op": "update" });
 

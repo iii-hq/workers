@@ -82,6 +82,7 @@ default_timeout_ms: 30000    # applied when the caller omits timeout_ms (code de
 max_output_bytes: 1048576    # 1 MiB; stdout/stderr past this set *_truncated
 env:
   inherit: true              # forward the worker's env to children; per-call dangerous keys still blocked
+  # a command does not inherit III_URL, III_COMPOSE_NAMESPACE, III_COMPOSE_FILE, III_COMPOSE_DIR or III_CONFIG_NAME (its `iii` finds its own project's engine); pass III_URL in the call's `env` or list the key in allow to hand it one
   # with inherit: false, git over SSH needs SSH_AUTH_SOCK in allow, which gives every child command the agent's keys: add it only if that is intended
   allow: [PATH, HOME, LANG, LC_ALL, TERM]  # forwarded when inherit is false, along with the engine's telemetry opt-outs (III_TELEMETRY_ENABLED, III_TELEMETRY_DEV, CI markers); has no effect on per-call `env` (deny-only — dangerous keys never settable)
 
@@ -181,15 +182,17 @@ const result = await iii.call({
 console.log(result)
 ```
 
+A script like this started through `shell::exec` or `shell::exec_bg` does not see the worker's `III_URL`, so it falls back to `ws://127.0.0.1:49134`: pass `III_URL` in that call's `env` (or list it in `env.allow`) to point it at an engine.
+
 The example runs on the host. The same payload retargets at a microVM with `target: { kind: 'sandbox', sandbox_id: '<uuid>' }`. The other entry points are `shell::exec_bg`, `shell::status`, `shell::kill`, `shell::list`, `shell::config-status`, plus the `shell::fs::*` family (`ls`, `stat`, `read`, `write`, `grep`, `sed`, `mkdir`, `rm`, `chmod`, `mv`).
 
 ## Functions
 
 | Function | Purpose |
 |---|---|
-| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
+| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout; on the host target a process the command leaves in the background is not waited for (`output_open: true`): each stream is read until a second of silence after the command exits, or until the timeout if that process keeps writing. Start one that must stay up with `shell::exec_bg`. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
 | `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. |
-| `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed or aged out past `job_retention_secs` — returns an `S211` ("no such job") error. |
+| `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed, aged out past `job_retention_secs`, or was lost when the worker restarted (job records live only in its memory) — returns an `S211` ("no such job") error that says so. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
 | `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
 | `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
@@ -225,7 +228,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::search` | Literal/regex content + path search over a folder or one file, with context lines, bounded by match/byte budgets. `respect_gitignore: true` skips what `.gitignore` hides; `fuzzy_paths: true` ranks path matches quick-open style, best first. |
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
-| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. |
+| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (code `INVALID_COMPOSE_FILE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is. |
 | `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
@@ -239,7 +242,7 @@ out explicitly below:
 | Code | Meaning | fs twin |
 |---|---|---|
 | `C210` | Malformed input: bad payload, illegal line numbers, overlapping ops. | `S210` |
-| `C211` | Path not found, permission denied, matched `non_accessible_globs`, or under `fs.denylist_paths` — deliberately ONE code and wording for all four, so a caller can't probe for a denied path's existence. | `S211` |
+| `C211` | Path not found, permission denied, matched `non_accessible_globs`, or under `fs.denylist_paths` — deliberately ONE code and wording for all four, so a caller can't probe for a denied path's existence. The wording names `coder::info`'s `non_accessible_globs`, so an agent can check a path against them and tell the person it is protected. | `S211` |
 | `C213` | `create-file`/`move` saw an existing target and `overwrite=false`. | `S213` |
 | `C215` | Path escapes every allowed root, lexically or through a symlink (jailed mode only). | `S215` |
 | `C216` | Underlying I/O error. | `S216` |
@@ -400,7 +403,7 @@ Conventions (hold these when adding functions to either surface):
   `shell::config-status` (reload health), `shell::workspace::*` (console
   working-directory picker and the explorer's chunked byte reads) and
   `shell::turns::*` (per-session change history and its `revert`) are
-  operator/console control plane, not agent tools.
+  operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.
 
@@ -471,7 +474,7 @@ One observer per consumer pattern:
 ```ts
 // each target receives the Observed envelope; the event is its `output`
 
-// wake on one background job, once
+// observe one background job, once
 iii.observe(
   { function_id: 'shell::on-job-finished', args: { job_id }, capture: ['output'] },
   'builds::on-job-finished',
@@ -544,7 +547,7 @@ receives the completion once.
 For a harness agent, generate a new ID, such as `job-` followed by a UUID.
 Call `harness::observe` with that ID and wait for it to return before starting
 the job. Save its returned `observer_id` for cleanup if execution cannot
-start. Omitting `target` wakes the calling session; sibling workers observe
+start. Omitting `target` notifies the calling session; sibling workers observe
 with their own function as the target, as above:
 
 ```json
@@ -576,8 +579,8 @@ with the saved observer ID:
 ```
 
 Set `expires_in_ms` to how long the job should take (one hour in this example):
-a one-shot wake without it expires after ten minutes. An expiry notification
-reports that the wake ended; it is not a job completion event, and the job may
+a one-shot observer without it expires after ten minutes. An expiry notification
+reports that the observer ended; it is not a job completion event, and the job may
 still be running. Observe again to keep waiting: a job that ended in the gap is
 replayed while its record remains in memory.
 
@@ -643,7 +646,7 @@ observer's own transcript. The workspace UI opts in to count them.
 
 The worker calls the function once per change, and iii delivers the call to
 the observers of the watch that saw it. The engine hands each target its
-observer's `metadata`; the harness matches a wake to its `__binding` that
+observer's `metadata`; the harness matches a notification to its `__binding` that
 way.
 
 Observers of one directory (and `include_ignored` setting) share one

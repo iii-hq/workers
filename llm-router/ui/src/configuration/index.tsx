@@ -72,29 +72,28 @@ const SETTINGS_FIELDS: readonly SettingsField[] = [
   {
     key: 'stream_timeout_ms',
     label: 'Stream timeout',
-    description: 'Maximum total time for a streaming response, in milliseconds.',
+    description: 'Most milliseconds one streamed reply may take.',
     defaultValue: 1_500_000,
     echo: formatMs,
   },
   {
     key: 'idle_timeout_ms',
     label: 'Idle timeout',
-    description: 'Maximum pause between stream events, in milliseconds.',
+    description: 'Longest pause in a stream, in milliseconds.',
     defaultValue: 120_000,
     echo: formatMs,
   },
   {
     key: 'retry_max',
     label: 'Maximum retries',
-    description: 'Number of retry attempts after a retryable provider failure.',
+    description: 'Retries after a provider error.',
     defaultValue: 2,
     echo: (value: number) => (value === 1 ? '1 retry' : `${value} retries`),
   },
   {
     key: 'output_token_max',
     label: 'Output token limit',
-    description:
-      'Optional router-wide cap on generated output tokens. Leave empty for no cap: each model runs up to its own output ceiling.',
+    description: 'Caps output tokens for every model. Empty means no cap.',
     echo: (value: number) => `${value.toLocaleString()} tokens`,
     unsetLabel: 'no cap (model ceiling)',
   },
@@ -147,12 +146,12 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
 
   return (
     <div className="llmr-cfg" ref={rootRef}>
-      <SettingsSection title="Routing" description="Choose the fallback provider used when no routing rule matches.">
+      <SettingsSection title="Routing">
         <SettingsList>
           <SettingsRow
             data-field="default_provider"
             label="Default provider"
-            description="Requests fall back to this provider after all routing rules are evaluated."
+            description="Used when no routing rule matches."
             control={
               <div className="llmr-cfg-select">
                 <Select
@@ -178,13 +177,12 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
       <SettingsSection
         data-field="providers"
         title="Providers"
-        description="Credentials, endpoints, limits, and provider-specific settings."
       >
         {providerIds.length === 0 ? (
           <SettingsList>
             <SettingsRow
               label="No providers connected"
-              description="Provider workers appear here after they register with the router."
+              description="Providers show up here once connected."
             />
           </SettingsList>
         ) : (
@@ -208,7 +206,7 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
       <SettingsSection
         data-field="settings"
         title="Stream budgets"
-        description="Operational limits shared by every provider. Empty values use router defaults."
+        description="Shared by every provider. Empty uses the default."
       >
         <SettingsList>
           {SETTINGS_FIELDS.map((field) => {
@@ -255,7 +253,7 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
       <SettingsSection
         data-field="routing_heuristics"
         title="Routing rules"
-        description="The first substring or regular-expression match wins."
+        description="The first matching text or regex wins."
         action={
           <Button
             type="button"
@@ -275,7 +273,7 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
           {heuristics.length === 0 ? (
             <SettingsRow
               label="No routing rules"
-              description="Requests use the default provider when no rules are configured."
+              description="Requests use the default provider."
             />
           ) : (
             heuristics.map((heuristic, index) => {
@@ -374,7 +372,7 @@ function ProviderCard({
     <SettingsSection className="llmr-cfg-provider" data-field={`providers-${id}`} title={id}>
       <SettingsList>
         {fields.length === 0 ? (
-          <SettingsRow label="No settings required" description="This provider registers no configurable fields." />
+          <SettingsRow label="No settings required" />
         ) : (
           fields.map((field) => (
             <ProviderFieldRow
@@ -415,7 +413,7 @@ function ProviderFieldRow({
   const description =
     field.description ??
     (field.required
-      ? 'Required by this provider.'
+      ? 'Required.'
       : field.defaultValue !== undefined
         ? `Provider default: ${String(field.defaultValue)}`
         : undefined)
@@ -431,7 +429,7 @@ function ProviderFieldRow({
       <SettingsRow
         data-field={`providers-${providerId}-${field.key}`}
         label="API key"
-        description="This provider signs in on its own; there is no key to set here."
+        description="This provider signs in on its own."
       />
     )
   }
@@ -463,7 +461,7 @@ function ProviderFieldRow({
         data-field={`providers-${providerId}-${field.key}`}
         label={field.label}
         description={description}
-        meta="Structured value preserved unchanged"
+        meta="Kept as is"
       />
     )
   }
@@ -580,14 +578,14 @@ function SecretGuidance({
   if (!value) return null
   const environmentVariable = suggestedEnvVar(providerId, fieldKey)
   if (isEnvReference(value)) {
-    return <div className="llmr-cfg-envok">Environment reference. The secret stays out of configuration storage.</div>
+    return <div className="llmr-cfg-envok">Read from the environment, not stored here.</div>
   }
   const partial = hasEnvReference(value)
   return (
     <div className="llmr-cfg-warning" role="alert">
       {partial
-        ? 'This partial environment reference still stores literal secret text.'
-        : 'This plain-text secret will be stored in configuration.'}{' '}
+        ? 'Part of this secret is still stored as plain text.'
+        : 'This secret will be stored as plain text.'}{' '}
       <button type="button" className="llmr-cfg-envfix" onClick={() => onChange(`\${${environmentVariable}}`)}>
         Use {'${'}
         {environmentVariable}

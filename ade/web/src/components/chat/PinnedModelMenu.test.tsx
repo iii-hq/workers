@@ -3,9 +3,10 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { PinnedModel } from '@/lib/pinned-models'
+import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import type { ModelOption } from '@/types/chat'
 import { PinnedModelMenu } from './PinnedModelMenu'
 
@@ -105,6 +106,59 @@ function typeFilter(container: HTMLElement, text: string) {
 }
 
 describe('PinnedModelMenu', () => {
+  it('names the provider on each favorite, so the same model under an API key and a subscription reads as two', () => {
+    const providers: ProviderListEntry[] = [
+      ...PROVIDERS,
+      {
+        id: 'openai-codex',
+        display_name: 'OpenAI Codex',
+        supports_model_listing: true,
+        configured: true,
+        available: true,
+      },
+      {
+        id: 'claude-code',
+        display_name: 'Claude (subscription)',
+        supports_model_listing: true,
+        configured: true,
+        available: true,
+      },
+    ]
+    const options: ModelOption[] = [
+      ...OPTIONS,
+      { id: 'openai-codex::gpt-5', label: 'gpt-5' },
+      { id: 'claude-code::claude-opus-4-7', label: 'claude opus 4.7' },
+    ]
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    act(() => {
+      root.render(
+        menu({
+          providers,
+          options,
+          pinned: [
+            { id: 'openai::gpt-5', effort: 'medium' },
+            { id: 'openai-codex::gpt-5', effort: 'default' },
+            { id: 'claude-code::claude-opus-4-7', effort: 'default' },
+          ],
+        }),
+      )
+    })
+    const providerOf = (id: string) =>
+      host.querySelector(`[data-model-row="fav:${id}"] [data-model-provider]`)
+        ?.textContent
+    expect(providerOf('openai::gpt-5')).toBe('OpenAI')
+    expect(providerOf('openai-codex::gpt-5')).toBe('Codex')
+    expect(providerOf('claude-code::claude-opus-4-7')).toBe('Claude Code')
+    // The provider is never cut short; a long model name gives way instead.
+    expect(
+      host.querySelector(
+        '[data-model-row="fav:claude-code::claude-opus-4-7"] [data-model-provider]',
+      )?.className,
+    ).not.toContain('truncate')
+    act(() => root.unmount())
+  })
+
   it('opens on the favorites, no stars, All models folded, with the effort slider and its stops', () => {
     const html = renderToStaticMarkup(menu())
     expect(html).toContain('data-model-menu-view="favorites"')
@@ -157,7 +211,7 @@ describe('PinnedModelMenu', () => {
     }
   })
 
-  it('a typed filter lists every matching model grouped by provider', () => {
+  it('a typed filter lists every matching model in one flat list, each row naming its provider', () => {
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
     try {
@@ -166,17 +220,17 @@ describe('PinnedModelMenu', () => {
       typeFilter(container, ':')
       const html = container.innerHTML
       expect(html).toContain('data-model-menu-view="catalog"')
-      expect(html).toContain('data-provider-group="anthropic"')
-      expect(html).toContain('data-provider-group="openai"')
-      expect(html).toContain('aria-label="Anthropic"')
-      expect(html).toContain('aria-label="OpenAI"')
-      expect(container.querySelectorAll('[data-model-option]')).toHaveLength(
-        OPTIONS.length,
-      )
+      // No provider headings: every row names its provider itself.
+      expect(container.querySelector('[data-provider-group]')).toBeNull()
+      const rows = container.querySelectorAll('[data-model-option]')
+      expect(rows).toHaveLength(OPTIONS.length)
+      for (const row of rows) {
+        expect(row.querySelector('[data-model-provider]')).not.toBeNull()
+        expect(row.querySelector('[data-connection-kind]')).not.toBeNull()
+      }
       expect(container.querySelector('[data-model-star]')).toBeNull()
       // The folded section gives way to the results while searching.
       expect(container.querySelector('[data-all-models]')).toBeNull()
-      expect((html.match(/>Configure</g) ?? []).length).toBe(2)
     } finally {
       act(() => root.unmount())
       container.remove()
@@ -322,7 +376,7 @@ describe('PinnedModelMenu', () => {
     expect(rows).toHaveLength(OPTIONS.length)
   })
 
-  it('a typed filter searches the whole catalog, grouped', () => {
+  it('a typed filter searches the whole catalog', () => {
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
     try {
@@ -336,15 +390,44 @@ describe('PinnedModelMenu', () => {
       expect(rows[0].getAttribute('data-model-option')).toBe(
         'openai::gpt-4.1-mini',
       )
-      expect(
-        container.querySelector('[data-provider-group="openai"]'),
-      ).not.toBeNull()
-      expect(
-        container.querySelector('[data-provider-group="anthropic"]'),
-      ).toBeNull()
+      expect(rows[0].querySelector('[data-model-provider]')?.textContent).toBe(
+        'OpenAI',
+      )
+      expect(container.querySelector('[data-provider-group]')).toBeNull()
     } finally {
       act(() => root.unmount())
       container.remove()
     }
+  })
+  it('keeps the chat’s model, marked unavailable, while its provider is missing', () => {
+    const html = renderToStaticMarkup(
+      menu({ value: null, unavailableValue: 'openai-codex::gpt-5.5' }),
+    )
+    expect(html).toContain('data-model-unavailable="openai-codex::gpt-5.5"')
+    expect(html).toContain('GPT-5.5')
+    expect(html).toContain('Codex')
+    expect(html).toContain('Unavailable')
+    // Not a choice: it cannot be picked again, only replaced.
+    expect(html).not.toContain('data-model-option="openai-codex::gpt-5.5"')
+  })
+
+  it('names the account on a row when the provider has several', () => {
+    const accounts = new Map([
+      [
+        'anthropic',
+        {
+          label: 'Work key',
+          title: 'API key Work key',
+          multiple: true,
+        },
+      ],
+    ])
+    const html = renderToStaticMarkup(
+      <ProviderAccountsProvider value={accounts}>
+        {menu()}
+      </ProviderAccountsProvider>,
+    )
+    expect(html).toContain('data-model-account')
+    expect(html).toContain('Work key')
   })
 })

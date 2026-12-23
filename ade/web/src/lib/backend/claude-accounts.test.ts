@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import type { IiiClient } from '@/lib/iii-client'
 import {
   rawUsage,
   splitsFixture,
@@ -13,6 +14,7 @@ import {
   parseClaudeSnapshot,
   parseUsageSnapshot,
   seedClaudeAccountsForTests,
+  setGlobalAccount,
 } from './claude-accounts'
 
 const NOW = 1_800_000_000_000
@@ -62,8 +64,96 @@ describe('parsing tmux', () => {
       account: 'a',
       by: 'person',
       waitingFor: ['%3'],
+      waitingForSessions: [],
+      sessionsError: null,
     })
     expect(parseUsageSnapshot({ generated_at_ms: 1 })).toBeNull()
+  })
+
+  it('reads the background sessions a waiting switch waits for', () => {
+    const snapshot = parseClaudeSnapshot({
+      pending_global: {
+        account: 'personal',
+        by: 'person',
+        waiting_for: [],
+        waiting_for_sessions: [
+          {
+            id: '0b1c2d3e',
+            name: 'Fix the login',
+            cwd: '/home/dev/acme-web',
+            session_id: 'b2d7e0aa',
+            state: 'waiting',
+          },
+          { id: '1c2d3e4f', state: 'working' },
+          { name: 'no id' },
+          { id: '2d3e4f5a', state: 'something new' },
+        ],
+        sessions_error: 'claude agents --json answered no JSON array.',
+        at_ms: NOW,
+      },
+    })
+    expect(snapshot.pendingGlobal?.waitingForSessions).toEqual([
+      {
+        id: '0b1c2d3e',
+        name: 'Fix the login',
+        cwd: '/home/dev/acme-web',
+        sessionId: 'b2d7e0aa',
+        state: 'waiting',
+      },
+      {
+        id: '1c2d3e4f',
+        name: null,
+        cwd: null,
+        sessionId: null,
+        state: 'working',
+      },
+      {
+        id: '2d3e4f5a',
+        name: null,
+        cwd: null,
+        sessionId: null,
+        state: 'working',
+      },
+    ])
+    expect(snapshot.pendingGlobal?.sessionsError).toBe(
+      'claude agents --json answered no JSON array.',
+    )
+  })
+
+  it("reads a switch's answer, with what it waits for", async () => {
+    const calls: unknown[] = []
+    const fake = {
+      call: async (id: string, input: unknown) => {
+        calls.push([id, input])
+        return {
+          global: 'default',
+          state: 'waiting',
+          following: 0,
+          restarted: [],
+          after_turn: [],
+          waiting_for: ['%3'],
+          waiting_for_sessions: [
+            { id: '0b1c2d3e', cwd: '/home/dev/acme-api', state: 'working' },
+          ],
+        }
+      },
+    } as unknown as IiiClient
+    const result = await setGlobalAccount('personal', fake)
+    expect(calls).toEqual([['tmux::accounts::global', { account: 'personal' }]])
+    expect(result).toMatchObject({
+      state: 'waiting',
+      waitingFor: ['%3'],
+      waitingForSessions: [
+        {
+          id: '0b1c2d3e',
+          name: null,
+          cwd: '/home/dev/acme-api',
+          sessionId: null,
+          state: 'working',
+        },
+      ],
+      sessionsError: null,
+    })
   })
 
   it("reads the harness's split, as an array or {accounts}", () => {

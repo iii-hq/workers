@@ -18,6 +18,7 @@ export const GENERAL_ANCHOR = {
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
+  skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -47,7 +48,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'theme',
     label: 'Interface theme',
     trail: ['Appearance'],
-    description: 'Applied immediately and stored for this browser.',
+    description: 'System matches your device.',
     keywords: ['light', 'dark', 'system', 'color scheme', 'mode'],
     anchor: A.theme,
   },
@@ -61,7 +62,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'completion-bell',
     label: 'Completion bell',
     trail: ['Notifications'],
-    description: 'Play a gentle bell when a top-level conversation finishes.',
+    description: 'Rings when a chat finishes.',
     keywords: ['sound', 'audio', 'chime', 'tone', 'finished'],
     anchor: A.completionBell,
   },
@@ -69,8 +70,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'ui-sounds',
     label: 'Interface sounds',
     trail: ['Notifications'],
-    description:
-      'A soft tick when you open the model picker and a short tone when you switch models.',
+    description: 'Soft sounds when you open or switch models.',
     keywords: ['sound', 'audio', 'click', 'effects', 'model switch'],
     anchor: A.uiSounds,
   },
@@ -78,7 +78,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'sound-check',
     label: 'Sound check',
     trail: ['Notifications'],
-    description: 'Play the success tone now.',
+    description: 'Play the bell to test your sound.',
     keywords: ['test bell', 'audio'],
     anchor: A.soundCheck,
   },
@@ -118,8 +118,7 @@ const PROJECT_FIELDS: SettingsSearchField[] = [
     key: 'projects',
     label: 'Projects',
     trail: ['Chat'],
-    description:
-      'Named, coloured groups of folders and the conversations started in them.',
+    description: 'Group folders and the chats started in them.',
     keywords: ['project', 'folders', 'group', 'new project', 'colour', 'color'],
     anchor: A.projects,
   },
@@ -131,8 +130,7 @@ const DESCRIPTION_FIELDS: SettingsSearchField[] = [
     key: 'session-descriptions',
     label: 'Session descriptions',
     trail: ['Chat'],
-    description:
-      'Agents write a one-line description inside the turn they are running.',
+    description: 'A one-line summary on each chat.',
     keywords: [
       'description',
       'agent',
@@ -150,8 +148,7 @@ const CLAUDE_ACCOUNT_FIELDS: SettingsSearchField[] = [
     key: 'claude-accounts',
     label: 'Claude Code accounts',
     trail: ['Chat'],
-    description:
-      'The same accounts as tmux. A project follows the global account or is pinned to one.',
+    description: 'Sign in, and pick an account per project.',
     keywords: [
       'claude code',
       'account',
@@ -165,14 +162,38 @@ const CLAUDE_ACCOUNT_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/**
+ * Chat › Skip permission prompts, where the harness reports `claude_code` in
+ * its chat settings and the engine has the `claude-code` harness
+ * (claude-code-skip-permissions §5, D8).
+ */
+const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'skip-permissions',
+    label: 'Skip permission prompts',
+    trail: ['Chat'],
+    description: 'Claude Code edits files and runs commands without asking.',
+    keywords: [
+      'claude code',
+      'permissions',
+      'prompts',
+      'ask',
+      'approve',
+      'bypass',
+      'dangerously-skip-permissions',
+      'yolo',
+    ],
+    anchor: A.skipPermissions,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
     key: 'autocompact',
     label: 'Auto-compact',
     trail: ['Chat'],
-    description:
-      "Compact conversations by themselves at a size, or at the model's limit.",
+    description: "Compact chats at a size, or at the model's limit.",
     keywords: [
       'compact',
       'autocompact',
@@ -191,8 +212,7 @@ const HARNESS_FIELDS: SettingsSearchField[] = [
     key: 'harnesses',
     label: 'Harnesses',
     trail: [],
-    description:
-      'Who runs a chat: iii’s own loop, or an agent worker such as Claude Code.',
+    description: 'What runs your chats: iii, or an agent such as Claude Code.',
     keywords: ['harness', 'agent loop', 'claude code', 'codex', 'iii'],
     anchor: A.harnesses,
   },
@@ -200,7 +220,7 @@ const HARNESS_FIELDS: SettingsSearchField[] = [
     key: 'harness-default',
     label: 'Default for new chats',
     trail: ['Harnesses'],
-    description: 'The harness a new chat starts on.',
+    description: 'What a new chat starts on.',
     keywords: ['harness', 'default'],
     anchor: A.harnessDefault,
   },
@@ -218,7 +238,7 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     label: 'Default permission mode',
     trail: ['Permissions'],
     description:
-      'Manual asks before every function. Auto skips functions on the allowlist. Full skips all prompts.',
+      'Manual always asks. Auto runs allowlisted functions. Full never asks.',
     keywords: ['manual', 'auto', 'full', 'approval', 'approve'],
     anchor: A.defaultMode,
   },
@@ -226,7 +246,7 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     key: 'allowlist',
     label: 'Auto-mode allowlist',
     trail: ['Permissions'],
-    description: 'Functions that new conversations can run without asking.',
+    description: 'Functions Auto mode runs without asking.',
     keywords: ['allow list', 'approval', 'approve'],
     anchor: A.allowlist,
     fallbackAnchor: A.defaultMode,
@@ -244,8 +264,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'new-chat',
     label: 'New chat opens',
     trail: ['Workspace'],
-    description:
-      'A blank chat with the full composer, or a quick dialog that starts the chat in one step.',
+    description: 'What the New chat button opens.',
     keywords: ['new chat', 'dialog', 'blank', 'welcome', 'compose'],
     anchor: A.newChat,
   },
@@ -253,7 +272,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'tab-limit',
     label: 'Tab limit',
     trail: ['Workspace'],
-    description: 'How many workspace tabs this ADE lets you open at once.',
+    description: 'The most tabs you can have open.',
     keywords: ['tabs', 'maximum'],
     anchor: A.tabLimit,
   },
@@ -267,8 +286,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'setup',
     label: 'Setup',
     trail: ['Providers'],
-    description:
-      'Run the setup wizard again: connect a provider, add a decision model, or take the learn-iii tour.',
+    description: 'Connect a provider, add a decision model or take the tour.',
     keywords: [
       'setup',
       'set up',
@@ -285,8 +303,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'model-providers',
     label: 'Model providers',
     trail: ['Providers'],
-    description:
-      'Manage model credentials, endpoints, and provider-specific settings.',
+    description: 'API keys and endpoints live in LLM Router.',
     keywords: ['api keys', 'LLM router'],
     anchor: A.modelProviders,
   },
@@ -298,18 +315,18 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
   },
   {
     key: 'permanent-roots',
-    label: 'Permanent roots',
+    label: 'Shared folders',
     trail: ['Filesystem access'],
-    description: 'Folders available to every conversation.',
-    keywords: ['directories', 'host roots', 'grants'],
+    description: 'Folders every chat can use.',
+    keywords: ['directories', 'permanent roots', 'host roots', 'grants'],
     anchor: A.permanentRoots,
   },
 ]
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts and Auto-compact only when they
- * render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts and
+ * Auto-compact only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -317,6 +334,7 @@ export function generalSearchFields(
     projects?: boolean
     descriptions?: boolean
     claudeAccounts?: boolean
+    skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -327,6 +345,7 @@ export function generalSearchFields(
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
+    ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,

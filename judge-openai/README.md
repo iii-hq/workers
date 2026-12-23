@@ -165,7 +165,9 @@ With `auth: codex` the bearer is the access token of the ChatGPT sign-in that
 [provider-openai-codex](../provider-openai-codex) holds. Each call asks
 `provider::openai-codex::auth::token` for the current token; judge-openai
 stores no token. A 401 from OpenAI forces one token refresh (at most once
-every 5 minutes for the whole worker) and retries once with the new token.
+every 5 minutes for the whole worker) and retries once with the new token, as
+the same person only: once provider-openai-codex runs as somebody else, the call
+fails and is to be sent again.
 
 - provider-openai-codex must be running and signed in with ChatGPT.
 - `api_key` and `OPENAI_API_KEY` are ignored, with no fallback to them. A
@@ -186,6 +188,7 @@ When no token can be had, calls answer `missing_key` with
 | provider-openai-codex is absent or too old | `provider-openai-codex is not running, or older than the version with auth::token; start or upgrade it, or set auth: api_key` |
 | Signed out | `not signed in to Codex; sign in with ChatGPT in the provider-openai-codex settings` |
 | `provider/auth_expired` | `the Codex session expired; sign in with ChatGPT again` |
+| `provider/account_changed` | `the Codex account changed; send the request again` |
 | `provider/forbidden` | `provider-openai-codex refused judge-openai (different namespace?)` |
 | A timeout or any other code | `could not read the Codex session (<code>); retry` |
 
@@ -200,9 +203,9 @@ environment requires a restart.
 The worker never logs keys, inputs or answers. A retried attempt logs one
 warning with its error code, HTTP status and timings. The worker also sets
 `III_DISABLE_TRACE_PAYLOADS=1` at startup so its own OpenTelemetry spans carry
-no request or response payloads. Spans recorded by the `judge` hub and by the
-calling workers still include the payload; set the variable on those workers
-too if that matters.
+no request or response payloads. The `judge` hub does the same (its versions up
+to 0.3.11 don't). Spans recorded by the calling workers still include the
+payload; set the variable on those workers too if that matters.
 
 With `auth: codex`, the Codex access token crosses the bus from
 provider-openai-codex to this worker on every call. Only judge-openai may call

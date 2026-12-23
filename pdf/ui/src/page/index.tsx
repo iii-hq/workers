@@ -367,7 +367,7 @@ function Stat({
   if (!hint) return tile
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{tile}</TooltipTrigger>
+      <TooltipTrigger render={tile} />
       <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
   )

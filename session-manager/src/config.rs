@@ -62,6 +62,14 @@ pub struct WorkerConfig {
     /// bytes. Larger uploads are refused with `session/attachment_too_large`.
     #[serde(default = "default_max_attachment_bytes")]
     pub max_attachment_bytes: u64,
+
+    /// Heap for `session::search`'s cached per-session text, in MiB. Past
+    /// it the least recently searched sessions are dropped and rebuilt from
+    /// their transcripts when next searched. A search visits every session,
+    /// so a cap below the text of all searchable sessions makes each search
+    /// rebuild the sessions that did not fit.
+    #[serde(default = "default_search_cache_mb")]
+    pub search_cache_mb: u64,
 }
 
 /// Storage adapter selection. Adjacently tagged (`name` + `config`) so the
@@ -92,11 +100,25 @@ pub struct FsBackendConfig {
     /// resolve against `III_COMPOSE_DIR` when available.
     #[serde(default = "default_data_dir")]
     pub data_dir: String,
+
+    /// Heap for the session index cache, in MiB: per cached session, where
+    /// each entry sits in its file and a short summary of it, plus the
+    /// session's metadata. Message bodies are never cached; they are read
+    /// from the file per request. Past this, the least recently used
+    /// sessions are dropped and read again on next use; the session in use
+    /// always stays, so one session larger than this is still served.
+    #[serde(default = "default_index_cache_mb")]
+    pub index_cache_mb: u64,
 }
 
 impl FsBackendConfig {
     pub fn resolved_data_dir(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
+    }
+
+    /// [`Self::index_cache_mb`] in bytes.
+    pub fn index_cache_bytes(&self) -> u64 {
+        self.index_cache_mb.saturating_mul(1024 * 1024)
     }
 }
 
@@ -104,6 +126,7 @@ impl Default for FsBackendConfig {
     fn default() -> Self {
         Self {
             data_dir: default_data_dir(),
+            index_cache_mb: default_index_cache_mb(),
         }
     }
 }
@@ -121,6 +144,11 @@ pub struct BridgeBackendConfig {
 }
 
 impl WorkerConfig {
+    /// [`Self::search_cache_mb`] in bytes.
+    pub fn search_cache_bytes(&self) -> u64 {
+        self.search_cache_mb.saturating_mul(1024 * 1024)
+    }
+
     /// The validated storage adapter. Parsing already enforces each adapter's
     /// shape (`fs` needs nothing; `bridge` requires `url`), so this is simply
     /// the typed selection cloned for the boot wiring in `main.rs`.
@@ -183,15 +211,21 @@ impl WorkerConfig {
     /// differs) or only a per-call list-limit swap (it matches). Both paths
     /// apply live — nothing requires a restart.
     pub fn boot_signature(&self) -> BootSignature {
-        BootSignature {
-            adapter: self.adapter.clone(),
+        let mut adapter = self.adapter.clone();
+        // The index cache budget is applied to the live store (see
+        // `configuration::apply_runtime`): a rebuild for it would open a
+        // second store, with its own cache and lock, over the same files.
+        if let StorageAdapter::Fs(fs) = &mut adapter {
+            fs.index_cache_mb = 0;
         }
+        BootSignature { adapter }
     }
 }
 
 /// Signature of the adapter-defining config fields (see
 /// [`WorkerConfig::boot_signature`]). Two configs with an equal signature
-/// differ only in the per-call list limits (a cheap snapshot swap); any other
+/// differ only in the per-call list limits or the fs index cache budget (a
+/// cheap snapshot swap, the budget set on the live store); any other
 /// difference (an adapter swap, a new `data_dir`, a bridge URL/timeout change)
 /// rebuilds and hot-swaps the runtime.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +235,14 @@ pub struct BootSignature {
 
 pub fn default_data_dir() -> String {
     iii_worker_paths::default_path("data/session-manager")
+}
+
+fn default_search_cache_mb() -> u64 {
+    64
+}
+
+fn default_index_cache_mb() -> u64 {
+    crate::store::DEFAULT_INDEX_CACHE_BYTES / (1024 * 1024)
 }
 
 fn default_bridge_timeout_ms() -> u64 {
@@ -263,6 +305,7 @@ impl Default for WorkerConfig {
             default_list_limit: default_default_list_limit(),
             max_list_limit: default_max_list_limit(),
             max_attachment_bytes: default_max_attachment_bytes(),
+            search_cache_mb: default_search_cache_mb(),
         }
     }
 }
@@ -270,6 +313,24 @@ impl Default for WorkerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fs_index_cache_mb_parses_and_defaults_to_64() {
+        let cfg = WorkerConfig::from_yaml(
+            "adapter:\n  name: fs\n  config:\n    data_dir: d\n    index_cache_mb: 16\n",
+        )
+        .unwrap();
+        let StorageAdapter::Fs(fs) = cfg.resolve_adapter() else {
+            panic!("expected the fs adapter");
+        };
+        assert_eq!(fs.index_cache_mb, 16);
+        assert_eq!(fs.index_cache_bytes(), 16 * 1024 * 1024);
+        assert_eq!(FsBackendConfig::default().index_cache_mb, 64);
+        assert_eq!(
+            FsBackendConfig::default().index_cache_bytes(),
+            crate::store::DEFAULT_INDEX_CACHE_BYTES
+        );
+    }
 
     #[test]
     fn defaults_from_empty_yaml_resolve_to_fs() {
@@ -298,6 +359,7 @@ mod tests {
     fn tilde_data_dir_expands_to_home() {
         let fs = FsBackendConfig {
             data_dir: "~/.iii/data/session-manager".to_string(),
+            ..FsBackendConfig::default()
         };
         let resolved = fs.resolved_data_dir();
         if let Some(home) = dirs::home_dir() {
@@ -412,6 +474,21 @@ mod tests {
         assert_eq!(tuned.boot_signature(), boot.boot_signature());
     }
 
+    /// The index cache budget is applied to the live store: a rebuild for it
+    /// would open a second store over the same `data_dir`.
+    #[test]
+    fn boot_signature_matches_for_index_cache_only_change() {
+        let boot = WorkerConfig::default();
+        let tuned = WorkerConfig {
+            adapter: StorageAdapter::Fs(FsBackendConfig {
+                index_cache_mb: 7,
+                ..FsBackendConfig::default()
+            }),
+            ..boot.clone()
+        };
+        assert_eq!(tuned.boot_signature(), boot.boot_signature());
+    }
+
     #[test]
     fn boot_signature_differs_when_adapter_changes() {
         let boot = WorkerConfig::default();
@@ -431,6 +508,7 @@ mod tests {
         let moved = WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: "/tmp/elsewhere".to_string(),
+                ..FsBackendConfig::default()
             }),
             ..boot.clone()
         };

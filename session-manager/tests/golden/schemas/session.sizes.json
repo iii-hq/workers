@@ -1,0 +1,75 @@
+{
+  "function_id": "session::sizes",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_ids": {
+        "description": "At most 500 (`session/invalid_request` beyond).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "SizesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SessionSize": {
+        "description": "The disk space a conversation takes: its session and every session that has it as an ancestor (sub-agents, side chats), which is what deleting the conversation's tree frees.",
+        "properties": {
+          "attachment_bytes": {
+            "description": "The size on disk of every attachment file of the tree (data and sidecar).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "`transcript_bytes + attachment_bytes`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Sessions in the tree, the conversation itself included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transcript_bytes": {
+            "description": "The length of each session log of the tree as stored, superseded records included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachment_bytes",
+          "bytes",
+          "sessions",
+          "transcript_bytes"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "sizes": {
+        "additionalProperties": {
+          "$ref": "#/definitions/SessionSize"
+        },
+        "description": "By session id; an unknown id is left out.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "sizes"
+    ],
+    "title": "SizesResponse",
+    "type": "object"
+  }
+}

@@ -15,8 +15,7 @@ use crate::WORKER_ID;
 pub const UI_FORM: &str = WORKER_ID;
 pub const CONFIG_FN_ID: &str = "provider-antigravity::on-config-change";
 const CONFIG_NAME: &str = "Antigravity";
-const CONFIG_DESCRIPTION: &str =
-    "Antigravity CLI (agy) setup: install, sign in, models, and an optional agy path.";
+const CONFIG_DESCRIPTION: &str = "Set up the Antigravity CLI.";
 const RETRY: Duration = Duration::from_millis(1_000);
 const MAX_RETRY: Duration = Duration::from_millis(30_000);
 
@@ -45,7 +44,7 @@ pub fn schema() -> Value {
                 // absolute path or empty: a relative path would depend on the worker's cwd
                 "pattern": "^$|^/",
                 "default": "",
-                "description": "Absolute path of the agy binary. Empty: AGY_BIN, then ~/.local/bin/agy, then agy on PATH.",
+                "description": "Absolute path to agy. Leave empty to find it on its own.",
             },
         },
     })

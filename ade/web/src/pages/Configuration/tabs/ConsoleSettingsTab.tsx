@@ -1,4 +1,4 @@
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -42,7 +43,7 @@ import {
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { INTRO_PHONE, SCREEN_TITLE } from '@/lib/claude-accounts-words'
+import { SCREEN_TITLE } from '@/lib/claude-accounts-words'
 import {
   loadCompletionBellEnabled,
   playCompletionBell,
@@ -73,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { HarnessesSection } from './HarnessesSection'
+import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -118,7 +120,7 @@ const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: string }[] = [
 /* A row's dropdown: the shadcn trigger at Linear's width, white on the
  card so it reads as a control and not a chip. */
 const ROW_SELECT_TRIGGER =
-  'h-9 min-w-40 border-border bg-card text-[15px] hover:bg-muted'
+  'h-9 min-w-40 border-border bg-card text-sm hover:bg-surface-hover'
 
 interface ConsoleSettingsTabProps {
   theme: ThemePreference
@@ -306,16 +308,12 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection
-        id={GENERAL_ANCHOR.appearance}
-        title="Appearance"
-        description="Choose how the ADE looks in this browser."
-      >
+      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
             label="Interface theme"
-            description="Applied immediately and stored for this browser. System follows the OS as it changes."
+            description="System matches your device."
             control={
               <Select
                 value={theme}
@@ -346,13 +344,13 @@ export function ConsoleSettingsTab({
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
         title="Notifications"
-        description="Local sounds from this open Console. No notification permission is required."
+        description="Sounds only. No browser permission needed."
       >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.completionBell}
             label="Completion bell"
-            description="Play a gentle bell when a top-level conversation finishes. Failures use a distinct tone; stopped turns stay silent."
+            description="Rings when a chat finishes. Errors use a different tone."
             layout="inline"
             control={
               <Switch
@@ -365,7 +363,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.uiSounds}
             label="Interface sounds"
-            description="A soft tick when you open the model picker and a short tone when you switch models."
+            description="Soft sounds when you open or switch models."
             layout="inline"
             control={
               <Switch
@@ -378,7 +376,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.soundCheck}
             label="Sound check"
-            description="Play the success tone now. Your first tap also enables audio for later completions."
+            description="Play the bell to test your sound."
             action={
               <Button
                 type="button"
@@ -394,11 +392,7 @@ export function ConsoleSettingsTab({
 
       <HarnessesSection onClose={onClose} />
 
-      <SettingsSection
-        id={GENERAL_ANCHOR.chat}
-        title="Chat"
-        description="How the chat composer behaves in this browser, and the engine's projects and descriptions."
-      >
+      <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog
           open={projectDialog !== null}
           onOpenChange={(open) => {
@@ -423,17 +417,16 @@ export function ConsoleSettingsTab({
             <SettingsRow
               id={GENERAL_ANCHOR.projects}
               label="Projects"
-              description="A project groups folders and the conversations started in them."
+              description="Group folders and the chats started in them."
               layout="stacked"
               control={
                 <ul className="flex w-full flex-col gap-0.5">
                   {chatProjects.projects.map((project) => (
                     <li key={project.id}>
-                      <button
-                        type="button"
+                      <Pressable
                         onClick={() => setProjectDialog({ project })}
                         aria-label={`Edit project ${project.name}`}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                        className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
                         <ProjectDot color={project.color} />
                         <span className="shrink-0 text-sm font-medium text-ink">
@@ -442,7 +435,7 @@ export function ConsoleSettingsTab({
                         <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-faint">
                           {project.folders.map(tildePath).join(', ')}
                         </span>
-                      </button>
+                      </Pressable>
                     </li>
                   ))}
                   <li className="pt-1">
@@ -462,7 +455,7 @@ export function ConsoleSettingsTab({
             <SettingsRow
               id={GENERAL_ANCHOR.claudeAccounts}
               label={SCREEN_TITLE}
-              description={INTRO_PHONE}
+              description="Sign in, and pick an account per project."
               action={
                 <Button
                   type="button"
@@ -474,6 +467,9 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          {/* Beside the accounts: Claude Code's other setting
+              (claude-code-skip-permissions §5). */}
+          <SkipPermissionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
@@ -498,7 +494,7 @@ export function ConsoleSettingsTab({
               label="Session descriptions"
               description={
                 descriptionsError ??
-                'Agents write a one-line description inside the turn they are running. A conversation whose description you edited keeps yours.'
+                'A one-line summary on each chat. Ones you edit stay yours.'
               }
               control={
                 <span className="flex items-center gap-3 text-sm text-ink">
@@ -563,13 +559,13 @@ export function ConsoleSettingsTab({
         <SettingsSection
           id={GENERAL_ANCHOR.permissions}
           title="Permissions"
-          description="Set the default behavior for new conversations. Existing conversations keep their current permissions."
+          description="Applies to new chats."
         >
           <SettingsList>
             <SettingsRow
               id={GENERAL_ANCHOR.defaultMode}
               label="Default mode"
-              description="Manual asks before every function. Auto skips functions on the allowlist. Full skips all prompts."
+              description="Manual always asks. Auto runs allowlisted functions. Full never asks."
               control={
                 <Select
                   value={loaded ? defaultMode : 'manual'}
@@ -600,7 +596,7 @@ export function ConsoleSettingsTab({
             <SettingsRow
               id={GENERAL_ANCHOR.allowlist}
               label="Auto-mode allowlist"
-              description="Functions a chat in Auto mode runs without asking."
+              description="Functions Auto mode runs without asking."
               meta={
                 allowlist.length === 0
                   ? 'No functions selected'
@@ -629,22 +625,21 @@ export function ConsoleSettingsTab({
       />
 
       <Dialog open={allowlistOpen} onOpenChange={setAllowlistOpen}>
-        <DialogContent className="flex max-h-[80vh] flex-col overflow-hidden [--dialog-max-width:36rem]">
+        <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden [--dialog-max-width:36rem]">
           <DialogHeader>
             <DialogTitle>Auto-mode allowlist</DialogTitle>
             <DialogDescription>
-              Selected functions run automatically in new conversations using
-              Auto mode. Existing conversations keep their current selection. A
-              selected function runs automatically in every namespace.
+              Auto mode runs these without asking, in new chats and every
+              namespace.
             </DialogDescription>
           </DialogHeader>
-          <div className="min-h-[280px] flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border p-2">
+          <div className="min-h-70 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border p-2">
             <FunctionAllowlistTree
               functions={allowlistCandidates}
               allowlist={allowlistSet}
               onAdd={addAllow}
               onRemove={removeAllow}
-              emptyHint="The function catalog has not loaded yet."
+              emptyHint="Functions are still loading."
             />
           </div>
           <DialogFooter>
@@ -655,16 +650,12 @@ export function ConsoleSettingsTab({
         </DialogContent>
       </Dialog>
 
-      <SettingsSection
-        id={GENERAL_ANCHOR.workspace}
-        title="Workspace"
-        description="How new chats open, and how many workspace tabs this ADE lets you open at once."
-      >
+      <SettingsSection id={GENERAL_ANCHOR.workspace} title="Workspace">
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.newChat}
             label="New chat opens"
-            description="What the New chat button and its shortcut open: a blank chat with the full composer, or a quick dialog that starts the chat in one step. Stored for this browser."
+            description="What the New chat button opens."
             control={
               <Select
                 value={newChatMode}
@@ -690,7 +681,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"
-            description="New-tab controls disable at the limit; tabs already open stay open."
+            description="The most tabs you can have open."
             meta={`${tabLimit} ${tabLimit === 1 ? 'tab' : 'tabs'}`}
             action={
               <Button
@@ -705,16 +696,12 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        id={GENERAL_ANCHOR.providers}
-        title="Providers"
-        description="Manage model credentials, endpoints, and provider-specific settings."
-      >
+      <SettingsSection id={GENERAL_ANCHOR.providers} title="Providers">
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.setup}
             label="Setup"
-            description="Run the setup wizard again: connect a provider, add a decision model, or take the learn-iii tour."
+            description="Connect a provider, add a decision model or take the tour."
             action={
               <Button
                 variant="outline"
@@ -730,7 +717,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.modelProviders}
             label="Model providers"
-            description="API keys are masked and remain in the llm-router configuration."
+            description="API keys and endpoints live in LLM Router."
             action={
               <Button
                 variant="outline"
@@ -748,13 +735,13 @@ export function ConsoleSettingsTab({
       <SettingsSection
         id={GENERAL_ANCHOR.filesystem}
         title="Filesystem access"
-        description="A conversation can always use its workspace. Access outside it requires a temporary or permanent grant."
+        description="Chats can always use their own folder. Other folders need access."
       >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.permanentRoots}
-            label="Permanent roots"
-            description="Folders available to every conversation. Workspace and session grants are managed from each chat."
+            label="Shared folders"
+            description="Folders every chat can use."
             action={
               <Button
                 variant="outline"

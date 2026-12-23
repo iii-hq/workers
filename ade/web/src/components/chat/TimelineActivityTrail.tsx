@@ -1,4 +1,9 @@
-import { BookOpen, ChevronDown, FolderOpen, RadioTower } from 'lucide-react'
+import {
+  BookOpen,
+  ChevronDown,
+  FolderOpen,
+  RadioTower,
+} from '@iii-workers/icons'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 
 export type TimelineActivityKind =
@@ -28,20 +33,20 @@ export function TimelineActivityTrail({ kind }: TimelineActivityTrailProps) {
       data-timeline-activity-kind={kind}
     >
       {kind === 'function' ? (
-        <div className="font-mono text-sm font-semibold text-accent italic">
+        <div className="font-mono text-sm font-semibold text-accent-ink italic">
           ƒ
         </div>
       ) : kind === 'observer-registration' ? (
-        <RadioTower aria-hidden="true" className="size-4 shrink-0 stroke-ok" />
+        <RadioTower aria-hidden="true" className="size-4 shrink-0 text-ok" />
       ) : kind === 'working-dir' ? (
         <FolderOpen
           aria-hidden="true"
-          className="size-4 shrink-0 stroke-workdir"
+          className="size-4 shrink-0 text-workdir"
         />
       ) : kind === 'skills' ? (
         <BookOpen
           aria-hidden="true"
-          className="size-4 shrink-0 stroke-ink-faint"
+          className="size-4 shrink-0 text-ink-faint"
         />
       ) : (
         <ObserverIcon className="size-4 shrink-0 fill-warn" />
@@ -58,7 +63,7 @@ export function TimelineActivityDisclosure({ open }: { open?: boolean }) {
       className="relative flex w-8 shrink-0 items-center justify-center"
     >
       <ChevronDown
-        className="chat-tool-row__chevron size-4 shrink-0 stroke-ink-ghost"
+        className="chat-tool-row__chevron size-4 shrink-0 text-ink-ghost"
         data-open={open ? 'true' : undefined}
       />
     </div>

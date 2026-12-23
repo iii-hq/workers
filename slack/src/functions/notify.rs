@@ -43,7 +43,12 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     );
 }
 
-async fn handle(deps: &Deps, req: NotifyRequest) -> Result<NotifyResponse, Error> {
+pub async fn handle(deps: &Deps, req: NotifyRequest) -> Result<NotifyResponse, Error> {
+    if !deps.cfg().await.has_bot() {
+        return Err(Error::Handler(
+            "notify: no bot token configured; slack::notify posts as the bot into a bridge thread, and the bridge needs a bot_token".into(),
+        ));
+    }
     let Some(target) = kv::session_target(deps, &req.session_id).await else {
         return Err(Error::Handler(format!(
             "notify: no Slack thread is bound to session {}",

@@ -128,8 +128,8 @@ mod tests {
     #[test]
     fn catalog_flag_wins_over_id_pattern() {
         assert!(is_reasoning_model("weird-model", Some(true)));
-        assert!(!is_reasoning_model("deepseek-v4-pro", Some(false)));
-        assert!(is_reasoning_model("deepseek-v4-pro", None));
+        assert!(!is_reasoning_model("deepseek-flash", Some(false)));
+        assert!(is_reasoning_model("deepseek-flash", None));
         assert!(is_reasoning_model("deepseek-v5-unreleased", None));
         assert!(!is_reasoning_model("qwen2.5-coder-7b-instruct", None));
     }

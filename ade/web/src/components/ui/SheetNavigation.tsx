@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ChevronRight } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -207,6 +207,8 @@ interface SheetOptionListProps<Value extends string> {
   value: Value
   options: readonly SheetOption<Value>[]
   onChange: (value: Value) => void
+  /** A tap on the option already selected, which `onChange` never hears. */
+  onReselect?: (value: Value) => void
   disabled?: boolean
   className?: string
 }
@@ -216,6 +218,7 @@ export function SheetOptionList<Value extends string>({
   value,
   options,
   onChange,
+  onReselect,
   disabled,
   className,
 }: SheetOptionListProps<Value>) {
@@ -245,6 +248,9 @@ export function SheetOptionList<Value extends string>({
               checked={selected}
               disabled={disabled || option.disabled}
               onChange={() => onChange(option.value)}
+              onClick={() => {
+                if (selected) onReselect?.(option.value)
+              }}
               className="sr-only"
             />
             {option.icon ? (

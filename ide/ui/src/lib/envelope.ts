@@ -60,7 +60,7 @@ export const fsSedFileResultSchema = z.pipe(
 export type FsSedFileResult = z.infer<typeof fsSedFileResultSchema>
 
 /**
- * The harness wraps every tool result in a `{ content: ContentBlock[],
+ * The harness wraps every function result in a `{ content: ContentBlock[],
  * details: unknown, terminate: boolean }` envelope before relaying it to
  * the agent; the console receives the same shape via the engine's
  * function_call output stream.

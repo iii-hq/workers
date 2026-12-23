@@ -9,6 +9,10 @@
 //! matches. It then calls `state::get`, which the profile allows, and that
 //! call must succeed: the clamp narrows to the profile's list, it does not
 //! deny everything.
+//!
+//! Both calls are made under the target's own name with the target's own
+//! arguments; the history the model gets back records each one as the
+//! `agent_call` it ran as, `{function, payload}` under the same call id.
 
 use serde_json::json;
 
@@ -67,7 +71,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::function_call_raw(
                 "call-set",
                 "state::set",
-                write,
+                write.clone(),
                 8,
                 4,
             )),
@@ -82,7 +86,8 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-set", "function_id": "state::set" }
+                            { "type": "function_call", "id": "call-set", "function_id": "agent_call",
+                              "arguments": { "function": "state::set", "payload": write } }
                         ] }),
                         json!({ "role": "function_result", "function_call_id": "call-set",
                                 "is_error": true }),
@@ -92,7 +97,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::function_call_raw(
                 "call-get",
                 "state::get",
-                key,
+                key.clone(),
                 8,
                 4,
             )),
@@ -109,7 +114,8 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "assistant" }),
                         json!({ "role": "function_result", "function_call_id": "call-set" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-get", "function_id": "state::get" }
+                            { "type": "function_call", "id": "call-get", "function_id": "agent_call",
+                              "arguments": { "function": "state::get", "payload": key } }
                         ] }),
                         json!({ "role": "function_result", "function_call_id": "call-get",
                                 "is_error": false }),

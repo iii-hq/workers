@@ -319,7 +319,9 @@ async fn chat_streams_end_to_end_with_no_credential_and_no_authorization_header(
     let engine = engine_or_skip!();
     let stub = stub_upstream(STUB_SSE).await;
     let (router_iii, provider_iii) = boot_stack(&engine.url).await;
-    configure_stub_no_key(&router_iii, &stub.url).await;
+    // The base url, as operators paste it: chat must still reach the endpoint.
+    let base_url = stub.url.trim_end_matches("/chat/completions");
+    configure_stub_no_key(&router_iii, base_url).await;
     refresh_and_wait(&router_iii, &provider_iii, STUB_MODEL_ID).await;
 
     let consumer = register_worker(&engine.url, test_init_options());
@@ -368,6 +370,58 @@ async fn chat_streams_end_to_end_with_no_credential_and_no_authorization_header(
     );
 
     consumer.shutdown();
+    router_iii.shutdown();
+    provider_iii.shutdown();
+}
+
+/// The router can approve a loopback endpoint that an edit replaces before the
+/// provider reads it. Called past the router, as in that case, the provider
+/// itself refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_only_call_is_refused_by_the_provider_when_its_endpoint_is_remote() {
+    let engine = engine_or_skip!();
+    let (router_iii, provider_iii) = boot_stack(&engine.url).await;
+    configure_stub_no_key(&router_iii, "http://192.0.2.1:9/v1/chat/completions").await;
+
+    let embed = json!({ "input": ["private"], "local_only": true });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // Drops the endpoint the provider resolved at boot.
+        let _ = call(
+            &router_iii,
+            "provider::llamacpp::on_router_ready",
+            json!({}),
+        )
+        .await;
+        let error = call(&router_iii, "provider::llamacpp::embed", embed.clone())
+            .await
+            .expect_err("nothing embeds here")
+            .to_string();
+        if error.contains("provider/not_local") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (writer_ref, frames, pump) = consumer_channel(&router_iii).await;
+    call(
+        &router_iii,
+        "provider::llamacpp::stream",
+        json!({ "writer_ref": writer_ref, "model": STUB_MODEL_ID, "local_only": true,
+            "messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "private" }] }] }),
+    )
+    .await
+    .expect("the refusal is a frame");
+    tokio::time::timeout(Duration::from_secs(10), pump)
+        .await
+        .expect("the channel closes")
+        .unwrap();
+    let frames = frames.lock().unwrap();
+    let last = frames.last().expect("a terminal frame");
+    assert!(last.contains("provider/not_local"), "{last}");
+
     router_iii.shutdown();
     provider_iii.shutdown();
 }

@@ -3,10 +3,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::AppState;
+use super::{AppState, agreed_to};
 use crate::audio;
 use crate::config::SttBackend;
 use crate::engine::Segment;
+use crate::problem::Side;
 
 pub const ID: &str = "voice::transcribe";
 pub const DESC: &str = "Transcribe a WAV file to text with timestamped segments. Pass a path on the \
@@ -25,9 +26,13 @@ pub struct Request {
     /// The WAV file itself, base64.
     #[serde(default)]
     pub audio_base64: Option<String>,
-    /// Language hint (ISO 639-1) for Whisper or a remote backend.
+    /// Language of the speech, as a BCP-47 tag: it picks the installed model
+    /// that writes it, and goes to Whisper or a service as a hint.
     #[serde(default)]
     pub language: Option<String>,
+    /// Who the person said yes to, as in `voice::dictation::start`.
+    #[serde(default)]
+    pub agreed: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -45,6 +50,8 @@ pub struct Response {
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    state.refuse_paid_step(ID, &cfg, Side::Listening).await?;
+    let cfg = agreed_to(state, cfg, Side::Listening, &req.agreed.into()).await?;
     let bytes = match (req.path.as_deref(), req.audio_base64.as_deref()) {
         (Some(_), Some(_)) => {
             return Err("pass either path or audio_base64, not both".to_string());
@@ -89,6 +96,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
                 .await?;
         (transcript, "router", model)
     } else {
+        let cfg = crate::address::with_key(&state.iii, &cfg, Side::Listening).await?;
         state
             .engine
             .transcribe(&cfg, decoded.samples, req.language.as_deref())
@@ -107,20 +115,19 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
 async fn read_path(path: &str) -> Result<Vec<u8>, String> {
     use tokio::io::AsyncReadExt;
     let resolved = iii_worker_paths::resolve_path(path);
-    let file = tokio::fs::File::open(&resolved)
-        .await
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
+    let file = tokio::fs::File::open(&resolved).await.map_err(|e| {
+        format!("`path` cannot be opened: {e}; a relative one starts at the project directory")
+    })?;
     let meta = file
         .metadata()
         .await
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
+        .map_err(|e| format!("`path` cannot be read: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("{} is not a file", resolved.display()));
+        return Err("`path` is not a file".to_string());
     }
     if meta.len() > MAX_PATH_BYTES {
         return Err(format!(
-            "{} is {} bytes, over the {MAX_PATH_BYTES}-byte limit",
-            resolved.display(),
+            "the file is {} bytes, over the {MAX_PATH_BYTES}-byte limit",
             meta.len()
         ));
     }
@@ -128,11 +135,10 @@ async fn read_path(path: &str) -> Result<Vec<u8>, String> {
     file.take(MAX_PATH_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|e| format!("read {}: {e}", resolved.display()))?;
+        .map_err(|e| format!("`path` cannot be read: {e}"))?;
     if bytes.len() as u64 > MAX_PATH_BYTES {
         return Err(format!(
-            "{} grew past the {MAX_PATH_BYTES}-byte limit while it was read",
-            resolved.display()
+            "the file grew past the {MAX_PATH_BYTES}-byte limit while it was read"
         ));
     }
     Ok(bytes)

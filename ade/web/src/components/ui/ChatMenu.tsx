@@ -10,11 +10,11 @@ import { cn } from '@/lib/utils'
 
 /*
  * The chat's menus (a conversation row, a project, a reply): rows on the
- * console's popover canon, Inter 14px and 36px tall, an icon then its label,
- * with a generous inset so the list breathes. The shadcn dropdown parts with
+ * console's popover canon, Inter 14px and 32px tall, an icon then its label,
+ * on a 4px corner inside the 8px panel. The shadcn dropdown parts with
  * that look; callers pass layout only (a min width).
  */
-const ROW = 'gap-2.5 rounded-lg px-2.5 py-2 text-sm'
+const ROW = 'gap-2.5 rounded-sm px-2 py-1.5 text-sm'
 const PANEL = 'p-1.5'
 
 export function ChatMenuContent({

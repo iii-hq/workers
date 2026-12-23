@@ -33,6 +33,27 @@
           "id": {
             "type": "string"
           },
+          "max_parallel": {
+            "description": "The limit of generations in flight at once; absent without one.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "open": {
+            "description": "Generations in flight now (open reservations); objective (`wfo:`) ledgers only.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stranded": {
+            "$ref": "#/definitions/StrandedAmounts"
+          },
           "tokens": {
             "$ref": "#/definitions/TokenAmounts"
           }
@@ -40,6 +61,7 @@
         "required": [
           "cost_usd",
           "id",
+          "stranded",
           "tokens"
         ],
         "type": "object"
@@ -73,6 +95,25 @@
         "required": [
           "reserved",
           "used"
+        ],
+        "type": "object"
+      },
+      "StrandedAmounts": {
+        "description": "The worst case charged for generations a harness restart cut off, or whose settle failed, already inside `used`: an upper bound, not observed usage. Objective (`wfo:`) ledgers only; zero on the others.",
+        "properties": {
+          "cost_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "tokens": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cost_usd",
+          "tokens"
         ],
         "type": "object"
       },

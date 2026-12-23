@@ -671,7 +671,7 @@ mod tests {
         configure(&path).unwrap();
         configure_quota(Some(1));
         let _reset = UnlimitedOnDrop;
-        let doc = dom::parse("<p id=x>saved identity</p>");
+        let doc = dom::parse("<p id=x>saved identity</p>").unwrap();
         let error = css_query(&doc, None, "p", Some("example.com"), "p", true).unwrap_err();
         assert!(error.contains("adaptive storage quota exceeded"), "{error}");
 

@@ -38,6 +38,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None,
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model: the current
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).
@@ -45,6 +46,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         models: None,
         worker_id: Some("provider-sarvam".into()),
     }
@@ -127,13 +129,19 @@ fn read_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
-pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
-    let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
+pub(crate) fn http_client() -> reqwest::Client {
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
+        // api-subscription-key is not stripped on cross-host redirects, so never follow one.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("reqwest client");
+        .expect("reqwest client")
+}
+
+pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
+    let cache = ScaffoldCache::new();
+    let http = http_client();
 
     let aborts = StreamAborts::new();
 

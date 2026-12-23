@@ -3,12 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  BACKGROUND_LIST_FN,
-  BACKGROUND_ON_CHANGED_FN,
-  BACKGROUND_READ_FN,
-  BACKGROUND_STOP_FN,
-} from './background-items'
+import { backgroundFunctions } from './background-items'
 import {
   BACKGROUND_HANDLER,
   type BackgroundClient,
@@ -22,6 +17,14 @@ import {
 } from './background-store'
 
 const T0 = 1_765_357_200_000
+
+/** The conversation's harness, and the functions it reports through (H26). */
+const HARNESS = 'claude-code'
+const FNS = backgroundFunctions(HARNESS)
+const BACKGROUND_LIST_FN = FNS.list
+const BACKGROUND_READ_FN = FNS.read
+const BACKGROUND_STOP_FN = FNS.stop
+const BACKGROUND_ON_CHANGED_FN = FNS.onChanged
 
 function wire(extra: Record<string, unknown> = {}) {
   return {
@@ -102,7 +105,7 @@ async function drain() {
 }
 
 function started(fake: ReturnType<typeof fakeClient>, now?: () => number) {
-  const store = new BackgroundStore('s_1', {
+  const store = new BackgroundStore('s_1', HARNESS, {
     getClient: async () => fake.client,
     ...(now ? { now } : {}),
   })
@@ -144,6 +147,48 @@ describe('BackgroundStore', () => {
     expect([...snapshot.liveCallIds]).toEqual(['toolu_1'])
     store.dispose()
     expect(fake.observers).toEqual([])
+  })
+
+  it("calls and observes only the conversation's harness's four functions (H26)", async () => {
+    const fake = fakeClient({
+      'claude-code::background::list': () => ({
+        items: [
+          wire(),
+          wire({ id: 'm1', kind: 'monitor', n: 1, tool_call_id: 'toolu_m' }),
+        ],
+      }),
+      'claude-code::background::read': (payload) =>
+        (payload as { id: string }).id === 'm1'
+          ? { events: [], next: 0, more: false }
+          : { from: 0, next: 5, text: 'ready', more: false },
+      'claude-code::background::stop': () => ({ id: 'b1', state: 'stopping' }),
+    })
+    const store = started(fake)
+    expect(store.harness).toBe('claude-code')
+    expect(store.functions).toEqual({
+      list: 'claude-code::background::list',
+      read: 'claude-code::background::read',
+      stop: 'claude-code::background::stop',
+      onChanged: 'claude-code::background::on-changed',
+    })
+    await settle()
+    expect((await store.readShell('b1')).text).toBe('ready')
+    await store.stop('b1')
+    expect(
+      (fake.observers as Array<{ source: { function_id: string } }>).map(
+        (o) => o.source.function_id,
+      ),
+    ).toEqual(['claude-code::background::on-changed'])
+    expect([...new Set(fake.calls.map((c) => c.fn))].sort()).toEqual([
+      'claude-code::background::list',
+      'claude-code::background::read',
+      'claude-code::background::stop',
+    ])
+    expect(fake.calls.find((c) => c.fn.endsWith('::stop'))?.payload).toEqual({
+      session_id: 's_1',
+      id: 'b1',
+    })
+    store.dispose()
   })
 
   it("takes this session's notices, not another's", async () => {
@@ -283,7 +328,7 @@ describe('BackgroundStore', () => {
     expect(items(store)[0].state).toBe('exited')
   })
 
-  it("compares acp-client's revs (epoch << 24 | counter) as plain numbers, across a worker restart", async () => {
+  it("compares the wire's revs (epoch << 24 | counter) as plain numbers, across a worker restart", async () => {
     // The epoch is the minutes since 1970 (or one above the last worker's):
     // about 2^49 today, exact as a JSON number up to 2^53.
     const base = (epoch: number) => epoch * 2 ** 24
@@ -306,7 +351,7 @@ describe('BackgroundStore', () => {
     expect(items(store)[0].state).toBe('lost')
   })
 
-  it('"Stopping…" holds against a late output notice; a state notice gives it back', async () => {
+  it('"Stopping" holds against a late output notice; a state notice gives it back', async () => {
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
       [BACKGROUND_STOP_FN]: () => ({ id: 'b1', state: 'stopping' }),
@@ -328,7 +373,7 @@ describe('BackgroundStore', () => {
     )
   })
 
-  it('shows "Stopping…" before the stop goes out, so a second click asks nothing', async () => {
+  it('shows "Stopping" before the stop goes out, so a second click asks nothing', async () => {
     let answer: (value: unknown) => void = () => {}
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => ({ items: [wire()] }),
@@ -460,7 +505,7 @@ describe('BackgroundStore', () => {
         if (missing)
           throw {
             code: 'function_not_found',
-            message: 'Function acp-client::background::list not found',
+            message: 'Function claude-code::background::list not found',
           }
         return { items: [wire()] }
       },
@@ -482,7 +527,7 @@ describe('BackgroundStore', () => {
     store.dispose()
   })
 
-  it('holds "Stopping…" after the stop call returns, over a list that still says running, until a state notice', async () => {
+  it('holds "Stopping" after the stop call returns, over a list that still says running, until a state notice', async () => {
     let listed = { items: [wire({ rev: 1 })] }
     const fake = fakeClient({
       [BACKGROUND_LIST_FN]: () => listed,
@@ -827,7 +872,7 @@ describe('BackgroundStore', () => {
         items: [wire({ transcript_session_id: 's_child' })],
       }),
     })
-    const store = new BackgroundStore('s_child', {
+    const store = new BackgroundStore('s_child', HARNESS, {
       transcript: true,
       getClient: async () => fake.client,
     })
@@ -884,7 +929,7 @@ describe('BackgroundStore', () => {
   })
 
   it('opens and closes the view of one item', () => {
-    const store = new BackgroundStore('s_1')
+    const store = new BackgroundStore('s_1', HARNESS)
     store.openView('b1')
     expect(store.getSnapshot().viewing).toBe('b1')
     store.closeView()
@@ -909,10 +954,10 @@ describe('the hooks', () => {
     vi.unstubAllGlobals()
   })
 
-  it('makes no store unless enabled, and one per conversation', async () => {
+  it('makes no store without a harness, and one per conversation and harness', async () => {
     const fake = fakeClient({ [BACKGROUND_LIST_FN]: () => ({ items: [] }) })
     const seen: Array<BackgroundStore | null> = []
-    function Probe(props: { sessionId: string; enabled: boolean }) {
+    function Probe(props: { sessionId: string; harness: string | null }) {
       seen.push(
         useBackgroundStore({
           ...props,
@@ -921,20 +966,25 @@ describe('the hooks', () => {
       )
       return null
     }
-    await act(() => root.render(<Probe sessionId="s_1" enabled={false} />))
+    await act(() => root.render(<Probe sessionId="s_1" harness={null} />))
     expect(seen.at(-1)).toBeNull()
     expect(fake.calls).toEqual([])
-    await act(() => root.render(<Probe sessionId="s_1" enabled />))
+    await act(() => root.render(<Probe sessionId="s_1" harness={HARNESS} />))
     const first = seen.at(-1)
-    await act(() => root.render(<Probe sessionId="s_1" enabled />))
+    await act(() => root.render(<Probe sessionId="s_1" harness={HARNESS} />))
     expect(seen.at(-1)).toBe(first)
-    await act(() => root.render(<Probe sessionId="s_2" enabled />))
+    await act(() => root.render(<Probe sessionId="s_2" harness={HARNESS} />))
     expect(seen.at(-1)).not.toBe(first)
     expect(seen.at(-1)?.sessionId).toBe('s_2')
+    // Another harness reads its own functions: a new store.
+    const second = seen.at(-1)
+    await act(() => root.render(<Probe sessionId="s_2" harness="other" />))
+    expect(seen.at(-1)).not.toBe(second)
+    expect(seen.at(-1)?.functions.list).toBe('other::background::list')
   })
 
   it("redraws a call's chip for its own item only, and a folded batch only when what runs changes", async () => {
-    const store = new BackgroundStore('s_1')
+    const store = new BackgroundStore('s_1', HARNESS)
     const a = {
       id: 'b1',
       kind: 'shell' as const,

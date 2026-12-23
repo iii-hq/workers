@@ -49,7 +49,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "mcp-client",
-        description: "MCP servers this worker connects to. Edit them on the MCP client page.",
+        description: "Edit servers on the MCP client page.",
         schema: entry_schema(),
         default_value: default_value(),
     }
@@ -106,20 +106,16 @@ pub fn register_config_observer(
     iii: &Arc<IIIClient>,
     manager: Arc<Manager>,
 ) -> config_client::Reload {
-    let engine = iii.clone();
     config_client::on_change(
         iii,
         config_id(),
         CONFIG_FN_ID,
         "Internal: reload the MCP server list from the configuration entry on change.",
         move || {
-            let (engine, manager) = (engine.clone(), manager.clone());
+            let manager = manager.clone();
             async move {
-                match fetch_config(&engine).await {
-                    Ok(raw) => manager.apply_config(raw).await,
-                    Err(error) => {
-                        tracing::error!(%error, "config-change: keeping the previous servers")
-                    }
+                if let Err(error) = manager.reload_after_change().await {
+                    tracing::error!(%error, "could not reload all MCP servers");
                 }
             }
         },

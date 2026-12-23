@@ -180,7 +180,7 @@ pub fn register(iii: &Arc<IIIClient>) {
                 }
             })
             .description(
-                "Read the compose file as declared: namespace, engine endpoint, timeouts, and each container's source, version, start_after, environment keys and run script.",
+                "Read the compose file as declared: namespace, engine endpoint, timeouts, and each container's source, version (with the version the compose lock resolved it to), start_after, environment keys and run script.",
             ),
         );
     }

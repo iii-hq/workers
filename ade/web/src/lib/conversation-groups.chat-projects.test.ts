@@ -5,6 +5,7 @@ import {
   capProjectRoots,
   groupByChatProject,
   groupConversationRoots,
+  noProjectRowFolder,
 } from './conversation-groups'
 import type { ConvNode } from './conversation-tree'
 
@@ -125,5 +126,34 @@ describe('capProjectRoots: the 3 newest, then "N more"', () => {
 
   it('has nothing to fold at three or fewer', () => {
     expect(capProjectRoots(roots.slice(0, 3), false).hidden).toBe(0)
+  })
+})
+
+describe('the folder a No project row shows', () => {
+  const row = (workingDir: string | null, depth = 0) => ({
+    conversation: node('c', 0, { workingDir }).conversation,
+    depth,
+    hasChildren: false,
+  })
+  const loose = { noProject: true }
+
+  it('shows the folder of a root chat with a folder but no project', () => {
+    expect(noProjectRowFolder(loose, row('/w/api/'), '/stack')).toBe('/w/api')
+  })
+
+  it('shows none for the launch folder, no folder, a sub-agent or a project', () => {
+    expect(noProjectRowFolder(loose, row('/stack/'), '/stack')).toBeNull()
+    expect(noProjectRowFolder(loose, row(null), '/stack')).toBeNull()
+    expect(noProjectRowFolder(loose, row('/w/api', 1), '/stack')).toBeNull()
+    expect(noProjectRowFolder({}, row('/w/api'), '/stack')).toBeNull()
+    expect(
+      noProjectRowFolder(loose, {
+        kind: 'inactive-toggle',
+        parentId: 'c',
+        depth: 1,
+        inactive: 2,
+        expanded: false,
+      }),
+    ).toBeNull()
   })
 })

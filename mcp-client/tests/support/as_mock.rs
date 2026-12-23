@@ -24,6 +24,7 @@ const VAULT_REF: &str = "secret://MCP_CLIENT_SRV_OAUTH";
 #[derive(Default)]
 struct Tokens {
     issued: usize,
+    grant: Option<String>,
     current: Option<String>,
     expired: bool,
     reject_refresh: bool,
@@ -32,6 +33,8 @@ struct Tokens {
     hold_metadata: Option<Duration>,
     metadata_gets: usize,
     registrations: usize,
+    /// The body of every client registration.
+    registered: Vec<Value>,
     /// Put before `MARK` in every code and token issued.
     tag: String,
     /// Every token request: when it arrived, its form body and its
@@ -65,6 +68,10 @@ fn form(body: &[u8]) -> HashMap<String, String> {
 
 impl AsMock {
     pub async fn start(mcp: &McpMock) -> AsMock {
+        Self::with_metadata(mcp, json!({}), json!({})).await
+    }
+
+    pub async fn with_metadata(mcp: &McpMock, resource: Value, issuer: Value) -> AsMock {
         let base = mcp.server().uri();
         let tokens = Arc::new(Mutex::new(Tokens::default()));
         let challenge =
@@ -93,7 +100,11 @@ impl AsMock {
                 }),
             ),
         ];
-        for (at, document) in documents {
+        for ((at, mut document), extra) in documents.into_iter().zip([resource, issuer]) {
+            document
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             let t = tokens.clone();
             Mock::given(method("GET"))
                 .and(path(at))
@@ -114,8 +125,11 @@ impl AsMock {
         Mock::given(method("POST"))
             .and(path("/register"))
             .respond_with(move |request: &Request| {
-                t.lock().unwrap().registrations += 1;
                 let sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+                let mut state = t.lock().unwrap();
+                state.registrations += 1;
+                state.registered.push(sent.clone());
+                drop(state);
                 let reply =
                     json!({"client_id": "mock-client", "redirect_uris": sent["redirect_uris"]});
                 ResponseTemplate::new(201).set_body_json(reply)
@@ -142,8 +156,11 @@ impl AsMock {
                 let (n, tag) = (t.issued, t.tag.clone());
                 let access = format!("at-{n}-{tag}{MARK}");
                 (t.current, t.expired) = (Some(access.clone()), false);
-                let reply = json!({"access_token": access, "token_type": "Bearer",
+                let mut reply = json!({"access_token": access, "token_type": "Bearer",
                     "expires_in": 3600, "refresh_token": format!("rt-{n}-{tag}{MARK}")});
+                if let Some(grant) = &t.grant {
+                    reply["scope"] = json!(grant);
+                }
                 let answer = ResponseTemplate::new(200).set_body_json(reply);
                 match t.hold_refresh.filter(|_| refresh) {
                     Some(by) => answer.set_delay(by),
@@ -228,8 +245,17 @@ impl AsMock {
             .collect()
     }
 
+    pub fn return_scope(&self, grant: &str) {
+        self.tokens.lock().unwrap().grant = Some(grant.to_owned());
+    }
+
     pub async fn registrations(&self) -> usize {
         self.tokens.lock().unwrap().registrations
+    }
+
+    /// The body of every client registration so far.
+    pub async fn registered(&self) -> Vec<Value> {
+        self.tokens.lock().unwrap().registered.clone()
     }
 }
 

@@ -4,7 +4,7 @@ import { type CaptureHandle, startCapture } from './capture'
 import { DictationController } from './dictation'
 import type { TranscriptEvent } from './types'
 
-vi.mock('./capture', () => ({ startCapture: vi.fn() }))
+vi.mock('./capture', () => ({ startCapture: vi.fn(), MIC_DENIED: 'microphone access was denied', MIC_INSECURE: 'insecure' }))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -49,6 +49,45 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('DictationController shutdown shared by Voice and chat', () => {
+  it('says why no text came, until it is read or the next dictation starts', async () => {
+    const rig = setup()
+    const nothing = { session_id: 's1', text: '', segments: [], duration_secs: 4 }
+    const cases = [
+      [{ ...nothing, problem: { code: 'no_words', message: 'Voice heard no words.' } }, 'Voice heard no words.'],
+      [{ ...nothing, error: 'No credits left.', problem: { code: 'credits_over', message: 'No credits.' } }, 'No credits left.'],
+      [{ ...nothing, text: 'Kept text.' }, undefined],
+    ] as const
+    for (const [answer, says] of cases) {
+      rig.stop.mockResolvedValueOnce(answer as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      expect(rig.controller.getState().outcome).toBeUndefined()
+      expect(await rig.controller.stop()).toBe(answer.text)
+      expect(rig.controller.getState().outcome).toBe(says)
+    }
+    // Thrown away, nobody is told anything.
+    rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
+    await rig.controller.start()
+    await rig.controller.cancel()
+    expect(rig.controller.getState().outcome).toBeUndefined()
+    rig.stop.mockResolvedValueOnce(cases[0][0] as unknown as Awaited<ReturnType<typeof rig.stop>>)
+    await rig.controller.start()
+    await rig.controller.stop()
+    rig.controller.dismissOutcome()
+    expect(rig.controller.getState().outcome).toBeUndefined()
+  })
+
+  it('does not say at the end what it said while the words came', async () => {
+    const rig = setup()
+    const problem = { code: 'live_words_stopped', message: 'Live words stopped.' } as TranscriptEvent['problem']
+    for (const seen of [true, false]) {
+      rig.stop.mockResolvedValueOnce({ session_id: '', text: 'Kept text.', segments: [], duration_secs: 1, problem } as unknown as Awaited<ReturnType<typeof rig.stop>>)
+      await rig.controller.start()
+      if (seen) rig.emit({ problem, text: '' })
+      await rig.controller.stop()
+      expect(rig.controller.getState().outcome).toBe(seen ? undefined : 'Live words stopped.')
+    }
+  })
+
   it('honors Stop before the worker has returned a session', async () => {
     const rig = setup()
     const response = deferred<Awaited<ReturnType<typeof rig.start>>>()
@@ -61,9 +100,33 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     expect(rig.controller.getState().status).toBe('idle')
     response.resolve({ session_id: 'opening', model: 'test', sample_rate: 16000 })
     await vi.waitFor(() => expect(rig.stop).toHaveBeenCalledOnce())
-    expect(startCapture).not.toHaveBeenCalled()
+    // The microphone opened with the session request; Stop released it.
+    expect(startCapture).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(rig.captureStop).toHaveBeenCalledOnce())
     expect(rig.stop).toHaveBeenCalledWith({ session_id: 'opening' })
     expect(rig.controller.getState().status).toBe('idle')
+  })
+
+  it('keeps the words spoken while the session is still opening', async () => {
+    const rig = setup()
+    const response = deferred<Awaited<ReturnType<typeof rig.start>>>()
+    rig.start.mockReturnValueOnce(response.promise)
+    let onChunk!: (chunk: { pcm16: Int16Array }) => void
+    vi.mocked(startCapture).mockImplementationOnce(async (options) => {
+      onChunk = options.onChunk
+      return { stop: rig.captureStop }
+    })
+    const starting = rig.controller.start()
+    await vi.waitFor(() => expect(onChunk).toBeTypeOf('function'))
+    onChunk({ pcm16: new Int16Array([1, 2, 3]) })
+    onChunk({ pcm16: new Int16Array([4, 5, 6]) })
+    expect(rig.push).not.toHaveBeenCalled()
+    response.resolve({ session_id: 'early', model: 'test', sample_rate: 16000 })
+    await starting
+    expect(rig.push.mock.calls.map(([req]) => (req as { seq: number; session_id: string }).seq)).toEqual([0, 1])
+    expect(rig.push.mock.calls[0][0]).toMatchObject({ session_id: 'early' })
+    expect(rig.controller.getState().status).toBe('listening')
+    await rig.controller.cancel()
   })
 
   it('releases a microphone that finishes opening after Stop', async () => {
@@ -252,6 +315,47 @@ describe('DictationController shutdown shared by Voice and chat', () => {
     expect(rig.controller.getState().status).toBe('error')
     await rig.controller.start()
     expect(rig.controller.getState().status).toBe('listening')
+    await rig.controller.cancel()
+  })
+})
+
+describe('what a dictation leaves behind', () => {
+  it('keeps the words as they were heard only when the clean-up changed them, and until the next dictation', async () => {
+    const rig = setup()
+    const answer = { session_id: 's1', text: 'Ask Mira. ', segments: [], duration_secs: 1 }
+    rig.stop.mockResolvedValueOnce({ ...answer, raw_text: 'uh ask mira' } as typeof answer)
+    await rig.controller.start()
+    await rig.controller.stop()
+    expect(rig.controller.lastSaid()).toEqual({ text: 'Ask Mira.', raw: 'uh ask mira' })
+    await rig.controller.start()
+    expect(rig.controller.lastSaid()).toBeNull()
+    await rig.controller.stop()
+    expect(rig.controller.lastSaid()).toBeNull()
+
+    rig.stop.mockResolvedValueOnce({ ...answer, raw_text: 'uh ask mira' } as typeof answer)
+    await rig.controller.start()
+    await rig.controller.cancel()
+    expect(rig.controller.lastSaid()).toBeNull()
+  })
+
+  it('leads to the setup when Voice itself refuses to listen, in a sentence without its code', async () => {
+    const rig = setup()
+    rig.start.mockRejectedValueOnce({ code: 'model_missing', message: 'It takes a download of 1.4 GB.' })
+    await rig.controller.start()
+    expect(rig.controller.getState()).toMatchObject({ status: 'error', error: 'It takes a download of 1.4 GB.', help: 'setup' })
+    rig.controller.dismissHelp()
+    expect(rig.controller.getState().help).toBeUndefined()
+
+    rig.start.mockRejectedValueOnce({ code: 'invocation_timeout', message: 'No answer.' })
+    await rig.controller.start()
+    expect(rig.controller.getState()).toMatchObject({ status: 'error', help: undefined })
+
+    vi.mocked(startCapture).mockRejectedValueOnce(new Error('microphone access was denied'))
+    await rig.controller.start()
+    expect(rig.controller.getState().help).toBe('denied')
+    await rig.controller.start()
+    expect(rig.controller.getState().status).toBe('listening')
+    expect(rig.controller.getState().help).toBeUndefined()
     await rig.controller.cancel()
   })
 })

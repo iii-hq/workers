@@ -13,6 +13,8 @@ import {
   TableHeader,
   TableRow,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@iii-dev/console-ui'
 import { truncateMiddle } from '../lib/format'
 import { highlighter } from '../lib/highlight'
@@ -188,8 +190,13 @@ export function SedResultsTable({
               {r.success ? (
                 <span className="t-accent">ok</span>
               ) : r.error ? (
-                <Tooltip label={r.error}>
-                  <Badge variant="warn">err</Badge>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Badge variant="warn">err</Badge>
+                    }
+                  />
+                  <TooltipContent>{r.error}</TooltipContent>
                 </Tooltip>
               ) : (
                 <span className="t-warn">err</span>

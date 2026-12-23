@@ -1,0 +1,61 @@
+{
+  "function_id": "session::store::stored-sizes",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_ids": {
+        "description": "At most 500 ids (`session/invalid_request` otherwise).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "StoredSizesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "StoredSize": {
+        "description": "The disk space one session takes as stored, apart from its tree (`session::sizes` adds its sub-agents and side chats).",
+        "properties": {
+          "attachment_bytes": {
+            "description": "The size of every file in the session's attachment folder (data and sidecar).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transcript_bytes": {
+            "description": "The session log's length as stored, superseded records included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachment_bytes",
+          "transcript_bytes"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "sizes": {
+        "additionalProperties": {
+          "$ref": "#/definitions/StoredSize"
+        },
+        "description": "Every asked id; one the store holds nothing for answers zeros.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "sizes"
+    ],
+    "title": "StoredSizesResponse",
+    "type": "object"
+  }
+}

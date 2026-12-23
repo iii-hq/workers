@@ -320,12 +320,27 @@ fn content_out_props() -> Vec<(&'static str, Value)> {
     ]
 }
 
-// selectors/include_html + content_out: shared tail of every fetch-family request.
+// Opt-in page facts read from the page as fetched, before any cleanup.
+fn page_info_props() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "include_metadata",
+            json!({"type": "boolean", "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"}),
+        ),
+        (
+            "include_links",
+            json!({"type": "boolean", "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"}),
+        ),
+    ]
+}
+
+// selectors/include_html/page_info + content_out: shared tail of every fetch-family request.
 fn common_out_props() -> Vec<(&'static str, Value)> {
     let mut props = vec![
         ("selectors", selectors()),
         ("include_html", json!({"type": "boolean"})),
     ];
+    props.extend(page_info_props());
     props.extend(content_out_props());
     props
 }
@@ -344,11 +359,32 @@ fn fetch_response() -> Value {
             "html": {"type": "string"},
             "content": {"type": "string", "description": "markdown/text render when `format` requested"},
             "format": {"type": "string"},
+            "metadata": {"type": "object", "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null"},
+            "links": {"type": "array", "items": {"type": "string"}, "description": "with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit"},
             "captured_xhr": {"type": "array", "items": {"type": "object"}},
             "results": {"type": "array", "items": {"type": "object"}},
             "error": {"type": "string"},
         },
     })
+}
+
+// One page, never bulk or XHR capture, plus the tier that produced it (spec 06 rule 14).
+fn auto_fetch_response() -> Value {
+    let mut response = fetch_response();
+    let props = response["properties"].as_object_mut().expect("properties");
+    // shift_remove keeps the order; remove is swap_remove under preserve_order
+    for key in ["captured_xhr", "results", "error"] {
+        props.shift_remove(key);
+    }
+    props.insert(
+        "tier".into(),
+        json!({"type": "string", "enum": ["http", "dynamic"], "description": "which tier produced the page"}),
+    );
+    props.insert(
+        "warnings".into(),
+        json!({"type": "array", "items": {"type": "string"}, "description": "present when the page needed Chromium but the HTTP page was kept, saying why"}),
+    );
+    response
 }
 
 fn fetch_request() -> Value {
@@ -405,6 +441,13 @@ fn dynamic_fetch_request() -> Value {
     ]);
     props.extend(common_out_props());
     json!({"type": "object", "properties": obj(props)})
+}
+
+// One URL and output keys only: no tier option means the same thing to HTTP and Chromium (spec 06 rule 3).
+pub(crate) fn auto_fetch_request() -> Value {
+    let mut props = vec![("url", json!({"type": "string"}))];
+    props.extend(common_out_props());
+    json!({"type": "object", "properties": obj(props), "required": ["url"]})
 }
 
 fn screenshot_request() -> Value {
@@ -555,7 +598,19 @@ fn crawl_request() -> Value {
         ),
         (
             "same_domain",
-            json!({"type": "boolean", "description": "follow only same-host links (default true)"}),
+            json!({"type": "boolean", "description": "follow only links on the sites of the start URLs (default true); false follows links to any host"}),
+        ),
+        (
+            "include_subdomains",
+            json!({"type": "boolean", "description": "also follow subdomains of those sites and of allowed_domains (default true); false keeps only the same host, www. ignored"}),
+        ),
+        (
+            "include_paths",
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"}),
+        ),
+        (
+            "exclude_paths",
+            json!({"type": "array", "items": {"type": "string"}, "description": "regexes searched in each link's URL path; a matching link is never followed, even if include_paths matches"}),
         ),
         ("max_pages", json!({"type": "integer"})),
         ("max_depth", json!({"type": "integer"})),
@@ -564,10 +619,15 @@ fn crawl_request() -> Value {
             "download_delay",
             json!({"type": "number", "description": "seconds to wait between crawl rounds"}),
         ),
+        (
+            "ignore_robots",
+            json!({"type": "boolean", "description": "do not read robots.txt (default false: obey its User-agent * rules and Crawl-delay; skipped URLs come back in robots_skipped)"}),
+        ),
     ];
     props.extend(content_out_props());
+    props.push(("include_html", json!({"type": "boolean"})));
+    props.extend(page_info_props());
     props.extend([
-        ("include_html", json!({"type": "boolean"})),
         ("impersonate", json!({"type": "string"})),
         (
             "crawl_id",
@@ -610,7 +670,8 @@ fn crawl_response() -> Value {
                     "dropped_events": {"type": "integer", "description": "item events whose browser::on-crawl-item call failed; read those items back"},
                 },
             },
-            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name"},
+            "robots_skipped": {"type": "array", "items": {"type": "string"}, "description": "URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped"},
+            "warnings": {"type": "array", "items": {"type": "string"}, "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists, or when a page's links could not be read because its HTML was not parsed"},
         },
     })
 }
@@ -649,6 +710,30 @@ fn crawl_items_response() -> Value {
     })
 }
 
+fn map_request() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "start page; the site it lands on after redirects is mapped"},
+            "search": {"type": "string", "description": "keep only URLs containing this text, case-insensitive"},
+            "limit": {"type": "integer", "description": "most URLs returned, 1-5000 (default 1000)"},
+            "include_subdomains": {"type": "boolean", "description": "default true: also subdomains and parent domains of the start host; false: the start host only (www. folded)"},
+        },
+        "required": ["url"],
+    })
+}
+
+fn map_response() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "urls": {"type": "array", "items": {"type": "string"}, "description": "the start page and its links, then sitemap URLs; on the start site, no fragments, no duplicates"},
+            "sitemaps": {"type": "array", "items": {"type": "string"}, "description": "sitemap files read"},
+            "stopped": {"type": "string", "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (no new file after 50 MiB read) or max_time (120 s)"},
+        },
+    })
+}
+
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         FunctionSpec {
@@ -668,6 +753,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             description: "Scrape a JS-rendered URL with Playwright/Chromium: waits, XHR capture, CDP.",
             request: dynamic_fetch_request(),
             response: fetch_response(),
+        },
+        FunctionSpec {
+            function_id: "browser::auto-fetch",
+            description: "Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which one the result came from.",
+            request: auto_fetch_request(),
+            response: auto_fetch_response(),
         },
         FunctionSpec {
             function_id: "browser::screenshot-url",
@@ -776,6 +867,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             description: "Page through every item a recent browser::crawl retained (by crawl.id, in seq order).",
             request: crawl_items_request(),
             response: crawl_items_response(),
+        },
+        FunctionSpec {
+            function_id: "browser::map",
+            description: "List a site's URLs from its start page, robots.txt and sitemaps (index and .xml.gz) without fetching each page.",
+            request: map_request(),
+            response: map_response(),
         },
     ]
 }

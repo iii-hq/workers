@@ -1,6 +1,7 @@
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage } from '@/types/chat'
 import {
@@ -148,8 +149,7 @@ export function ObserveRunCard({
       data-function-status={summary.status}
     >
       <div className="chat-tool-row__head">
-        <button
-          type="button"
+        <Pressable
           onClick={toggle}
           aria-expanded={open}
           aria-controls={listId}
@@ -184,9 +184,8 @@ export function ObserveRunCard({
             </div>
           </div>
           <FunctionCallStatusIcon status={summary.status} />
-        </button>
-        <button
-          type="button"
+        </Pressable>
+        <Pressable
           aria-hidden="true"
           tabIndex={-1}
           onClick={toggle}
@@ -196,7 +195,7 @@ export function ObserveRunCard({
             className="chat-tool-row__chevron size-4"
             data-open={open ? 'true' : undefined}
           />
-        </button>
+        </Pressable>
       </div>
       {open ? (
         <div

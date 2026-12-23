@@ -1,5 +1,6 @@
-import { GripVertical } from 'lucide-react'
+import { GripVertical } from '@iii-workers/icons'
 import { type KeyboardEvent, type PointerEvent, useRef } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
 
 export type ReorderTarget = { before: string } | { after: string }
@@ -96,9 +97,11 @@ export function ReorderHandle({
   }
 
   return (
-    <button
+    <Button
       ref={ref}
       type="button"
+      variant="quiet"
+      size="icon-sm"
       aria-label={`Move ${label}`}
       title="Drag, or use the arrow keys"
       onPointerDown={onPointerDown}
@@ -106,12 +109,9 @@ export function ReorderHandle({
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
       onKeyDown={onKeyDown}
-      className={cn(
-        'flex shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:cursor-grabbing',
-        className,
-      )}
+      className={cn('cursor-grab touch-none active:cursor-grabbing', className)}
     >
       <GripVertical aria-hidden className="size-4" />
-    </button>
+    </Button>
   )
 }

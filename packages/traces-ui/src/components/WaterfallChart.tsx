@@ -13,16 +13,18 @@
  * the worker's colour, the span's name and its worker, then the bar. A
  * parent's bar is a hollow track spanning its children; a leaf's bar is a
  * filled gradient in the worker's colour (errors red, a running span
- * striped and still growing). The duration sits just after the bar, the
- * slowest leaf wears a tag, and a live trace carries a playhead at the
- * leading edge of the axis.
+ * striped and still growing). The duration sits just after the bar (or
+ * inside its tail, or before it — whichever has the room, measured in
+ * pixels; see `waterfallLabel.ts`), the span with the most self time wears
+ * the "Most self time" tag, and a live trace carries a playhead at the leading
+ * edge of the axis. On a narrow card the span column gives up to half the
+ * width and the ruler thins its labels, so names and numbers never overlap.
  *
  * Motion: bars grow in from the left and rows fade up as they mount, each
  * a few milliseconds after the one above (capped, so a long trace is not a
  * slow one). Reduced motion paints everything at rest.
  */
 
-import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -33,7 +35,8 @@ import {
   Inbox,
   Loader2,
   Send,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   memo,
@@ -45,6 +48,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { slowestBySelfTime } from '../lib/selfTime'
+import { formatSpanCount } from '../lib/spanCount'
 import type { SpanFilterControls } from '../lib/spanFilters'
 import { formatSpanLabel, internalFamilyOf } from '../lib/spanLabel'
 import { buildSpanTree, type FlatSpanRow, flattenTree } from '../lib/spanTree'
@@ -65,6 +70,8 @@ import {
   type SpanGroupKey,
   workerGroupKey,
 } from './timeline/spanVisibility'
+import { rulerLabelFractions } from './timeline/traceTimelineGeometry'
+import { durationLabelWidth, placeDurationLabel } from './waterfallLabel'
 
 interface WaterfallChartProps {
   data: WaterfallData
@@ -90,6 +97,12 @@ interface WaterfallChartProps {
   showExpandControls?: boolean
   /** Rendered at the start of the toolbar row (the detail's view switcher). */
   toolbarStart?: ReactNode
+  /**
+   * Size the rows' scrollport to the rows instead of filling the parent
+   * (capped at 60dvh), so a two-span trace isn't followed by a screen of
+   * blank card. The parent must not fix the height then.
+   */
+  fitContent?: boolean
 }
 
 const SPAN_COL_WIDTH_KEY = 'iii-span-col-width'
@@ -102,6 +115,18 @@ const INDENT = 18
 const STAGGER_MS = 14
 const STAGGER_CAP = 24
 const GRID_TICKS = [0, 25, 50, 75, 100] as const
+/** what "Most self time" means, on hover */
+const SELF_TIME_HINT =
+  'The most time spent in the span itself, not counting its children, among the spans shown'
+/** below this span-column width the worker name leaves the row (it stays
+ *  in the row's accessible name and the hover card): on a phone it took
+ *  the room the span name needed ("s… checkout ii…") */
+const COMPACT_SPAN_COL_PX = 220
+/** mono 11px advance, for estimating the ruler labels' width */
+const TICK_CHAR_PX = 6.7
+/** the span column never takes more than this share of a narrow card */
+const SPAN_COL_MAX_SHARE = 0.5
+const SPAN_COL_FLOOR = 140
 
 /** The glyph a span wears, from its OpenTelemetry kind. */
 function kindGlyph(kind: string | undefined) {
@@ -125,10 +150,14 @@ interface WaterfallRowProps {
   isSelected: boolean
   isExpanded: boolean
   isSlowest: boolean
+  /** the bar track's width in px (0 until measured) */
+  trackPx: number
+  /** a narrow span column: the worker name gives its room to the span's */
+  compact: boolean
   reduceMotion: boolean
   onSpanClick: (span: VisualizationSpan) => void
   onToggleExpand: (spanId: string) => void
-  onHoverMove: (span: VisualizationSpan, e: React.MouseEvent) => void
+  onHoverMove: (span: VisualizationSpan, e: React.PointerEvent) => void
   onHoverEnd: (spanId: string) => void
 }
 
@@ -138,6 +167,8 @@ const WaterfallRow = memo(function WaterfallRow({
   isSelected,
   isExpanded,
   isSlowest,
+  trackPx,
+  compact,
   reduceMotion,
   onSpanClick,
   onToggleExpand,
@@ -153,8 +184,36 @@ const WaterfallRow = memo(function WaterfallRow({
   const delay = reduceMotion ? 0 : Math.min(index, STAGGER_CAP) * STAGGER_MS
   const left = Math.min(100, Math.max(0, span.start_percent))
   const width = Math.max(0.4, Math.min(100 - left, span.width_percent))
-  /** The bar ends too close to the axis' end for a label after it. */
-  const insideTail = left + width > 82
+  const duration = `${formatDuration(span.duration_ms)}${span.pending ? '…' : ''}`
+  // Where the duration goes, in pixels. The "Most self time" tag is the
+  // first thing to give way when nothing has room for both; a warning dot
+  // after the span's name then marks the row instead.
+  let placement = placeDurationLabel({
+    leftPct: left,
+    widthPct: width,
+    trackPx,
+    labelPx: durationLabelWidth(duration, isSlowest),
+  })
+  let showTag = isSlowest
+  if (placement === 'hidden' && isSlowest) {
+    showTag = false
+    placement = placeDurationLabel({
+      leftPct: left,
+      widthPct: width,
+      trackPx,
+      labelPx: durationLabelWidth(duration, false),
+    })
+  }
+  const insideTail = placement === 'inside'
+  const ariaLabel = [
+    name,
+    worker,
+    duration,
+    isSlowest ? 'most self time' : null,
+    isError ? 'error' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: the row hosts a nested disclosure <button>; a native <button> cannot contain it
@@ -162,6 +221,8 @@ const WaterfallRow = memo(function WaterfallRow({
       role="button"
       tabIndex={0}
       aria-pressed={isSelected}
+      aria-label={ariaLabel}
+      data-waterfall-span-id={span.span_id}
       className={cn(
         'group/row grid h-full w-full cursor-pointer grid-cols-[var(--span-col-width)_1fr] items-center text-left transition-colors duration-[var(--motion-duration-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
         isSelected ? 'bg-muted' : 'hover:bg-muted/50',
@@ -173,9 +234,11 @@ const WaterfallRow = memo(function WaterfallRow({
           onSpanClick(span)
         }
       }}
-      onMouseEnter={(e) => onHoverMove(span, e)}
-      onMouseMove={(e) => onHoverMove(span, e)}
-      onMouseLeave={() => onHoverEnd(span.span_id)}
+      // Pointer events so a tap (touch) never raises the hover card: it
+      // fires an emulated mouseenter and no leave, pinning the card.
+      onPointerEnter={(e) => onHoverMove(span, e)}
+      onPointerMove={(e) => onHoverMove(span, e)}
+      onPointerLeave={() => onHoverEnd(span.span_id)}
     >
       {/* ── the tree column ─────────────────────────────────────────── */}
       <motion.div
@@ -230,18 +293,21 @@ const WaterfallRow = memo(function WaterfallRow({
           <span className="size-5 shrink-0" aria-hidden />
         )}
 
-        {/* The glyph tile: the worker's dark badge — `*-900` fill, `*-800`
-            edge, the hue's `*-50` ink on it. */}
+        {/* The glyph tile: a soft wash of the worker's hue with the icon in
+            the hue itself, so the row reads by colour without a solid block
+            beside every name. The bars on the right keep the solid fill. */}
         <span
           aria-hidden
           title={kindLabel}
           className="relative z-10 flex size-5 shrink-0 items-center justify-center rounded-md"
           style={{
-            backgroundColor: isError ? 'var(--color-alert-muted)' : color,
-            color: isError ? 'var(--color-trace-error)' : inkOnFill(color),
+            backgroundColor: isError
+              ? 'var(--color-alert-muted)'
+              : `color-mix(in oklab, ${color} 16%, transparent)`,
+            color: isError ? 'var(--color-trace-error)' : color,
             boxShadow: isError
               ? undefined
-              : `inset 0 0 0 1px ${borderOnFill(color)}`,
+              : `inset 0 0 0 1px color-mix(in oklab, ${color} 28%, transparent)`,
           }}
         >
           <Icon className="size-4" />
@@ -258,9 +324,19 @@ const WaterfallRow = memo(function WaterfallRow({
         />
         {/* the worker is the secondary label: it gives way faster than the
             span name when the column is tight */}
-        <span className="relative z-10 min-w-0 shrink-[4] truncate text-xs text-muted-foreground">
-          {worker}
-        </span>
+        {isSlowest && !showTag ? (
+          <span
+            aria-hidden
+            title={`Most self time. ${SELF_TIME_HINT}`}
+            data-self-time-mark
+            className="relative z-10 size-1.5 shrink-0 rounded-full bg-warn"
+          />
+        ) : null}
+        {compact ? null : (
+          <span className="relative z-10 min-w-0 shrink-[4] truncate text-xs text-muted-foreground">
+            {worker}
+          </span>
+        )}
         {span.pending ? (
           <Loader2
             className="relative z-10 size-4 shrink-0 animate-spin text-warn-strong motion-reduce:animate-none"
@@ -317,39 +393,56 @@ const WaterfallRow = memo(function WaterfallRow({
                   : `1px solid ${borderOnFill(color)}`,
             }}
           />
-          {/* Duration (and the slowest tag) just after the bar; past the
-              axis' end it flips to sit inside the bar's tail, inset 12px
-              from the end so it clears the selection ring, and in the ink
-              that reads on the fill — the page ink on a parent's wash, the
-              ramp's `worker-ink` on a solid hue. */}
-          <span
-            className={cn(
-              'absolute top-1/2 flex -translate-y-1/2 items-center gap-1.5 font-mono text-xs whitespace-nowrap tabular-nums',
-              insideTail ? '-translate-x-full pr-3' : 'pl-2',
-              insideTail
-                ? hasChildren && !isError && 'text-foreground'
-                : isError
-                  ? 'text-alert-strong'
-                  : span.pending
-                    ? 'text-warn-strong'
-                    : 'text-muted-foreground',
-            )}
-            style={{
-              left: `${left + width}%`,
-              color:
-                insideTail && (isError || !hasChildren)
-                  ? inkOnFill(isError ? 'var(--color-trace-error)' : color)
-                  : undefined,
-            }}
-          >
-            {formatDuration(span.duration_ms)}
-            {span.pending ? '…' : null}
-            {isSlowest ? (
-              <span className="rounded-md bg-warn-muted px-1.5 py-px font-inter text-[11px] font-medium text-warn-strong">
-                Slowest
-              </span>
-            ) : null}
-          </span>
+          {/* Duration (and the slowest tag) after the bar when the track
+              has the room; else inside the bar's tail, inset 12px from the
+              end so it clears the selection ring, in the ink that reads on
+              the fill (the page ink on a parent's wash, the ramp's
+              `worker-ink` on a solid hue); else just before the bar; else
+              nowhere — the row's name and the hover card still carry it. */}
+          {placement !== 'hidden' ? (
+            <span
+              aria-hidden
+              className={cn(
+                'absolute top-1/2 flex -translate-y-1/2 items-center gap-1.5 font-mono text-xs whitespace-nowrap tabular-nums',
+                insideTail
+                  ? '-translate-x-full pr-3'
+                  : placement === 'before'
+                    ? '-translate-x-full pr-2'
+                    : 'pl-2',
+                insideTail
+                  ? hasChildren && !isError && 'text-foreground'
+                  : isError
+                    ? 'text-alert-strong'
+                    : span.pending
+                      ? 'text-warn-strong'
+                      : 'text-muted-foreground',
+              )}
+              style={{
+                left: `${placement === 'before' ? left : left + width}%`,
+                color:
+                  insideTail && (isError || !hasChildren)
+                    ? inkOnFill(isError ? 'var(--color-trace-error)' : color)
+                    : undefined,
+              }}
+            >
+              {duration}
+              {showTag ? (
+                // On the bar the tag needs its own solid ground: the warn
+                // wash over an orange worker fill read as orange on orange.
+                <span
+                  title={SELF_TIME_HINT}
+                  className={cn(
+                    'rounded-md px-1.5 py-px font-inter text-[11px] font-medium text-warn-strong',
+                    insideTail
+                      ? 'bg-card ring-1 ring-inset ring-warn/40'
+                      : 'bg-warn-muted',
+                  )}
+                >
+                  Most self time
+                </span>
+              ) : null}
+            </span>
+          ) : null}
         </div>
       </div>
     </div>
@@ -475,9 +568,7 @@ function Toolbar({
           />
         ) : null}
         <span className="text-[11px] text-muted-foreground tabular-nums">
-          {visibleCount === totalCount
-            ? `${totalCount} spans`
-            : `${visibleCount} of ${totalCount} spans`}
+          {formatSpanCount(totalCount, visibleCount)}
         </span>
       </span>
     </div>
@@ -492,6 +583,7 @@ export function WaterfallChart({
   spanFilter,
   showExpandControls = true,
   toolbarStart,
+  fitContent = false,
 }: WaterfallChartProps) {
   const reduceMotion = useReducedMotion() === true
   const [{ expandedIds }, dispatch] = useReducer(displayReducer, {
@@ -600,15 +692,58 @@ export function WaterfallChart({
     document.body.style.userSelect = 'none'
   }
 
+  // The card's width and the bar track's, measured: the span column gives
+  // way on a narrow card, the ruler thins its labels and each duration
+  // label is placed in pixels against the track.
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const [widths, setWidths] = useState({ root: 0, track: 0 })
+  useEffect(() => {
+    const root = rootRef.current
+    const track = trackRef.current
+    if (!root || !track) return
+    const sync = () =>
+      setWidths((prev) => {
+        const next = { root: root.clientWidth, track: track.clientWidth }
+        return prev.root === next.root && prev.track === next.track
+          ? prev
+          : next
+      })
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(root)
+    observer.observe(track)
+    return () => observer.disconnect()
+  }, [])
+  const effectiveColWidth =
+    widths.root > 0
+      ? Math.min(
+          spanColWidth,
+          Math.max(
+            SPAN_COL_FLOOR,
+            Math.round(widths.root * SPAN_COL_MAX_SHARE),
+          ),
+        )
+      : spanColWidth
+
   const totalMs = data.total_duration_ms || 1
-  const ticks = useMemo(
-    () =>
-      GRID_TICKS.map((pct) => ({
-        pct,
-        label: pct === 0 ? '0' : formatDuration((totalMs * pct) / 100),
-      })),
-    [totalMs],
-  )
+  const ticks = useMemo(() => {
+    const all = GRID_TICKS.map((pct) => ({
+      pct,
+      label: pct === 0 ? '0' : formatDuration((totalMs * pct) / 100),
+    }))
+    if (widths.track <= 0) return all
+    const labelPx =
+      Math.max(...all.map((t) => t.label.length)) * TICK_CHAR_PX + 4
+    // middle labels are centred on their tick, the end ones hang inward:
+    // a step must hold one and a half labels
+    const keep = new Set(
+      rulerLabelFractions(widths.track, labelPx * 1.5 + 8).map((f) =>
+        Math.round(f * 100),
+      ),
+    )
+    return all.filter((t) => keep.has(t.pct))
+  }, [totalMs, widths.track])
 
   const spanTree = useMemo(
     () => buildSpanTree(visibleData.spans),
@@ -631,16 +766,18 @@ export function WaterfallChart({
       }),
     [spanTree, expandedIds],
   )
-  // The slowest LEAF: a parent's span is the sum of its children's, so
-  // tagging it would say nothing a glance at the tree does not.
+  // "Most self time" = children's time taken out (the header's stat of the
+  // same name). By total duration the root always wins; the slowest LEAF
+  // tagged a 1 ms publish under a 4 s handler. Only rows on screen compete:
+  // engine routing spans never get one, and a winner folded inside a
+  // collapsed parent wore an invisible tag.
   const slowestId = useMemo(() => {
-    let best: FlatSpanRow | null = null
-    for (const row of visibleSpans) {
-      if (row.children.length > 0 || row.pending) continue
-      if (!best || row.duration_ms > best.duration_ms) best = row
-    }
-    return best && visibleSpans.length > 1 ? best.span_id : null
-  }, [visibleSpans])
+    const shown = new Set(visibleSpans.map((r) => r.span_id))
+    return (
+      slowestBySelfTime(visibleData.spans, totalMs, (s) => shown.has(s.span_id))
+        ?.spanId ?? null
+    )
+  }, [visibleData.spans, visibleSpans, totalMs])
   const live = useMemo(() => data.spans.some((s) => s.pending), [data.spans])
 
   const virtualizer = useVirtualizer({
@@ -658,13 +795,38 @@ export function WaterfallChart({
 
   // The hover card: plain state on the chart, stable callbacks on the
   // memo'd rows, so a mouse sweep re-renders the card and nothing else.
+  // A click holds the card down until the pointer really moves: the span
+  // panel opening beside the chart re-lays the rows out under a still
+  // pointer, and a card raised there covered the row just opened.
   const [hover, setHover] = useState<HoverState | null>(null)
+  const hoverHoldRef = useRef<{ x: number; y: number } | null>(null)
   const handleHoverMove = useCallback(
-    (span: VisualizationSpan, e: React.MouseEvent) => {
-      if (colResizeRef.current) return
+    (span: VisualizationSpan, e: React.PointerEvent) => {
+      if (colResizeRef.current || e.pointerType === 'touch') return
+      const hold = hoverHoldRef.current
+      if (hold) {
+        if (
+          Math.max(
+            Math.abs(e.clientX - hold.x),
+            Math.abs(e.clientY - hold.y),
+          ) <= 4
+        )
+          return
+        hoverHoldRef.current = null
+      }
       setHover({ id: span.span_id, x: e.clientX, y: e.clientY })
     },
     [],
+  )
+  const handleSpanClick = useCallback(
+    (span: VisualizationSpan) => {
+      setHover((prev) => {
+        if (prev) hoverHoldRef.current = { x: prev.x, y: prev.y }
+        return null
+      })
+      onSpanClick(span)
+    },
+    [onSpanClick],
   )
   const handleHoverEnd = useCallback((spanId: string) => {
     setHover((prev) => (prev?.id === spanId ? null : prev))
@@ -686,11 +848,15 @@ export function WaterfallChart({
   }, [hover, visibleSpans, totalMs])
 
   const columnStyle = {
-    '--span-col-width': `${spanColWidth}px`,
+    '--span-col-width': `${effectiveColWidth}px`,
   } as React.CSSProperties
 
   return (
-    <div className="flex h-full flex-col font-inter" style={columnStyle}>
+    <div
+      ref={rootRef}
+      className={cn('flex flex-col font-inter', !fitContent && 'h-full')}
+      style={columnStyle}
+    >
       <Toolbar
         toolbarStart={toolbarStart}
         expandAll={() =>
@@ -731,28 +897,34 @@ export function WaterfallChart({
             <span className="absolute top-0 bottom-0 left-[3px] w-px bg-border transition-colors group-hover:bg-muted-foreground" />
           </div>
         </div>
-        <div className="relative h-full pr-4">
-          {ticks.map(({ pct, label }) => (
-            <span
-              key={pct}
-              className={cn(
-                'absolute top-1/2 -translate-y-1/2 tabular-nums',
-                pct === 100
-                  ? '-translate-x-full'
-                  : pct > 0 && '-translate-x-1/2',
-              )}
-              style={{ left: `${pct}%` }}
-            >
-              {label}
-            </span>
-          ))}
+        <div className="h-full pr-4">
+          <div ref={trackRef} className="relative h-full">
+            {ticks.map(({ pct, label }) => (
+              <span
+                key={pct}
+                className={cn(
+                  'absolute top-1/2 -translate-y-1/2 tabular-nums',
+                  pct === 100
+                    ? '-translate-x-full'
+                    : pct > 0 && '-translate-x-1/2',
+                )}
+                style={{ left: `${pct}%` }}
+              >
+                {label}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: mouse-leave only dismisses the pointer-driven hover card */}
       <div
         ref={containerRef}
-        className="relative min-h-0 flex-1 overflow-y-auto"
+        className={cn(
+          'relative min-h-0 overflow-y-auto',
+          fitContent ? 'max-h-[60dvh]' : 'flex-1',
+        )}
+        style={fitContent ? { height: contentHeight } : undefined}
         onMouseLeave={() => setHover(null)}
       >
         <div style={{ height: contentHeight }} className="relative">
@@ -761,7 +933,7 @@ export function WaterfallChart({
           <div
             aria-hidden
             className="pointer-events-none absolute inset-y-0 right-4"
-            style={{ left: spanColWidth }}
+            style={{ left: effectiveColWidth }}
           >
             {GRID_TICKS.map((pct) => (
               <span
@@ -796,8 +968,10 @@ export function WaterfallChart({
                   isSelected={selectedSpanId === span.span_id}
                   isExpanded={expandedIds.has(span.span_id)}
                   isSlowest={slowestId === span.span_id}
+                  trackPx={widths.track}
+                  compact={effectiveColWidth < COMPACT_SPAN_COL_PX}
                   reduceMotion={reduceMotion}
-                  onSpanClick={onSpanClick}
+                  onSpanClick={handleSpanClick}
                   onToggleExpand={toggleExpand}
                   onHoverMove={handleHoverMove}
                   onHoverEnd={handleHoverEnd}

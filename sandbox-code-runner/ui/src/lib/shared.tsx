@@ -146,24 +146,26 @@ export function RuntimeChip({ runtimeId }: { runtimeId: string }) {
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className={`cr-ui-rt${state === 'idle' ? '' : ` ${state}`}`}
-          onClick={copy}
-          // Never the id itself: an aria-label puts it in the DOM and reads
-          // it aloud, which is exactly the exposure the truncation prevents.
-          aria-label="copy the full runtime id"
-        >
-          <span className={uiClasses.eyebrow}>runtime</span>
-          {truncateRuntimeId(runtimeId)}
-          {state === 'idle' ? null : (
-            <span className={uiClasses.eyebrow}>
-              {state === 'copied' ? 'copied' : 'copy failed'}
-            </span>
-          )}
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            className={`cr-ui-rt${state === 'idle' ? '' : ` ${state}`}`}
+            onClick={copy}
+            // Never the id itself: an aria-label puts it in the DOM and reads
+            // it aloud, which is exactly the exposure the truncation prevents.
+            aria-label="copy the full runtime id"
+          >
+            <span className={uiClasses.eyebrow}>runtime</span>
+            {truncateRuntimeId(runtimeId)}
+            {state === 'idle' ? null : (
+              <span className={uiClasses.eyebrow}>
+                {state === 'copied' ? 'copied' : 'copy failed'}
+              </span>
+            )}
+          </button>
+        }
+      />
       <TooltipContent>
         A runtime id is a capability — anyone holding it can run into or tear
         down that sandbox, so only a prefix is shown. Click to copy the full id.

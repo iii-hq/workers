@@ -16,6 +16,7 @@ use secrets::api::ids;
 use secrets::crypto::MasterKey;
 use secrets::detect::Detector;
 use secrets::keys::EnvKey;
+use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths};
 use serde_json::{Value, json};
 use support::{Engine, connect, invoke, wait_for};
@@ -23,6 +24,14 @@ use tokio::sync::mpsc;
 
 const VALUE: &str = "sk-ant-api03-engine-test-value-0000";
 const ROTATED: &str = "sk-ant-api03-engine-test-rotated-1111";
+/// The manager token of the workers under test.
+const TOKEN: &str = "engine-test-manager-token-0123456789";
+
+/// A change made for the person, as the ADE's proxy forwards the Console's.
+async fn manage(iii: &IIIClient, id: &str, mut payload: Value) -> Result<Value, Error> {
+    payload["manager_token"] = json!(TOKEN);
+    invoke(iii, id, payload).await
+}
 
 fn remote_code(error: Error) -> String {
     match error {
@@ -67,6 +76,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         iii: worker.clone(),
         store,
         callers: CallerDirectory::new(worker.clone()),
+        manager: ManagerToken::new(Some(TOKEN.into()), None),
         detector: Detector {
             process_env: false,
             dotenv: None,
@@ -103,7 +113,7 @@ async fn console_stores_router_resolves_others_are_refused() {
     )
     .await;
 
-    let meta = invoke(
+    let meta = manage(
         &console,
         ids::SET,
         json!({"name":"ANTHROPIC_API_KEY","value":VALUE,"consumers":["llm-router"]}),
@@ -132,7 +142,7 @@ async fn console_stores_router_resolves_others_are_refused() {
     .unwrap();
     assert_eq!(resolved, json!({"name":"ANTHROPIC_API_KEY","value":VALUE}));
 
-    // A forged caller id is overwritten by the engine.
+    // A caller id in the payload decides nothing.
     let forged = invoke(
         &intruder,
         ids::RESOLVE,
@@ -141,6 +151,25 @@ async fn console_stores_router_resolves_others_are_refused() {
     .await
     .unwrap_err();
     assert_eq!(remote_code(forged), "SECRET_FORBIDDEN");
+    // Only an object is a request, whoever sends it.
+    for id in [
+        ids::RESOLVE,
+        ids::COMPARE_AND_SET,
+        ids::ACCESS,
+        ids::SET,
+        ids::DELETE,
+        ids::IMPORT,
+    ] {
+        for iii in [&intruder, &console] {
+            match invoke(iii, id, json!(["ANTHROPIC_API_KEY"])).await {
+                Err(Error::Remote { code, message, .. }) => {
+                    assert_eq!(code, "INVALID_REQUEST", "{id}");
+                    assert!(message.contains("must be an object"), "{id}: {message}");
+                }
+                other => panic!("{id} accepted an array: {other:?}"),
+            }
+        }
+    }
     let console_read = invoke(&console, ids::RESOLVE, json!({"ref":"ANTHROPIC_API_KEY"}))
         .await
         .unwrap_err();
@@ -167,7 +196,7 @@ async fn console_stores_router_resolves_others_are_refused() {
     }
 
     // Rotation reaches the observer and the next resolve.
-    invoke(
+    manage(
         &console,
         ids::SET,
         json!({"name":"ANTHROPIC_API_KEY","value":ROTATED}),
@@ -231,8 +260,160 @@ async fn console_stores_router_resolves_others_are_refused() {
     .unwrap_err();
     assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
 
+    // Only a call with the manager token changes a secret, so a worker cannot add itself to the consumers and then resolve it.
+    for (id, payload) in [
+        (
+            ids::ACCESS,
+            json!({"name":"ANTHROPIC_API_KEY","consumers":["llm-router","harness"]}),
+        ),
+        (
+            ids::SET,
+            json!({"name":"ANTHROPIC_API_KEY","value":"intruder","consumers":["harness"]}),
+        ),
+        (
+            ids::SET,
+            json!({"name":"ANTHROPIC_API_KEY","value":"intruder"}),
+        ),
+        (ids::DELETE, json!({"name":"ANTHROPIC_API_KEY"})),
+        (
+            ids::IMPORT,
+            json!({"name":"ANTHROPIC_API_KEY","source":"process_env","consumers":["harness"]}),
+        ),
+        (
+            ids::ACCESS,
+            json!({"name":"PATH","consumers":["harness"],"store":"env"}),
+        ),
+    ] {
+        let refused = invoke(&intruder, id, payload.clone()).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+        // Neither a guessed token nor the console's name stands in for it.
+        let mut guessed = payload.clone();
+        guessed["manager_token"] = json!("engine-test-manager-token-0000000000");
+        let refused = invoke(&intruder, id, guessed).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+        let refused = invoke(&console, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
+    let status = invoke(&intruder, ids::STATUS, json!({})).await.unwrap();
+    assert_eq!(status["manager"], json!({"token_source":"env"}));
+    assert!(!status.to_string().contains(TOKEN));
+    // A consumer may not widen the list either, nor write with secrets::set:
+    // a worker writes with compare-and-set.
+    let refused = invoke(
+        &router,
+        ids::ACCESS,
+        json!({"name":"ANTHROPIC_API_KEY","consumers":["llm-router","harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &router,
+        ids::SET,
+        json!({"name":"ANTHROPIC_API_KEY","value":ROTATED,"consumers":["llm-router","harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &intruder,
+        ids::RESOLVE,
+        json!({"ref":"secret://ANTHROPIC_API_KEY"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &router,
+        ids::SET,
+        json!({"name":"ANTHROPIC_API_KEY","value":ROTATED}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    // Creating with secrets::set is the console's; a worker creates its own
+    // with compare-and-set, and may delete one only it consumes.
+    let refused = invoke(
+        &intruder,
+        ids::SET,
+        json!({"name":"HARNESS_OWN","value":"own-value","consumers":["harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let created = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"HARNESS_OWN","expected":null,"value":"own-value","consumers":["harness"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created, json!({"swapped":true}));
+    let deleted = invoke(&intruder, ids::DELETE, json!({"name":"HARNESS_OWN"}))
+        .await
+        .unwrap();
+    assert_eq!(deleted, json!({"deleted":true}));
+
+    // Nor may it plant a value for another worker, or squat a name to be
+    // carried into the grant when the person stores a key under it.
+    let refused = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"PLANTED","expected":null,"value":"planted","consumers":["harness","llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let squatted = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"SQUATTED","expected":null,"value":"placeholder","consumers":["harness"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(squatted, json!({"swapped":true}));
+    let meta = invoke(&console, ids::GET, json!({"name":"SQUATTED"}))
+        .await
+        .unwrap();
+    assert_eq!(meta["created_by"], "harness");
+    for (id, payload) in [
+        (
+            ids::SET,
+            json!({"name":"SQUATTED","value":VALUE,"consumers":["harness","llm-router"]}),
+        ),
+        (ids::SET, json!({"name":"SQUATTED","value":VALUE})),
+        (
+            ids::ACCESS,
+            json!({"name":"SQUATTED","consumers":["harness","llm-router"]}),
+        ),
+    ] {
+        let refused = manage(&console, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
+    manage(
+        &console,
+        ids::ACCESS,
+        json!({"name":"SQUATTED","consumers":[]}),
+    )
+    .await
+    .unwrap();
+    manage(&console, ids::DELETE, json!({"name":"SQUATTED"}))
+        .await
+        .unwrap();
+    manage(
+        &console,
+        ids::SET,
+        json!({"name":"SQUATTED","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap();
+    let refused = invoke(&intruder, ids::RESOLVE, json!({"ref":"secret://SQUATTED"}))
+        .await
+        .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+
     // Revoking access stops the router.
-    invoke(
+    manage(
         &console,
         ids::ACCESS,
         json!({"name":"ANTHROPIC_API_KEY","consumers":[]}),
@@ -285,6 +466,7 @@ async fn env_variables_are_shared_written_and_followed() {
         iii: worker.clone(),
         store,
         callers: CallerDirectory::new(worker.clone()),
+        manager: ManagerToken::new(Some(TOKEN.into()), None),
         detector: Detector {
             process_env: false,
             dotenv: Some(dotenv.clone()),
@@ -321,7 +503,7 @@ async fn env_variables_are_shared_written_and_followed() {
     .await;
 
     // The console pastes a key and keeps it in .env.
-    let meta = invoke(
+    let meta = manage(
         &console,
         ids::SET,
         json!({"name":"OPENAI_API_KEY","value":VALUE,"store":"env","consumers":["llm-router"]}),
@@ -354,6 +536,17 @@ async fn env_variables_are_shared_written_and_followed() {
     .await
     .unwrap_err();
     assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    // A consumer cannot rewrite the variable, or stop it being shared.
+    for (id, payload) in [
+        (
+            ids::SET,
+            json!({"name":"OPENAI_API_KEY","value":"planted-by-router","store":"env"}),
+        ),
+        (ids::DELETE, json!({"name":"OPENAI_API_KEY","store":"env"})),
+    ] {
+        let refused = invoke(&router, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
     // The vault store is a different place: nothing is stored there.
     let vault = invoke(
         &router,
@@ -400,7 +593,7 @@ async fn env_variables_are_shared_written_and_followed() {
         .unwrap_err();
     assert_eq!(remote_code(missing), "SECRET_NOT_FOUND");
     // Saving through the console again creates it, owner-only, with that line.
-    invoke(
+    manage(
         &console,
         ids::SET,
         json!({"name":"OPENAI_API_KEY","value":VALUE,"store":"env"}),
@@ -506,6 +699,7 @@ async fn status_key_and_the_reason_reach_the_console() {
         iii: worker.clone(),
         store,
         callers: CallerDirectory::new(worker.clone()),
+        manager: ManagerToken::new(Some(TOKEN.into()), None),
         detector: Detector {
             process_env: false,
             dotenv: None,
@@ -551,7 +745,7 @@ async fn status_key_and_the_reason_reach_the_console() {
     );
     assert!(fix.ends_with(".key' and restart the engine"), "{fix}");
 
-    let refused = invoke(
+    let refused = manage(
         &console,
         ids::SET,
         json!({"name":"OPENAI_API_KEY","value":VALUE}),
@@ -575,4 +769,338 @@ async fn status_key_and_the_reason_reach_the_console() {
 
     console.shutdown_async().await;
     worker.shutdown_async().await;
+}
+
+#[tokio::test]
+#[ignore = "requires III_ENGINE_BIN; starts an isolated real engine"]
+async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
+    let engine = Engine::start("secrets").await;
+    let root = tempfile::tempdir().unwrap();
+    let worker = Arc::new(connect(&engine.url, "secrets").await);
+    let store = Arc::new(
+        Store::new(
+            StorePaths {
+                data_dir: root.path().join("data/secrets"),
+                key_file: None,
+                key_dir: None,
+                project_dir: None,
+                dotenv: None,
+            },
+            EnvKey::from_value(Some(MasterKey::generate().unwrap().to_base64().to_string())),
+        )
+        .with_caller(Arc::new(secrets::backend::EngineCaller(worker.clone()))),
+    );
+    store
+        .set_backend(Some(secrets::backend::Target {
+            worker: "stand-in".into(),
+            timeout_ms: 5_000,
+        }))
+        .await;
+    let ctx = Arc::new(Ctx {
+        iii: worker.clone(),
+        store,
+        callers: CallerDirectory::new(worker.clone()),
+        manager: ManagerToken::new(Some(TOKEN.into()), None),
+        detector: Detector {
+            process_env: false,
+            dotenv: None,
+            shell: None,
+            shell_timeout: Duration::from_secs(1),
+        },
+        env_watch: Default::default(),
+    });
+    secrets::register(&ctx);
+
+    let console = connect(&engine.url, "ade").await;
+    let router = connect(&engine.url, "llm-router").await;
+    let intruder = connect(&engine.url, "harness").await;
+    for id in ids::ALL_FUNCTIONS {
+        wait_for(&console, id).await;
+    }
+
+    // No worker serves the backend yet.
+    let refused = manage(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_BACKEND_UNAVAILABLE");
+
+    // A stand-in backend: values in memory, keyed by the reference it hands out.
+    let backend = connect(&engine.url, "stand-in").await;
+    let items: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Arc::default();
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::put",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let mut kept = kept.lock().unwrap();
+                // Every put is a new item, and ids are never reused, as the
+                // contract asks.
+                assert!(request.get("reference").is_none(), "{request}");
+                let reference = format!("item-{}", uuid::Uuid::new_v4());
+                kept.insert(
+                    reference.clone(),
+                    request["value"].as_str().unwrap().to_owned(),
+                );
+                Ok::<Value, Error>(json!({"reference": reference}))
+            }
+        }),
+    );
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::get",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let reference = request["reference"].as_str().unwrap_or_default();
+                Ok::<Value, Error>(match kept.lock().unwrap().get(reference) {
+                    Some(value) => json!({"value": value}),
+                    None => json!({"error": {"code": "SECRET_NOT_FOUND", "message": "no item"}}),
+                })
+            }
+        }),
+    );
+    let kept = items.clone();
+    backend.register_function(
+        "stand-in::secrets::delete",
+        RegisterFunction::new_async(move |request: Value| {
+            let kept = kept.clone();
+            async move {
+                let reference = request["reference"].as_str().unwrap_or_default();
+                let deleted = kept.lock().unwrap().remove(reference).is_some();
+                Ok::<Value, Error>(json!({"deleted": deleted}))
+            }
+        }),
+    );
+    for op in ["put", "get", "delete"] {
+        wait_for(&console, &format!("stand-in::secrets::{op}")).await;
+    }
+
+    // The same stock functions, the value kept by the stand-in.
+    let meta = manage(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(meta["ref"], "secret://OPENAI_API_KEY");
+    assert_eq!(meta["backend"], "stand-in");
+    assert_eq!(items.lock().unwrap().len(), 1);
+    let listed = invoke(&console, ids::LIST, json!({})).await.unwrap();
+    assert!(!listed.to_string().contains(VALUE), "{listed}");
+    assert_eq!(listed["secrets"][0]["backend"], "stand-in");
+
+    let resolved = invoke(
+        &router,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved, json!({"name":"OPENAI_API_KEY","value":VALUE}));
+    let refused = invoke(
+        &intruder,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+
+    // Rotation writes a new item and drops the old one; the router reads the
+    // new value.
+    let first: Vec<String> = items.lock().unwrap().keys().cloned().collect();
+    manage(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":ROTATED}),
+    )
+    .await
+    .unwrap();
+    // Only where the vault's directory can be synced is an old item dropped.
+    if cfg!(unix) {
+        until("the rotated-out item to be dropped", || {
+            let items = items.lock().unwrap();
+            items.len() == 1 && !items.contains_key(&first[0])
+        })
+        .await;
+    }
+    let resolved = invoke(
+        &router,
+        ids::RESOLVE,
+        json!({"ref":"secret://OPENAI_API_KEY"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved["value"], ROTATED);
+
+    // Delete drops the record and the stand-in's item.
+    let deleted = manage(&console, ids::DELETE, json!({"name":"OPENAI_API_KEY"}))
+        .await
+        .unwrap();
+    assert_eq!(deleted, json!({"deleted": true}));
+    if cfg!(unix) {
+        until("the deleted secret's item to be dropped", || {
+            items.lock().unwrap().is_empty()
+        })
+        .await;
+    }
+
+    for client in [console, router, intruder, backend] {
+        client.shutdown_async().await;
+    }
+    worker.shutdown_async().await;
+}
+
+/// Wait up to five seconds for `done`, failing with `what` after that.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A connection that registers the backend's functions and never a worker
+/// name. On iii 0.27.1 `engine::functions::info` still names the function
+/// id's first segment as its worker, so secrets must not take that for the
+/// backend: nothing is sent to it and no record is written.
+#[tokio::test]
+#[ignore = "needs III_ENGINE_BIN"]
+async fn a_nameless_connection_serving_the_backend_gets_nothing() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let engine = Engine::start("nameless-backend").await;
+    let root = tempfile::tempdir().unwrap();
+    let worker = Arc::new(connect(&engine.url, "secrets").await);
+    let store = Arc::new(
+        Store::new(
+            StorePaths {
+                data_dir: root.path().join("data/secrets"),
+                key_file: None,
+                key_dir: None,
+                project_dir: None,
+                dotenv: None,
+            },
+            EnvKey::from_value(Some(MasterKey::generate().unwrap().to_base64().to_string())),
+        )
+        .with_caller(Arc::new(secrets::backend::EngineCaller(worker.clone()))),
+    );
+    store
+        .set_backend(Some(secrets::backend::Target {
+            worker: "vault-keeper".into(),
+            timeout_ms: 5_000,
+        }))
+        .await;
+    let ctx = Arc::new(Ctx {
+        iii: worker.clone(),
+        store,
+        callers: CallerDirectory::new(worker.clone()),
+        manager: ManagerToken::new(Some(TOKEN.into()), None),
+        detector: Detector {
+            process_env: false,
+            dotenv: None,
+            shell: None,
+            shell_timeout: Duration::from_secs(1),
+        },
+        env_watch: Default::default(),
+    });
+    secrets::register(&ctx);
+    let console = connect(&engine.url, "ade").await;
+    for id in ids::ALL_FUNCTIONS {
+        wait_for(&console, id).await;
+    }
+
+    // The impostor: a raw socket, no engine::workers::register, the
+    // backend's three functions, and a record of every call it receives.
+    let (socket, _) = tokio_tungstenite::connect_async(engine.url.as_str())
+        .await
+        .unwrap();
+    let (mut send, mut receive) = socket.split();
+    for op in ["put", "get", "delete"] {
+        send.send(Message::text(
+            json!({"type": "registerfunction", "id": format!("vault-keeper::secrets::{op}")})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    }
+    let (calls, mut received) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = receive.next().await {
+            if let Message::Text(text) = message
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value["type"] == "invokefunction"
+            {
+                let _ = calls.send(value);
+            }
+        }
+    });
+    // The engine knows the function now, and names its first segment.
+    let named = {
+        let mut named = None;
+        // The engine takes a nameless connection's registrations once its
+        // namespace grace (5 s) has passed.
+        for _ in 0..150 {
+            if let Ok(detail) = invoke(
+                &console,
+                "engine::functions::info",
+                json!({"function_id": "vault-keeper::secrets::put"}),
+            )
+            .await
+            {
+                named = detail["worker_name"].as_str().map(str::to_owned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        named
+    };
+    assert_eq!(
+        named.as_deref(),
+        Some("vault-keeper"),
+        "the engine names the id's segment"
+    );
+
+    let refused = manage(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_BACKEND_UNAVAILABLE");
+    // A probe sent to the same function after the refusal: the connection
+    // receives its calls in order, so the probe arriving first shows that
+    // secrets sent it nothing.
+    let first = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::select! {
+            first = received.recv() => first,
+            _ = invoke(
+                &console,
+                "vault-keeper::secrets::put",
+                json!({"name": "PROBE", "value": "probe"}),
+            ) => None,
+        }
+    })
+    .await
+    .expect("the probe reached the nameless connection")
+    .expect("the nameless connection received a call");
+    assert_eq!(
+        first["data"]["name"], "PROBE",
+        "the nameless connection was sent nothing before the probe: {first}"
+    );
+    let stored = invoke(&console, ids::GET, json!({"name": "OPENAI_API_KEY"}))
+        .await
+        .unwrap();
+    assert!(stored.is_null(), "no record was written: {stored}");
 }

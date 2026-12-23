@@ -6,7 +6,7 @@
  */
 
 import { ConfirmDialog, type Host, Selector, ShadcnButton, ShadcnCheckbox } from '@iii-dev/console-ui'
-import { Check, Mic, Trash2, Volume2 } from 'lucide-react'
+import { Check, Mic, Trash2, Volume2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { modelsDownload, modelsRemove } from '../lib/client'
 import { patchConfig } from '../lib/config'
@@ -67,7 +67,7 @@ export function ModelsSection({
     if (report.stt.backend === 'whisper_cpp' && m.kind === 'whisper_ggml' && m.id === report.stt.model)
       return 'transcripts'
     if (report.stt.backend === 'local' && m.id === report.stt.final_model) return 'transcripts'
-    if (m.id === report.stt.live_model) return 'live words'
+    if (m.id === report.stt.live_model && !report.stt.live_service) return 'live words'
     return null
   }
 
@@ -86,8 +86,8 @@ export function ModelsSection({
         : removing.kind === 'whisper_ggml'
           ? 'Download it again before using it with whisper.cpp.'
           : roleOf(removing)
-            ? 'It is in use; it downloads again on the next dictation.'
-            : 'It downloads again if you use it later.'
+            ? 'It is in use: dictation needs it again, or another choice on Setup.'
+            : 'Download it again before using it.'
     return `${formatBytes(removing.size_bytes)} will be deleted from the models directory. ${reuse}`
   })()
 

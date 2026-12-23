@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { cn } from './utils'
 

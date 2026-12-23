@@ -160,6 +160,12 @@ pub fn plan_problems(plan: &Value) -> Vec<Problem> {
             });
             let detail = crate::problems::plan_detail(issue);
             let kind = issue.get("kind").and_then(Value::as_str);
+            // A YAML path identifies the same finding when edits above it move the line.
+            // Without one, keep the location so separate occurrences stay separate.
+            let path = issue
+                .pointer("/location/path")
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty());
             let mut problem = Problem {
                 skipped: false,
                 variable: crate::problems::issue_variable(issue).map(str::to_owned),
@@ -167,8 +173,8 @@ pub fn plan_problems(plan: &Value) -> Vec<Problem> {
                     Source::CloudPlan,
                     &code,
                     file.as_deref(),
-                    line,
-                    detail.as_deref().unwrap_or(""),
+                    line.filter(|_| path.is_none()),
+                    path.or(detail.as_deref()).unwrap_or(""),
                 ),
                 source: Source::CloudPlan,
                 owner: owner_for(&code, kind, severity),
@@ -968,7 +974,7 @@ pub fn selected(ctx: &Ctx) -> Res<Selected> {
     })
 }
 
-/// The environment, worktree and team an agent tool acts on: the hand-off the
+/// The environment, worktree and team an agent's call acts on: the hand-off the
 /// caller names (its own, whatever the page has selected now), else the global
 /// selection. A hand-off whose worktree is on another branch is `WRONG_WORKTREE`.
 pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> {
@@ -1213,6 +1219,8 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The harness drops a call at 300 s: every wait of this one ends by then,
     // counted from the start (the fetch and the plan read take from it too).
     let deadline = started + crate::run::call_wait(ctx);
+    // A check pushes the fix branch: a hand-off the person only asked a question on makes none.
+    crate::handoff::authorized(ctx, request.handoff_id.as_deref())?;
     if request
         .manifest
         .as_deref()
@@ -1225,9 +1233,21 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The person's check is of what they committed since: the copy takes it first. An agent's (a hand-off) or a
     // named commit is checked as it is.
     if request.from_page && request.handoff_id.is_none() && request.commit.is_none() {
-        crate::project::follow_checkout(ctx).await?;
+        crate::project::follow_checkout(ctx, request.expected_environment_id.as_deref()).await?;
     }
+    // The execution snapshot is read after `follow_checkout` may replace the
+    // worktree, and guarded again in case the selection moved meanwhile.
     let mut sel = selected_for(ctx, request.handoff_id.as_deref()).await?;
+    if request
+        .expected_environment_id
+        .as_deref()
+        .is_some_and(|expected| expected != sel.env.id)
+    {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read it again.",
+        ));
+    }
     // What this check is made for, read before anything slow: a `use` that lands meanwhile is not its source.
     let made_for = ctx.store.read(|s| s.checked_for_now(&sel.env.id));
     // Without a credential the checks on this machine still run; the plan is
@@ -1392,6 +1412,9 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     made_for.compose = env_manifest.clone();
     let manifest_path = asked.clone().or(env_manifest);
 
+    // The check's time is taken before iii cloud is asked for the plan: a value saved while the plan is read may be
+    // missing from it, so it counts as saved after this check (`values_changed_since`).
+    let checked_at = now();
     let mut plan_value: Option<Value> = None;
     let (plan, mut problems, plan_workers) = if !is_pushed {
         (empty_plan(PlanStatus::NotPushed, None), vec![], None)
@@ -1826,7 +1849,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         environment_id: sel.env.id.clone(),
         commit: commit.clone(),
         base,
-        checked_at: now(),
+        checked_at,
         duration_ms: started.elapsed().as_millis() as u64,
         report: report(&commit, &plan, None),
         ready: false,
@@ -1919,7 +1942,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 Ok(run) => run,
                 Err(e) => {
                     // A gate's refusal (a value is missing) still ended the check:
-                    // an agent that waits on a wake hears of what it found.
+                    // an agent that is observing hears of what it found.
                     if request.from_page && request.handoff_id.is_none() {
                         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
                     }
@@ -1957,10 +1980,15 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // nothing new). Never starts one; the newest run of this commit stays the check's: one
         // going is followed (its Stop stays), a failed one keeps its reason and Run again, a
         // passed one counts only when made from the same inputs on a clean tree.
+        // Of the same compose file: another file's run on this commit says nothing about this one.
         let newest = ctx.store.read(|s| {
             s.checks
                 .iter()
-                .filter(|c| c.environment_id == check.environment_id && c.id != check.id)
+                .filter(|c| {
+                    c.environment_id == check.environment_id
+                        && c.id != check.id
+                        && c.manifest == check.manifest
+                })
                 .filter_map(|c| c.run.as_ref())
                 .find(|r| r.commit.trim_end_matches("+dirty") == check.commit)
                 .cloned()
@@ -2028,7 +2056,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             check = c;
         }
     }
-    // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
+    // A check the person started on a hand-off's worktree: an agent that is observing hears of it.
     if request.from_page && request.handoff_id.is_none() {
         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
     }
@@ -2098,17 +2126,16 @@ pub async fn run_key(
 
 /// The passed run made from `key` on a clean `head`, from a check the store still keeps. `head`
 /// is the check's own commit: the key holds the HEAD it read, so a commit that landed during the
-/// check matches no run, and the check is never answered by a run of another commit.
+/// check matches no run, and the check is never answered by a run of another commit. Only the
+/// newest run of that key counts: one that failed after an older success (a forced run again) is
+/// the answer, never the success before it.
 fn passed_run(ctx: &Ctx, key: &str, head: &str) -> Option<Run> {
     ctx.store.read(|s| {
         s.checks
             .iter()
             .filter_map(|c| c.run.as_ref())
-            .find(|r| {
-                r.status == RunStatus::Passed
-                    && r.commit == head
-                    && s.run_keys.get(&r.id).is_some_and(|k| k == key)
-            })
+            .find(|r| r.commit == head && s.run_keys.get(&r.id).is_some_and(|k| k == key))
+            .filter(|r| r.status == RunStatus::Passed)
             .cloned()
     })
 }

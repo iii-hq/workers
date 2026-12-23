@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Input, ShadcnTextarea } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { type ClipboardEvent, type ReactNode, useId, useState } from 'react'
 import { useActions } from './hub'
 import { envName, envPageUrl, plainMessage } from './model'
@@ -60,6 +60,71 @@ export function Destinations({
 }
 
 /**
+ * The field a secret is typed in: masked, with Show value; a multi-line secret (a key file) goes in a text area,
+ * masked until the person shows it. A paste with line breaks moves there whole. The caller labels it (`id`).
+ */
+export function ValueField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+  const [multi, setMulti] = useState(/\n/.test(value))
+  const [show, setShow] = useState(false)
+  // A paste with line breaks moved the value to the Multi-line field: say so.
+  const [lineBreak, setLineBreak] = useState(false)
+  return (
+    <>
+      {multi ? (
+        <ShadcnTextarea
+          id={id}
+          className="iii-cloud-val-area"
+          data-masked={show ? undefined : ''}
+          value={value}
+          rows={4}
+          wrap="off"
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(e) => onChange(e.target.value)}
+        />
+      ) : (
+        <div
+          onPaste={keepLineBreaks((text) => {
+            setMulti(true)
+            onChange(text)
+            setLineBreak(true)
+          })}
+        >
+          <Input
+            id={id}
+            type={show ? 'text' : 'password'}
+            autoComplete="off"
+            spellCheck={false}
+            value={value}
+            onChange={onChange}
+          />
+        </div>
+      )}
+      <span className="iii-cloud-val-note">
+        <button type="button" className="iii-cloud-val-link" aria-pressed={show} onClick={() => setShow(!show)}>
+          Show value
+        </button>
+        <button
+          type="button"
+          className="iii-cloud-val-link"
+          onClick={() => {
+            setMulti(!multi)
+            setLineBreak(false)
+          }}
+        >
+          {multi ? 'One line' : 'Multi-line'}
+        </button>
+      </span>
+      {lineBreak && multi ? (
+        <p className="iii-cloud-psmall" role="alert">
+          That value has line breaks, so it went into the Multi-line field to keep them.
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+/**
  * One secret, typed in place: the name, why it is needed, a password field and Save.
  * The value goes only to `iii-cloud::secret::provide`; without an open request that
  * call makes one from the name. It never reaches the chat.
@@ -99,17 +164,14 @@ export function SecretEntry({
   }
   const [saved, setSaved] = useState(false)
   const [localSkipped, setLocalSkipped] = useState(false)
-  // A multi-line secret (a key file) needs a text area; it stays masked until the person shows it.
-  const [multi, setMulti] = useState(/\n/.test(value))
-  const [show, setShow] = useState(false)
-  // A paste with line breaks moved the value to the Multi-line field: say so.
-  const [lineBreak, setLineBreak] = useState(false)
   // Why the value did not go through; it stays typed.
   const [refused, setRefused] = useState<string | null>(null)
   // Saved in iii cloud, but the agent's copy of the code did not take it: why.
   const [localWhy, setLocalWhy] = useState<string | null>(null)
   useDraft(!!value)
   const [whyOpen, setWhyOpen] = useState(false)
+  // A saved value hides itself again: the field starts over.
+  const [fresh, setFresh] = useState(0)
   // One name can be typed in two places at once (the agent's ask and the Settings row).
   const id = useId()
   const save = async () => {
@@ -145,7 +207,7 @@ export function SecretEntry({
           : null
       setLocalSkipped(skipped)
       setLocalWhy(why)
-      setShow(false)
+      setFresh((n) => n + 1)
       onSaved?.(
         <>
           <Destinations status={status} saved localSkipped={skipped} />
@@ -176,62 +238,13 @@ export function SecretEntry({
       </button>
       <div className="iii-cloud-row">
         <div className="iii-cloud-grow">
-          {multi ? (
-            <ShadcnTextarea
-              id={id}
-              className="iii-cloud-val-area"
-              data-masked={show ? undefined : ''}
-              value={value}
-              rows={4}
-              wrap="off"
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(e) => setValue(e.target.value)}
-            />
-          ) : (
-            <div
-              onPaste={keepLineBreaks((text) => {
-                setMulti(true)
-                setValue(text)
-                setLineBreak(true)
-              })}
-            >
-              <Input
-                id={id}
-                type={show ? 'text' : 'password'}
-                autoComplete="off"
-                spellCheck={false}
-                value={value}
-                onChange={setValue}
-              />
-            </div>
-          )}
+          <ValueField key={fresh} id={id} value={value} onChange={setValue} />
         </div>
         <Button variant="primary" disabled={!value || busy === 'provide'} onClick={save}>
           Save
         </Button>
         {extra}
       </div>
-      <span className="iii-cloud-val-note">
-        <button type="button" className="iii-cloud-val-link" aria-pressed={show} onClick={() => setShow(!show)}>
-          Show value
-        </button>
-        <button
-          type="button"
-          className="iii-cloud-val-link"
-          onClick={() => {
-            setMulti(!multi)
-            setLineBreak(false)
-          }}
-        >
-          {multi ? 'One line' : 'Multi-line'}
-        </button>
-      </span>
-      {lineBreak && multi ? (
-        <p className="iii-cloud-psmall" role="alert">
-          That value has line breaks, so it went into the Multi-line field to keep them.
-        </p>
-      ) : null}
       {localWhy ? <p className="iii-cloud-psmall">Not written to the .env: {localWhy}</p> : null}
       {refused ? <Notice variant="alert" headline="Not saved" detail={refused} /> : null}
       <Destinations status={status} saved={saved} localSkipped={localSkipped} />

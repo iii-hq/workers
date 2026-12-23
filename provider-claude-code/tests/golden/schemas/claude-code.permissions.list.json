@@ -1,0 +1,142 @@
+{
+  "description": "Internal: the permission rules that apply to a claude-code conversation (permission-requests D3, D15), in four groups: session (This conversation: the rules the Chat allowed for it, kept by Claude Code until its session ends; state active | removing), local (This project · this machine: .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the conversation's Claude Code permission mode) and directories (its added folders).",
+  "function_id": "claude-code::permissions::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::permissions::list`'s request.",
+    "properties": {
+      "session_id": {
+        "description": "The conversation's iii session (a sub-agent's names its parent's rules).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "PermissionsListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Group": {
+        "properties": {
+          "file": {
+            "description": "The settings file (local, team, global).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "removable": {
+            "type": "boolean"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/definitions/Rule"
+            },
+            "type": "array"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "where": {
+            "description": "session | local | team | global",
+            "type": "string"
+          }
+        },
+        "required": [
+          "removable",
+          "rules",
+          "subtitle",
+          "title",
+          "where"
+        ],
+        "type": "object"
+      },
+      "Rule": {
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "behavior": {
+            "description": "allow | deny | ask",
+            "type": "string"
+          },
+          "by": {
+            "description": "Who allowed it from the Chat (the device label).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "outside_app": {
+            "description": "A local rule the Chat did not add.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "plain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "A conversation rule: active | removing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "behavior",
+          "id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "directories": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "groups": {
+        "items": {
+          "$ref": "#/definitions/Group"
+        },
+        "type": "array"
+      },
+      "mode": {
+        "description": "default | acceptEdits | plan | auto | bypassPermissions",
+        "type": "string"
+      }
+    },
+    "required": [
+      "directories",
+      "groups",
+      "mode"
+    ],
+    "title": "ListAnswer",
+    "type": "object"
+  }
+}

@@ -19,6 +19,10 @@ env:
   # run the worker with a clean environment if that matters to you. The
   # worker's own identity (III_WORKER_NAME, III_NAMESPACE) is always stripped
   # so an `iii` CLI or SDK script started from here connects as itself.
+  # A command also gets no III_URL, III_COMPOSE_NAMESPACE, III_COMPOSE_FILE,
+  # III_COMPOSE_DIR or III_CONFIG_NAME from the worker, so its `iii` finds its
+  # own project's engine, not this one; to reach an engine on purpose, pass
+  # III_URL in the call's `env` or list the key under `allow` below.
   inherit: true
   # When `inherit` is false, ONLY these keys (plus the engine's telemetry
   # opt-outs: III_TELEMETRY_ENABLED, III_TELEMETRY_DEV and the CI markers, when

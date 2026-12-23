@@ -82,6 +82,8 @@ pub const CURL_SOCKET_BAD: curl_socket_t = -1;
 pub const CURLAUTH_BASIC: c_long = 1;
 pub const CURL_HTTP_VERSION_3ONLY: c_long = 31;
 pub const CURLFOLLOW_SAFE: c_long = 4;
+pub const CURL_PREREQFUNC_OK: c_int = 0;
+pub const CURL_PREREQFUNC_ABORT: c_int = 1;
 
 pub const CURLOPT_WRITEDATA: CURLoption = 10_001;
 pub const CURLOPT_URL: CURLoption = 10_002;
@@ -123,6 +125,8 @@ pub const CURLOPT_TIMEOUT_MS: CURLoption = 155;
 pub const CURLOPT_CONNECTTIMEOUT_MS: CURLoption = 156;
 pub const CURLOPT_OPENSOCKETFUNCTION: CURLoption = 20_163;
 pub const CURLOPT_OPENSOCKETDATA: CURLoption = 10_164;
+pub const CURLOPT_PREREQFUNCTION: CURLoption = 20_312;
+pub const CURLOPT_PREREQDATA: CURLoption = 10_313;
 
 pub const CURLINFO_EFFECTIVE_URL: CURLINFO = 0x10_0001;
 pub const CURLINFO_RESPONSE_CODE: CURLINFO = 0x20_0002;

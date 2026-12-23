@@ -42,7 +42,7 @@ import {
   Search,
   TriangleAlert,
   X,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { RefObject } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -119,6 +119,7 @@ import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
+import { useLiveStream } from './useLiveStream'
 import { Viewport } from './Viewport'
 
 const PICKED_FN = 'iii::browser-ui::picked'
@@ -251,7 +252,24 @@ export function SessionView({
   // Bumped when the tab wakes under us, so the screencast is started again
   // on the new page (see useLiveFrames).
   const [wakeToken, setWakeToken] = useState(0)
-  const live = useLiveFrames(host, sessionId, enabled, reseedToken, wakeToken)
+  // The WebRTC live view when the worker offers it (live_view: webrtc).
+  // The screencast runs until its frames are on screen (the first paint,
+  // and the fallback if it fails), then stands down.
+  const stream = useLiveStream(
+    host,
+    sessionId,
+    enabled && !asleep && session.incognito !== true,
+    wakeToken,
+  )
+  const live = useLiveFrames(
+    host,
+    sessionId,
+    enabled && !stream.live,
+    reseedToken,
+    wakeToken,
+  )
+  const streamRef = useRef(stream)
+  streamRef.current = stream
 
   const [actionError, setActionError] = useState<string | null>(null)
   const runAction = useCallback(async (action: () => Promise<void>) => {
@@ -371,7 +389,9 @@ export function SessionView({
       // Re-entering with unsent marks resumes them on their own frozen
       // frame; only a fresh set starts from the live frame.
       if (annotationsRef.current.length > 0 && frozenRef.current) return true
-      const frame = liveFrameRef.current
+      const shown = streamRef.current
+      const frame =
+        (shown.live ? shown.stream?.snapshot() : null) ?? liveFrameRef.current
       if (!frame) {
         setActionError('no frame to annotate yet')
         return false
@@ -686,6 +706,34 @@ export function SessionView({
     },
     [host, sessionId],
   )
+  // Over the live stream the page follows the pane while it is dragged,
+  // the way a window reflows: one resize in flight, the next sent as soon
+  // as the frame of the last one is on screen (so the picture never queues
+  // sizes it will not show), always for the pane's newest size.
+  const liveResizeRef = useRef<{ busy: boolean; want: { w: number; h: number } | null }>({
+    busy: false,
+    want: null,
+  })
+  const pumpLiveResize = useCallback(() => {
+    const flight = liveResizeRef.current
+    if (flight.busy || !flight.want) return
+    const want = flight.want
+    flight.want = null
+    const last = lastSentSizeRef.current
+    if (last && Math.abs(last.w - want.w) < 2 && Math.abs(last.h - want.h) < 2) return
+    const live = streamRef.current.stream
+    if (!live) return
+    flight.busy = true
+    lastSentSizeRef.current = want
+    live.beginResize()
+    void resizeBrowser(host.iii, sessionId, want.w, want.h, { deviceScaleFactor: 1, fit: true })
+      .then((applied) => (applied ? live.frameShown(applied.width, applied.height, 400) : false))
+      .catch(() => false)
+      .finally(() => {
+        flight.busy = false
+        pumpLiveResize()
+      })
+  }, [host, sessionId])
   const onSurfaceResize = useCallback(
     (width: number, height: number) => {
       lastPaneSizeRef.current = { w: width, h: height }
@@ -693,6 +741,12 @@ export function SessionView({
       // letterbox-scales instead.
       if (session.read_only === true) return
       if (deviceRef.current) return
+      if (streamRef.current.live && streamRef.current.stream) {
+        window.clearTimeout(resizeTimerRef.current)
+        liveResizeRef.current.want = { w: width, h: height }
+        pumpLiveResize()
+        return
+      }
       const last = lastSentSizeRef.current
       if (last && Math.abs(last.w - width) < 4 && Math.abs(last.h - height) < 4)
         return
@@ -702,7 +756,7 @@ export function SessionView({
         applyViewport(width, height, 1, undefined, true)
       }, 180)
     },
-    [applyViewport, session.read_only],
+    [applyViewport, pumpLiveResize, session.read_only],
   )
   useEffect(() => () => window.clearTimeout(resizeTimerRef.current), [])
   // Back in this pane after another one (or a window since closed) sized the
@@ -713,7 +767,13 @@ export function SessionView({
   liveSizeRef.current = live.frame ? { w: live.frame.width, h: live.frame.height } : null
   const refitPane = useCallback(() => {
     const pane = lastPaneSizeRef.current
-    const shown = liveSizeRef.current
+    // A live stream knows its viewport without a render (it changes on the
+    // data channel); the screencast's is the last frame's.
+    const streaming = streamRef.current
+    const shown =
+      streaming.live && streaming.stream
+        ? { w: streaming.stream.viewport.width, h: streaming.stream.viewport.height }
+        : liveSizeRef.current
     if (!pane || !shown || annotatingRef.current) return
     if (Math.abs(shown.w - pane.w) < 4 && Math.abs(shown.h - pane.h) < 4) return
     lastSentSizeRef.current = null
@@ -1482,7 +1542,10 @@ export function SessionView({
         <div className="br-ui-vp-wrap">
           <Viewport
             frame={annotating && frozen ? frozen : live.frame}
-            loading={live.loading}
+            loading={live.loading && !stream.live}
+            stream={stream.stream}
+            streamLive={stream.live}
+            anchored={!device && session.read_only !== true}
             emptyLabel={viewportLabel}
             error={live.error}
             annotation={viewportAnnotation}

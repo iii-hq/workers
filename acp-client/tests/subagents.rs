@@ -259,6 +259,64 @@ async fn a_child_is_a_nested_read_only_session_with_its_own_transcript_and_a_car
     );
 }
 
+#[tokio::test]
+async fn a_childs_notice_is_in_its_transcript() {
+    let notice =
+        json!({"sessionUpdate": "notice", "severity": "warning", "title": "Codex warning"});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        task("child-1", "Find the bug"),
+        on("child-1", notice),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let notices: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "notice")
+        .map(|e| &e["custom"]["data"])
+        .collect();
+    assert_eq!(
+        notices,
+        [&json!({"reason": "agent_notice", "message": "Codex warning", "tone": "warn"})],
+        "{entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_childs_compaction_is_in_its_transcript() {
+    let compacted =
+        json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        task("child-1", "Find the bug"),
+        on("child-1", compacted),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let notices: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["custom"]["custom_type"] == "notice")
+        .map(|e| &e["custom"]["data"])
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            &json!({"reason": "compaction", "message": "The agent compacted the conversation.", "tone": "info"})
+        ],
+        "{entries:?}"
+    );
+}
+
 /// The child ends with `end`; returns its statuses and its card's result.
 async fn ends_with(end: Value) -> (Vec<(String, Option<String>)>, Value, String) {
     let script = json!({"prompts": [{"updates": [
@@ -273,6 +331,216 @@ async fn ends_with(end: Value) -> (Vec<(String, Option<String>)>, Value, String)
     ended(&s, &id).await;
     let card = result(&s, "s1", &card_id("child-1")).unwrap();
     (statuses(&s, &id), card, said(&s, &id))
+}
+
+/// What OpenCode 1.19 sends for one call of its `task` tool, up to its end.
+fn launch(id: &str) -> [Value; 3] {
+    let known = json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress",
+        "kind": "think", "title": "List the folder", "locations": [],
+        "rawInput": {"description": "List the folder", "prompt": "List every file.", "subagent_type": "explore"}});
+    [
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "task", "kind": "think",
+               "status": "pending", "locations": [], "rawInput": {}}),
+        known.clone(),
+        known,
+    ]
+}
+
+/// An agent without the capability: its call is the sub-agent.
+#[tokio::test]
+async fn a_task_call_is_a_child_named_by_its_description() {
+    let [first, known, again] = launch("c1");
+    let output = "<task id=\"ses_1\" state=\"completed\">\n<task_result>\nTwo files.\n</task_result>\n</task>";
+    let ended_call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "title": "List the folder", "content": [{"type": "content", "content": {"type": "text", "text": output}}],
+        "rawOutput": {"output": output}});
+    let script = json!({"prompts": [
+        {"updates": [msg("Delegating."), first, known, again, ended_call, msg("Done.")]}
+    ]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["session_id"], id);
+    assert_eq!(ensured[0]["title"], "List the folder");
+    let metadata = &ensured[0]["metadata"];
+    assert_eq!(metadata["parent_session_id"], "s1");
+    assert_eq!(metadata["subagent_display"]["name"], "List the folder");
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    let entries = s.host.transcript(&id);
+    assert_eq!(entries[0]["message"]["role"], "user");
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "List every file."}])
+    );
+    assert_eq!(said(&s, &id), "Two files.");
+
+    // One card in the conversation, and not the call as well.
+    assert_eq!(said(&s, "s1"), "Delegating.Done.");
+    let arguments = json!({"title": "List the folder", "description": "explore", "session_id": id});
+    let cards = cards(&s, "s1");
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["arguments"], arguments);
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("Two files."));
+    assert!(result(&s, "s1", "c1").is_none());
+}
+
+/// The later updates of a call tell neither the name nor the task again.
+#[tokio::test]
+async fn a_task_call_whose_session_could_not_be_made_at_first_keeps_its_name_and_task() {
+    let [first, known, again] = launch("c1");
+    let said = json!([{"type": "content", "content": {"type": "text", "text": "Two files."}}]);
+    let output = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress", "content": said});
+    let over =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+    let script = json!({"prompts": [{"updates": [first, known, again, output, over]}]});
+    let s = start(script, fast_run()).await;
+    let failed = AtomicBool::new(false);
+    s.host.answer_with("session::get", move |payload| {
+        match failed.swap(true, Ordering::SeqCst) {
+            false => Err("session-manager is restarting".into()),
+            true => Ok(json!({"meta": {"session_id": payload["session_id"]}})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["title"], "List the folder");
+    let entries = s.host.transcript(&id);
+    let roles = entries.iter().map(|e| e["message"]["role"].clone());
+    assert_eq!(roles.collect::<Vec<_>>(), ["user", "assistant"]);
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "List every file."}])
+    );
+    let cards = cards(&s, "s1");
+    let arguments = json!({"title": "List the folder", "description": "explore", "session_id": id});
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["arguments"], arguments);
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("Two files."));
+}
+
+/// What Antigravity 1.6.1 sends for one `invoke_subagent` call: it ends when
+/// the sub-agent starts.
+fn invoke(id: &str, role: &str) -> [Value; 2] {
+    ["in_progress", "completed"].map(|status| {
+        let kind = match status {
+            "in_progress" => "tool_call",
+            _ => "tool_call_update",
+        };
+        json!({"sessionUpdate": kind, "toolCallId": id, "name": "invoke_subagent", "status": status,
+               "kind": "other", "title": "Run invoke_subagent",
+               "rawInput": {"Prompt": "Count the files.", "Role": role, "TypeName": "self"}})
+    })
+}
+
+/// A sub-agent's own call, on the conversation's session.
+fn own_call(status: &str) -> Value {
+    let kind = match status {
+        "pending" => "tool_call",
+        _ => "tool_call_update",
+    };
+    let mut call = json!({"sessionUpdate": kind, "status": status, "kind": "execute",
+        "toolCallId": "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1", "name": "run_command",
+        "title": "ls | wc -l", "rawInput": {"CommandLine": "ls | wc -l"}});
+    if status == "completed" {
+        call["rawOutput"] = json!({"output": "3", "exit_code": 0});
+        call["content"] = json!([{"type": "content", "content": {"type": "text", "text": "3"}}]);
+    }
+    call
+}
+
+#[tokio::test]
+async fn an_invoked_sub_agent_works_until_the_turn_ends_with_its_own_calls() {
+    let [start_call, started] = invoke("c1", "Count files");
+    let updates = [
+        start_call,
+        started,
+        msg("Waiting."),
+        own_call("pending"),
+        own_call("completed"),
+        msg("Three."),
+    ];
+    let s = start(json!({"prompts": [{"updates": updates}]}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["title"], "Count files");
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    let entries = s.host.transcript(&id);
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "Count the files."}])
+    );
+    let own = "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1";
+    assert_eq!(result_text(&s, &id, own).as_deref(), Some("3"));
+
+    assert_eq!(said(&s, "s1"), "Waiting.Three.");
+    assert!(result(&s, "s1", own).is_none());
+    assert!(result(&s, "s1", "c1").is_none());
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("The sub-agent finished."));
+}
+
+/// Nothing says which of the two made the call, so it stays in sight in the
+/// conversation and in neither's transcript.
+#[tokio::test]
+async fn a_call_of_one_of_two_invoked_sub_agents_stays_in_the_conversation() {
+    let mut updates = Vec::from(invoke("c1", "One"));
+    updates.extend(invoke("c2", "Two"));
+    updates.extend([own_call("pending"), own_call("completed")]);
+    let s = start(json!({"prompts": [{"updates": updates}]}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let own = "2218a73e-49e5-47b4-9d92-fe08d64959f0:call_1";
+    assert_eq!(result_text(&s, "s1", own).as_deref(), Some("3"));
+    assert_eq!(cards(&s, "s1").len(), 2);
+    for call in ["call:t1:c1", "call:t1:c2"] {
+        let id = child(call);
+        ended(&s, &id).await;
+        assert_eq!(statuses(&s, &id), [working(), done()]);
+        assert!(result(&s, &id, own).is_none());
+    }
+}
+
+/// Nothing tells how the call a stop cut off ended, and the agent runs on.
+#[tokio::test]
+async fn a_stopped_turn_stops_the_child_of_its_call() {
+    let script = json!({"prompts": [{"updates": launch("c1"), "then": "stall"}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let id = child("call:t1:c1");
+    eventually("the child works", || async {
+        statuses(&s, &id) == [working()]
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    s.host
+        .invoke("acp-fake::harness::cancel", stop)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("done".into(), Some("stopped".into()))]
+    );
+    let card = result(&s, "s1", &card_id("call:t1:c1")).unwrap();
+    assert_eq!(card["content"][0]["text"], "The sub-agent was stopped.");
+    assert_eq!(card["is_error"], false);
 }
 
 #[tokio::test]
@@ -885,14 +1153,14 @@ async fn a_codex_task_is_written_once_first_whichever_view_comes_first() {
 }
 
 #[tokio::test]
-async fn claude_and_codex_tasks_side_by_side_are_each_written_once() {
-    // Claude Code: one id for both views, the sender's first.
-    let claude = json!({"sessionUpdate": "session_message", "messageId": "toolu-1",
+async fn a_shared_id_task_and_a_codex_task_side_by_side_are_each_written_once() {
+    // One id for both views, the sender's first.
+    let shared = json!({"sessionUpdate": "session_message", "messageId": "toolu-1",
                         "senderSessionId": CONV, "recipientSessionId": "child-1",
                         "content": [{"type": "text", "text": "Find the bug"}]});
-    let mut sent = claude.clone();
+    let mut sent = shared.clone();
     sent["recipientMessageId"] = json!("toolu-1");
-    let mut received = claude;
+    let mut received = shared;
     received["senderMessageId"] = json!("toolu-1");
     let script = json!({"prompts": [{"updates": [
         announce("child-1", "Explore"),
@@ -917,7 +1185,7 @@ async fn claude_and_codex_tasks_side_by_side_are_each_written_once() {
 
 #[tokio::test]
 async fn a_childs_reply_ends_its_own_transcript() {
-    // Claude Code: the child's answer comes only as its reply to the parent.
+    // The child's answer comes only as its reply to the parent.
     let read = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Count",
                       "kind": "execute", "status": "pending"});
     let read_done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",

@@ -9,7 +9,7 @@ interface PromptProps {
 
 export function Prompt({ symbol = '$', className, children }: PromptProps) {
   return (
-    <span className={cn('font-mono text-accent', className)}>
+    <span className={cn('font-mono text-accent-ink', className)}>
       {symbol}
       {children !== undefined ? (
         <span className="text-ink ml-2">{children}</span>

@@ -345,9 +345,10 @@ async fn main() -> Result<()> {
         });
     }
     // The agent-skills roots (project + user-global) are watched only when
-    // they already exist. This worker must never materialize (or write)
-    // `.agents/skills` / `~/.agents/skills` — they are owned by external
-    // agent tooling.
+    // they already exist: they are owned by external agent tooling. This
+    // worker never writes in them, except the skill folders kits copy to
+    // `~/.agents/skills` for the other coding agents (`kits::claude`), which
+    // the skills list leaves out.
     for agent_skills_root in cfg_now.resolved_agents_skills_roots() {
         if agent_skills_root.is_dir() {
             watch_roots.push(iii_directory::watch::WatchRoot {

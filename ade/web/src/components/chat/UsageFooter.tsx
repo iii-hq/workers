@@ -1,7 +1,12 @@
-import { TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Hint } from '@/components/ui/Hint'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import { Pressable } from '@/components/ui/Pressable'
 import { getDefaultBackend } from '@/lib/backend'
 import {
   type ClaudeAccounts,
@@ -112,7 +117,7 @@ export function SuggestionCard({
 }
 
 const RINGS_BUTTON =
-  'flex min-h-11 items-center gap-2.5 self-start rounded-xl px-1.5 py-1 hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50'
+  'flex min-h-11 items-center gap-2.5 self-start rounded-md px-1.5 py-1 hover:bg-surface-hover'
 
 /** A provider's quota groups take these colour tokens in order. */
 const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
@@ -129,8 +134,7 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
   const label = entry?.display_name ?? formatProviderLabel(quota.id) ?? quota.id
   const style = { now: Date.now() }
   return (
-    <button
-      type="button"
+    <Pressable
       data-provider-quota={quota.id}
       aria-label={quotaLabel(label, quota, style)}
       onClick={() =>
@@ -145,16 +149,21 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
         className="size-5"
       />
       {quota.groups.map((g, i) => (
-        <Hint key={g.name} side="top" label={quotaLine(g, style)}>
-          <span aria-hidden data-quota-group={g.name} className="flex">
-            <UsageRing
-              limit={moreUsed(g)}
-              color={QUOTA_COLORS[i % QUOTA_COLORS.length]}
-            />
-          </span>
-        </Hint>
+        <Tooltip key={g.name}>
+          <TooltipTrigger
+            render={
+              <span aria-hidden data-quota-group={g.name} className="flex">
+                <UsageRing
+                  limit={moreUsed(g)}
+                  color={QUOTA_COLORS[i % QUOTA_COLORS.length]}
+                />
+              </span>
+            }
+          />
+          <TooltipContent side="top">{quotaLine(g, style)}</TooltipContent>
+        </Tooltip>
       ))}
-    </button>
+    </Pressable>
   )
 }
 
@@ -189,8 +198,7 @@ export function UsageFooter() {
         <>
           <AccountsStatus data={data} actions={actions} />
           <SuggestionCard data={data} actions={actions} />
-          <button
-            type="button"
+          <Pressable
             data-usage-rings=""
             aria-label={ringsLabel(claude.accounts, claude.global)}
             onClick={open}
@@ -203,17 +211,24 @@ export function UsageFooter() {
               className="size-5"
             />
             {ringsOrder(claude.accounts, claude.global).map((a) => (
-              <Hint
-                key={a.id}
-                side="top"
-                label={ringLine(a, a.id === claude.global)}
-              >
-                <span aria-hidden data-footer-account={a.id} className="flex">
-                  <UsageRing limit={a.usage?.week} color={a.color} />
-                </span>
-              </Hint>
+              <Tooltip key={a.id}>
+                <TooltipTrigger
+                  render={
+                    <span
+                      aria-hidden
+                      data-footer-account={a.id}
+                      className="flex"
+                    >
+                      <UsageRing limit={a.usage?.week} color={a.color} />
+                    </span>
+                  }
+                />
+                <TooltipContent side="top">
+                  {ringLine(a, a.id === claude.global)}
+                </TooltipContent>
+              </Tooltip>
             ))}
-          </button>
+          </Pressable>
           {actions.dialogs}
           {ownOpen ? (
             <ClaudeAccountsDialog open onOpenChange={setOwnOpen} />

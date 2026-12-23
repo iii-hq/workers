@@ -4,6 +4,23 @@
 
 ### Added
 
+- **A `worker-compose.yaml` an agent writes is checked on the spot
+  (MOT-6272).** `coder::create-file` and `coder::update-file` ask
+  `compose::validate` about a file with that name after they write it. When
+  the validator refuses the file's format (code `INVALID_COMPOSE_FILE`), the
+  file's result carries a `notice` with its words, for example a top-level
+  `workers:` key and the keys it expects in its place. The write stands. An
+  agent on the Default profile wrote that file by guess and did not validate
+  it, even when its profile told it to. Any other answer says nothing: a
+  file that is accepted, an engine with no Compose daemon, a check that is
+  not over in 5 s, and the validator's other errors, some of which a
+  correct file gets too (an `engine:` section this daemon does not own). A
+  file with a `$` or a `\` in it is not checked: the validator fills
+  `${VAR}` in from the Compose daemon's environment and quotes values in its
+  refusal. For the same reason it reads a private copy of the text, not the
+  file, and a copy that was touched while the validator had it carries no
+  notice. A file over `max_read_bytes` is not checked, and on Windows no
+  file is.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -171,6 +188,16 @@
 
 ### Changed
 
+- **A `C211` from `coder::*` names where the protected paths are listed.**
+  The text a missing path and a protected path share now ends with
+  "Protected-path globs are in coder::info non_accessible_globs; if this path
+  matches one, tell the person why." An agent refused an env file went looking
+  for the path instead of saying the file is protected. Both cases still read
+  byte-identically, and the code stays `C211`.
+- **A `shell::status` or `shell::kill` `S211` says where the job went.** After
+  `no such job: <id>` the message adds that job records live in this worker's
+  memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
+  default), and every record is forgotten when the worker restarts.
 - **iii observe v2 (iii-sdk 0.26.0).** The worker's event sources are
   private functions whose handler returns the event, observed with
   `iii.observe` (agents use `harness::observe`): `shell::on-changed` (args
@@ -245,6 +272,42 @@
 
 ### Fixed
 
+- **A folder that is slow to open no longer takes the worker down.**
+  `shell::workspace::roots`, `shell::workspace::validate` and
+  `shell::workspace::list` read the disk on the thread that keeps the engine
+  connection alive. On macOS, browsing to Downloads in the workspace picker
+  held that thread until the permission prompt was answered; after 60 s the
+  engine dropped the worker and every `shell::*` and `coder::*` call failed
+  with `function_not_found`. Those reads now run on the blocking pool, so
+  only the call that needs the folder waits.
+- **`compose::*` calls reach the ide's own project (MOT-6288).**
+  `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
+  called Compose in the ide's own namespace, and the scaffold did not say
+  which project it meant. With a daemon in another namespace the worker was
+  written but not started, and the check said nothing; with a daemon that
+  holds several projects, the worker could be added to another one. These
+  calls now go to the daemon and the compose file that started the ide
+  (`III_COMPOSE_NAMESPACE`, `III_COMPOSE_FILE`).
+- **A command no longer inherits the engine the worker was started for.**
+  With `env.inherit: true` (the shipped config), a `shell::exec` or
+  `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,
+  `III_COMPOSE_FILE`, `III_COMPOSE_DIR` and `III_CONFIG_NAME` Compose gave
+  the worker, so a project's own `iii compose --up` attached to the running
+  engine and started none. A command now gets none of them, and an `iii`
+  without `--engine` finds its working folder's compose file, else
+  `ws://127.0.0.1:49134`. To reach an engine on purpose, pass `III_URL` in
+  the call's `env`, or list the key in `env.allow`. The console terminal is
+  unchanged.
+- **`shell::exec` returns when the command exits, even if it left a process
+  running.** A command that started something in the background (`bash -c
+  "cd app && nohup node index.mjs > /tmp/w.log 2>&1 & sleep 3; cat
+  /tmp/w.log"`) left that process holding its output pipe, so the call waited
+  for it: `timeout_ms` had no effect, and after 300 s the engine ended the
+  call with no output and no exit code. The call now returns once the output
+  has been quiet for a second after the command exits, or at `timeout_ms` if
+  that process keeps writing, with its output, exit code and a new
+  `output_open: true`. That process keeps running; what it writes later is
+  not captured. A process that must stay up belongs in `shell::exec_bg`.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the

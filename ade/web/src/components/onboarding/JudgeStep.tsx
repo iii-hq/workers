@@ -1,4 +1,4 @@
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from '@iii-workers/icons'
 import {
   Cloud,
   Cpu,
@@ -6,7 +6,7 @@ import {
   MousePointerClick,
   SearchCode,
   Wrench,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
@@ -452,8 +452,8 @@ function JudgeRow({
       data-setup-target={`judge-${option.id}`}
       className={cn(
         'flex flex-col rounded-xl border transition-colors duration-(--motion-duration-control) ease-(--motion-ease-standard)',
-        checked ? 'border-input bg-muted  ' : 'border-border bg-card  ',
-        !disabled && !checked && 'hover:bg-muted',
+        checked ? 'border-input bg-surface-selected' : 'border-border bg-card',
+        !disabled && !checked && 'hover:bg-surface-hover',
       )}
     >
       <div className="flex items-start gap-3 px-3.5 py-3">

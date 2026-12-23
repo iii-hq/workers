@@ -38,7 +38,7 @@ import {
   ListFilter,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Inspector, InspectorReset, PatchView, SideBySide, StoryFrame } from './preview'
 import {

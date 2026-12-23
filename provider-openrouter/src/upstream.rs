@@ -8,8 +8,8 @@ use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthet
 use futures::StreamExt;
 use llm_router::chat::speed::{FAST, FastRequest, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
-    CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
-    error_chain, flush_tail, truncated_stream_error,
+    CloseFraming, StreamEnd, TailFlush, Truncation, append_utf8_chunk, classify_stream_end,
+    drain_sse_blocks, error_chain, flush_tail, truncated_stream_error,
 };
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use serde_json::Value;
@@ -56,6 +56,30 @@ fn data_line(block: &str) -> Option<&str> {
             Some(rest.strip_prefix(' ').unwrap_or(rest))
         })
         .next_back()
+}
+
+/// The terminal frame for a stream that ended normally with no text, thinking
+/// or call. That is not a reply: as a `done` it ends the caller's turn on a
+/// blank message. It is the same retryable `empty` error a body with no frames
+/// gets, and it keeps the usage the upstream reported.
+fn empty_completion_error(state: &PartialState, model: &str) -> AssistantMessageEvent {
+    let finish = state.native_stop_reason().unwrap_or("none");
+    tracing::warn!(
+        provider = PROVIDER_ID,
+        model,
+        phase = "sse-decode",
+        reason = Truncation::Empty.tag(),
+        finish_reason = finish,
+        "provider returned an empty completion"
+    );
+    AssistantMessageEvent::error(
+        build_final(state, model),
+        ErrorKind::Transient,
+        format!(
+            "{PROVIDER_ID} returned an empty completion (finish_reason: {finish}) [phase=sse-decode reason={}]",
+            Truncation::Empty.tag()
+        ),
+    )
 }
 
 /// Upper bound on budget-shrink retries (one per rejection kind: a credit
@@ -167,6 +191,9 @@ async fn run_upstream(
                 return vec![];
             };
             if data == "[DONE]" {
+                if state.stopped_empty() {
+                    return vec![empty_completion_error(state, model)];
+                }
                 return vec![
                     AssistantMessageEvent::Stop {
                         stop_reason: state.stop_reason(),
@@ -215,6 +242,7 @@ async fn run_upstream(
         return;
     }
     let event = match classify_stream_end(&state, tail, CloseFraming::Accepted) {
+        StreamEnd::Complete if state.stopped_empty() => empty_completion_error(&state, &args.model),
         StreamEnd::Complete => AssistantMessageEvent::Done {
             message: build_final(&state, &args.model),
         },
@@ -442,6 +470,100 @@ mod tests {
         let error = single_terminal_error(&events);
         let message = error.error_message.as_deref().unwrap_or_default();
         assert!(message.contains("reason=empty"), "{message}");
+    }
+
+    const HEAD: &str =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    const ROLE_ONLY: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n";
+    const USAGE: &str =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":0}}\n\n";
+
+    fn finish(reason: &str) -> String {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n"
+        )
+    }
+
+    async fn events_of(body: String) -> Vec<AssistantMessageEvent> {
+        let url = stub(Box::leak(format!("{HEAD}{body}").into_boxed_str())).await;
+        drain(spawn_upstream(reqwest::Client::new(), args(url))).await
+    }
+
+    fn assert_empty_completion_error(events: &[AssistantMessageEvent]) {
+        let error = single_terminal_error(events);
+        assert_eq!(error.error_kind, Some(ErrorKind::Transient));
+        assert!(error.content.is_empty(), "{:?}", error.content);
+        let message = error.error_message.as_deref().unwrap_or_default();
+        assert!(message.contains("empty completion"), "{message}");
+        assert!(message.contains("reason=empty"), "{message}");
+    }
+
+    // Seen live (2026-11-27, google/gemini through OpenRouter): replies with no
+    // text, thinking or call arrived as a normal `done`, and the harness ended
+    // the turn on each of them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_no_content_ends_as_one_error_not_an_empty_done() {
+        let events = events_of(format!("{ROLE_ONLY}{}data: [DONE]\n\n", finish("stop"))).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_no_content_and_no_done_sentinel_ends_as_one_error() {
+        let events = events_of(format!("{ROLE_ONLY}{}", finish("stop"))).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_done_sentinel_alone_ends_as_one_error() {
+        let events = events_of("data: [DONE]\n\n".to_string()).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_completion_error_keeps_the_billed_usage() {
+        let events = events_of(format!(
+            "{ROLE_ONLY}{}{USAGE}data: [DONE]\n\n",
+            finish("stop")
+        ))
+        .await;
+        assert_empty_completion_error(&events);
+        let usage = single_terminal_error(&events).usage.as_ref().unwrap();
+        assert_eq!(usage.input, Some(12));
+    }
+
+    // A call fragment that never names its function is dropped from the final
+    // message, so it is not content: the reply is still blank.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_with_no_function_name_does_not_count_as_content() {
+        const NAMELESS_CALL: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]}}]}\n\n";
+        for reason in ["stop", "tool_calls"] {
+            let events = events_of(format!(
+                "{ROLE_ONLY}{NAMELESS_CALL}{}data: [DONE]\n\n",
+                finish(reason)
+            ))
+            .await;
+            assert_empty_completion_error(&events);
+        }
+    }
+
+    // A filtered or length-cut answer with no content is a real outcome the
+    // caller acts on, so it stays a `done`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_filtered_or_length_cut_answer_with_no_content_stays_done() {
+        use llm_router::types::events::StopReason;
+        for (reason, stop) in [
+            ("content_filter", StopReason::End),
+            ("length", StopReason::Length),
+        ] {
+            let events = events_of(format!("{ROLE_ONLY}{}data: [DONE]\n\n", finish(reason))).await;
+            match events.last() {
+                Some(AssistantMessageEvent::Done { message }) => {
+                    assert_eq!(message.stop_reason, stop, "{reason}");
+                    assert_eq!(message.native_stop_reason.as_deref(), Some(reason));
+                }
+                other => panic!("{reason}: want done, got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

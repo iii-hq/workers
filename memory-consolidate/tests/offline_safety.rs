@@ -16,7 +16,8 @@ fn corpus() -> Value {
 
 fn row(id: &str, text: &str, at: u64) -> Value {
     json!({"id":id,"text":text,"created_at":at,"updated_at":at,"pinned":false,
-        "corroboration":0,"revision":0,"source":{"session_id":"offline-source"}})
+        "corroboration":0,"revision":0,"confidence":"extracted",
+        "source":{"session_id":"offline-source"}})
 }
 
 #[derive(Default)]
@@ -3974,6 +3975,63 @@ async fn promote_splits_a_batch_whose_reply_is_unusable_and_passes_a_poison_line
 }
 
 #[tokio::test]
+async fn promote_judges_only_lines_extraction_or_an_agent_wrote() {
+    // Every line names a key and is unpinned. Only its origin differs.
+    let with = |id: &str, text: &str, at: u64, confidence: &str| {
+        let mut r = row(id, text, at);
+        r["confidence"] = json!(confidence);
+        r
+    };
+    let mut note = user_stated("note", "Decided in KAN-3: an agent's note.", 3);
+    note["source"] = json!({"session_id":"s","turn_id":"t1"});
+    let mut legacy = row("legacy", "Decided in KAN-6: no origin recorded.", 6);
+    legacy.as_object_mut().unwrap().remove("confidence");
+    let boundary = Boundary::with_rows(vec![
+        with(
+            "extracted",
+            "Decided in KAN-1: read by extraction.",
+            1,
+            "extracted",
+        ),
+        with(
+            "inferred",
+            "Decided in KAN-2: inferred by extraction.",
+            2,
+            "inferred",
+        ),
+        note,
+        // Saved by hand: `stated`, with a session but no turn behind it.
+        user_stated("hand", "Decided in KAN-4: the user wrote this.", 4),
+        with(
+            "unknown",
+            "Decided in KAN-5: an origin this build does not know.",
+            5,
+            "imported",
+        ),
+        legacy,
+    ]);
+    boundary.decision(json!({"lines":[
+        {"line":"l1","kind":"status"},
+        {"line":"l2","kind":"status"},
+        {"line":"l3","kind":"status"},
+    ]}));
+    let response = run(&boundary, promote_only(), false).await;
+    assert!(
+        response.banks[0].errors.is_empty(),
+        "{:?}",
+        response.banks[0]
+    );
+    assert_eq!(
+        payloads(&boundary, "router::complete"),
+        [
+            json!({"prompt": "l1: Decided in KAN-1: read by extraction.\n\
+            l2: Decided in KAN-2: inferred by extraction.\n\
+            l3: Decided in KAN-3: an agent's note.\n"})
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_promote_dry_run_counts_the_lines_and_writes_nothing() {
     let boundary = Boundary::with_rows(keyed_rows());
     let before = boundary.snapshot();
@@ -3984,7 +4042,7 @@ async fn a_promote_dry_run_counts_the_lines_and_writes_nothing() {
     assert_eq!(before, boundary.snapshot());
     assert_eq!(
         response.banks[0].notes,
-        ["dry-run: promote tier unevaluated; 3 unpinned memories name a ticket key"]
+        ["dry-run: promote tier unevaluated; 3 candidate lines name a ticket key"]
     );
 }
 

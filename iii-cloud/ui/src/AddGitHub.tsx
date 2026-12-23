@@ -3,7 +3,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Select } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ExternalLink, Lock, RefreshCw } from 'lucide-react'
+import { ExternalLink, Lock, RefreshCw } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { AddPage } from './AddParts'
 import { cloudWrite } from './api'
@@ -26,6 +26,7 @@ export function GitHubStep({
   checking,
   onCheck,
   onBack,
+  onClose,
   failed,
 }: {
   host: Host
@@ -42,6 +43,7 @@ export function GitHubStep({
   checking: boolean
   onCheck: () => void
   onBack: () => void
+  onClose?: () => void
   /** The page's own refusal (a read again that failed): shown here, the only screen on. */
   failed?: ReactNode
 }) {
@@ -73,6 +75,7 @@ export function GitHubStep({
       step={2}
       narrow={narrow}
       center
+      onClose={onClose}
       back={{ label: 'Folder', onClick: onBack }}
       title={
         <>

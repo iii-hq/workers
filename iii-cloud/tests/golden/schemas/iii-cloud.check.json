@@ -14,6 +14,14 @@
           "null"
         ]
       },
+      "expected_environment_id": {
+        "default": null,
+        "description": "The selected environment the caller read. When set, refuse a different selection before the check changes or contacts anything.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "force": {
         "default": null,
         "description": "With `run`: run again even when a passed run of the same commit, compose file, engine and run environment exists.",
@@ -24,7 +32,7 @@
       },
       "from_page": {
         "default": false,
-        "description": "The page's own: a check the person started on the page. When the hand-off's agent waits on a wake, it hears what is left for it. Agents never send it.",
+        "description": "The page's own: a check the person started on the page. When the hand-off's agent is observing, it hears what is left for it. Agents never send it.",
         "type": "boolean"
       },
       "handoff_id": {
@@ -475,7 +483,7 @@
           },
           "log_path": {
             "default": null,
-            "description": "The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).",
+            "description": "The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).",
             "type": [
               "string",
               "null"

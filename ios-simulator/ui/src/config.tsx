@@ -125,19 +125,19 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
     <div className="ios-ui-config" ref={rootRef}>
       <SettingsSection
         title="Storage"
-        description="Where simulators, screenshots and recordings live. Changes apply to the next operation."
+        description="Where simulators and media live."
       >
         <SettingsList>
           {text(
             'data_dir',
             'Data folder',
-            'Each tenant gets tenants/<tenant>/devices and tenants/<tenant>/media here. Relative to the project.',
+            'Relative to the project folder.',
             DEFAULTS.data_dir,
           )}
           {text(
             'developer_dir',
             'Xcode developer directory',
-            'Leave empty to use the Xcode selected with xcode-select.',
+            'Empty uses the Xcode from xcode-select.',
             'xcode-select -p',
           )}
         </SettingsList>
@@ -145,25 +145,25 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
 
       <SettingsSection
         title="Tenancy"
-        description="One Mac, several consumers: each tenant only ever sees its own simulators and media."
+        description="Each tenant sees only its own simulators."
       >
         <SettingsList>
           {toggle(
             'share_system_devices',
             'Default tenant uses this Mac’s simulators',
-            'The default tenant manages the simulators Xcode and Simulator.app show. Turn off on a shared Mac.',
+            'Uses the simulators Xcode shows. Turn off on a shared Mac.',
             true,
           )}
           {toggle(
             'require_tenant',
             'Require a tenant on every call',
-            'Refuse calls without a tenant instead of treating them as default. Turn on when serving an API.',
+            'Rejects calls without a tenant. Turn on when serving an API.',
             false,
           )}
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection title="Capacity" description="Booted simulators cost memory; cap them to what the Mac holds.">
+      <SettingsSection title="Capacity" description="Each booted simulator uses memory.">
         <SettingsList>
           {number('max_booted', 'Booted at once, whole Mac', 'Across every tenant.', [1, 64])}
           {number('max_booted_per_tenant', 'Booted at once, per tenant', 'Keeps one tenant from taking every slot.', [
@@ -175,10 +175,10 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
 
       <SettingsSection
         title="Live view"
-        description="Only while someone watches. Applies the next time a live view starts."
+        description="Applies the next time a live view starts."
       >
         <SettingsList>
-          {number('stream_fps', 'Frame rate', 'Frames per second at most; a still screen sends none.', [1, 60])}
+          {number('stream_fps', 'Frame rate', 'Frames per second at most.', [1, 60])}
           {number('stream_max_dimension', 'Frame size', 'Longest edge in pixels. Touch keeps full resolution.', [
             240, 4096,
           ])}

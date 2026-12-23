@@ -4,7 +4,8 @@
  * console's Dictate command (Ctrl+Shift+D on a Mac, Alt+Shift+D elsewhere)
  * does the same from the keyboard: tap to start and tap to stop, or hold
  * the chord and talk, and the text lands when you let go. Holding fn or the
- * right Option key works anywhere, not just here (see `../keys`). While it
+ * dictation key (right Option unless changed on the Voice page) works
+ * anywhere, not just here (see `../keys`). While it
  * listens the toolbar becomes the `RecordingBar`: a live waveform, the time,
  * cancel and done. The transcript, cleaned up, goes where the person was
  * typing, else to the composer through `host.chat.compose`. Consoles
@@ -17,8 +18,11 @@ import { useEffect, useState } from 'react'
 import { doctor } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation, useDictationLevel } from '../lib/dictation'
+import { useBarTail } from '../lib/bar-tail'
+import { useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, toggleDictation, useMicPointer } from '../lib/mic'
+import { MicHelp } from '../lib/mic-help'
 import { type DictationKeys, useFnAvailable } from '../keys'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
 import { RecordingBar } from './RecordingBar'
@@ -68,8 +72,10 @@ export function createVoiceComposerAction(
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
     const level = useDictationLevel(controller)
+    const { tail, run } = useBarTail(state.status, controller.lastEndDiscarded)
 
     const fnReady = useFnAvailable(keys)
+    const [dictationKey] = useDictationKey()
 
     useEffect(() => {
       let cancelled = false
@@ -93,13 +99,16 @@ export function createVoiceComposerAction(
     if (!available) return null
 
     const className = ['voice-composer-action', isStreaming ? 'streaming' : ''].filter(Boolean).join(' ')
-    const recording = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
+    const recording = active || tail
     return (
       <span className={className} data-status={state.status} data-recording={recording || undefined}>
         {recording ? (
           <RecordingBar
+            key={run}
             controller={controller}
-            status={state.status}
+            status={active ? state.status : 'stopping'}
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
             onCancel={() => {
@@ -108,7 +117,9 @@ export function createVoiceComposerAction(
             }}
           />
         ) : null}
-        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady)} />
+        {/* A console without overlays has nowhere else to say it. */}
+        {host.overlays ? null : <MicHelp host={host} controller={controller} />}
+        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
       </span>
     )
   }
@@ -119,7 +130,7 @@ export function createVoiceComposerAction(
     command: {
       title: 'Dictate',
       detail:
-        'Hold fn (or the right Option key) and talk; let go and the text is typed where your cursor is, or into the message box. A tap starts and stops',
+        'Hold fn (or the dictation key, Right Alt unless changed on the Voice page) and talk; let go and the text is typed where your cursor is, or into the message box. A tap starts and stops',
       keywords: ['voice', 'mic', 'microphone', 'speech', 'record', 'talk'],
       shortcut: { mac: ['Ctrl+Shift+D'], other: ['Alt+Shift+D'] },
       firesWhileTyping: true,

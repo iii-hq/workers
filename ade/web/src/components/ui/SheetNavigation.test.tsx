@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SheetPage } from './SheetNavigation'
+import { SheetOptionList, SheetPage } from './SheetNavigation'
 
 let root: Root | undefined
 let container: HTMLDivElement | undefined
@@ -70,5 +70,33 @@ describe('SheetPage focus handoff', () => {
 
     expect(document.activeElement).toBe(prior)
     prior.remove()
+  })
+})
+
+describe('SheetOptionList', () => {
+  it('reports a tap on the selected option, and a change on another', () => {
+    const onChange = vi.fn()
+    const onReselect = vi.fn()
+    act(() => {
+      root?.render(
+        <SheetOptionList
+          value="plan"
+          onChange={onChange}
+          onReselect={onReselect}
+          options={[
+            { value: 'build', label: 'Build' },
+            { value: 'plan', label: 'Plan' },
+          ]}
+        />,
+      )
+    })
+    const radio = (value: string) =>
+      container?.querySelector<HTMLInputElement>(`input[value="${value}"]`)
+    act(() => radio('plan')?.click())
+    expect(onReselect).toHaveBeenCalledWith('plan')
+    expect(onChange).not.toHaveBeenCalled()
+    act(() => radio('build')?.click())
+    expect(onChange).toHaveBeenCalledWith('build')
+    expect(onReselect).toHaveBeenCalledTimes(1)
   })
 })

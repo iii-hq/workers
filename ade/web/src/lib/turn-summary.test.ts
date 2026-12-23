@@ -107,6 +107,13 @@ describe('turnDurationMs', () => {
     expect(turnDurationMs(messages, 'a2')).toBeNull()
     expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
   })
+  it('shows no duration for a reply stamped with its message’s own time', () => {
+    const copied: Message[] = [
+      { id: 'u1', role: 'user', content: 'hi', createdAt: 5000 },
+      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 5000 },
+    ]
+    expect(turnDurationMs(copied, 'a1')).toBeNull()
+  })
   it('skips a /compact sent while the turn ran', () => {
     // The harness's command row carries no time of its own: a re-read gives
     // it the time it was read, after the reply.
@@ -233,7 +240,7 @@ describe('assistantHeaderIds', () => {
     createdAt: 0,
   })
 
-  it('names the author once per turn, again when it changes', () => {
+  it('names the author once in the chat, again only when it changes', () => {
     const ids = assistantHeaderIds([
       { id: 'u1', role: 'user', content: 'go', createdAt: 0 },
       reply('a1'),
@@ -245,6 +252,7 @@ describe('assistantHeaderIds', () => {
       reply('a5', 'claude-opus-5-5'),
       reply('a6', 'claude-opus-5-5', 'pi'),
     ])
-    expect([...ids]).toEqual(['a1', 'a3', 'a5', 'a6'])
+    // a5 is a new turn on the same model: no header repeated.
+    expect([...ids]).toEqual(['a1', 'a3', 'a6'])
   })
 })

@@ -3,11 +3,11 @@
 // creates what is new, selects it and opens the environment, where the first check is next. The check, the values
 // and the deploy are Deploy's.
 
-import { Button, ConfirmDialog, Select, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, Eyebrow, Select, Skeleton } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CloudStep, FolderStep } from './AddFolder'
 import { GitHubStep } from './AddGitHub'
-import { AddPage, type AddTab, AddTabs, Where } from './AddParts'
+import { AddPage, type AddTab, AddTabs, NumRow, RowAction, Where } from './AddParts'
 import { type Listed, Refusal, useAccountProjects } from './AddProject'
 import { AddFoot, appFiles, Choices, EnvLive, fileNote, NextSteps, Open, pickFile } from './AddReview'
 import type { Cloud } from './api'
@@ -32,6 +32,7 @@ import {
   ASSISTED,
   assistedHow,
   composeFile,
+  hasAgentContext,
   liveOf,
   looksLikeTest,
   plural,
@@ -40,17 +41,7 @@ import {
   sha7,
   tilde,
 } from './model'
-import {
-  DetailRow,
-  ErrorPanel,
-  Mono,
-  Notice,
-  PathMono,
-  SectionCard,
-  StepLink,
-  secretsNote,
-  uncommittedCount,
-} from './parts'
+import { ErrorPanel, Mono, Notice, PathMono, secretsNote, uncommittedCount } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
 import { FeedReader } from './Sidebar'
 import { placesOf } from './Start'
@@ -492,12 +483,13 @@ export function AddFlow({
   ) : null
 
   const back = cancel ? { label: 'Back to Projects', onClick: () => go(cancel) } : undefined
+  const onClose = cancel ? () => go(cancel) : undefined
 
   // ── step 1 ──
   if (!project || picking) {
     if (arriving && !err)
       return (
-        <AddPage step={1} narrow={narrow} back={back} title="Add a project">
+        <AddPage step={1} narrow={narrow} back={back} onClose={onClose} title="Add a project">
           <Skeleton className="iii-cloud-setup-skel" />
         </AddPage>
       )
@@ -506,6 +498,7 @@ export function AddFlow({
         step={1}
         narrow={narrow}
         back={back}
+        onClose={onClose}
         title="Add a project"
         lead={
           tab === 'folder'
@@ -562,6 +555,7 @@ export function AddFlow({
   if (noAccess)
     return (
       <GitHubStep
+        onClose={onClose}
         host={host}
         status={status}
         narrow={narrow}
@@ -804,11 +798,22 @@ export function AddFlow({
           },
         ]
 
+  const gh =
+    project.github_access === null ? null : (
+      <div className="iii-cloud-add-access" data-ok={project.github_access ? '' : undefined}>
+        <Where kind={project.github_access ? 'machine' : 'plain'}>
+          {project.github_access
+            ? `iii cloud can see ${narrow ? 'it' : project.repository}`
+            : `iii cloud can't see ${project.repository}`}
+        </Where>
+      </div>
+    )
+
   return (
     <AddPage
       step={2}
       narrow={narrow}
-      back={{ label: 'Folder', onClick: toStepOne }}
+      onClose={onClose}
       title={isLive ? `${cp?.name ?? repoName} is already on iii cloud` : `Put ${repoName} on iii cloud`}
       last={isLive ? 'Open' : undefined}
       lead={
@@ -829,9 +834,7 @@ export function AddFlow({
                   ? 'A check is running on this page: this waits until it ends.'
                   : isLive
                     ? 'Nothing changes in iii cloud.'
-                    : narrow
-                      ? `${what.replace(/ in iii cloud$/, '')}. Nothing deploys yet.`
-                      : 'Nothing deploys yet.'))
+                    : 'Nothing deploys yet.'))
           }
           working={actions.busy === 'create' || actions.busy === 'use'}
           busy={busy}
@@ -847,154 +850,159 @@ export function AddFlow({
       {readable
         ? envList.map((e) => <FeedReader key={e.id} host={host} status={view} envId={e.id} onRead={onRead} />)
         : null}
-      <SectionCard title={isLive ? 'What this folder links to' : 'What goes to iii cloud'} flush>
-        <div className="iii-cloud-add-rows">
-          <DetailRow
-            label="Folder"
-            changeLabel="Change folder"
-            onChange={toStepOne}
-            note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
-          >
-            <PathMono path={tilde(project.path)} />
-            {changed ? (
-              <OpenInIde
-                host={host}
-                context={{ type: 'source-control', cwd: project.path }}
-                what="the uncommitted changes"
-              />
-            ) : null}
-          </DetailRow>
-          {open === 'project' ? (
-            projectEditor
-          ) : (
-            <DetailRow
-              label="Project"
-              changeLabel="Change project"
-              onChange={changeProject && !needsTeam ? toggle('project') : undefined}
-              action={
-                changeProject && !needsTeam && creatingProject && !cloudProjects.length ? (
-                  <StepLink onClick={toggle('project')}>Change team</StepLink>
-                ) : undefined
-              }
-              note={needsTeam ? 'Choose the team the project belongs to.' : projectNote}
-            >
-              {needsTeam ? (
-                <Select
-                  aria-label="Team"
-                  placeholder="Choose a team"
-                  value={undefined}
-                  options={project.teams.map((t) => ({ value: t.id, label: t.name }))}
-                  onChange={(id: string) => read(project.path, id)}
-                />
-              ) : (
-                <span className="iii-cloud-add-val">{projectValue}</span>
-              )}
-            </DetailRow>
-          )}
-          {creatingProject ? (
-            <DetailRow label="First environment">
-              <NewProjectFields
-                part="env"
-                teams={teams}
-                value={{ ...np, team }}
-                onChange={setNp}
-                branch={base}
-                narrow={narrow}
-              />
-            </DetailRow>
-          ) : creatingEnv && envList.length === 0 && cp && open !== 'env' ? (
-            // A project with no environment yet: its first one is named here, as a new project's is.
-            <DetailRow label="First environment" note={envNote}>
-              <NewEnvironmentFields
-                project={cp}
-                copyFrom={[]}
-                baseBranch={project.default_branch}
-                value={newEnv}
-                onChange={setNe}
-              />
-            </DetailRow>
-          ) : open === 'env' ? (
-            envEditor
-          ) : (
-            <DetailRow
-              label="Environment"
-              changeLabel="Change environment"
-              onChange={toggle('env')}
-              note={
-                envProblem ? (
-                  <>
-                    <MarkIcon mark="warn" size="sm" decorative /> {envProblem}
-                  </>
-                ) : (
-                  envNote
-                )
-              }
-            >
-              <span className="iii-cloud-add-val">{envValue}</span>
-            </DetailRow>
-          )}
-          {open === 'file' ? (
-            fileEditor
-          ) : (
-            <DetailRow
-              label="Compose file"
-              changeLabel="Change compose file"
-              // The environment's own file not in this folder: the folder's one can still be picked instead.
-              onChange={files.length > 1 || (!file && !!env && files.length > 0) ? toggle('file') : undefined}
-              action={
-                noFile || unlisted ? (
-                  <span className="iii-cloud-add-acts">
-                    <StepLink disabled={!!actions.busy} onClick={reread}>
-                      Read again
-                    </StepLink>
-                    {noFile && fromGitHub && host.chat?.compose ? (
-                      <StepLink disabled={launching} onClick={writeIt}>
-                        Ask your agent to write it
-                      </StepLink>
-                    ) : null}
-                  </span>
-                ) : undefined
-              }
-              note={narrow && !noFile ? undefined : fileNoteText}
-            >
-              {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
-            </DetailRow>
-          )}
-          <DetailRow
-            label="If you ask an agent"
+      {isLive ? <Eyebrow>What this folder links to</Eyebrow> : null}
+      <section
+        className="iii-cloud-add-rows"
+        aria-label={isLive ? 'What this folder links to' : 'What goes to iii cloud'}
+      >
+        <NumRow
+          n="01"
+          label="Folder"
+          why="Read from this machine."
+          changeLabel="Change folder"
+          onChange={toStepOne}
+          note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
+        >
+          <PathMono path={tilde(project.path)} />
+          {changed ? (
+            <OpenInIde
+              host={host}
+              context={{ type: 'source-control', cwd: project.path }}
+              what="the uncommitted changes"
+            />
+          ) : null}
+        </NumRow>
+        {open === 'project' ? (
+          projectEditor
+        ) : (
+          <NumRow
+            n="02"
+            label="Project"
+            why="Where the app is built from this repository."
+            changeLabel="Change project"
+            onChange={changeProject && !needsTeam ? toggle('project') : undefined}
             action={
-              mode === 'worktree' ? (
-                <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
+              changeProject && !needsTeam && creatingProject && !cloudProjects.length ? (
+                <RowAction onClick={toggle('project')}>Change team</RowAction>
+              ) : undefined
+            }
+            note={needsTeam ? 'Choose the team the project belongs to.' : projectNote}
+          >
+            {needsTeam ? (
+              <Select
+                aria-label="Team"
+                placeholder="Choose a team"
+                value={undefined}
+                options={project.teams.map((t) => ({ value: t.id, label: t.name }))}
+                onChange={(id: string) => read(project.path, id)}
+              />
+            ) : (
+              <span className="iii-cloud-add-val">{projectValue}</span>
+            )}
+          </NumRow>
+        )}
+        {creatingProject ? (
+          <NumRow n="03" label="First environment" why="Production comes later, as a pull request." bare>
+            <NewProjectFields
+              part="env"
+              teams={teams}
+              value={{ ...np, team }}
+              onChange={setNp}
+              branch={base}
+              narrow={narrow}
+            />
+          </NumRow>
+        ) : creatingEnv && envList.length === 0 && cp && open !== 'env' ? (
+          // A project with no environment yet: its first one is named here, as a new project's is.
+          <NumRow n="03" label="First environment" why="Production comes later, as a pull request." note={envNote} bare>
+            <NewEnvironmentFields
+              project={cp}
+              copyFrom={[]}
+              baseBranch={project.default_branch}
+              value={newEnv}
+              onChange={setNe}
+            />
+          </NumRow>
+        ) : open === 'env' ? (
+          envEditor
+        ) : (
+          <NumRow
+            n="03"
+            label="Environment"
+            why="One live copy of the app, with its own address."
+            changeLabel="Change environment"
+            onChange={toggle('env')}
+            note={
+              envProblem ? (
+                <>
+                  <MarkIcon mark="warn" size="sm" decorative /> {envProblem}
+                </>
               ) : (
-                <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
+                envNote
               )
             }
-            note={
-              mode === 'checkout'
-                ? narrow
-                  ? 'It would change this folder directly.'
-                  : 'An agent would change the files in this folder directly, with no separate copy.'
-                : narrow && !changed
-                  ? undefined
-                  : copyNote
-            }
           >
-            {mode === 'checkout' ? 'It works in your own files' : 'It works in a separate copy of what is committed'}
-          </DetailRow>
-          {project.github_access === null ? null : (
-            <DetailRow label="GitHub">
-              <Where kind={project.github_access ? 'machine' : 'plain'}>
-                {project.github_access
-                  ? `iii cloud can see ${narrow ? 'it' : project.repository}`
-                  : `iii cloud can't see ${project.repository}`}
-              </Where>
-            </DetailRow>
-          )}
-        </div>
-      </SectionCard>
-      <SectionCard title="What happens next" flush>
+            <span className="iii-cloud-add-val">{envValue}</span>
+          </NumRow>
+        )}
+        {open === 'file' ? (
+          fileEditor
+        ) : (
+          <NumRow
+            n="04"
+            label="Compose file"
+            why="The file iii cloud runs."
+            changeLabel="Change compose file"
+            // The environment's own file not in this folder: the folder's one can still be picked instead.
+            onChange={files.length > 1 || (!file && !!env && files.length > 0) ? toggle('file') : undefined}
+            action={
+              noFile || unlisted ? (
+                <span className="iii-cloud-add-acts">
+                  <RowAction disabled={!!actions.busy} onClick={reread}>
+                    Read again
+                  </RowAction>
+                  {noFile && fromGitHub && host.chat?.compose && hasAgentContext(status) ? (
+                    <RowAction disabled={launching} onClick={writeIt}>
+                      Ask your agent to write it
+                    </RowAction>
+                  ) : null}
+                </span>
+              ) : undefined
+            }
+            note={narrow && !noFile ? undefined : fileNoteText}
+          >
+            {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
+          </NumRow>
+        )}
+        <NumRow
+          n="05"
+          label="Your agent"
+          why={mode === 'checkout' ? 'It would change this folder.' : 'It never edits your folder.'}
+          action={
+            mode === 'worktree' ? (
+              <RowAction onClick={() => setAskCheckout(true)}>Edit this folder instead</RowAction>
+            ) : (
+              <RowAction onClick={() => setMode('worktree')}>Use a separate copy instead</RowAction>
+            )
+          }
+          note={
+            mode === 'checkout'
+              ? narrow
+                ? 'It would change this folder directly.'
+                : 'An agent would change the files in this folder directly, with no separate copy.'
+              : narrow && !changed
+                ? undefined
+                : copyNote
+          }
+        >
+          {mode === 'checkout' ? 'It works in your own files' : 'It works in a separate copy of what is committed'}
+        </NumRow>
+      </section>
+      {gh}
+      <section className="iii-cloud-add-next" aria-label="What happens next">
+        <Eyebrow>What happens next</Eyebrow>
         <NextSteps steps={steps} />
-      </SectionCard>
+      </section>
       {errors}
       <ConfirmDialog
         open={askCheckout}

@@ -28,7 +28,7 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { Gauge, Monitor, Rocket, ScanText, ShieldCheck, Timer } from 'lucide-react'
+import { Gauge, Monitor, Rocket, ScanText, ShieldCheck, Timer } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { clearAllBrowserData, errorMessage } from '../lib/browser'
 import {
@@ -63,13 +63,20 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'screenshot_quality',
   'frame_density',
   'live_view_quality',
+  'live_view',
+  'live_view_ice_servers',
+  'live_view_max_kbps',
   'allowed_schemes',
   'max_snapshot_nodes',
+  'render_pdf_max_bytes',
+  'render_pdf_max_concurrent',
+  'render_pdf_timeout_ms',
   'default_origin_policy',
   'origin_policies',
   'allow_history_access',
   'allow_cookie_import',
   'allow_attach',
+  'allowed_proxies',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
   'allow_loopback',
@@ -91,11 +98,17 @@ const DEFAULTS = {
   screenshot_quality: 60,
   frame_density: 2,
   live_view_quality: 70,
+  live_view: 'screencast',
+  live_view_max_kbps: 25_000,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
+  render_pdf_max_bytes: 49_283_072,
+  render_pdf_max_concurrent: 2,
+  render_pdf_timeout_ms: 90_000,
   allow_history_access: true,
   allow_cookie_import: true,
   allow_attach: false,
+  allowed_proxies: [] as string[],
   scrapling: {
     security_mode: 'safe',
     chromium_executable: '',
@@ -126,7 +139,7 @@ const ENGINE_BINARY_PLACEHOLDER: Record<string, string> = {
   obscura: 'Auto-detect `obscura` on PATH',
 }
 const FRAME_DENSITY_HINT =
-  "Pixel density of the live view, 1-3. The default, 2, keeps text sharp in a phone's view. Every tab renders at this density, so expect about 10-15% more Chromium memory; on a small host running many agent tabs, set 1. Screenshots, PDFs, picks and act coordinates stay in CSS pixels. Applies when the browser next launches."
+  'From 1 to 3. Use 1 on small hosts with many tabs. Applies on next launch.'
 
 const FIELD_SECTION: Record<string, SectionId> = {
   engine: 'launch',
@@ -140,9 +153,15 @@ const FIELD_SECTION: Record<string, SectionId> = {
   screenshot_quality: 'viewport',
   frame_density: 'viewport',
   live_view_quality: 'viewport',
+  live_view: 'viewport',
+  live_view_ice_servers: 'viewport',
+  live_view_max_kbps: 'viewport',
   console_buffer: 'limits',
   network_buffer: 'limits',
   max_snapshot_nodes: 'limits',
+  render_pdf_max_bytes: 'limits',
+  render_pdf_max_concurrent: 'limits',
+  render_pdf_timeout_ms: 'limits',
   default_timeout_ms: 'behavior',
   max_timeout_ms: 'behavior',
   inactive_after_ms: 'behavior',
@@ -151,6 +170,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   origin_policies: 'access',
   allow_history_access: 'access',
   allow_cookie_import: 'access',
+  allowed_proxies: 'access',
   scrapling: 'scraping',
 }
 
@@ -512,17 +532,26 @@ function CheckField({
   )
 }
 
-function SchemesField({
+function CommaListField({
+  field,
+  label,
+  hint,
+  placeholder,
   value,
   error,
   onChange,
 }: {
+  field: 'allowed_schemes' | 'allowed_proxies'
+  label: string
+  hint: string
+  placeholder: string
   value: string[]
   error?: string
   onChange: (value: string[]) => void
 }) {
   const canonical = value.join(', ')
-  const errorId = error ? 'br-cfg-allowed_schemes-error' : undefined
+  const id = `br-cfg-${field}`
+  const errorId = error ? `${id}-error` : undefined
   const [draft, setDraft] = useState(canonical)
   const lastEmitted = useRef(canonical)
 
@@ -536,7 +565,7 @@ function SchemesField({
     setDraft(next)
     const parsed = next
       .split(',')
-      .map((scheme) => scheme.trim())
+      .map((item) => item.trim())
       .filter(Boolean)
     lastEmitted.current = parsed.join(', ')
     onChange(parsed)
@@ -544,20 +573,20 @@ function SchemesField({
 
   return (
     <Field
-      label={<label htmlFor="br-cfg-allowed_schemes">Allowed URL schemes</label>}
-      hint="Enter a comma-separated list without ://. Keep this list as narrow as your workflows allow."
+      label={<label htmlFor={id}>{label}</label>}
+      hint={hint}
       error={error ? <span id={errorId}>{error}</span> : undefined}
     >
       <Input
-        id="br-cfg-allowed_schemes"
-        name="allowed_schemes"
-        data-field="allowed_schemes"
+        id={id}
+        name={field}
+        data-field={field}
         className="br-cfg-input"
         value={draft}
         preserveCase
         spellCheck={false}
         autoComplete="off"
-        placeholder="http, https"
+        placeholder={placeholder}
         aria-invalid={Boolean(error)}
         aria-describedby={errorId}
         onChange={update}
@@ -569,6 +598,13 @@ function SchemesField({
       />
     </Field>
   )
+}
+
+/** A field's value as a list of strings, or the default when it holds none. */
+function stringList(value: unknown, fallback: readonly string[]): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [...fallback]
 }
 
 function SelectField({
@@ -703,10 +739,7 @@ function DefaultOriginPolicy({
       <div className="br-cfg-policy-head">
         <div>
           <h5>Fallback policy</h5>
-          <p>
-            Used when an exact origin or bare hostname does not have its own entry. Unspecified capabilities remain
-            allowed.
-          </p>
+          <p>For sites without their own rule. Unset means allowed.</p>
         </div>
       </div>
       <PolicyControls path={['default_origin_policy']} policy={policy} errors={errors} onChange={commit} />
@@ -815,7 +848,7 @@ function OriginPolicies({
   )
 }
 
-function ConfigSection({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function ConfigSection({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <SettingsSection className="br-cfg-section" title={title} description={description}>
       {children}
@@ -888,25 +921,23 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
     setBusy(true)
     setStatus(null)
     void clearAllBrowserData(iii)
-      .then((result) => setStatus(`Cleared. ${result.profileDir} was deleted; tabs reopen signed out.`))
-      .catch((error: unknown) => setStatus(`Clearing failed: ${errorMessage(error)}`))
+      .then(() => setStatus('Cleared. Tabs reopen signed out.'))
+      .catch((error: unknown) => setStatus(`Couldn't clear: ${errorMessage(error)}`))
       .finally(() => setBusy(false))
   }
   return (
     <ConfigSection
       title="Browser data"
-      description="Every regular tab shares one profile: cookies, logins, local storage, cache, and downloads."
     >
       <StatusPanel
         variant="alert"
         headline="Clear browser data"
         detail={
           <>
-            Signs every site out in every tab and deletes the downloads. Open tabs stay and reload into a clean
-            profile. Incognito tabs are closed. This cannot be undone.
+            Signs you out of every site and deletes downloads. This can't be undone.
             <div className="br-cfg-danger-action">
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
-                {busy ? 'Clearing…' : 'Clear browser data…'}
+                {busy ? 'Clearing' : 'Clear browser data'}
               </Button>
             </div>
           </>
@@ -921,7 +952,7 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
         open={confirming}
         onOpenChange={setConfirming}
         title="Clear all browser data?"
-        description="Every site is signed out in every tab, and the profile and downloads on disk are deleted. Tabs stay and reopen into a clean profile."
+        description="You'll be signed out of every site and downloads will be deleted. Tabs stay open."
         confirmLabel="Clear everything"
         onConfirm={clear}
       />
@@ -1003,12 +1034,12 @@ export function BrowserConfigEditor({
 
   /* The tab names the section; one lead line says what it covers. */
   const leads: Record<SectionId, string> = {
-    launch: 'How Chromium starts, where its data lives, and how many tabs stay live.',
-    viewport: 'The canvas new sessions open at, and how screenshots and the live view are captured.',
-    limits: 'How much live history and how large a page snapshot each tab keeps. Changes apply after saving.',
-    behavior: 'Timeouts, tab sleep, and the destinations a tab may open. Changes apply after saving.',
-    access: 'Sensitive browser data and permissions, by origin.',
-    scraping: 'The isolated Scrapling-compatible runtime.',
+    launch: 'How the browser starts.',
+    viewport: 'Page size and capture quality.',
+    limits: 'What each tab keeps in memory.',
+    behavior: 'Timeouts, tab sleep and allowed links.',
+    access: 'What sites may do and read.',
+    scraping: 'The separate scraping browser.',
   }
 
   return (
@@ -1018,7 +1049,7 @@ export function BrowserConfigEditor({
           <>
             <ConfigSection
               title="Browser process"
-              description="The engine and its binary apply the next time the browser process launches; the data directory is a startup setting."
+              description="Changes apply the next time the browser starts."
             >
               <SettingsList className="br-cfg-section-list">
                 <SelectField
@@ -1026,11 +1057,11 @@ export function BrowserConfigEditor({
                   label="Engine"
                   value={stringValue(value.engine) || DEFAULTS.engine}
                   options={[
-                    { value: 'chromium', label: 'Chromium — a system Chrome, Chromium, or Edge' },
-                    { value: 'lightpanda', label: 'Lightpanda — headless DOM + JavaScript engine, no browser install, no rendering' },
-                    { value: 'obscura', label: 'Obscura — headless engine with its own renderer, no browser install' },
+                    { value: 'chromium', label: 'Chromium — your Chrome, Chromium or Edge' },
+                    { value: 'lightpanda', label: 'Lightpanda — fast and light, no rendering' },
+                    { value: 'obscura', label: 'Obscura — light, with its own renderer' },
                   ]}
-                  hint="All speak the DevTools protocol. Lightpanda is a single binary that starts instantly on a fraction of Chrome's memory, but it does not lay out or paint pages: no live view (one text-only screenshot instead), no pick mode, no computed styles, no file:// pages. Obscura is a single binary that paints with its own engine, so the live view and screenshots work, but pages can render differently from Chrome, phone emulation only resizes the viewport, and file:// pages are refused."
+                  hint="Lightpanda has no live view or pick mode. Obscura may render pages differently from Chrome. Neither opens file:// pages."
                   error={fieldError(errors, 'engine')}
                   onChange={(next) => setString('engine', next)}
                 />
@@ -1044,7 +1075,7 @@ export function BrowserConfigEditor({
                     ENGINE_BINARY_PLACEHOLDER[stringValue(value.engine)] ??
                     'Auto-detect Chrome, Chromium, or Edge'
                   }
-                  hint="Use an absolute path only when auto-detection cannot find the intended binary."
+                  hint="Only needed if auto-detect can't find it."
                   error={fieldError(errors, 'executable')}
                   onChange={(next) => setString('executable', next)}
                 />
@@ -1053,15 +1084,14 @@ export function BrowserConfigEditor({
                   label="Browser data directory"
                   value={stringValue(value.data_dir)}
                   placeholder={DEFAULTS.data_dir}
-                  hint="Holds the profile (cookies, logins, storage), downloads, and the open-tab list that comes back after a restart. Relative paths resolve from the project root. Incognito tabs never write here."
+                  hint="Cookies, logins, downloads and open tabs. Relative to the project folder."
                   error={fieldError(errors, 'data_dir')}
                   onChange={(next) => setString('data_dir', next)}
                 />
               </SettingsList>
             </ConfigSection>
             <ConfigSection
-              title="Tab policy"
-              description="Launch settings apply the next time the browser process starts."
+              title="Tabs"
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1070,14 +1100,14 @@ export function BrowserConfigEditor({
                   value={value.max_sessions}
                   placeholder={DEFAULTS.max_sessions}
                   min={1}
-                  hint="Tabs with a page open at once. Opening one more puts the least recently used unwatched tab to sleep."
+                  hint="Beyond this, the oldest unwatched tab sleeps."
                   error={fieldError(errors, 'max_sessions')}
                   onChange={(next) => setNumber('max_sessions', next)}
                 />
                 <CheckField
                   field="headless"
                   label="Launch the browser headless"
-                  hint="Turn this off to open a visible browser window on the worker host."
+                  hint="Runs without a visible window."
                   value={value.headless}
                   fallback={DEFAULTS.headless}
                   error={fieldError(errors, 'headless')}
@@ -1086,7 +1116,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field="allow_attach"
                   label="Allow attaching to existing browsers"
-                  hint="Attached tabs can access the real browser profile and its signed-in sessions."
+                  hint="Attached tabs can use your real profile and logins."
                   value={value.allow_attach}
                   fallback={DEFAULTS.allow_attach}
                   error={fieldError(errors, 'allow_attach')}
@@ -1097,7 +1127,7 @@ export function BrowserConfigEditor({
                 <StatusPanel
                   variant="warn"
                   headline="Attach mode is enabled"
-                  detail="Only connect to browser instances you trust."
+                  detail="Only attach to browsers you trust."
                 />
               ) : null}
             </ConfigSection>
@@ -1108,8 +1138,7 @@ export function BrowserConfigEditor({
         {selection === 'viewport' ? (
           <>
             <ConfigSection
-              title="New session viewport"
-              description="These dimensions define the page coordinate space for screenshots, clicks, and scrolls."
+              title="New tab size"
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1143,14 +1172,42 @@ export function BrowserConfigEditor({
                     {numberValue(value.viewport_height, DEFAULTS.viewport_height)}
                   </span>
                 </div>
-                <p>Aspect-ratio preview for newly launched sessions.</p>
+                <p>Preview for new tabs.</p>
               </div>
             </ConfigSection>
             <ConfigSection
               title="Live view"
-              description="How sharp the streamed page is in the browser pane and the iii app's Browser, against the bandwidth each frame costs."
+              description="Sharper frames use more bandwidth."
             >
               <SettingsList className="br-cfg-section-list">
+                <SelectField
+                  field="live_view"
+                  label="Streaming"
+                  value={stringValue(value.live_view) || DEFAULTS.live_view}
+                  options={[
+                    { value: 'screencast', label: 'Screencast — JPEG frames' },
+                    { value: 'webrtc', label: 'Video — WebRTC (experimental)' },
+                  ]}
+                  hint="Video captures the tab inside Chromium and streams it peer-to-peer at up to 60 fps, with clicks, keys and hover sent back on the same connection; only the handshake goes through iii. Incognito tabs, attached browsers and the Lightpanda and Obscura engines keep the screencast. Applies when the browser next launches."
+                  error={fieldError(errors, 'live_view')}
+                  onChange={(next) => setString('live_view', next)}
+                />
+                {/* Shown while it has an error too, or a rejected value
+                    would hide behind the Screencast choice. */}
+                {stringValue(value.live_view) === 'webrtc' ||
+                fieldError(errors, 'live_view_max_kbps') ? (
+                  <NumberField
+                    field="live_view_max_kbps"
+                    label="Video bitrate cap (kbps)"
+                    value={value.live_view_max_kbps}
+                    placeholder={DEFAULTS.live_view_max_kbps}
+                    min={500}
+                    max={100_000}
+                    hint="Most one video stream may use, 500-100000. The stream adapts below it to what the network carries."
+                    error={fieldError(errors, 'live_view_max_kbps')}
+                    onChange={(next) => setNumber('live_view_max_kbps', next)}
+                  />
+                ) : null}
                 <NumberField
                   field="frame_density"
                   label="Frame density"
@@ -1165,20 +1222,19 @@ export function BrowserConfigEditor({
                 />
                 <NumberField
                   field="live_view_quality"
-                  label="Frame JPEG quality"
+                  label="Screencast JPEG quality"
                   value={value.live_view_quality}
                   placeholder={DEFAULTS.live_view_quality}
                   min={1}
                   max={100}
-                  hint="Use a value from 1 to 100. Lower values blur text edges first."
+                  hint="1 to 100. Lower blurs text first."
                   error={fieldError(errors, 'live_view_quality')}
                   onChange={(next) => setNumber('live_view_quality', next)}
                 />
               </SettingsList>
             </ConfigSection>
             <ConfigSection
-              title="Screenshot capture"
-              description="Balance image detail against artifact size and transfer time."
+              title="Screenshots"
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1188,7 +1244,7 @@ export function BrowserConfigEditor({
                   placeholder={DEFAULTS.screenshot_quality}
                   min={1}
                   max={100}
-                  hint="Use a value from 1 to 100. The default is tuned for compact diagnostic screenshots."
+                  hint="1 to 100. Higher is sharper and larger."
                   error={fieldError(errors, 'screenshot_quality')}
                   onChange={(next) => setNumber('screenshot_quality', next)}
                 />
@@ -1200,8 +1256,8 @@ export function BrowserConfigEditor({
         {selection === 'limits' ? (
           <>
             <ConfigSection
-              title="Live history buffers"
-              description="Each session keeps the most recent console and network events in memory."
+              title="Live history"
+              description="Recent console and network events each tab keeps."
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1225,8 +1281,8 @@ export function BrowserConfigEditor({
               </SettingsList>
             </ConfigSection>
             <ConfigSection
-              title="Snapshot budget"
-              description="Large pages are truncated after this many serialized accessibility nodes."
+              title="Page snapshots"
+              description="Large pages are cut off after this many nodes."
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1240,14 +1296,51 @@ export function BrowserConfigEditor({
                 />
               </SettingsList>
             </ConfigSection>
+            <ConfigSection
+              title="PDF rendering"
+              description="Limits for drawing one page from PDF bytes."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <NumberField
+                  field="render_pdf_max_bytes"
+                  label="Maximum PDF size (bytes)"
+                  value={value.render_pdf_max_bytes}
+                  placeholder={DEFAULTS.render_pdf_max_bytes}
+                  min={1}
+                  hint={`Currently ${formatBytes(numberValue(value.render_pdf_max_bytes, DEFAULTS.render_pdf_max_bytes))}.`}
+                  error={fieldError(errors, 'render_pdf_max_bytes')}
+                  onChange={(next) => setNumber('render_pdf_max_bytes', next)}
+                />
+                <NumberField
+                  field="render_pdf_max_concurrent"
+                  label="Maximum concurrent renders"
+                  value={value.render_pdf_max_concurrent}
+                  placeholder={DEFAULTS.render_pdf_max_concurrent}
+                  min={1}
+                  hint="Each render holds a slot from decoding through cleanup."
+                  error={fieldError(errors, 'render_pdf_max_concurrent')}
+                  onChange={(next) => setNumber('render_pdf_max_concurrent', next)}
+                />
+                <NumberField
+                  field="render_pdf_timeout_ms"
+                  label="Render timeout (ms)"
+                  value={value.render_pdf_timeout_ms}
+                  placeholder={DEFAULTS.render_pdf_timeout_ms}
+                  min={1}
+                  hint="Includes queueing, browser startup, loading and capture."
+                  error={fieldError(errors, 'render_pdf_timeout_ms')}
+                  onChange={(next) => setNumber('render_pdf_timeout_ms', next)}
+                />
+              </SettingsList>
+            </ConfigSection>
           </>
         ) : null}
 
         {selection === 'behavior' ? (
           <>
             <ConfigSection
-              title="Operation timeouts"
-              description="Callers may request a shorter timeout, but never one above the configured ceiling."
+              title="Timeouts"
+              description="Calls can ask for less time, never more than the maximum."
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1280,16 +1373,16 @@ export function BrowserConfigEditor({
               </SettingsList>
             </ConfigSection>
             <ConfigSection
-              title="Navigation policy"
-              description="Only URLs using these schemes can be opened by browser::navigate."
+              title="Allowed links"
+              description="Tabs can only open URLs with these schemes."
             >
               <SettingsList className="br-cfg-section-list">
-                <SchemesField
-                  value={
-                    Array.isArray(value.allowed_schemes)
-                      ? value.allowed_schemes.filter((scheme): scheme is string => typeof scheme === 'string')
-                      : [...DEFAULTS.allowed_schemes]
-                  }
+                <CommaListField
+                  field="allowed_schemes"
+                  label="Allowed URL schemes"
+                  hint="Comma-separated, without ://. Keep it short."
+                  placeholder="http, https"
+                  value={stringList(value.allowed_schemes, DEFAULTS.allowed_schemes)}
                   error={fieldError(errors, 'allowed_schemes')}
                   onChange={(schemes) => onChange({ ...value, allowed_schemes: schemes })}
                 />
@@ -1302,13 +1395,12 @@ export function BrowserConfigEditor({
           <>
             <ConfigSection
               title="Sensitive browser data"
-              description="These switches apply to every session and caller unless the capability is disabled here."
             >
               <SettingsList className="br-cfg-section-list">
                 <CheckField
                   field="allow_history_access"
                   label="Expose visited-page history"
-                  hint="Allows browser::history::list to return the session's visited pages."
+                  hint="Lets callers list the pages a tab visited."
                   value={value.allow_history_access}
                   fallback={DEFAULTS.allow_history_access}
                   error={fieldError(errors, 'allow_history_access')}
@@ -1317,7 +1409,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field="allow_cookie_import"
                   label="Allow cookie imports"
-                  hint="Allows browser::cookies::set to import cookies into a session."
+                  hint="Lets callers add cookies to a tab."
                   value={value.allow_cookie_import}
                   fallback={DEFAULTS.allow_cookie_import}
                   error={fieldError(errors, 'allow_cookie_import')}
@@ -1326,8 +1418,24 @@ export function BrowserConfigEditor({
               </SettingsList>
             </ConfigSection>
             <ConfigSection
-              title="Origin permissions"
-              description="Exact origins take precedence over bare hostnames, followed by the fallback policy. Missing decisions allow the capability."
+              title="Private tab proxies"
+              description="An incognito tab opened with proxy uses one of these. Empty refuses every proxy."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <CommaListField
+                  field="allowed_proxies"
+                  label="Allowed proxies"
+                  hint="Comma-separated scheme://host:port (http, https, socks4, socks5), no credentials. Callers can pick only these."
+                  placeholder="socks5://127.0.0.1:1080"
+                  value={stringList(value.allowed_proxies, DEFAULTS.allowed_proxies)}
+                  error={fieldError(errors, 'allowed_proxies')}
+                  onChange={(proxies) => onChange({ ...value, allowed_proxies: proxies })}
+                />
+              </SettingsList>
+            </ConfigSection>
+            <ConfigSection
+              title="Site permissions"
+              description="Exact origins win over hostnames, then the fallback applies."
             >
               <DefaultOriginPolicy value={value} errors={errors} onChange={onChange} />
               <OriginPolicies value={value} errors={errors} onChange={onChange} />
@@ -1338,8 +1446,8 @@ export function BrowserConfigEditor({
         {selection === 'scraping' ? (
           <div data-field="scrapling" tabIndex={-1}>
             <ConfigSection
-              title="Native runtime"
-              description="The scraping runtime is isolated from interactive browser sessions and has its own Chromium and network policy."
+              title="Runtime"
+              description="Separate from your browser tabs, with its own Chromium."
             >
               <SettingsList className="br-cfg-section-list">
                 <SelectField
@@ -1349,14 +1457,14 @@ export function BrowserConfigEditor({
                   options={[
                     {
                       value: 'safe',
-                      label: 'Safe — bounded adaptive storage',
+                      label: 'Safe — storage has a limit',
                     },
                     {
                       value: 'compat',
-                      label: 'Compat — unbounded adaptive storage',
+                      label: 'Compat — no storage limit',
                     },
                   ]}
-                  hint="Compat is only available on supported Linux x86_64 or arm64 builds."
+                  hint="Compat needs Linux on x86_64 or arm64."
                   error={fieldError(errors, ['scrapling', 'security_mode'])}
                   onChange={(next) => setNestedString('scrapling', 'security_mode', next)}
                 />
@@ -1365,14 +1473,14 @@ export function BrowserConfigEditor({
                   label="Scraping Chromium executable"
                   value={stringValue(asObject(value.scrapling).chromium_executable)}
                   placeholder="Auto-detect Chromium"
-                  hint="Independent from the executable used by interactive sessions."
+                  hint="Separate from your browser tabs' executable."
                   error={fieldError(errors, ['scrapling', 'chromium_executable'])}
                   onChange={(next) => setNestedString('scrapling', 'chromium_executable', next)}
                 />
                 <CheckField
                   field={['scrapling', 'allow_loopback']}
                   label="Allow loopback targets"
-                  hint="Permit scraping requests to localhost and other loopback addresses. Keep this off for shared workers."
+                  hint="Lets scraping reach localhost. Keep off on shared workers."
                   value={asObject(value.scrapling).allow_loopback}
                   fallback={DEFAULTS.scrapling.allow_loopback}
                   error={fieldError(errors, ['scrapling', 'allow_loopback'])}
@@ -1383,14 +1491,14 @@ export function BrowserConfigEditor({
                 <StatusPanel
                   variant="warn"
                   headline="Compat mode"
-                  detail="Compat removes the adaptive-storage quota and is rejected on unsupported targets."
+                  detail="Storage has no limit in Compat mode."
                 />
               ) : null}
             </ConfigSection>
 
             <ConfigSection
               title="Fetch defaults"
-              description="Defaults used when a browser::* scraping call does not supply its own value."
+              description="Used when a call doesn't set its own."
             >
               <SettingsList className="br-cfg-section-list">
                 <TextField
@@ -1410,14 +1518,14 @@ export function BrowserConfigEditor({
                   label="Proxy URL"
                   value={stringValue(asObject(asObject(value.scrapling).defaults).proxy)}
                   placeholder="Direct connection"
-                  hint="Leave empty to connect without a proxy."
+                  hint="Empty connects directly."
                   error={fieldError(errors, ['scrapling', 'defaults', 'proxy'])}
                   onChange={(next) => setDeepString('scrapling', 'defaults', 'proxy', next)}
                 />
                 <CheckField
                   field={['scrapling', 'defaults', 'headless']}
                   label="Run fetches headless"
-                  hint="Launch native browser-backed fetches without a visible window."
+                  hint="Fetches run without a visible window."
                   value={asObject(asObject(value.scrapling).defaults).headless}
                   fallback={DEFAULTS.scrapling.defaults.headless}
                   error={fieldError(errors, ['scrapling', 'defaults', 'headless'])}
@@ -1426,7 +1534,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field={['scrapling', 'defaults', 'network_idle']}
                   label="Wait for network idle"
-                  hint="Wait for late network activity before returning browser-backed fetches."
+                  hint="Waits for late network requests before returning."
                   value={asObject(asObject(value.scrapling).defaults).network_idle}
                   fallback={DEFAULTS.scrapling.defaults.network_idle}
                   error={fieldError(errors, ['scrapling', 'defaults', 'network_idle'])}
@@ -1435,7 +1543,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field={['scrapling', 'defaults', 'include_html']}
                   label="Include source HTML"
-                  hint="Return raw HTML alongside extracted content by default."
+                  hint="Returns raw HTML with the extracted content."
                   value={asObject(asObject(value.scrapling).defaults).include_html}
                   fallback={DEFAULTS.scrapling.defaults.include_html}
                   error={fieldError(errors, ['scrapling', 'defaults', 'include_html'])}
@@ -1445,8 +1553,7 @@ export function BrowserConfigEditor({
             </ConfigSection>
 
             <ConfigSection
-              title="Capacity and adaptive storage"
-              description="Bound concurrent work, retained sessions, and the adaptive selector database."
+              title="Capacity and storage"
             >
               <SettingsList className="br-cfg-section-list">
                 <NumberField
@@ -1454,7 +1561,7 @@ export function BrowserConfigEditor({
                   label="Maximum bulk concurrency"
                   value={asObject(value.scrapling).max_bulk_concurrency}
                   placeholder={DEFAULTS.scrapling.max_bulk_concurrency}
-                  hint="Maximum concurrent requests inside one bulk operation."
+                  hint="Requests at once in one bulk call."
                   error={fieldError(errors, ['scrapling', 'max_bulk_concurrency'])}
                   onChange={(next) => setNestedNumber('scrapling', 'max_bulk_concurrency', next)}
                 />
@@ -1463,7 +1570,7 @@ export function BrowserConfigEditor({
                   label="Maximum scraping sessions"
                   value={asObject(value.scrapling).max_sessions}
                   placeholder={DEFAULTS.scrapling.max_sessions}
-                  hint="Independent from interactive browser sessions."
+                  hint="Separate from your browser tabs."
                   error={fieldError(errors, ['scrapling', 'max_sessions'])}
                   onChange={(next) => setNestedNumber('scrapling', 'max_sessions', next)}
                 />
@@ -1472,7 +1579,7 @@ export function BrowserConfigEditor({
                   label="Session idle timeout (seconds)"
                   value={asObject(value.scrapling).session_idle_timeout_s}
                   placeholder={DEFAULTS.scrapling.session_idle_timeout_s}
-                  hint="Startup setting for reclaiming inactive scraping sessions."
+                  hint="Applies after a restart."
                   error={fieldError(errors, ['scrapling', 'session_idle_timeout_s'])}
                   onChange={(next) => setNestedNumber('scrapling', 'session_idle_timeout_s', next)}
                 />
@@ -1493,7 +1600,7 @@ export function BrowserConfigEditor({
                     DEFAULTS.scrapling.adaptive_storage_path,
                   )}
                   placeholder={DEFAULTS.scrapling.adaptive_storage_path}
-                  hint="Startup setting. Relative paths resolve from the project root."
+                  hint="Relative to the project folder. Applies after a restart."
                   error={fieldError(errors, ['scrapling', 'adaptive_storage_path'])}
                   onChange={(next) => setNestedString('scrapling', 'adaptive_storage_path', next)}
                 />
@@ -1502,13 +1609,12 @@ export function BrowserConfigEditor({
 
             <ConfigSection
               title="Agent guidance"
-              description="Whether the worker teaches agents its scraping surface via the system prompt."
             >
               <SettingsList className="br-cfg-section-list">
                 <CheckField
                   field={['scrapling', 'inject_guidance']}
-                  label="Inject scraping guidance into agent system prompts"
-                  hint="Hot-applies on save: turning this off disposes the pre-generate hook observer immediately, without a worker restart."
+                  label="Teach agents to scrape"
+                  hint="Adds scraping tips to agent prompts. Applies on save."
                   value={asObject(value.scrapling).inject_guidance}
                   fallback={DEFAULTS.scrapling.inject_guidance}
                   error={fieldError(errors, ['scrapling', 'inject_guidance'])}
@@ -1596,8 +1702,8 @@ export function BrowserConfigForm(props: ConfigFormProps & { iii?: ExtensionIii 
       {props.errors && props.errors.size > 0 ? (
         <StatusPanel
           variant="alert"
-          headline="Configuration needs attention"
-          detail={`${props.errors.size} validation ${props.errors.size === 1 ? 'error is' : 'errors are'} marked in the form.`}
+          headline="Fix the marked fields"
+          detail={`${props.errors.size} ${props.errors.size === 1 ? 'field needs' : 'fields need'} a change.`}
           className="br-cfg-status"
         />
       ) : null}

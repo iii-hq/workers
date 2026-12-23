@@ -37,16 +37,34 @@ use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel}
 /// becomes, in place, its `<attachment>` text block naming
 /// `session::read-attachment` for `session_id`, and `{"type":"image"}` blocks
 /// lose their `attachment_id` link (the inline bytes stay), recursing into
-/// `function_result` blocks. The `Value` twin of
-/// [`crate::types::content::ContentBlock::strip_files`]: both produce the same
-/// blocks, file for file.
+/// `function_result` blocks. What a person sent also loses its blank text.
+/// The `Value` twin of
+/// [`crate::types::message::AgentMessage::strip_file_blocks`]: both produce
+/// the same blocks, file for file.
 pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
+        let sent = matches!(message["role"].as_str(), Some("user" | "custom"));
         if let Some(content) = message.get_mut("content") {
+            if sent {
+                drop_blank_text(content);
+            }
             let mut twins = std::collections::HashSet::new();
             collect_image_twins(content, &mut twins);
             strip_file_blocks_in_content(content, session_id, &twins);
         }
+    }
+}
+
+/// The `Value` twin of
+/// [`crate::types::content::ContentBlock::drop_blank_text`].
+fn drop_blank_text(content: &mut Value) {
+    let Some(blocks) = content.as_array_mut() else {
+        return;
+    };
+    let blank =
+        |b: &Value| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.trim().is_empty());
+    if blocks.iter().any(|b| !blank(b)) {
+        blocks.retain(|b| !blank(b));
     }
 }
 
@@ -210,6 +228,11 @@ pub struct ChatOutcome {
     pub retried_usage: Option<crate::types::event::Usage>,
 }
 
+/// The router's code for a provider's own permanent error event.
+const PROVIDER_REJECTED: &str = "router/provider_rejected";
+/// A provider's code for a request it refused before sending it.
+const PROVIDER_INVALID_REQUEST: &str = "provider/invalid_request";
+
 impl ChatOutcome {
     /// The provider refused the request before it took it: a sign-in, rate
     /// or context-size refusal that came alone, with no output and no usage
@@ -217,6 +240,32 @@ impl ChatOutcome {
     /// none). It spent nothing, so it releases its budget reservation instead
     /// of charging it.
     pub fn refused_before_generation(&self) -> bool {
+        self.failed_with_nothing_produced()
+            && matches!(
+                self.error.as_ref().and_then(|error| error.kind),
+                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
+            )
+    }
+
+    /// The provider refused the request as invalid before producing anything:
+    /// a permanent refusal that came alone, with no output and no usage, from
+    /// the provider itself (its error before the stream opened, or its own
+    /// refusal before sending). On a provider-native JSON step it is the
+    /// schema the provider will not take. The router's own permanent errors
+    /// (a stream past its time limit, which the provider may have run) carry
+    /// other codes and are not refusals.
+    pub fn refused_as_invalid(&self) -> bool {
+        self.failed_with_nothing_produced()
+            && self.error.as_ref().is_some_and(|error| {
+                error.kind == Some(ErrorKind::Permanent)
+                    && matches!(
+                        error.code.as_deref(),
+                        Some(PROVIDER_REJECTED | PROVIDER_INVALID_REQUEST)
+                    )
+            })
+    }
+
+    fn failed_with_nothing_produced(&self) -> bool {
         !self.ok
             && !self.streamed
             && self.retried_usage.is_none()
@@ -226,10 +275,6 @@ impl ChatOutcome {
                 .as_ref()
                 .is_none_or(|usage| *usage == crate::types::event::Usage::default())
             && self.message.content.is_empty()
-            && matches!(
-                self.error.as_ref().and_then(|error| error.kind),
-                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
-            )
     }
 }
 
@@ -1529,6 +1574,40 @@ mod attachment_strip_tests {
         strip_file_blocks(&mut again, Some("s_1"));
         assert_eq!(again, wire);
     }
+
+    #[test]
+    fn a_picture_sent_with_no_words_reaches_the_model_without_its_blank_text() {
+        let image = ContentBlock::Image {
+            mime: "image/png".into(),
+            data: "iVBORw0KGgo=".into(),
+            attachment_id: None,
+        };
+        let sent = |content: Vec<ContentBlock>| {
+            AgentMessage::User(UserMessage {
+                role: UserRoleTag::User,
+                content,
+                timestamp: 1,
+            })
+        };
+        // As a transcript written before the harness dropped it holds it.
+        let stored = sent(vec![ContentBlock::text(""), image.clone()]);
+        let expected = serde_json::to_value(sent(vec![image])).unwrap();
+        let mut wire = vec![serde_json::to_value(&stored).unwrap()];
+        strip_file_blocks(&mut wire, Some("s_1"));
+        assert_eq!(wire[0], expected);
+        let mut typed = stored;
+        typed.strip_file_blocks(Some("s_1"));
+        assert_eq!(serde_json::to_value(&typed).unwrap(), expected);
+
+        // A message of nothing but blank text keeps it, and an assistant's
+        // blocks are not touched.
+        let blank =
+            json!({"role": "user", "content": [{"type": "text", "text": " "}], "timestamp": 1});
+        let reply = json!({"role": "assistant", "content": [{"type": "text", "text": ""}, {"type": "function_call", "id": "c", "function_id": "a::b", "arguments": {}}]});
+        let mut kept = vec![blank.clone(), reply.clone()];
+        strip_file_blocks(&mut kept, Some("s_1"));
+        assert_eq!(kept, [blank, reply]);
+    }
 }
 
 #[cfg(test)]
@@ -1799,6 +1878,106 @@ mod error_contract_tests {
     /// usage limit, context too large) charging its worst-case reservation
     /// to the run's ceiling, while a failure that may have generated (a frame
     /// arrived first, output or usage came back) still does.
+    /// A permanent refusal with nothing produced is a refusal of the request
+    /// itself (a native JSON schema the provider will not take); output,
+    /// usage, a frame first or another kind is not.
+    #[test]
+    fn only_a_lone_permanent_refusal_is_refused_as_invalid() {
+        let coded =
+            |code: &str, kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+                let mut terminal = error_message(None);
+                terminal.error_kind = Some(kind);
+                edit(&mut terminal);
+                let response = Ok(json!({
+                    "ok": false,
+                    "error": { "code": code, "message": "m" }
+                }));
+                let (failed, message, error) =
+                    settle_outcome(Some(terminal), None, &response, "anthropic", "claude");
+                ChatOutcome {
+                    generation_id: None,
+                    ok: !failed,
+                    stop_reason: Some(message.stop_reason),
+                    message,
+                    error,
+                    streamed,
+                    retried_usage: None,
+                }
+            };
+        let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+            coded("router/provider_rejected", kind, streamed, edit)
+        };
+        let none = |_: &mut AssistantMessage| {};
+        assert!(outcome(ErrorKind::Permanent, false, &none).refused_as_invalid());
+        // A provider's own refusal before sending counts too.
+        assert!(
+            coded(
+                "provider/invalid_request",
+                ErrorKind::Permanent,
+                false,
+                &none
+            )
+            .refused_as_invalid()
+        );
+        // The router's own permanent errors do not: a stream past its time
+        // limit may have run at the provider.
+        for code in [
+            "router/stream_timeout",
+            "router/stream_incomplete",
+            "router/not_configured",
+        ] {
+            assert!(
+                !coded(code, ErrorKind::Permanent, false, &none).refused_as_invalid(),
+                "{code}"
+            );
+        }
+        assert!(!outcome(ErrorKind::Permanent, true, &none).refused_as_invalid());
+        for kind in [
+            ErrorKind::Transient,
+            ErrorKind::AuthExpired,
+            ErrorKind::RateLimited,
+            ErrorKind::ContextOverflow,
+        ] {
+            assert!(
+                !outcome(kind, false, &none).refused_as_invalid(),
+                "{kind:?}"
+            );
+        }
+        let with_text = |m: &mut AssistantMessage| {
+            m.content = vec![crate::types::content::ContentBlock::Text {
+                text: "partial".into(),
+            }]
+        };
+        assert!(!outcome(ErrorKind::Permanent, false, &with_text).refused_as_invalid());
+    }
+
+    /// A provider's own refusal before sending (`refuse_unsendable`) reaches
+    /// the harness as a failed dispatch carrying its code, with the router's
+    /// permanent terminal frame giving the kind: a refusal as invalid.
+    #[test]
+    fn a_provider_refusal_on_a_failed_dispatch_is_refused_as_invalid() {
+        let mut terminal = error_message(None);
+        terminal.error_kind = Some(ErrorKind::Permanent);
+        let response = Err(Error::Remote {
+            code: "provider/invalid_request".into(),
+            message: "response_format without a schema".into(),
+            stacktrace: None,
+        });
+        let (failed, message, error) =
+            settle_outcome(Some(terminal), None, &response, "anthropic", "claude");
+        let outcome = ChatOutcome {
+            generation_id: None,
+            ok: !failed,
+            stop_reason: Some(message.stop_reason),
+            message,
+            error,
+            streamed: false,
+            retried_usage: None,
+        };
+        assert!(outcome.refused_as_invalid());
+        assert!(!outcome.refused_before_generation());
+    }
+
     #[test]
     fn only_a_lone_refusal_is_refused_before_generation() {
         let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {

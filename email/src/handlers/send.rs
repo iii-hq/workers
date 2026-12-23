@@ -5,6 +5,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::configuration::ConfigCell;
+use crate::provider::credential::login_with_refresh;
 use crate::provider::smtp::{Attachment, AttachmentSource};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,14 +97,22 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     }
                 }
 
-                let cred = match smtp_cfg.credential() {
-                    Some(cred) => cred,
-                    None => crate::provider::fetch_vault_credential(&iii, &req.account, "smtp").await?,
-                };
-
-                let message_id = crate::provider::smtp::send(
-                    &acct.from, smtp_cfg, &cred, req, cfg.limits.send_timeout_ms,
-                ).await?;
+                let timeout_ms = cfg.limits.send_timeout_ms;
+                let message_id = login_with_refresh(
+                    &req.account,
+                    "E620",
+                    smtp_cfg.credential(),
+                    smtp_cfg.username.as_deref(),
+                    || crate::provider::fetch_vault_credential(&iii, &req.account, "smtp"),
+                    |cred| {
+                        let req = &req;
+                        async move {
+                            crate::provider::smtp::send(&acct.from, smtp_cfg, &cred, req, timeout_ms)
+                                .await
+                        }
+                    },
+                )
+                .await?;
 
                 Ok::<_, Error>(SendResp { message_id })
             }
@@ -111,7 +120,8 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         .description(
             "Send an email via the account's SMTP transport; provide `html`, `text` or both. \
              The SMTP login comes from the account's `smtp.username` / `smtp.password` \
-             configuration, else from `auth::get_token` under provider key `email::<account>`.",
+             configuration, else from `auth::get_token` under provider key `email::<account>` \
+             (a password, or an OAuth access token sent with XOAUTH2).",
         ),
     );
 }

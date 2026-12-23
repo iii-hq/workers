@@ -69,7 +69,7 @@ import {
   RefreshCw,
   SquareTerminal,
   Table2,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TEST_STAGE_LABELS } from '../configuration/connection'
 import { ALL, type Capabilities, MIN_VERSION_HINT, probe } from '../lib/capabilities'

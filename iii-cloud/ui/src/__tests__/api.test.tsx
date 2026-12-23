@@ -149,6 +149,27 @@ describe('cloudWrite', () => {
     expect(keys).toEqual(['once', 'once'])
   })
 
+  it('a variable set or deleted reads the status again once the write settles, a failed one too; other writes do not', async () => {
+    let answer: () => unknown = () => ({ status: 200, body: {} })
+    const h = fakeHost(base, { 'iii-cloud::api::write': () => answer() })
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    await cloudWrite(h.host, base, ENV.id, 'POST', '/domains', { hostname: 'a.example.com' })
+    await flush()
+    expect(reads()).toBe(0)
+    await cloudWrite(h.host, base, ENV.id, 'PUT', '/variables/A', { type: 'variable', value: 'v' })
+    await flush()
+    expect(reads()).toBe(1)
+    await cloudWrite(h.host, base, ENV.id, 'DELETE', '/variables/A?confirm=A')
+    await flush()
+    expect(reads()).toBe(2)
+    answer = () => {
+      throw new Error("iii cloud answered with something this worker can't read.")
+    }
+    await cloudWrite(h.host, base, ENV.id, 'PUT', '/variables/B', { type: 'variable', value: 'v' }).catch(() => {})
+    await flush()
+    expect(reads()).toBe(3)
+  })
+
   it("the SDK's invocation timeout reaches the person in plain words", async () => {
     const h = fakeHost(base, {
       'iii-cloud::api::write': () => {

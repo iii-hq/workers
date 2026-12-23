@@ -3,9 +3,14 @@
 //! Boot sequence:
 //!   1. Parse CLI. An optional `--config` YAML file is only a SEED for the
 //!      first registration; the authoritative config lives in the
-//!      `configuration` worker.
+//!      `configuration` worker. A seed that cannot be read, parsed or
+//!      validated is decided once connected (step 3).
 //!   2. Connect to the local iii engine over WebSocket.
-//!   3. Register the config schema (+ seed) with the `configuration` worker
+//!   3. A `--config` seed that did not load: with an entry already stored
+//!      (a restart) it is skipped with a warning; with none stored (a first
+//!      boot), or none readable, boot aborts, since registering would seed
+//!      the built-in defaults, not the operator's floor or policy.
+//!      Register the config schema (+ seed) with the `configuration` worker
 //!      and fetch the authoritative, env-expanded value. `configuration`
 //!      is a required boot dependency: a failed register/fetch aborts
 //!      startup — the gate must run on a known, authoritative policy
@@ -68,6 +73,41 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
+/// What `--config` gave the first registration.
+enum Seed {
+    /// No `--config`.
+    None,
+    Loaded(config::WorkerConfig),
+    /// A seed that could not be read, parsed or validated: whether boot goes
+    /// on depends on what is stored.
+    Failed {
+        path: String,
+        error: String,
+    },
+}
+
+/// Load the `--config` seed. A seed that fails to read, parse or validate
+/// is `Seed::Failed`, decided once connected.
+fn load_seed(path: &str) -> Seed {
+    match config::WorkerConfig::from_file(path) {
+        Ok(seed) => {
+            tracing::info!(path = %path, "loaded seed config for initial registration");
+            Seed::Loaded(seed)
+        }
+        Err(error) => {
+            tracing::warn!(
+                path = %path,
+                error = %error,
+                "failed to load seed config; booting only if a configuration entry is already stored"
+            );
+            Seed::Failed {
+                path: path.to_string(),
+                error,
+            }
+        }
+    }
+}
+
 /// The siblings' events this worker cleans up after.
 const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
 const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
@@ -89,6 +129,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // A `--config` file only SEEDS the first registration (the
+    // authoritative value comes from the configuration worker). The seed IS
+    // env-expanded (`${VAR}`). A seed that fails to load is decided once
+    // connected.
+    let seed = match cli.config.as_deref() {
+        Some(path) => load_seed(path),
+        None => Seed::None,
+    };
+
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
@@ -97,25 +146,27 @@ async fn main() -> Result<()> {
         },
     ));
 
-    // A `--config` file only SEEDS the first registration; a failed parse
-    // WARNS and falls through to None (the authoritative value comes from
-    // the configuration worker). The seed IS env-expanded (`${VAR}`).
-    let seed = match cli.config.as_deref() {
-        Some(path) => match config::WorkerConfig::from_file(path) {
-            Ok(c) => {
-                tracing::info!(path = %path, "loaded seed config for initial registration");
-                Some(c)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    path = %path,
-                    error = %e,
-                    "failed to load seed config; relying on the stored configuration entry"
+    // An explicit seed that did not load must not let the first boot seed
+    // the built-in defaults: that is a gate without the floor or policy the
+    // file was for. A stored entry is authoritative on a restart anyway.
+    let seed = match seed {
+        Seed::None => None,
+        Seed::Loaded(seed) => Some(seed),
+        Seed::Failed { path, error } => {
+            let stored = configuration::config_is_stored(&iii)
+                .await
+                .map_err(anyhow::Error::msg)
+                .with_context(|| {
+                    format!("the seed config {path} could not be loaded ({error}), and whether a configuration entry is stored could not be read")
+                })?;
+            if !stored {
+                anyhow::bail!(
+                    "the seed config {path} could not be loaded ({error}), and no approval-gate configuration entry is stored yet: booting would seed the built-in defaults. Fix the file, or start without --config."
                 );
-                None
             }
-        },
-        None => None,
+            tracing::warn!(path = %path, "seed config skipped; the stored configuration entry stays");
+            None
+        }
     };
 
     // Register the schema (+ optional seed) and fetch the authoritative,
@@ -128,6 +179,17 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
+    // A stored entry wins over a seed; on a restart a seed that asks for a
+    // different floor or policy is not applied, and an operator should know.
+    if let Some(seed) = &seed
+        && (seed.never != cfg.never
+            || seed.always_ask != cfg.always_ask
+            || seed.policy != cfg.policy)
+    {
+        tracing::warn!(
+            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
+        );
+    }
 
     // Event functions first: the handlers call them through the emitter.
     events::register_functions(&iii);

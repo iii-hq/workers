@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "harness"
-version = "1.16.0"
+version = "1.27.1"
 edition = "2024"
 publish = false
 
@@ -27,6 +27,8 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 # Judge routing keys (`iii.judge.provider` baggage, provider-name check).
 judge-contract = { path = "../crates/judge-contract" }
+# The accounts contract's wire types; the rest of the crate is for owners.
+iii-harness-accounts = { path = "../crates/harness-accounts", default-features = false }
 # Worker-side injectable console UI (content function + `ade::ui::asset`
 # observers + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
@@ -59,6 +61,8 @@ whatlang = "0.18"
 regex = "1"
 
 [dev-dependencies]
+# A whole owner, for the tests of harness::accounts::*.
+iii-harness-accounts = { path = "../crates/harness-accounts" }
 tokio-tungstenite = "0.28"
 opentelemetry_sdk = { version = "0.32", features = ["testing"] }
 serde_json = "1"

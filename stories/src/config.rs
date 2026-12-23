@@ -15,7 +15,7 @@ pub type ConfigCell = Arc<RwLock<StoriesConfig>>;
 
 pub const CONFIG_ID: &str = "stories";
 pub const CONFIG_NAME: &str = "Stories";
-pub const CONFIG_DESCRIPTION: &str = "Which workspaces hold story files, where snapshots are kept, and how headless renders reach the console.";
+pub const CONFIG_DESCRIPTION: &str = "Story workspaces and snapshot storage.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectConfig {

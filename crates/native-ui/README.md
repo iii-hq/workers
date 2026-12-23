@@ -17,6 +17,10 @@ should take into their `Cargo.lock`.
 iii-native-ui = { path = "../crates/native-ui" }
 ```
 
+The worker also lists `ui-runtime` among the `dependencies` of its
+`iii.worker.yaml`: an iPhone or iPad runs the app's bundle through it (the
+SOP's "Depend on `ui-runtime`").
+
 ## Usage
 
 ```rust

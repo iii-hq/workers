@@ -92,6 +92,24 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
 }
 
 #[tokio::test]
+async fn an_agent_that_exits_right_after_its_answer_completes_the_turn() {
+    let script = json!({"prompts": [{"updates": [msg("done")], "exit_after_end": 0}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    // A slow writer keeps the loop busy while the answer and the exit land.
+    s.host
+        .delay_state("session::append", "", Duration::from_millis(200), 64);
+    for n in 1..=8 {
+        let turn = format!("t{n}");
+        s.turn("s1", &turn, json!({})).await.unwrap();
+        let completed = s.completed("s1", &turn).await;
+        assert_eq!(completed["status"], "completed", "{completed}");
+        let assistant = entry(&s, "s1", &format!("e_{turn}_1_assistant")).unwrap();
+        assert_eq!(assistant["message"]["stop_reason"], "end", "{assistant}");
+    }
+    assert_eq!(logged(&s, "initialize").len(), 8);
+}
+
+#[tokio::test]
 async fn an_agent_that_exits_before_its_prompt_fails_with_its_stderr() {
     let s = boot(
         json!({"exit_on_start": 1, "stderr": ["no API key"]}),

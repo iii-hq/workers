@@ -139,14 +139,12 @@ function InstallStep({ status, pathHint }) {
   return h(
     Step,
     { n: 1, title: 'Install the Antigravity CLI', state: 'todo' },
-    h('p', null, 'The Antigravity CLI (agy) is not installed on ' + status.host + ', or not where this worker looks (' + binary.error + '). Install it there (macOS or Linux):'),
+    h('p', null, 'agy is not installed on ' + status.host + ' (' + binary.error + '). Install it (macOS or Linux):'),
     h(Command, { text: INSTALL_COMMAND }),
     h(
       'p',
       null,
-      'It installs agy to ~/.local/bin/agy, where this worker finds it; agy --version confirms it. Installed somewhere else? Set its path ' +
-        pathHint +
-        '. ',
+      'It installs to ~/.local/bin/agy. Installed elsewhere? Set the path ' + pathHint + '. ',
       h(Link, { href: INSTALL_DOCS }, 'Install docs'),
     ),
   );
@@ -181,19 +179,19 @@ function SignInStep({ status }) {
       null,
       (status.signed_in === false ? 'agy is not signed in on ' : 'agy has not confirmed a sign-in on ') +
         status.host +
-        '. In a terminal on that machine, run:',
+        '. Run this in a terminal there:',
     ),
     h(Command, { text: record(status.login).command }),
     h(
       'p',
       null,
-      'It signs you in with your Google account. Over SSH, with no browser on that machine, it prints a URL instead: open it in your own browser, sign in, and paste the code it gives you back into the terminal. Then press Check again.',
+      'It signs you in with Google. Over SSH it prints a URL: open it in your own browser, sign in, and paste the code back into the terminal. Then press Check again.',
     ),
     said ? h('p', { className: 'provider-antigravity-note' }, 'Last error: ' + said) : null,
     h(
       'p',
       { className: 'provider-antigravity-note' },
-      'Other ways in: a Gemini API key (set "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json and GEMINI_API_KEY in the environment the worker runs in, then restart the worker), or Application Default Credentials (gcloud auth application-default login --project <PROJECT>, then AGY_ADC_AUTH=true in the environment the worker runs in, then restart the worker). ',
+      'Or use a Gemini API key: set "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json and GEMINI_API_KEY in the worker\'s environment. Or use Application Default Credentials: run gcloud auth application-default login --project <PROJECT> and set AGY_ADC_AUTH=true in the worker\'s environment. Restart the worker after either. ',
       h(Link, { href: SIGN_IN_DOCS }, 'Sign-in docs'),
     ),
   );
@@ -215,7 +213,7 @@ function ModelsStep({ status }) {
   const problem =
     models.error ||
     (last && last.message) ||
-    (models.listed_at == null ? 'Not listed yet: press Check again.' : 'Not registered with llm-router yet; it retries by itself.');
+    (models.listed_at == null ? 'Not listed yet. Press Check again.' : 'Not in LLM Router yet. It retries on its own.');
   return h(Step, { n: 3, title, state: 'todo' }, h('p', null, problem), models.error ? lastError : null);
 }
 
@@ -230,16 +228,16 @@ function SetupGuide({ state, pathHint }) {
       action: h(ui.Button, { type: 'button', size: 'sm', variant: 'secondary', onClick: () => void state.load() }, 'Retry'),
     });
   }
-  if (!status) return h(ui.StatusPanel, { variant: 'info', headline: 'Checking agy…' });
+  if (!status) return h(ui.StatusPanel, { variant: 'info', headline: 'Checking agy' });
   return h(
     ui.SettingsSection,
     {
       title: 'Setup',
-      description: 'Run these on ' + status.host + ', the machine where provider-antigravity runs.',
+      description: 'Run these on ' + status.host + ', where this worker runs.',
       action: h(
         ui.Button,
         { type: 'button', size: 'sm', variant: 'secondary', disabled: checking, onClick: () => void state.check() },
-        checking ? 'Checking…' : 'Check again',
+        checking ? 'Checking' : 'Check again',
       ),
     },
     h(
@@ -300,7 +298,7 @@ function BinarySection({ form, status }) {
   const binary = status ? record(status.binary) : null;
   return h(
     ui.SettingsSection,
-    { title: 'Advanced', description: 'Optional: only needed when agy is installed somewhere other than ~/.local/bin or PATH.' },
+    { title: 'Advanced', description: 'Only if agy is installed somewhere else.' },
     h(
       ui.SettingsList,
       null,
@@ -308,8 +306,8 @@ function BinarySection({ form, status }) {
         // The ADE's pathToDomId(['agy_bin']): Settings search hits and field deep links focus this id.
         id: 'configuration-field-agy_bin',
         field: 'agy_bin',
-        label: 'agy path (optional)',
-        description: 'Absolute path. Leave empty to use AGY_BIN, then ~/.local/bin/agy, then agy on PATH. Applies on Save, no restart.',
+        label: 'agy path',
+        description: 'Absolute path. Leave empty to find agy on its own.',
         error: form.errors ? form.errors.get('/agy_bin') : undefined,
         controlSize: 'full',
         renderControl: (control) =>

@@ -77,9 +77,9 @@ describe('TabStrip markup', () => {
         onReorder={vi.fn()}
       />,
     )
-    expect(html).toMatch(
-      /aria-label="New workspace"[^>]*aria-disabled="true"[^>]*disabled=""/,
-    )
+    const create = html.match(/<button[^>]*aria-label="New workspace"[^>]*>/)
+    expect(create?.[0]).toContain('aria-disabled="true"')
+    expect(create?.[0]).toContain(' disabled=""')
     expect(html).toContain('title="Tab limit reached (3)."')
     // The tabs themselves are untouched by the limit.
     expect(html.match(/role="tab"/g)).toHaveLength(3)

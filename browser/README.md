@@ -89,6 +89,28 @@ visited pages, back/forward stack) and come back after a worker restart.
   logins, nothing written under `data_dir`, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
   to sleep. The console shows it in Chrome's dark private-window palette.
+- **A private tab through a proxy.** An incognito tab can send its traffic
+  through its own proxy while every other tab keeps the browser's network
+  path: `browser::sessions::start` with `incognito: true` and
+  `proxy: "socks5://127.0.0.1:1080"` (scheme `http`, `https`, `socks4` or
+  `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
+  syntax. Use it to see a site from another network or region, or to keep
+  one identity's traffic apart from the rest. The proxy is set on the tab's
+  own browser context, so popups it opens use it too, and it goes away with
+  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  UDP, which Chromium sends direct (a page can learn the host's own address
+  that way); with `socks4` Chromium also resolves hostnames itself, so use
+  `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
+  also sends loopback and link-local addresses direct, past the proxy, unless
+  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (regular
+  tabs share one profile and one network path).
+  Where a tab's traffic leaves from is the operator's call: only proxies
+  listed in `allowed_proxies` are accepted, and the list is empty by
+  default. Proxies that need a login are not supported (the worker does not
+  answer a proxy's login), and a `proxy` with a user or password in it is
+  refused; never put one there anyway, since iii traces record a call's
+  input. Point the tab at a proxy that needs none, such as a local
+  forwarder. Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". `browser::clear-browser-data` (Settings → Clear browser
@@ -167,7 +189,9 @@ A Chrome you install yourself later therefore wins over the download without
 anything being removed.
 
 On a Linux that blocks unprivileged user namespaces for programs without an
-AppArmor profile (Ubuntu 23.10 and later), a Chromium from a user cache — the
+AppArmor profile (Ubuntu 23.10 and later), or whose container seccomp profile
+denies `unshare(CLONE_NEWUSER)` (the worker probes it with a forked child; EKS
+nodes show no sysctl for it), a Chromium from a user cache — the
 download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and
@@ -300,7 +324,9 @@ its value; `scroll` takes `delta_y` down and `delta_x` sideways), `browser::eval
 (back/forward/reload, surviving sleep and restarts), `browser::history::list`
 (visited pages for a history panel), `browser::find-in-page` (find bar:
 highlight matches, step next/previous), `browser::zoom` (page zoom
-50-200 %), `browser::pdf` (print the page to a PDF), `browser::downloads::list`
+50-200 %), `browser::pdf` (print the page to a PDF), `browser::render-pdf-page`
+(draw one page of a PDF given as bytes, with no session; see
+[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), `browser::downloads::list`
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
@@ -365,10 +391,72 @@ viewport shows the page exactly as it draws itself.
 `browser::doctor` reports whether ffmpeg (recording) and attach mode are
 available.
 
+## Rendering a PDF from bytes
+
+`browser::render-pdf-page` draws one page of a PDF the caller passes as base64
+and returns it the way `browser::screenshot` does: an image block (`jpeg` by
+default, `png` with `format: "png"`) and a text line, with the page, the PDF's
+size and counts of acknowledged Fetch commands in `details`. It needs no
+session.
+
+```json
+{ "pdf": "JVBERi0xLjQK…", "page": 1, "format": "png" }
+```
+
+Each call uses a separate Chromium context with downloads denied. On the
+render page, CDP Fetch answers intercepted GETs for
+`https://render-pdf.invalid/document.pdf` with the supplied PDF and rejects
+other intercepted requests. The entire context uses a non-listening HTTP
+proxy with the loopback bypass removed for HTTP(S) traffic,
+including targets outside page interception. Proxy failures are excluded
+from the Fetch counts. A capture waits for pending Fetch acknowledgements
+and fails if a command fails. This is not an operating-system network sandbox.
+
+The URL fragment asks Chromium to fit the selected page in the viewport.
+The worker reads the built-in viewer's toolbar over CDP without running
+page script. It waits for loading to reach 100%, fit-to-page to apply and
+the page selector to show the requested page (or the last page if the
+request is past the end). Error and password dialogs fail the render.
+An unsupported toolbar layout times out. No path or `file://` navigation
+is needed, so this works with `allowed_schemes` set to `http, https`.
+
+`render_pdf_max_concurrent` defaults to 2 per worker. A render acquires a
+slot before decoding and holds it through context disposal. A rejected
+context creation releases the slot immediately. If Chromium never confirms
+whether it created the context, or disposal fails, the call fails and the
+slot and proxy address stay reserved until Chromium exits. Other tabs
+keep running. Once all tabs sleep and no draws remain, the browser can
+close and release those slots.
+
+`render_pdf_timeout_ms` limits the whole render, including waiting for a
+slot, browser startup, loading, settling and capture. It defaults to
+90 seconds, below the default 120-second OCR call timeout. Expiry or
+dropping the local render future stops the draw. Context creation and
+disposal can finish afterwards.
+An iii-sdk 0.27 caller timing out does not cancel the remote handler.
+
+With tracing enabled, the [Rust SDK](https://docs.rs/crate/iii-sdk/0.27.0/source/src/dispatch.rs)
+can record invocation payloads, including PDF bytes and the returned image.
+Set `III_DISABLE_TRACE_PAYLOADS=1` in the browser worker's environment to
+disable these SDK payload events. Configure other workers that handle the
+same content separately.
+
+- `page` is 1-based; 0 is refused. A page past the end draws the last page
+  again, so a caller walking pages stops when two captures repeat.
+- `settle_ms` (default 2000) gives the viewer time to paint after the page
+  and fit checks pass. The loading budget (`timeout_ms`) includes both checks.
+- `render_pdf_max_bytes` defaults to 47 MiB decoded (49,283,072 bytes).
+  Base64 expands that to 65,710,764 bytes, leaving over 1 MiB for the
+  envelope under the [SDK's 64 MiB JSON message limit](https://docs.rs/crate/iii-sdk/0.27.0/source/src/iii.rs).
+  Raising the setting cannot raise the transport limit.
+- It needs the `chromium` engine, which has a PDF viewer. When no tab is open,
+  the worker waits 15 seconds after the last render before closing an idle
+  browser. Another render restarts the wait.
+
 ## Scraping and HTML parsing (`browser::*`)
 
 The worker also ships a native Rust port of the [Scrapling](https://github.com/D4Vinci/Scrapling)
-surface: 19 functions covering HTTP and browser fetching, screenshots,
+surface: 21 functions covering HTTP and browser fetching, screenshots,
 persistent sessions, crawling, and — the part that needs no browser at all —
 parsing HTML you already have.
 
@@ -409,13 +497,48 @@ Non-adaptive parsing has no operator-tunable defaults. The fixed limit,
 at 100 items per call (`limit` clamps to `[0, 100]`), mirrors the python
 worker's hardcoded cap.
 
+Every function that parses HTML stops at 2,000,000 nodes and attributes. The
+HTML standard as one 16 MB page has 1.0 million. Past that limit the call fails
+with `HTML not parsed: more than 2000000 nodes and attributes`. In a bulk fetch
+only that URL's entry in `results` fails, and in a crawl only that item. A crawl
+that reads such a page only for its links goes on and says so once in
+`warnings`. `browser::map` fails when its start page is past the limit.
+
+Rendering `markdown`, `text` or `html` stops at 64 MiB, the largest message the
+engine connection takes. A page that repeats its text, such as deeply nested
+quotes, can pass that limit while it is small itself. The call, the URL's entry
+in a bulk fetch or the item of the crawl then fails with
+`HTML not rendered: the markdown needs more than 64 MiB` (or `the text`, `the
+html`), and text that reads as more than 2,000,000 tags with
+`HTML not rendered: more than 2000000 nodes`. A crawl still follows the links
+of that page.
+
 ### Fetching, sessions and crawl
 
-Nine more functions go out to the network (plus `browser::crawl::items`,
+Eleven more functions go out to the network (plus `browser::crawl::items`,
 which reads back what a crawl retained). They share one response envelope —
 `{status, url, headers, cookies, encoding}` plus, on request, `extracted`
-(from `selectors`), `content`+`format` (`markdown`/`text`) and `html` — so the
-parse layer above is reachable inline, without a second call.
+(from `selectors`), `content`+`format` (`markdown`/`text`), `html`, `metadata`
+(`include_metadata`: title, description, language, canonical_url, og) and
+`links` (`include_links`: absolute http(s) `<a href>` targets, no duplicates)
+— so the parse layer above is reachable inline, without a second call. In safe
+mode these fields share a 64 KiB budget, spent in the order `metadata`,
+`extracted`, `content`, `links`, `html`; `links` keeps whole URLs and drops the
+rest without a marker. `metadata` takes at most half of the budget when another
+of these fields is asked for, and a value that does not fit whole is `null` (an
+`og` key is left out). In every mode a metadata string is cut at 2,048 bytes
+with a marker, a longer `canonical_url` is `null`, `og` keeps 64 keys, and a
+page's links are read up to 32 MiB of URLs. A `<base href>` that resolves to
+more than 2,048 bytes is ignored. When the
+`Content-Type` header names no charset, safe-mode HTTP fetches of an HTML page
+read it from a `<meta>` tag in the first 4096 bytes, and `encoding` reports it.
+In safe mode, `browser::fetch` with `format` turns a PDF, Word, Excel,
+PowerPoint, OpenDocument, EPUB or RTF response into markdown by sending its
+bytes to `document::to-markdown`. That needs the document worker
+(`iii call compose::add worker=document`); without it the call fails and says
+so. A converted document is cut at 64 KiB (less per URL in bulk), and
+`browser::fetch` cannot read the rest. A scanned PDF comes back nearly empty;
+`browser::fetch` cannot OCR it.
 
 Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 
@@ -439,6 +562,22 @@ All three take a single `url` or a bulk `urls` list (bulk returns
 sinking the batch). `dynamic-fetch` and `stealthy-fetch` additionally accept
 `wait_selector` (+ `wait_selector_state`), `network_idle`, and `wait`.
 
+`browser::auto-fetch` takes one `url` and picks the tier itself. It fetches
+over HTTP and loads the page in Chromium, as `dynamic-fetch` would, only when
+the answer is an HTML page that is a JavaScript shell (a script and almost no
+text) or was refused (status 403 or 503, or a Cloudflare challenge page).
+`tier` says which produced the result: `http` or `dynamic`. An HTML page over
+1 MiB is never taken for a shell. In safe mode, with `format` set, a PDF or
+Office answer on the HTTP tier comes back as markdown, as on `fetch`.
+When Chromium fails or its page is no better, you get the HTTP page and a
+`warnings` entry saying why. It takes only `url` and the output options
+`fetch` takes; any other key is ignored, so each tier uses its own timeout and
+no cookies or headers are sent. A refused connection or a timeout fails the
+call, as on `fetch`; a 4xx or 5xx answer comes back as a page with its
+`status`. A call takes at most about 2.5 minutes: 1.5 for HTTP, then 60 s for
+one Chromium load, its start included. A document never goes to Chromium; its
+conversion can add up to `max_timeout_ms` (2 minutes by default).
+
 `browser::screenshot-url` captures a page as image content blocks the console renders
 inline — downscaled to 1024px wide and split into at most six 1536px tiles,
 with the caption saying so when a page is taller than that.
@@ -454,9 +593,36 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 
 `crawl` walks links breadth-first from `start_urls`, extracting per page. It
 stays on the seed domain by default (`www.` folded), strips URL fragments when
-deduping, and stops at `max_pages` (20) or `max_depth` (2). The RPC response carries
-`stats` and only a ≤10-item sample; `crawl: { id, items_function,
-function_id, retained, dropped_events }` says where the rest is:
+deduping, resolves relative links against the page's `<base href>` when it has
+one, and stops at `max_pages` (20) or `max_depth` (2). Subdomains of the
+seed and of `allowed_domains` entries are followed too unless
+`include_subdomains: false`; `same_domain: false` follows links to any host.
+`include_paths` and `exclude_paths` are regexes searched in each link's
+percent-encoded path (no query); exclude wins, and start URLs and redirect
+targets are not filtered. `include_paths: ["^/docs(/|$)"]` keeps a crawl under
+`/docs`. It reads each origin's `robots.txt` once (at most 50 origins per
+crawl) and obeys its `User-agent: *` rules: a disallowed URL is not fetched,
+does not use a `max_pages` slot and is listed in `robots_skipped` (first 100).
+The read follows redirects, and the last answer applies to the origin the crawl
+asked: 4xx imposes no rules, while 5xx, a failed DNS lookup or no answer skips
+the whole origin, with a `warnings` entry. A URL whose path and query pass
+8 KiB is skipped when its origin has a `Disallow` rule. A redirect target is
+checked before it is requested. A disallowed target is listed in
+`robots_skipped`, and the page that redirected gives no item and uses no
+`max_pages` slot. A target on an origin not read yet waits until that origin's
+`robots.txt` is read, then the page is fetched again from the start. That read
+counts toward the 50 origins, so a start URL that redirects to another origin
+(`example.com` to `www.example.com`) uses two. With the `dynamic` and
+`stealthy` fetchers, every navigation of the page itself is checked,
+JavaScript and meta refresh included. Iframes and other resources are not.
+`Crawl-delay` raises the delay between rounds (at most 300 s) and runs one page
+per round, with a `warnings` entry. `ignore_robots: true` turns this off.
+Items carry `metadata` and `links`
+when the crawl asks for them (`include_metadata`, `include_links`). Compat mode
+applies the 64 KiB budget to them only in live `browser::on-crawl-item` events,
+and they count toward the retention caps below. The RPC response carries
+`stats` and only a ≤10-item sample; `crawl: { id, items_function, function_id,
+retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,
@@ -483,15 +649,33 @@ call succeeds, and the response gains a `warnings` entry.
 `stream: { name, group_id }` is still echoed for older callers; read
 `crawl.id` instead. The crawl works on an engine without any stream worker.
 
+`map` lists a site's URLs without fetching each page: the start page and its
+links, then the `Sitemap:` lines of `robots.txt` and `/sitemap.xml`, following
+index files and reading `.xml.gz`. Input `{url, search?, limit?,
+include_subdomains?}` (`limit` 1000, at most 5000; subdomains on by default),
+output `{urls, sitemaps, stopped}`. Only URLs on the start site are listed or
+requested; redirects of robots.txt and sitemap files are followed only on the
+start site. A `.xml.gz` sent without `Content-Encoding` is read in safe mode
+only. A call reads at most 20 sitemap files, starts no new file once it has
+read 50 MiB, and stops after 120 s, also when a request is still open. In safe
+mode a file over 32 MiB is skipped and `urls` stays within 64 KiB. `stopped` is
+`done`, `limit`, `budget`, `max_sitemaps`, `max_bytes` or `max_time`. Only the
+first 4 MiB of each file's text are read for entries; the rest of a larger file
+is ignored. The list is not filtered by robots.txt rules. To fetch the pages,
+pass `urls` to `crawl` as `start_urls` and set `max_pages` to their number (the
+default is 20).
+
 **These functions take a caller-supplied URL, so they are an SSRF surface.**
 Safe mode rejects caller proxies and checks every connection against private,
 loopback, link-local (including cloud metadata), CGNAT, multicast and reserved
 ranges. Set `browser.scrapling.allow_loopback: true` to scrape a local dev
 server; every other private range stays blocked. Compat mode intentionally
 reproduces the Python wrapper's unrestricted network behavior and should be
-enabled only for trusted calls. All nine functions remain at the
+enabled only for trusted calls. All eleven functions remain at the
 `needs_approval` default in `iii-permissions.yaml`, unlike the ten parse
-functions.
+functions. The crawl's `robots.txt` request always uses the checked HTTP
+engine, in compat mode too, and never a proxy. A host the policy refuses gets
+no robots rules, and its pages are fetched as before.
 
 The guarantee differs by tier, and the difference is worth knowing:
 
@@ -517,6 +701,9 @@ surface replaced. Every call is `browser::<leaf>`: the wrapper's
 `scrapling::screenshot` is `browser::screenshot-url` here, while
 `browser::screenshot` is the interactive session screenshot. The
 `stream_name` crawl input is accepted for compatibility but ignored.
+`ignore_robots` and `robots_skipped` are additions: unlike the Python
+wrapper, the crawl obeys `robots.txt` in both modes unless
+`ignore_robots: true`.
 
 `security_mode: safe` is the default. It keeps SSRF checks and resource
 ceilings, refuses network options the safe engine cannot enforce, rejects
@@ -584,8 +771,14 @@ browser:
   screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
   frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
   live_view_quality: 70     # JPEG quality 1-100 of live-view frames
-  allowed_schemes: [http, https, file]  # `file` lets a local document be rendered; see below
+  live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
+  live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
+  live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
+  allowed_schemes: [http, https, file]  # `file` lets browser::navigate open local files; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
+  render_pdf_max_concurrent: 2  # slots held from decoding through disposal
+  render_pdf_timeout_ms: 90000  # total time per page, including queueing and startup
+  render_pdf_max_bytes: 49283072  # largest PDF browser::render-pdf-page takes, decoded (47 MiB)
   default_origin_policy:    # omitted fields default to allow
     access: allow
     downloads: allow
@@ -599,6 +792,7 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
+  allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only
@@ -637,12 +831,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
-`file` is on the default scheme list so a local document can be opened and
-rendered, which is how `document::ocr` gets pixels out of a scanned PDF. It is
-worth knowing what that permits: navigation is not checked against a session's
-filesystem scope the way the workers that read files directly are, so anything
-that can reach `browser::navigate` can open any file this process can read.
-Narrow the list on a shared machine.
+`file` is on the default scheme list so `browser::navigate` can open a local
+file. It is worth knowing what that permits: navigation is not checked against
+a session's filesystem scope the way the workers that read files directly are,
+so anything that can reach `browser::navigate` can open any file this process
+can read. Narrow the list on a shared machine. Rendering a PDF does not need
+it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
+[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), so `file` can come
+off the list without losing OCR of scanned PDFs.
 
 Origin policy keys do not accept wildcards. An exact origin, including its
 scheme and non-default port, wins over a bare host; a bare host matches any
@@ -806,8 +1002,7 @@ Chromium's major version with matching client hints
 events, then the click the page makes of them). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
-agent reaches the page on its next load, so reload once when it is true. A
-pane fit that is only grown because several viewers watch keeps the mode.
+agent reaches the page on its next load, so reload once when it is true.
 The emulation lives with the page: a tab that slept wakes as a desktop at
 the configured viewport, so a viewer resizes again when it reattaches.
 
@@ -822,10 +1017,106 @@ Every tab opens on `about:blank` before its first page; `browser::history`
 never steps back (or forward) onto it, so Back from a tab's first page
 answers `moved: false` at once.
 
+## Video live view (WebRTC, experimental)
+
+`live_view: webrtc` streams the live view as video instead of JPEG frames.
+Chromium does every expensive step itself: a small extension the worker
+loads into its own Chromium (`live-view/`, loaded over CDP
+`Extensions.loadUnpacked`, nothing installed in a profile of yours) captures
+the tab with `chrome.tabCapture` straight from the compositor, encodes it
+with Chromium's WebRTC stack (H.264 in hardware where the OS has it,
+VideoToolbox on macOS; VP8 otherwise) and sends it peer-to-peer to the
+viewer's `<video>`. Clicks, keys, wheel and hover come back on two data
+channels of the same connection (an ordered one for presses and keys, a
+lossy one for hover) and reach the page as real `Input.*` events through
+`chrome.debugger`, so `:hover`, keydown handlers, drags, ⌘/Ctrl shortcuts,
+copy and paste behave as in a local browser. The worker's iii functions
+only carry the handshake:
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::stream::start` | `{ session_id, viewer_id, scale?, lease_ms?, screen_width?, screen_height? }` | `{ stream_id, sdp, width, height, frame_width, frame_height, input, ice_servers }` (the offer) |
+| `browser::stream::answer` | `{ session_id, viewer_id, sdp }` | `{ ok }` |
+| `browser::stream::renew` | `{ session_id, viewer_id, scale?, lease_ms? }` | `{ alive }` |
+| `browser::stream::stop` | `{ session_id, viewer_id }` | `{ ok }` (idempotent) |
+
+A stream holds a lease like a named screencast viewer (renew inside
+`lease_ms`; a lapsed one is closed by the same reaper), counts as watching
+the tab (it does not sleep), and follows `browser::resize` and the viewer's
+`scale` (up to `frame_density`) without reconnecting. Several viewers of one
+tab share one capture. A dropped connection reconnects on its own and keeps
+the last frame on screen until the new one plays. The console falls back to
+the screencast whenever a stream cannot start: incognito tabs (Chromium
+cannot capture another browser context), attached browsers, the Lightpanda
+and Obscura engines, a browser without WebRTC, or
+`localStorage['iii.browser.live-view'] = 'screencast'` in the console.
+
+On one machine no ICE server is needed. For a viewer on another network,
+list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
+coturn); media never passes through the iii engine either way.
+
+Measured on one M-series Mac (2880x1552 frames at density 2, 1440x776 CSS
+viewport, the same scripted page and workloads for both, p50 / p95 over
+three interleaved rounds):
+
+| | Screencast | WebRTC video |
+|---|---|---|
+| Frames shown, idle page with a running clock (fps) | 6 | 58 |
+| Frames shown while scrolling (fps) | 28 | 58 (60 decoded) |
+| Page to screen, idle (ms) | 104 / 201 | 46 / 47 |
+| Page to screen, scrolling (ms) | 103 / 133 | 51 / 55 |
+| Click to screen (ms) | 353 / 385 | 60 / 112 |
+| Key to screen (ms) | 115 / 193 | 56 / 73 |
+| Bandwidth idle / scrolling (Mbps) | 16 / 80 | 2.4 / 9.4 |
+| CPU while scrolling: worker + engine (% of a core) | 18 | 0 |
+| CPU while scrolling: Chromium / viewer | 135 / 120 | 64 / 76 |
+| Resize until the picture matches (ms) | 334 | 383 (the page reflows live while dragging, below) |
+
+The screencast's clicks wait out the console's double-click window; on the
+video path a click is a real press, delivered within about 10 ms. Three
+things keep the video path close to a local window:
+
+- **No playout buffer.** The host's Chromium runs with
+  `WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/`, so every frame carries
+  a zero playout delay and the viewer shows it the moment it decodes. Without
+  it the viewer's jitter buffer held each frame 30-40 ms. Set
+  `III_BROWSER_FIELD_TRIALS` on the worker to override the trials (empty for
+  none) when measuring.
+- **Wheel and hover at the frame rate.** Chromium acks a synthetic wheel or
+  move about two frames after sending it, so up to three of each are kept in
+  flight; awaiting each one let the page scroll at 29 Hz in double steps.
+- **No lock-in after a long scroll.** Once a region has repainted steadily
+  for about a second (a held scroll), Chromium's tab capture keeps only
+  frames that repaint that region, and for 250 ms after it stops drops every
+  other one, so the click after a scroll showed about 270 ms late. Input in
+  that window is followed by a few frames of an invisible full-viewport
+  DevTools overlay highlight, which the capture keeps (about 90 ms now).
+- **Live resize.** Each change of the encoded size costs a new encoder
+  session, a keyframe and a decoder reset (about 150 ms of frozen picture),
+  so while a pane is dragged the host streams a fixed-size picture instead:
+  every captured frame drawn at the page's own size into the top left of a
+  canvas (at most 2.4 MP), the rest filled with the page's edge colour, and
+  the viewer shows it at one CSS pixel per page pixel, clipping or revealing
+  an edge the way a window does. The page reflows at the frame rate (58 fps,
+  36 ms glass to glass on the bench page); 500 ms after the last step the
+  stream goes back to the sharp, exactly sized track. The capture is opened
+  with a floor of another shape, so Chromium sends frames in the tab's own
+  shape and the host can tell which requested size each one shows.
+- **A ceiling sized to the screen.** A tab capture's maximum size is fixed
+  for its life and Chromium allocates its buffers at that size, so the
+  viewer sends its screen size (`screen_width`, `screen_height`) and the
+  capture is opened for that: a pane can grow to full screen without a new
+  capture, and an 8K ceiling (4x the CPU, a third of the frame rate) is
+  never paid for. Growing past it opens a new capture on the tab's queue.
+
+No frames cross the iii bus, so the worker and the engine do nothing while
+a person watches; Chromium encodes in hardware and stops paying for JPEG
+compression and base64.
+
 ## Element picking
 
 `browser::pick::start` puts the page in DevTools inspect mode (native hover
 highlight); the human's click resolves to tag, attributes, outer HTML, text,
 bounds, and recent console errors, emitted as a call of `browser::on-picked`. The pick,
-hint, screencast, and frame functions are internal: console-UI plumbing, not
+hint, screencast, stream, and frame functions are internal: console-UI plumbing, not
 agent surface, and they stay out of agent tool lists.

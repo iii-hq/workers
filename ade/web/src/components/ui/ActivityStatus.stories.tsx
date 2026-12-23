@@ -1,11 +1,11 @@
-import type { Meta, StoryObj } from '@storybook/react-vite'
 import {
   Activity,
   BrainCircuit,
   CircleAlert,
   CircleOff,
   LoaderCircle,
-} from 'lucide-react'
+} from '@iii-workers/icons'
+import type { Meta, StoryObj } from '@storybook/react-vite'
 import { ActivityStatus } from './ActivityStatus'
 
 const meta = {

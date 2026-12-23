@@ -7,7 +7,7 @@
 import { Badge, Button, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
-import { Copy, Plus, X } from 'lucide-react'
+import { Copy, Plus, X } from '@iii-workers/icons'
 import type { SandboxError } from './errors'
 
 export function CopyButton({

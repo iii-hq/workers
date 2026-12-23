@@ -1,0 +1,43 @@
+{
+  "recorded": "Claude Code 2.1.346, claude --bg --permission-mode manual, API key (apiKeyHelper) and ANTHROPIC_BASE_URL on a scripted fake upstream, 2026-12-13; paths normalized to /home/dev",
+  "dialog": [
+    "Yes",
+    "Yes, and always allow access to /home/dev/acme/acme-web from this project",
+    "Yes, and switch to auto mode · auto mode handles these prompts for you",
+    "No"
+  ],
+  "hook": {
+    "session_id": "56ce4ebf-0d1b-4091-813e-5f9137eca728",
+    "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-acme-web/56ce4ebf-0d1b-4091-813e-5f9137eca728.jsonl",
+    "cwd": "/home/dev/acme/acme-web",
+    "prompt_id": "e20c8c09-97b0-463c-b4d7-4073613c3ab7",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-opus-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "rm -rf build",
+      "description": "Delete the build folder"
+    },
+    "permission_suggestions": [
+      {
+        "type": "addDirectories",
+        "directories": [
+          "/home/dev/acme/acme-web"
+        ],
+        "destination": "session"
+      },
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      }
+    ]
+  }
+}

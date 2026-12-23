@@ -13,6 +13,168 @@ use serde_json::Value;
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
 
+/// An opaque JSON value kept as its compact text.
+///
+/// The store caches whole transcripts, and a parsed `Value` costs a heap
+/// node per string and a `BTreeMap` node (about 640 bytes) per object: a
+/// function result's `details` took several times its JSONL size. Fields
+/// this worker only stores and hands back hold this instead: one string.
+///
+/// The text is what `serde_json::to_string` writes for the value (object
+/// keys sorted, as `Value` serializes them), so the wire format and
+/// equality are those of `Value`.
+#[derive(Clone)]
+pub struct RawJson(Box<str>);
+
+impl PartialEq for RawJson {
+    /// Equal text is equal JSON; different text can still be equal JSON as
+    /// `Value` compares it (`-0.0` and `0.0`), so that case parses both.
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 || matches!((self.to_value(), other.to_value()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+impl Eq for RawJson {}
+
+impl RawJson {
+    pub fn null() -> Self {
+        RawJson("null".into())
+    }
+
+    /// An empty JSON object, `{}`.
+    pub fn empty_object() -> Self {
+        RawJson("{}".into())
+    }
+
+    /// The value as its compact text. A value nested deeper than
+    /// [`MAX_RAW_JSON_DEPTH`] is refused: serde_json's parser could not
+    /// read its text back, and a `RawJson` is always read back to be
+    /// serialized. Only a `Value` built in code (or decoded from another
+    /// `Value`) can be that deep; JSON text that parsed never is.
+    pub fn from_value(value: &Value) -> Result<Self, RawJsonTooDeep> {
+        // One iterator per open array or object, so the check holds memory
+        // in proportion to the depth, never to the width.
+        let mut open: Vec<Children<'_>> = Vec::new();
+        let mut next = Some(value);
+        loop {
+            if let Some(children) = next.and_then(Children::of) {
+                if open.len() + 1 > MAX_RAW_JSON_DEPTH {
+                    return Err(RawJsonTooDeep);
+                }
+                open.push(children);
+            }
+            let Some(top) = open.last_mut() else { break };
+            next = top.next();
+            if next.is_none() {
+                open.pop();
+            }
+        }
+        Ok(RawJson(value.to_string().into_boxed_str()))
+    }
+
+    /// The value, parsed again. [`Self::from_value`] keeps only text the
+    /// parser reads, so this does not fail in practice; it returns the
+    /// error rather than panic if it ever did.
+    pub fn to_value(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_str(&self.0)
+    }
+
+    pub fn is_null(&self) -> bool {
+        &*self.0 == "null"
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The children of one array or object, walked by [`RawJson::from_value`].
+enum Children<'a> {
+    Array(std::slice::Iter<'a, Value>),
+    Object(serde_json::map::Values<'a>),
+}
+
+impl<'a> Children<'a> {
+    fn of(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::Array(items) => Some(Children::Array(items.iter())),
+            Value::Object(map) => Some(Children::Object(map.values())),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Value;
+
+    fn next(&mut self) -> Option<&'a Value> {
+        match self {
+            Children::Array(items) => items.next(),
+            Children::Object(values) => values.next(),
+        }
+    }
+}
+
+/// The deepest nesting of arrays and objects serde_json's parser reads
+/// back (its recursion limit fails on the 128th level).
+pub const MAX_RAW_JSON_DEPTH: usize = 127;
+
+/// A JSON value nested deeper than [`MAX_RAW_JSON_DEPTH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("JSON value nested deeper than {MAX_RAW_JSON_DEPTH} levels")]
+pub struct RawJsonTooDeep;
+
+impl Default for RawJson {
+    fn default() -> Self {
+        RawJson::null()
+    }
+}
+
+impl TryFrom<Value> for RawJson {
+    type Error = RawJsonTooDeep;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        RawJson::from_value(&value)
+    }
+}
+
+impl std::fmt::Debug for RawJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for RawJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_value()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawJson {
+    // Through `Value`, not `RawValue`: these fields sit inside internally
+    // tagged enums, whose buffered content `RawValue` cannot read.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        RawJson::from_value(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for RawJson {
+    fn schema_name() -> String {
+        Value::schema_name()
+    }
+
+    fn is_referenceable() -> bool {
+        Value::is_referenceable()
+    }
+
+    fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        Value::json_schema(generator)
+    }
+}
+
 /// Subset-equality metadata match used by `session::list`: every key in
 /// `want` must equal (deep JSON equality)
 /// the value stored under the same key in `have`. An empty `want`
@@ -20,6 +182,39 @@ pub type JsonMap = serde_json::Map<String, Value>;
 pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
     want.iter()
         .all(|(key, value)| have.and_then(|m| m.get(key)) == Some(value))
+}
+
+/// Which sessions `session::list` and `session::search` keep by archive
+/// state: `exclude` leaves out every session that counts as archived, `only`
+/// keeps only those, `any` (the default) keeps every session. A session
+/// counts as archived when it or an ancestor (followed through
+/// `metadata.parent_session_id`, else `metadata.side_chat_of`) has
+/// `metadata.archived_at`, so a sub-agent or a side chat of an archived
+/// conversation is archived with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// The disk space a conversation takes: its session and every session that
+/// has it as an ancestor (sub-agents, side chats), which is what deleting
+/// the conversation's tree frees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSize {
+    /// `transcript_bytes + attachment_bytes`.
+    pub bytes: u64,
+    /// The length of each session log of the tree as stored, superseded
+    /// records included.
+    pub transcript_bytes: u64,
+    /// The size on disk of every attachment file of the tree (data and
+    /// sidecar).
+    pub attachment_bytes: u64,
+    /// Sessions in the tree, the conversation itself included.
+    pub sessions: u64,
 }
 
 /// Message role discriminator.
@@ -120,7 +315,7 @@ pub enum ContentBlock {
         function_id: String,
         /// Model-produced arguments (JSON).
         #[serde(default)]
-        arguments: Value,
+        arguments: RawJson,
     },
     FunctionResult {
         function_call_id: String,
@@ -235,7 +430,7 @@ pub enum AgentMessage {
         content: Vec<ContentBlock>,
         /// Opaque structured payload kept alongside the rendered content.
         #[serde(default)]
-        details: Value,
+        details: RawJson,
         #[serde(default)]
         is_error: bool,
         /// Milliseconds since epoch.
@@ -250,7 +445,7 @@ pub enum AgentMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        details: Option<Value>,
+        details: Option<RawJson>,
         /// Milliseconds since epoch.
         timestamp: i64,
     },
@@ -301,7 +496,7 @@ impl AgentMessage {
         match self {
             AgentMessage::Assistant { content, .. } => content.retain_mut(|block| match block {
                 ContentBlock::FunctionCall { arguments, .. } => {
-                    *arguments = Value::Null;
+                    *arguments = RawJson::null();
                     true
                 }
                 _ => false,
@@ -311,7 +506,7 @@ impl AgentMessage {
                 content, details, ..
             } => {
                 content.clear();
-                *details = Value::Null;
+                *details = RawJson::null();
             }
             AgentMessage::Custom {
                 content, details, ..
@@ -367,6 +562,30 @@ impl AgentMessage {
         *usage = Some(new_usage);
         true
     }
+
+    /// Record who served an assistant message: the provider and model the
+    /// router resolved, which a placeholder appended before generation may
+    /// not know (a turn that names only a model leaves `provider` empty).
+    /// Empty values keep the old one. Returns false for other roles.
+    pub fn set_served_by(
+        &mut self,
+        new_provider: Option<String>,
+        new_model: Option<String>,
+    ) -> bool {
+        let AgentMessage::Assistant {
+            provider, model, ..
+        } = self
+        else {
+            return false;
+        };
+        if let Some(p) = new_provider.filter(|p| !p.is_empty()) {
+            *provider = p;
+        }
+        if let Some(m) = new_model.filter(|m| !m.is_empty()) {
+            *model = m;
+        }
+        true
+    }
 }
 
 /// Bookkeeping payload of a `kind: "custom"` session entry.
@@ -376,7 +595,7 @@ pub struct CustomPayload {
     pub custom_type: String,
     /// Opaque app data.
     #[serde(default)]
-    pub data: Value,
+    pub data: RawJson,
 }
 
 /// Metadata of one stored attachment. The bytes live in the session's
@@ -446,7 +665,7 @@ pub enum SessionEntry {
         origin: Option<JsonMap>,
         custom_type: String,
         #[serde(default)]
-        data: Value,
+        data: RawJson,
     },
 }
 
@@ -626,6 +845,82 @@ impl SessionMeta {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn raw_json_refuses_a_value_too_deep_to_read_back() {
+        let nested = |depth: usize| {
+            let mut value = json!(1);
+            for _ in 0..depth {
+                value = json!([value]);
+            }
+            value
+        };
+        // The deepest value serde_json reads back is the deepest one kept.
+        let deepest = RawJson::from_value(&nested(MAX_RAW_JSON_DEPTH)).expect("readable depth");
+        let text = serde_json::to_string(&deepest).expect("serializes");
+        assert!(serde_json::from_str::<Value>(&text).is_ok());
+        assert!(
+            serde_json::from_str::<Value>(&nested(MAX_RAW_JSON_DEPTH + 1).to_string()).is_err()
+        );
+        assert!(RawJson::from_value(&nested(MAX_RAW_JSON_DEPTH + 1)).is_err());
+        assert!(RawJson::from_value(&json!({ "a": [nested(MAX_RAW_JSON_DEPTH)] })).is_err());
+
+        // Decoding a request from a `Value` (no parser depth limit) fails
+        // instead of storing what serializing would panic on.
+        let decoded = serde_json::from_value::<SessionEntry>(json!({
+            "kind": "custom", "id": "e_1", "parent_id": null, "timestamp": 1,
+            "custom_type": "t", "data": nested(MAX_RAW_JSON_DEPTH + 1)
+        }));
+        let error = decoded.expect_err("too deep").to_string();
+        assert!(error.contains("nested deeper"), "{error}");
+    }
+
+    /// The depth check walks children one at a time: a too-deep value is
+    /// still found after its wide siblings, and its siblings' depth does
+    /// not add to its own.
+    #[test]
+    fn raw_json_depth_counts_each_branch_on_its_own() {
+        let nested = |depth: usize| {
+            let mut value = json!(1);
+            for _ in 0..depth {
+                value = json!([value]);
+            }
+            value
+        };
+        let mut wide: Vec<Value> = (0..10_000).map(|i| json!({ "i": i })).collect();
+        wide.push(nested(MAX_RAW_JSON_DEPTH - 1));
+        wide.push(nested(MAX_RAW_JSON_DEPTH - 1));
+        assert!(RawJson::from_value(&Value::Array(wide.clone())).is_ok());
+        wide.push(nested(MAX_RAW_JSON_DEPTH));
+        assert!(RawJson::from_value(&Value::Array(wide)).is_err());
+        assert!(
+            RawJson::from_value(&json!({ "a": 1, "b": { "c": nested(MAX_RAW_JSON_DEPTH - 1) } }))
+                .is_err()
+        );
+        assert!(
+            RawJson::from_value(&json!({ "a": 1, "b": nested(MAX_RAW_JSON_DEPTH - 1) })).is_ok()
+        );
+    }
+
+    #[test]
+    fn raw_json_equality_is_value_equality() {
+        let raw = |value: Value| RawJson::from_value(&value).unwrap();
+        let negative = raw(json!({ "x": -0.0 }));
+        let positive = raw(json!({ "x": 0.0 }));
+        assert_ne!(negative.as_str(), positive.as_str());
+        assert_eq!(negative, positive);
+        assert_ne!(negative, raw(json!({ "x": 1.0 })));
+    }
+
+    #[test]
+    fn raw_json_keeps_floats_exact_across_writes() {
+        let original = r#"{"f":1.780271996292117e-19,"g":-0.0,"h":1e+300}"#;
+        let mut raw: RawJson = serde_json::from_str(original).unwrap();
+        for _ in 0..3 {
+            raw = serde_json::from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        }
+        assert_eq!(raw.as_str(), original);
+    }
 
     #[test]
     fn content_block_wire_shapes_match_spec() {

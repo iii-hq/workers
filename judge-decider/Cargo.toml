@@ -2,7 +2,7 @@
 
 [package]
 name = "judge-decider"
-version = "0.3.4"
+version = "0.3.6"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -20,7 +20,6 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui", optional = true }
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 iii-llama-runtime = { path = "../crates/llama-runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

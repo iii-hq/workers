@@ -1,6 +1,6 @@
 'use client'
 
-import { Moon, Sun } from 'lucide-react'
+import { Moon, Sun } from '@iii-workers/icons'
 import { useSyncExternalStore } from 'react'
 
 /** The key the bootstrap script in layout.tsx reads (the same as the registry's). */

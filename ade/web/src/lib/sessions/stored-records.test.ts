@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  directCallEnvelope,
   functionOfStoredType,
   observerFiredOf,
   sourceOfStored,
@@ -242,5 +243,128 @@ describe('observerFiredOf', () => {
       function_id: 'ade::ui::asset',
       args: { kind: 'module', path: 'ide/xterm.js' },
     })
+  })
+})
+
+describe('directCallEnvelope', () => {
+  const read = 'coder::read-file'
+
+  it('reads the wrapper arguments of a direct call', () => {
+    expect(
+      directCallEnvelope(read, {
+        description: '  Read the config ',
+        payload: '{"paths":["a.txt"]}',
+      }),
+    ).toEqual({ description: 'Read the config', payload: { paths: ['a.txt'] } })
+    expect(directCallEnvelope(read, { payload: { key: 'k' } })).toEqual({
+      payload: { key: 'k' },
+    })
+    // The harness never routed a direct call's namespace.
+    expect(
+      directCallEnvelope(read, {
+        namespace: 'laptop',
+        description: ' ',
+        payload: {},
+      }),
+    ).toEqual({ payload: {} })
+  })
+
+  it('reads JSON text with whitespace around its one object', () => {
+    expect(directCallEnvelope(read, { payload: ' {"key":"a"}\n\t' })).toEqual({
+      payload: { key: 'a' },
+    })
+  })
+
+  // The harness refused these calls: they show as the model wrote them.
+  it('leaves a call whose payload is no object the harness ran', () => {
+    for (const payload of [
+      'not json',
+      '{"key":"a"}},"rest":1}',
+      '{"key":"a"} trailing',
+      '[1]',
+      '"text"',
+      '',
+      null,
+      7,
+      true,
+      ['a'],
+    ]) {
+      expect(directCallEnvelope(read, { description: 'd', payload })).toBeNull()
+    }
+  })
+
+  // `JSON.parse` refuses what serde_json refuses: numbers JSON does not
+  // spell, raw control characters inside a string, and other non-JSON text.
+  it('leaves a payload whose text is not strict JSON', () => {
+    for (const payload of [
+      '{"n":NaN}',
+      '{"n":Infinity}',
+      '{"n":-Infinity}',
+      '{"n":0x1F}',
+      '{"n":01}',
+      '{"n":+1}',
+      '{"n":.5}',
+      '{"n":1.}',
+      '{"s":"a\u0001b"}',
+      '{"s":"line\nbreak"}',
+      '{"s":"tab\there"}',
+      "{'s':'single'}",
+      '{s:"bare key"}',
+      '{"s":"a",}',
+      '{"s":"a"} // note',
+    ]) {
+      expect(directCallEnvelope(read, { payload })).toBeNull()
+    }
+    // The escaped forms are JSON.
+    expect(
+      directCallEnvelope(read, { payload: '{"s":"line\\nbreak","n":-1.5e3}' }),
+    ).toEqual({ payload: { s: 'line\nbreak', n: -1500 } })
+  })
+
+  it('leaves a payload that carries a degradation mark', () => {
+    for (const marker of ['_partial', '_raw', '_invalid']) {
+      for (const payload of [
+        { key: 'a', [marker]: true },
+        JSON.stringify({ key: 'a', [marker]: { error: 'e' } }),
+      ]) {
+        expect(
+          directCallEnvelope(read, { description: 'd', payload }),
+        ).toBeNull()
+      }
+    }
+  })
+
+  it("leaves the harness's own calls and the wrappers alone", () => {
+    for (const functionId of [
+      'harness::todo',
+      'harness::set-description',
+      'submit_result',
+      'agent_call',
+      'agent_trigger',
+    ]) {
+      expect(
+        directCallEnvelope(functionId, {
+          description: 'd',
+          payload: { key: 'a' },
+        }),
+      ).toBeNull()
+      expect(directCallEnvelope(functionId, { payload: '{}' })).toBeNull()
+    }
+  })
+
+  it("leaves a real function's own arguments alone", () => {
+    for (const args of [
+      { description: 'a skill', name: 's' },
+      { description: 'only a description' },
+      { title: 't', payload: {} },
+      { description: 'd', payload: {}, _partial: true },
+      { function: 'a::b', payload: {} },
+      ['payload'],
+      'payload',
+      null,
+      undefined,
+    ]) {
+      expect(directCallEnvelope(read, args)).toBeNull()
+    }
   })
 })

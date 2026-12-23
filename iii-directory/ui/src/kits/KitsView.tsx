@@ -12,34 +12,29 @@ import {
   type Host,
   PageSidebar,
   ShadcnButton,
-  ShadcnDialog,
-  ShadcnDialogContent,
-  ShadcnDialogDescription,
-  ShadcnDialogFooter,
-  ShadcnDialogHeader,
-  ShadcnDialogTitle,
   ShadcnDropdownMenu,
   ShadcnDropdownMenuContent,
   ShadcnDropdownMenuGroup,
   ShadcnDropdownMenuItem,
   ShadcnDropdownMenuTrigger,
-  ShadcnInput,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
   Skeleton,
   StatusPanel,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { ArrowUpCircle, Clock, Ellipsis, Plus, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ArrowUpCircle, Clock, Ellipsis, Plus, Puzzle, RefreshCw, Trash2 } from '@iii-workers/icons'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ago } from '../lib/format'
 import { type BrowserRow, CopyGlyph } from '../page/browser'
 import { Library } from '../page/library'
 import { countLabel } from '../page/library-model'
 import { errorText, kitsApi, type PlanRecord, useKitsChange } from './api'
+import { Catalog } from './Catalog'
+import { type Origin, resultsLabel } from './registry'
 import { InstallReview } from './InstallReview'
 import { KitDetail } from './KitDetail'
 import { RemoveReview } from './RemoveReview'
@@ -49,15 +44,13 @@ import { UpdateReview } from './UpdateReview'
 /** Same drill-in width as the Agents and Skills browser. */
 const NARROW_BELOW = 760
 
-const KIT_REF = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*(@\S+)?$/
-
 const CLI_COMMAND = 'iii call directory::download-kit kit=<author>/<kit>'
 
 export type KitsRoute =
   | { view: 'home' }
-  | { view: 'kit'; kit: string }
-  | { view: 'plan'; planId: string }
-  | { view: 'install' }
+  | { view: 'kit'; kit: string; origin?: Origin }
+  | { view: 'plan'; planId: string; origin?: Origin }
+  | { view: 'install'; origin?: Origin }
 
 /** What a pending plan would do, in words: "Install 1.2.0", "Update 1.1 → 1.2", "Remove 1.0". */
 function planVerb(p: PlanSummary): string {
@@ -139,7 +132,7 @@ export function KitsView({
   const [checking, setChecking] = useState(false)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = usePaneState<string[]>('iii-directory:kits:collapsed', [])
-  const [installOpen, setInstallOpen] = useState(false)
+  const install = (term = '') => onRoute({ view: 'install', origin: { query: term } })
   // A replanned apply lands on a new plan id; its reason rides along.
   const [notices, setNotices] = useState<Record<string, string>>({})
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
@@ -162,13 +155,6 @@ export function KitsView({
   useKitsChange(host, 'kits-view', (change) => {
     if (change.op !== 'progress') refresh()
   })
-
-  // `{ view: 'install' }` (a chat card, the palette) opens the dialog.
-  useEffect(() => {
-    if (route.view !== 'install') return
-    setInstallOpen(true)
-    onRoute({ view: 'home' })
-  }, [route, onRoute])
 
   /** Ask for a plan (install / update / removal), then open it. */
   const planThen = async (key: string, make: () => Promise<{ plan?: Plan; message: string; status: string }>) => {
@@ -237,17 +223,6 @@ export function KitsView({
   return (
     <div className={`dir-browser${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`} ref={ref}>
       {dialog}
-      <InstallDialog
-        open={installOpen}
-        onOpenChange={setInstallOpen}
-        install={async (kitRef) => {
-          const out = await api.download(kitRef)
-          refresh()
-          if (!out.plan) throw new Error(out.message)
-          setInstallOpen(false)
-          onRoute({ view: 'plan', planId: out.plan.plan_id })
-        }}
-      />
       {showSide ? (
         <PageSidebar
           label="kit list"
@@ -260,13 +235,14 @@ export function KitsView({
           className="dir-side"
           header={nav}
           collapsedActions={
-            <ShadcnButton variant="ghost" size="icon-sm" aria-label="Install kit" onClick={() => setInstallOpen(true)}>
+            <ShadcnButton variant="ghost" size="icon-sm" aria-label="Install kit" onClick={() => install()}>
               <Plus aria-hidden />
             </ShadcnButton>
           }
         >
           <Library
             noun="kit"
+            onRegistry={install}
             nounPlural="Kits"
             rows={listing ? kitRows(listing) : null}
             error={listError}
@@ -276,7 +252,7 @@ export function KitsView({
             query={query}
             onQuery={setQuery}
             searchRef={searchRef}
-            onCreate={() => setInstallOpen(true)}
+            onCreate={() => install()}
             createLabel="Install kit"
             menu={sectionMenu}
             groupOrder={['review', 'installed']}
@@ -301,12 +277,26 @@ export function KitsView({
               </span>
             </div>
           ) : null}
-          {route.view === 'plan' ? (
+          {route.view === 'install' ? (
+            <Catalog
+              entry={route}
+              host={host}
+              listing={listing}
+              initial={route.origin}
+              refresh={refresh}
+              onRoute={onRoute}
+            />
+          ) : route.view === 'plan' ? (
             <PlanScreen
               key={route.planId}
               host={host}
               planId={route.planId}
-              onBack={() => onRoute({ view: 'home' })}
+              origin={route.origin}
+              onBack={() => onRoute(route.origin ? { view: 'install', origin: route.origin } : { view: 'home' })}
+              onLater={() => {
+                const origin = route.origin
+                onRoute(origin ? { view: 'install', origin: { ...origin, detail: undefined } } : { view: 'home' })
+              }}
               onRoute={onRoute}
               onOpenEntry={onOpenEntry}
               notice={notices[route.planId] ?? null}
@@ -326,13 +316,14 @@ export function KitsView({
               host={host}
               kit={route.kit}
               busy={busy}
-              onBack={() => onRoute({ view: 'home' })}
+              backLabel={route.origin && resultsLabel(route.origin.query)}
+              onBack={() => onRoute(route.origin ? { view: 'install', origin: route.origin } : { view: 'home' })}
               onReviewUpdate={reviewUpdate}
               onRemove={(kit) => planThen(kit, () => api.remove(kit))}
               onOpenEntry={onOpenEntry}
             />
           ) : (
-            <KitsHome listing={listing} onInstall={() => setInstallOpen(true)} />
+            <KitsHome listing={listing} onInstall={() => install()} />
           )}
         </section>
       ) : null}
@@ -397,106 +388,17 @@ function CopyLine({ value, label }: { value: string; label: string }) {
   return (
     <div className="dir-dev-line">
       <code className="dir-mono">{value}</code>
-      <ShadcnTooltip>
-        <ShadcnTooltipTrigger
+      <Tooltip>
+        <TooltipTrigger
           render={
             <ShadcnButton variant="ghost" size="icon-sm" aria-label={copied ? 'Copied' : label} onClick={copy}>
               <CopyGlyph copied={copied} />
             </ShadcnButton>
           }
         />
-        <ShadcnTooltipContent>{copied ? 'Copied' : label}</ShadcnTooltipContent>
-      </ShadcnTooltip>
+        <TooltipContent>{copied ? 'Copied' : label}</TooltipContent>
+      </Tooltip>
     </div>
-  )
-}
-
-/** "Install kit": one field, one primary. Nothing is written here — the
- * button asks the worker for a plan and opens it for review. */
-function InstallDialog({
-  open,
-  onOpenChange,
-  install,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  install: (kitRef: string) => Promise<void>
-}) {
-  const [value, setValue] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const fieldId = useId()
-  // `submitting` is NOT reset here: it clears only when the request settles,
-  // and the dialog refuses to close until then (below), so a cancelled
-  // dialog can never jump to a plan or start a second download.
-  useEffect(() => {
-    if (!open) setError(null)
-  }, [open])
-  const kitRef = value.trim()
-  const valid = KIT_REF.test(kitRef)
-  const submit = async () => {
-    if (!valid || submitting) return
-    setSubmitting(true)
-    setError(null)
-    try {
-      await install(kitRef)
-      setValue('')
-    } catch (e) {
-      setError(`Unable to plan the install: ${errorText(e).replace(/[.\s]+$/, '')}.`)
-    } finally {
-      setSubmitting(false)
-    }
-  }
-  return (
-    <ShadcnDialog
-      open={open}
-      onOpenChange={(next) => {
-        // Escape, the corner ✕ and an outside click wait for the request.
-        if (next || !submitting) onOpenChange(next)
-      }}
-    >
-      <ShadcnDialogContent>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit()
-          }}
-        >
-          <ShadcnDialogHeader>
-            <ShadcnDialogTitle>Install kit</ShadcnDialogTitle>
-            <ShadcnDialogDescription>Nothing is written until you review the plan.</ShadcnDialogDescription>
-          </ShadcnDialogHeader>
-          <div className="dir-install-field">
-            <label htmlFor={fieldId} className="dir-field-label">
-              Kit
-            </label>
-            <ShadcnInput
-              id={fieldId}
-              className="dir-mono"
-              value={value}
-              onChange={(e) => setValue(e.currentTarget.value)}
-              placeholder="acme/support@1.2.0"
-              spellCheck={false}
-              autoComplete="off"
-              readOnly={submitting}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={`${fieldId}-help`}
-            />
-            <p id={`${fieldId}-help`} className={error ? 'dir-field-help dir-field-error' : 'dir-field-help'}>
-              {error ?? 'author/kit, with an optional @version.'}
-            </p>
-          </div>
-          <ShadcnDialogFooter>
-            <ShadcnButton type="button" variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>
-              Cancel
-            </ShadcnButton>
-            <ShadcnButton type="submit" disabled={!valid || submitting}>
-              {submitting ? 'Planning…' : 'Review install'}
-            </ShadcnButton>
-          </ShadcnDialogFooter>
-        </form>
-      </ShadcnDialogContent>
-    </ShadcnDialog>
   )
 }
 
@@ -504,6 +406,8 @@ function InstallDialog({
 function PlanScreen({
   host,
   planId,
+  origin,
+  onLater,
   onBack,
   onRoute,
   onOpenEntry,
@@ -513,6 +417,8 @@ function PlanScreen({
 }: {
   host: Host
   planId: string
+  origin?: Origin
+  onLater: () => void
   onBack: () => void
   onRoute: (route: KitsRoute) => void
   onOpenEntry: (collection: 'agents' | 'skills', key: string) => void
@@ -547,7 +453,7 @@ function PlanScreen({
             detail={error}
             action={
               <Button variant="ghost" size="sm" onClick={onBack}>
-                Back to kits
+                {origin ? origin.detail?.id ?? resultsLabel(origin.query) : 'Back to kits'}
               </Button>
             }
           />
@@ -575,12 +481,14 @@ function PlanScreen({
   }
   const replanned = (plan: Plan, message: string) => {
     onNotice(plan.plan_id, message)
-    onRoute({ view: 'plan', planId: plan.plan_id })
+    onRoute({ view: 'plan', planId: plan.plan_id, origin })
   }
   const common = {
     host,
     record,
     onBack,
+    onLater,
+    backLabel: origin && (origin.detail?.id ?? resultsLabel(origin.query)),
     onDiscard: discard,
     onReplanned: replanned,
     onOpenProfile: (id: string) => onOpenEntry('agents', id),

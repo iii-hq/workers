@@ -1,7 +1,7 @@
 // "Attach E2E runs to S1": link a baseline and a candidate E2E execution to a
-// suggestion. The user picks both runs from the E2E service's list. The
+// suggestion. The user picks both runs from the E2E worker's list. The
 // dialog looks the pair up (a dry run of `eval::attach-validation`), shows what
-// the E2E service holds and whether the runs are comparable, and only then
+// the E2E worker holds and whether the runs are comparable, and only then
 // saves. It never grades the runs or starts a campaign.
 import {
   BottomSheet,
@@ -25,7 +25,7 @@ import {
   Plug,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { E2eExecution, ValidationLink } from '../../../types'
@@ -105,7 +105,7 @@ function PlanHint({
   )
 }
 
-/** The E2E service holds no runs at all. */
+/** The E2E worker holds no runs at all. */
 function NoRunsPanel({ scenarioId }: { scenarioId: string | null }) {
   const notice = noRunsNotice(scenarioId)
   return (
@@ -126,7 +126,7 @@ function RunsDownPanel() {
       variant="warn"
       role="alert"
       icon={<Plug className={uiClasses.icon} aria-hidden />}
-      headline="E2E service unavailable"
+      headline="E2E worker unavailable"
       detail="The run list needs the E2E worker, and it isn't answering. There is nothing to choose from, and nothing was saved."
     />
   )
@@ -319,7 +319,7 @@ function AttachForm({
         invalid: false,
         status: (
           <Line role="status" icon={<LoaderCircle className={`${uiClasses.icon} ${uiClasses.spin}`} aria-hidden />}>
-            Looking up in the E2E service…
+            Looking up in the E2E worker…
           </Line>
         ),
       }
@@ -328,7 +328,7 @@ function AttachForm({
     if (side === 'baseline' && failedField(failure, 'candidate', ownIds)) {
       return { invalid: false, status: foundLine(undefined, runById(ownIds[side].trim())) }
     }
-    // One run picked, the other still empty: it came from the E2E service's own list, so it is found.
+    // One run picked, the other still empty: it came from the E2E worker's own list, so it is found.
     const picked = ids === 'incomplete' ? runById(ownIds[side].trim()) : undefined
     if (picked) return { invalid: false, status: foundLine(undefined, picked) }
     if (link) return { invalid: false, status: foundLine(link[side], runById(link[side].execution_id)) }
@@ -445,7 +445,7 @@ function AttachForm({
             variant="warn"
             role="alert"
             icon={<TriangleAlert className={uiClasses.icon} aria-hidden />}
-            headline="E2E service unavailable"
+            headline="E2E worker unavailable"
             detail="Linking runs needs the E2E worker, and it isn't answering. The IDs can't be checked, and nothing was saved."
           />
         ) : null}

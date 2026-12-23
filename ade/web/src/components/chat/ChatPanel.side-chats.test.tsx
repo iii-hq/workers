@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { sideChatsMadeHere } from '@/lib/chat-aside'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { Conversation } from '@/types/chat'
@@ -99,7 +99,7 @@ function render(pinned?: string) {
   }
   act(() =>
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatPanel />
         {pinned && <ChatPanel conversationId={pinned} />}
       </TooltipProvider>,

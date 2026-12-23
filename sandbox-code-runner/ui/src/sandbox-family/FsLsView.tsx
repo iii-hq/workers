@@ -5,7 +5,7 @@
  */
 
 import { Table, TableBody, TableCell, TableRow } from '@iii-dev/console-ui'
-import { File, Folder, Link2 } from 'lucide-react'
+import { File, Folder, Link2 } from '@iii-workers/icons'
 import { formatBytes, formatMode, formatMtime } from './format'
 import { type FsEntry, fsLsRequestSchema, fsLsResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'

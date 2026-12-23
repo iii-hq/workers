@@ -83,12 +83,12 @@ describe('parse', () => {
         content: [{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }],
         details: null,
       }),
-    ).toEqual({ text: 'ab', failed: false })
+    ).toEqual({ text: 'ab', failed: false, pictures: 1 })
     expect(
       resultOf({
         error: { kind: 'function_error', message: 'x y', details: null, content: [{ type: 'text', text: 'x\ny' }] },
       }),
-    ).toEqual({ text: 'x\ny', failed: true })
+    ).toEqual({ text: 'x\ny', failed: true, pictures: 0 })
     for (const odd of [undefined, null, 'x', [], { content: 'x' }, { error: 'x' }, { error: { message: 'x' } }]) {
       expect(resultOf(odd)).toBeNull()
     }

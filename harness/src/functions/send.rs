@@ -8,19 +8,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
+use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
 use crate::types::turn::{
-    FunctionContractLedgerEntry, FunctionPolicy, IdemRecord, ParentLink, ResponseLanguage,
+    FunctionContractLedgerEntry, FunctionPolicy, Hold, IdemRecord, ParentLink, ResponseLanguage,
     SkillContext, TurnOptions, TurnRecord, TurnStatus,
 };
 
@@ -140,6 +142,12 @@ pub struct SendOptions {
     /// start sub-agents, and on `/compact`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<bool>,
+    /// The message was said aloud and its reply will be read aloud. In a side
+    /// chat a notice asks for a short reply that names file and line;
+    /// anywhere else it changes nothing. Such a message never answers a
+    /// question of the agent: that takes a tap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -192,7 +200,9 @@ pub struct SendRequest {
     /// writes the replies. Refused with `unsupported_harness` when nobody
     /// describes the id, `harness_unavailable` when its worker is not running,
     /// `harness_mismatch` when the session runs in another harness, and
-    /// `unsupported_by_harness` for `/compact` outside `iii`.
+    /// `unsupported_by_harness` for `/compact` on a harness whose
+    /// capabilities do not name `compact` (one that does gets the command as
+    /// its turn's message).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
@@ -332,8 +342,146 @@ pub struct StartOutcome {
     pub reasoning: Option<ResolvedReasoning>,
 }
 
+impl StartOutcome {
+    /// The answer to a send that was already taken in.
+    fn deduplicated(first: &IdemRecord) -> Self {
+        Self {
+            session_id: first.session_id.clone(),
+            turn_id: first.turn_id.clone(),
+            merged: false,
+            queued: false,
+            deduplicated: true,
+            reasoning: None,
+        }
+    }
+}
+
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+}
+
+/// The registered `harness::send`: [`handle`], then a person's message
+/// settles the open cards of the iii model it answers
+/// ([`crate::ask_store::settle_by_message`]), in the background: the send's
+/// result and latency never depend on the ask store. Every client answers
+/// such a card with an ordinary send of its `Header: answer` lines, the way
+/// the card's function result tells the agent its answer arrives. Which sends
+/// are a person's: [`is_person`].
+pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
+    Ok(send_and_settle(deps, req).await?.0)
+}
+
+/// [`handle_call`], with the handle of the settle it started (tests await it).
+pub(crate) async fn send_and_settle(
+    deps: &Deps,
+    req: SendRequest,
+) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
+    let sent_at = AgentMessage::now_ms();
+    let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
+    // Before anything is awaited: a stop pressed after it comes later, however
+    // long the send takes to start its turn.
+    let written_at = person.then(|| deps.cancels.tick(None));
+    let answer = person_text(person, &req);
+    // Boxed: a send's future is deep, and this one wraps it.
+    let response = Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        false,
+        written_at,
+    ))
+    .await?;
+    let settle = answer.map(|text| {
+        let (deps, session_id) = (deps.clone(), response.session_id.clone());
+        let known = response.deduplicated.is_some();
+        tokio::spawn(async move {
+            if !known {
+                crate::ask_store::note_message(&deps, &session_id, sent_at, &text).await;
+                return;
+            }
+            // A deduplicated retry answers nothing itself, and a card asked
+            // since is not its own. But the harness may have died before the
+            // first send settled its card: look for that one, as at boot.
+            let only = std::collections::BTreeSet::from([session_id]);
+            if let Err(error) = crate::ask_store::heal_answered(&deps, Some(&only)).await {
+                tracing::warn!(%error, "could not check the cards a repeated message answered");
+            }
+        })
+    });
+    Ok((response, settle))
+}
+
+/// The workers of this repository that send into conversations on their
+/// own, with an idempotency key: none of their sends is a person's answer.
+/// The engine names the calling connection's worker (`caller.worker_name`),
+/// which a caller cannot set. Person relays send keyed too and are not here:
+/// `slack` and `telegram-bot` (people's messages; Slack's bot messages are
+/// dropped), `harness-tui` (a person's terminal client) and
+/// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
+/// own sessions, which hold no card of the iii model).
+pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
+    // A surface action, as a custom row (never text).
+    "a2ui",
+    // Another agent's task (`<ns>::task`).
+    "acp-client",
+    // Guest code: an agent could answer its own card.
+    "code-runner",
+    // The writer's summaries and the controller's status prompts.
+    "control-plane",
+    // Evaluation runs.
+    "eval",
+    // A hand-off into a chat.
+    "iii-cloud",
+    // A board card's dispatch.
+    "kanban",
+    "security-scan",
+    // Investigations.
+    "sentinel",
+    // Workflow nodes and their corrections.
+    "workflow",
+];
+
+/// Whether a send is a person's own message to an existing session. A
+/// person's client always sends with an
+/// `idempotency_key` (the apps, the ADE, the terminal client), so a send
+/// without one is no person's: the iii CLI or a script an agent runs, or a
+/// worker it triggers (a nested call carries no session stamp). Nor is an
+/// observer's activation, a call an agent made (its harness stamps the
+/// session it calls for: a send to another session, a child's report, a
+/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
+/// or a custom row.
+fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    let automated = ctx.is_some_and(|ctx| {
+        ctx.activation.is_some()
+            || ctx
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+                .is_some()
+            || ctx
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.worker_name.as_deref())
+                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
+    });
+    let written = match &req.message {
+        MessageInput::Text(_) => true,
+        MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
+    };
+    !automated
+        && written
+        && req.session_id.is_some()
+        && req.idempotency_key.is_some()
+        && command_of(req).is_none()
+}
+
+/// The text of a person's message that may answer a card, `None` when it has
+/// none (attachments only) or was said aloud (`options.voice`): a card takes a
+/// tap, never a voice.
+fn person_text(person: bool, req: &SendRequest) -> Option<String> {
+    let text = (person && !spoken(req)).then(|| message_text(&req.message))?;
+    (!text.is_empty()).then_some(text)
 }
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
@@ -351,7 +499,16 @@ pub(crate) async fn handle_ask(
             "internal ask delivery requires an ask: or ask-expiry: idempotency key".into(),
         ));
     }
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true).await
+    // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
+    Box::pin(handle_with_delivery_lock(
+        deps,
+        req,
+        false,
+        DeliveryChannel::Direct,
+        true,
+        None,
+    ))
+    .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -373,6 +530,7 @@ pub(crate) async fn handle_from_invoke(
         caller_holds_target_session_lock,
         DeliveryChannel::InvokedAgent,
         false,
+        None,
     )
     .await
 }
@@ -383,6 +541,7 @@ async fn handle_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
+    written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -398,7 +557,21 @@ async fn handle_with_delivery_lock(
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
     if let super::harnesses::Route::Foreign(target) = route {
-        if compact_command(&req.message).is_some() {
+        // A harness that takes `/compact` gets it as its turn's message: its
+        // agent compacts its own conversation.
+        if spoken(&req)
+            && message_text(&req.message).starts_with(crate::delegation::COMMAND_PREFIXES)
+        {
+            return Err(HarnessError::rejected(
+                "spoken_command",
+                format!(
+                    "Words said aloud are never a command, and {} would read these as one.",
+                    target.name
+                ),
+                serde_json::json!({ "harness": target.harness }),
+            ));
+        }
+        if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
                 format!("{} does not support /compact.", target.name),
@@ -407,11 +580,17 @@ async fn handle_with_delivery_lock(
         }
         return super::ext_turn::send(deps, req, target, stored).await;
     }
-    if let Some(command) = compact_command(&req.message) {
+    if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
-    let out =
-        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel).await?;
+    let out = start_with_delivery_lock(
+        deps,
+        req,
+        caller_holds_target_session_lock,
+        channel,
+        written_at,
+    )
+    .await?;
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -445,6 +624,17 @@ fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command>
         MessageInput::Text(text) => crate::compaction::parse(text),
         MessageInput::Message(message) => crate::compaction::parse_message(message),
     }
+}
+
+/// The message was said aloud (`options.voice`).
+fn spoken(req: &SendRequest) -> bool {
+    req.options.as_ref().is_some_and(|o| o.voice.is_some())
+}
+
+/// The command a send is. Words said aloud are none: nobody says a command on
+/// purpose, and a television might.
+fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
+    compact_command(&req.message).filter(|_| !spoken(req))
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -614,6 +804,7 @@ async fn remember_compact_send(
         turn_id: turn_id.to_string(),
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
+        person: false,
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
@@ -623,7 +814,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
 }
 
 async fn start_with_delivery_lock(
@@ -631,6 +822,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    written_at: Option<i64>,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -690,17 +882,17 @@ async fn start_with_delivery_lock(
         }
         _ => None,
     };
-    let idempotent = match &req.idempotency_key {
-        Some(key) => crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?,
-        None => None,
-    };
-
     // Steering an EXISTING session may omit `model`: inherit the last turn's
     // model (and provider, unless overridden) instead of failing on a raw
     // missing-field error — a user nudging a live run should not have to
     // re-name the model every time. A NEW session has nothing to inherit.
     let prev = match req.session_id.as_deref() {
         Some(sid) => crate::state::get_turn(&deps.iii, sid, cfg.session_timeout_ms).await?,
+        None => None,
+    };
+    // After the turn: one that replaced another in between noted its keys first.
+    let idempotent = match &req.idempotency_key {
+        Some(key) => known_send(deps, key, prev.as_ref(), cfg.session_timeout_ms).await?,
         None => None,
     };
     if let Some(outcome) = resolve_send_gate(
@@ -713,6 +905,14 @@ async fn start_with_delivery_lock(
             .is_some_and(|options| options.skills.is_some()),
     )? {
         return Ok(outcome);
+    }
+    let voice = req
+        .options
+        .as_ref()
+        .and_then(|o| o.voice.clone())
+        .filter(|_| side_chat.is_some());
+    if let Some(session_id) = req.session_id.as_deref() {
+        crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
     }
     if prev.is_none()
         && existing_metadata
@@ -832,8 +1032,21 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    // Before anything of this message is stored.
+    if let Some(prev) = prev.as_ref() {
+        check_hold(prev, &options)?;
+    } else if options.filesystem_root().is_some()
+        && let Some(session_id) = req.session_id.as_deref()
+        && let Some(hold) = hold_of_a_copy(deps, &cfg, session_id).await?
+    {
+        check_folder(&hold, &options)?;
+    }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
+    }
+    if let Some(voice) = &voice {
+        let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+        crate::side_chat::voice::mark(&mut options, voice, entry_id.as_deref());
     }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
@@ -1112,25 +1325,26 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                written_at,
+                keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
                 budget_ledger: req
                     .options
                     .as_ref()
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
+                voice: voice.as_ref(),
             },
         )
         .await,
     )?;
 
-    // Record the idempotency mapping (TTL-bound by contract).
+    // Record the idempotency mapping (TTL-bound by contract). It also stamps
+    // a person's message: the transcript row itself cannot say (any origin
+    // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
-        let rec = IdemRecord {
-            session_id: session_id.clone(),
-            turn_id: outcome.turn_id.clone(),
-            entry_id: entry,
-            ts: AgentMessage::now_ms(),
-        };
+        let person = written_at.is_some() && voice.is_none();
+        let rec = IdemRecord::of(&session_id, &outcome.turn_id, &entry, &message, person);
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
     if let Some(prepared) = side_chat {
@@ -1182,9 +1396,9 @@ fn caller_holds_target_session_lock(
     caller_holds_session_lock && target_session_id == Some(caller_session_id)
 }
 
-/// Inject a message into an EXISTING session and wake/steer a turn, reusing the
+/// Inject a message into an EXISTING session and start/steer a turn, reusing the
 /// session's last turn options (model / provider / dispatch policy / prompt) so
-/// a woken turn keeps the agent's capabilities. Used by ephemeral subscriptions
+/// a notified turn keeps the agent's capabilities. Used by ephemeral subscriptions
 /// to deliver a notification without polling — agents are never parked; events
 /// arrive as messages.
 ///
@@ -1234,8 +1448,11 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
+            keyed: false,
             inherits_prompt: true,
             budget_ledger: None,
+            voice: None,
         },
     )
     .await
@@ -1328,20 +1545,41 @@ pub struct UnqueueResponse {
     pub removed: bool,
 }
 
+/// A drain can append a row and fail to delete it. Hold its guard while
+/// checking the transcript and through the edit or withdrawal. If the
+/// session worker cannot answer, leave the row and its receipt untouched.
+async fn claim_parked(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+        return Ok(None);
+    };
+    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
+        return Ok(None);
+    };
+    let session = deps.session().await;
+    if session.entry(session_id, entry_id).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some((row, guard)))
+}
+
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
 /// keyed by an internal row id, so match on the client-visible `entry_id` and
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, cfg.session_timeout_ms)
-        .await?;
+    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
     Ok(UnqueueResponse { removed: true })
 }
 
@@ -1377,25 +1615,142 @@ pub async fn edit_queued(
             "/compact cannot replace a queued message; send it on its own".into(),
         ));
     }
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(mut row) = rows
-        .into_iter()
-        .find(|r| r.session_id == req.session_id && r.entry_id == req.entry_id)
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some((mut row, guard)) =
+        claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    let message = normalize_message(req.message)?;
-    crate::hooks::recall::edit_direct(deps, &req.session_id, &row.entry_id, &row.message, &message)
-        .await;
-    row.message = message;
-    // Same `id` → same state key → overwrite in place (position preserved).
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
+    crate::hooks::recall::edit_direct(
+        deps,
+        &req.session_id,
+        &row.entry_id,
+        &original,
+        &row.message,
+    )
+    .await;
+    drop(guard);
     deps.events
         .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
         .await;
     Ok(EditQueuedResponse { updated: true })
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct MoveQueuedRequest {
+    pub session_id: String,
+    /// The queued row to move (its client-visible `entry_id`).
+    pub entry_id: String,
+    /// The row it should go just before; absent moves it to the end of the
+    /// queue. The console's "send next" passes the first row.
+    #[serde(default)]
+    pub before_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MoveQueuedResponse {
+    /// False when the row (or the row it goes before) is no longer parked.
+    pub moved: bool,
+}
+
+/// The queue in its new order, each row given a `queued_at` that sorts it
+/// there. The rows keep the same timestamps the queue already had, handed
+/// out in the new order and nudged up where two would tie, so the moved
+/// row needs no clock and the rest stay where they were relative to each
+/// other. `None` when either row is not in `rows`.
+fn reorder_queued(
+    mut rows: Vec<crate::state::QueuedMessage>,
+    entry_id: &str,
+    before_entry_id: Option<&str>,
+) -> Option<Vec<crate::state::QueuedMessage>> {
+    if before_entry_id == Some(entry_id) {
+        return rows.iter().any(|r| r.entry_id == entry_id).then_some(rows);
+    }
+    let mut stamps: Vec<i64> = rows.iter().map(|r| r.queued_at).collect();
+    stamps.sort_unstable();
+    let from = rows.iter().position(|r| r.entry_id == entry_id)?;
+    let moving = rows.remove(from);
+    let to = match before_entry_id {
+        Some(before) => rows.iter().position(|r| r.entry_id == before)?,
+        None => rows.len(),
+    };
+    rows.insert(to, moving);
+    let mut last: Option<i64> = None;
+    for (row, stamp) in rows.iter_mut().zip(stamps) {
+        let at = match last {
+            Some(prev) if stamp <= prev => prev + 1,
+            _ => stamp,
+        };
+        row.queued_at = at;
+        last = Some(at);
+    }
+    Some(rows)
+}
+
+/// Move a still-parked queued message to another place in the queue (the
+/// console's drag to reorder, and its "send next"). Rewrites the rows whose
+/// position changed under their own state keys, as `edit_queued` does, so
+/// nothing is removed and re-added. A row that drains meanwhile is skipped,
+/// never written back.
+///
+/// The rewrites are one swap per row, not one transaction. The moved row is
+/// written last, and when a write fails the rows already rewritten are put
+/// back, so a failure leaves the queue in its old order and the call
+/// reports the error rather than a half-done move.
+pub async fn move_queued(
+    deps: &Deps,
+    req: MoveQueuedRequest,
+) -> Result<MoveQueuedResponse, HarnessError> {
+    let cfg = deps.cfg().await;
+    let timeout = cfg.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
+    let before: std::collections::HashMap<String, crate::state::QueuedMessage> =
+        rows.iter().map(|r| (r.id.clone(), r.clone())).collect();
+    let Some(next) = reorder_queued(rows, &req.entry_id, req.before_entry_id.as_deref()) else {
+        return Ok(MoveQueuedResponse { moved: false });
+    };
+    // The rows whose stamp changed, the moved row last.
+    let mut changes: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = next
+        .iter()
+        .filter_map(|row| {
+            let old = before.get(&row.id)?;
+            (old.queued_at != row.queued_at).then_some((old, row))
+        })
+        .collect();
+    changes.sort_by_key(|(_, row)| row.entry_id == req.entry_id);
+    let target_in_place = !changes.iter().any(|(_, row)| row.entry_id == req.entry_id);
+    // Each changed row is swapped from exactly what was read: one a drain
+    // delivered meanwhile fails the swap and is never written back.
+    let mut applied: Vec<(&crate::state::QueuedMessage, &crate::state::QueuedMessage)> = Vec::new();
+    let mut moved = target_in_place;
+    for (old, row) in changes {
+        match crate::state::swap_queued(&deps.iii, old, Some(row), timeout).await {
+            Ok(swapped) => {
+                if swapped {
+                    applied.push((old, row));
+                }
+                if row.entry_id == req.entry_id {
+                    moved = swapped;
+                    if swapped {
+                        deps.events
+                            .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+                            .await;
+                    }
+                }
+            }
+            Err(error) => {
+                // Put back what this call already rewrote, newest first. A row
+                // that drained since is gone and stays gone.
+                for (old, row) in applied.into_iter().rev() {
+                    let _ = crate::state::swap_queued(&deps.iii, row, Some(old), timeout).await;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(MoveQueuedResponse { moved })
 }
 
 /// The queue path: while a turn step is `Running` a stream may be in flight,
@@ -1421,8 +1776,15 @@ async fn try_enqueue(
     else {
         return Ok(None);
     };
-    if existing.status != TurnStatus::Running {
+    check_hold(&existing, options)?;
+    if existing.status != TurnStatus::Running
+        && !crate::side_chat::voice::parks(d.voice, existing.status)
+    {
         return Ok(None);
+    }
+    if let Some(send) = d.entry_id.and_then(|id| existing.took(id)) {
+        let outcome = StartOutcome::deduplicated(send);
+        return Ok(Some((outcome, send.entry_id.clone())));
     }
     refuse_other_ledger(&existing, d.budget_ledger)?;
     validate_active_skill_request(true, d.skills_explicit)?;
@@ -1440,14 +1802,16 @@ async fn try_enqueue(
         ..*d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    let row = crate::state::QueuedMessage {
+    let mut row = crate::state::QueuedMessage {
         id,
         session_id: session_id.to_string(),
         message: d.message.clone(),
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         channel: Some(d.channel),
+        written_at: None,
         turn_opts: None,
+        voice: d.voice.cloned(),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1457,6 +1821,8 @@ async fn try_enqueue(
             "cannot queue a message into a deleted session".into(),
         ));
     }
+    let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
+    row.written_at = d.written_at.map(after_stop);
     crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
@@ -1464,24 +1830,46 @@ async fn try_enqueue(
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
+    // It began to wait while the row was written: whoever announced it may
+    // have looked at the queue before.
+    if crate::side_chat::voice::refuse_waiting(deps, session_id, d.voice).is_err() {
+        crate::side_chat::voice::give_back(deps, session_id).await;
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: existing.turn_id,
+            merged: true,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        return Ok(Some((outcome, entry_id)));
+    }
 
     let recheck = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let merged = |turn_id: String| StartOutcome {
+        session_id: session_id.to_string(),
+        turn_id,
+        merged: true,
+        queued: true,
+        deduplicated: false,
+        reasoning: None,
+    };
     let outcome = match recheck {
-        Some(r) if !r.status.is_terminal() => {
-            if merge_refresh_needed(&r.options, options) {
-                seed_or_merge_queued(deps, cfg, session_id, options, &d).await?
-            } else {
-                StartOutcome {
-                    session_id: session_id.to_string(),
-                    turn_id: r.turn_id,
-                    merged: true,
-                    queued: true,
-                    deduplicated: false,
-                    reasoning: None,
-                }
-            }
+        Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
+            merged(r.turn_id)
         }
-        _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
+        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
+            // A turn that holds the session began meanwhile: what it refuses
+            // doesn't wait for it to read either.
+            Err(refused @ HarnessError::InvalidRequest(_)) => {
+                if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+                    return Err(refused);
+                }
+                // It has read the message already, in the folder it is held to.
+                merged(existing.turn_id)
+            }
+            outcome => outcome?,
+        },
     };
     Ok(Some((outcome, entry_id)))
 }
@@ -1508,6 +1896,42 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
     )))
 }
 
+/// What holds a session is not for a message to undo, and one that asks for a
+/// hold gets it or is refused, never taken without it.
+///
+/// Its functions are narrowed without a word ([`TurnOptions::stay_held_as`]):
+/// every client sends all of them with every message. A folder is somebody's
+/// choice, and theirs would show one while the agent reads another.
+fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    if let Some(hold) = prior.options.hold() {
+        return check_folder(&hold, incoming);
+    }
+    // Its turn would go on with the functions it started with, half held.
+    if incoming.keeps_to_folder() && !prior.status.is_terminal() {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session {} is running a turn that is not held to its folder. Send this when the \
+             turn has ended, or to a new session.",
+            prior.session_id
+        )));
+    }
+    Ok(())
+}
+
+/// A folder outside the one a session is held to is refused.
+fn check_folder(hold: &Hold, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    let root = incoming.filesystem_root();
+    let Some(root) = root.filter(|root| !hold.may_move_to(root)) else {
+        return Ok(());
+    };
+    let stays = match &hold.root {
+        Some(own) => format!("this chat stays in {own}, and {root} is not inside it"),
+        None => format!("this chat has no folder, and {root} would be one"),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "{stays}. Open a new chat to work there."
+    )))
+}
+
 fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
     incoming
         .filesystem_root()
@@ -1530,7 +1954,7 @@ async fn seed_or_merge_queued(
 ) -> Result<StartOutcome, HarnessError> {
     let mut outcome =
         with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-            seed_or_merge(deps, cfg, session_id, options.clone(), d)
+            seed_or_merge(deps, cfg, session_id, options.clone(), d, true)
         })
         .await?;
     outcome.queued = true;
@@ -1561,8 +1985,8 @@ pub(crate) struct TurnLineage {
 
 impl TurnLineage {
     /// A notification or ordinary send continues the same session. Losing its
-    /// parent would let a woken leaf register mechanical calls and unbounded
-    /// wakes, and resetting depth would also reset its spawn budget.
+    /// parent would let a notified leaf register mechanical calls and unbounded
+    /// observers, and resetting depth would also reset its spawn budget.
     fn for_seed(&self, prior: Option<&TurnRecord>) -> Self {
         if self.depth == 0
             && self.parent.is_none()
@@ -1613,12 +2037,33 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// When a person's own message came ([`is_person`]), as a
+    /// [`crate::locks::TurnCancels::tick`]. `None`: it is no person's.
+    pub written_at: Option<i64>,
+    /// The send had an idempotency key: the turn that takes it in keeps it.
+    pub keyed: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
+    /// The person said it aloud, in a side chat.
+    pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
+}
+
+impl Delivery<'_> {
+    /// What the turn that takes this send in keeps of it, `None` without a key.
+    fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
+        let entry_id = self.entry_id.filter(|_| self.keyed)?;
+        Some(IdemRecord::of(
+            session_id,
+            turn_id,
+            entry_id,
+            self.message,
+            self.written_at.is_some() && self.voice.is_none(),
+        ))
+    }
 }
 
 async fn delivery_guard(
@@ -1672,7 +2117,7 @@ async fn record_recall_delivery(
 /// step is streaming, else append it and CAS-seed the turn (or merge into the
 /// running one). `start`, `inject` and the sub-agent spawn all end here, so
 /// mid-stream parking, the merge double-check and the record shape are
-/// identical for a user message, a notification wake and a child's opening
+/// identical for a user message, an observer's notification and a child's opening
 /// task. Returns the outcome and the transcript entry id the message landed on.
 pub(crate) async fn deliver(
     deps: &Deps,
@@ -1703,9 +2148,10 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    // Both checks read the turn under the lock its seed or merge takes, so
+    // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
-    if d.skills_explicit || d.budget_ledger.is_some() {
+    let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
         return with_delivery_guard(
             &deps.locks,
             session_id,
@@ -1718,6 +2164,7 @@ pub(crate) async fn deliver(
                     crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
                 if let Some(previous) = previous.as_ref() {
                     refuse_other_ledger(previous, d.budget_ledger)?;
+                    check_hold(previous, &options)?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -1730,7 +2177,7 @@ pub(crate) async fn deliver(
                 // As in ordinary delivery: topology guards liveness and the
                 // append, not the seed's enqueue retries.
                 drop(topology);
-                let outcome = seed_or_merge(deps, cfg, session_id, options, &d).await?;
+                let outcome = seed_or_merge(deps, cfg, session_id, options, &d, false).await?;
                 Ok((outcome, appended))
             },
         )
@@ -1748,7 +2195,7 @@ pub(crate) async fn deliver(
     // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        seed_or_merge(deps, cfg, session_id, options, &d)
+        seed_or_merge(deps, cfg, session_id, options, &d, false)
     })
     .await?;
     Ok((outcome, appended))
@@ -1762,7 +2209,10 @@ pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, Har
             timestamp: AgentMessage::now_ms(),
         })),
         MessageInput::Message(m) => match *m {
-            m @ (AgentMessage::User(_) | AgentMessage::Custom(_)) => Ok(m),
+            mut m @ (AgentMessage::User(_) | AgentMessage::Custom(_)) => {
+                crate::types::content::ContentBlock::drop_blank_text(m.content_mut());
+                Ok(m)
+            }
             other => Err(HarnessError::InvalidMessageRole(format!(
                 "message role must be `user` or `custom`, got `{}`",
                 other.role_str()
@@ -2205,17 +2655,29 @@ fn resolve_send_gate(
 ) -> Result<Option<StartOutcome>, HarnessError> {
     if let Some(existing) = idempotent {
         validate_idempotency_session(&existing, requested_session_id)?;
-        return Ok(Some(StartOutcome {
-            session_id: existing.session_id,
-            turn_id: existing.turn_id,
-            merged: false,
-            queued: false,
-            deduplicated: true,
-            reasoning: None,
-        }));
+        return Ok(Some(StartOutcome::deduplicated(&existing)));
     }
     validate_active_skill_request(active, skills_explicit)?;
     Ok(None)
+}
+
+/// The earlier send with this key: as it was noted, else as the session's
+/// turn took it in, when the harness died before noting it.
+async fn known_send(
+    deps: &Deps,
+    key: &str,
+    turn: Option<&TurnRecord>,
+    timeout_ms: u64,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    if let Some(noted) = crate::state::get_idem(&deps.iii, key, timeout_ms).await? {
+        return Ok(Some(noted));
+    }
+    let entry_id = ids::idem_user_entry_id(key);
+    let taken = turn.and_then(|turn| turn.took(&entry_id));
+    if let Some(send) = taken {
+        crate::state::note_sends(&deps.iii, std::slice::from_ref(send), timeout_ms).await;
+    }
+    Ok(taken.cloned())
 }
 
 pub(crate) fn validate_idempotency_session(
@@ -2509,20 +2971,104 @@ fn apply_default_filesystem_root(
     }
 }
 
+/// Session metadata: what holds the session to its folder, as its last turn
+/// was held. `session::fork` copies it with the rest, so a copy stays held
+/// whatever becomes of the conversation it was made from.
+const HELD_TO_FOLDER: &str = "held_to_folder";
+
+/// What holds a session with no turn yet, which is what a copy is: it has the
+/// words of a conversation and would otherwise start with whatever its message
+/// brings. Its own metadata says so, or, in a copy of a conversation no turn
+/// of this version ran in, the last turn of that one.
+async fn hold_of_a_copy(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+) -> Result<Option<Hold>, HarnessError> {
+    let session = deps.session().await;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut at = session_id.to_string();
+    // A copy of a copy of a copy, none of which was written in.
+    while seen.insert(at.clone()) {
+        let Some((source, metadata)) = session.origin(&at).await? else {
+            return Ok(None);
+        };
+        if let Some(hold) = metadata.get(HELD_TO_FOLDER) {
+            // One that can't be read holds the session to nothing at all.
+            return Ok(Some(
+                serde_json::from_value(hold.clone()).unwrap_or_default(),
+            ));
+        }
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let turn = crate::state::get_turn(&deps.iii, &source, cfg.session_timeout_ms).await?;
+        if let Some(turn) = turn {
+            return Ok(turn.options.hold());
+        }
+        at = source;
+    }
+    Ok(None)
+}
+
+/// Write what holds this turn into its session's metadata, for the copies a
+/// person makes of it, and give a copy that says it only reads its own name
+/// there. Best effort: a copy also looks at the conversation it came from.
+async fn say_what_holds(deps: &Deps, session_id: &str, hold: &Hold) {
+    let session = deps.session().await;
+    let write = async {
+        let Some((_, metadata)) = session.origin(session_id).await? else {
+            return Ok(());
+        };
+        let mut patch = MetaPatch::default().quiet();
+        let hold = json!(hold);
+        if metadata.get(HELD_TO_FOLDER) != Some(&hold) {
+            patch.set.insert(HELD_TO_FOLDER.into(), hold);
+        }
+        let named = metadata.get(HELD_TO_READS).and_then(Value::as_str);
+        if named.is_some_and(|of| of != session_id) {
+            patch.set.insert(HELD_TO_READS.into(), json!(session_id));
+        }
+        if !patch.set.is_empty() {
+            session.patch_meta(session_id, &patch).await?;
+        }
+        Ok::<_, HarnessError>(())
+    };
+    if let Err(error) = write.await {
+        tracing::warn!(session_id, %error, "could not write what holds the session to its folder");
+    }
+}
+
 /// The turn CAS + merge double-check (harness.md § Concurrency & steering).
+/// `queued`: the message waits in the queue, and the turn takes it from there.
 async fn seed_or_merge(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
     mut options: TurnOptions,
     d: &Delivery<'_>,
+    queued: bool,
 ) -> Result<StartOutcome, HarnessError> {
     let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    // The same send twice at once: the other one came first.
+    if let (Some(turn), Some(id)) = (&existing, d.entry_id)
+        && let Some(send) = turn.took(id)
+    {
+        return Ok(StartOutcome::deduplicated(send));
+    }
+    let copy = match &existing {
+        None => hold_of_a_copy(deps, cfg, session_id).await?,
+        Some(_) => None,
+    };
+    if let Some(hold) = &copy {
+        check_folder(hold, &options)?;
+        options.stay_held_by(hold);
+    }
     apply_default_filesystem_root(
         &mut options,
-        existing.is_none(),
+        existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
     match existing {
@@ -2534,17 +3080,27 @@ async fn seed_or_merge(
                 crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
             match recheck {
                 Some(mut r) if !r.status.is_terminal() => {
-                    // The merged turn takes a wake's fire: it reads the entry
+                    check_hold(&r, &options)?;
+                    // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
+                        | crate::side_chat::voice::adopt(&mut r.options, &options)
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
-                        | crate::bindings::note_took_wake(
+                        | crate::bindings::note_fired_observer(
                             &mut r,
                             d.entry_id.unwrap_or_default(),
                             d.origin,
                         );
-                    if changed {
+                    // For the end of a turn stopped before it reads this
+                    // (`TurnRecord::written_after_stop`). A queued one has it
+                    // on its row, and the person can still take that back.
+                    let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
+                    let written_at = d.written_at.filter(|_| !queued).map(after_stop);
+                    r.written_at = r.written_at.max(written_at);
+                    let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
+                    if changed || written_at.is_some() || send.is_some() {
+                        r.sends.extend(send);
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
@@ -2566,7 +3122,7 @@ async fn seed_or_merge(
                         session_id,
                         options,
                         Some(previous),
-                        message_preview(d.message),
+                        Opening::of(session_id, d, queued),
                         d.lineage,
                     )
                     .await
@@ -2581,7 +3137,7 @@ async fn seed_or_merge(
                 session_id,
                 options,
                 previous.as_ref(),
-                message_preview(d.message),
+                Opening::of(session_id, d, queued),
                 d.lineage,
             )
             .await
@@ -2659,6 +3215,28 @@ where
     append().await
 }
 
+/// What a new turn opens with.
+#[derive(Default)]
+pub(crate) struct Opening {
+    pub preview: Option<String>,
+    /// See [`TurnRecord::written_at`].
+    pub written_at: Option<i64>,
+    /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
+    /// only once it is seeded.
+    pub send: Option<IdemRecord>,
+}
+
+impl Opening {
+    fn of(session_id: &str, d: &Delivery<'_>, queued: bool) -> Self {
+        Self {
+            preview: message_preview(d.message),
+            written_at: d.written_at,
+            // Whoever takes a queued message off the queue notes its key.
+            send: d.idem_record(session_id, "").filter(|_| !queued),
+        }
+    }
+}
+
 /// Seed a fresh turn record and enqueue its first step. Exposed to the turn
 /// loop's finalize-drain reseed path (`turn_loop::reseed_after_finalize_drain`)
 /// so a notification that parked during a turn's final step gets a turn to
@@ -2697,12 +3275,14 @@ pub(crate) async fn seed_new(
     session_id: &str,
     mut options: TurnOptions,
     prior: Option<&TurnRecord>,
-    message_preview: Option<String>,
+    opening: Opening,
     lineage: &TurnLineage,
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(prior) = prior {
+        check_hold(prior, &options)?;
         inherit_prior_filesystem_root(&mut options, &prior.options);
+        options.stay_held_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever
         // path seeds the next one.
         if options.response_language.is_none() {
@@ -2714,6 +3294,9 @@ pub(crate) async fn seed_new(
             options.budget_ledger = prior.options.budget_ledger.clone();
         }
     }
+    if let Some(hold) = options.hold() {
+        say_what_holds(deps, session_id, &hold).await;
+    }
     let lineage = lineage.for_seed(prior);
     let turn_id = ids::new_turn_id();
     let now = AgentMessage::now_ms();
@@ -2721,6 +3304,20 @@ pub(crate) async fn seed_new(
     let function_contract_ledger = carried_contract_ledger(prior);
     let skill_ack = prior.and_then(|record| record.skill_ack.clone());
     let skills_started = prior.is_some_and(|record| record.skills_started);
+    let sends = opening.send.into_iter().map(|send| IdemRecord {
+        turn_id: turn_id.clone(),
+        ..send
+    });
+    let sends = sends.collect();
+    // The stop that only ended the compaction after the turn before is not
+    // about this one: what came before it counts as written with it.
+    let spent = prior.filter(|prior| prior.compaction_stopped);
+    let spent = spent.and_then(|prior| prior.written_at);
+    let written_at = opening.written_at.map(|at| spent.map_or(at, |s| s.max(at)));
+    // A stop that came after the message is about its turn too, also when it
+    // came too early to find one: the turn starts stopped.
+    let stopped_since = || deps.cancels.stopped_since(session_id, written_at);
+    let stopped_at = stopped_since();
     let record = TurnRecord {
         turn_id: turn_id.clone(),
         session_id: session_id.to_string(),
@@ -2730,12 +3327,15 @@ pub(crate) async fn seed_new(
         step: 0,
         turn_count: 0,
         depth: lineage.depth,
-        message_preview,
-        abort: false,
+        message_preview: opening.preview,
+        abort: stopped_at.is_some(),
         exchange_finished: false,
         continues: false,
         owes_completion: false,
-        took_wakes: Vec::new(),
+        reseed_queue_id: prior
+            .filter(|r| r.continues)
+            .and_then(|r| r.reseed_queue_id.clone()),
+        fired_observers: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
         options,
@@ -2761,18 +3361,34 @@ pub(crate) async fn seed_new(
         autocompact: None,
         compacting: None,
         compaction_stopped: false,
+        stopped_at,
+        written_at,
+        opened_at: written_at,
+        sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
         validation_retries: 0,
         transient_resumes: 0,
         transient_resumes_total: 0,
+        length_cuts: 0,
+        native_json_refused: false,
         ask_step: None,
         ask_seen_step: None,
         kept_reply: None,
         created_at: now,
         updated_at: now,
     };
+    if let Some(prior) = prior {
+        // Boxed: every way to start a turn wraps this future.
+        let timeout = cfg.session_timeout_ms;
+        Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
+    }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    // One that comes just now reads the record after it noted itself, so it
+    // finds this turn or is found here.
+    if let Some(asked_at) = stopped_since() {
+        deps.cancels.stop(&turn_id, asked_at);
+    }
     if let Err(error) = turn_loop::enqueue_step(
         &deps.iii,
         session_id,
@@ -2808,6 +3424,86 @@ mod tests_delivery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture is as much a message as a text; a custom row is a note of a
+    /// client's own.
+    #[test]
+    fn a_persons_message_needs_no_text() {
+        let send = |message: Value| -> SendRequest {
+            let req = serde_json::json!({"session_id": "s", "message": message,
+                "idempotency_key": "msg-1"});
+            serde_json::from_value(req).unwrap()
+        };
+        let picture = send(serde_json::json!({"role": "user", "timestamp": 1,
+            "content": [{"type": "image", "mime": "image/png", "data": "aGk="}]}));
+        assert!(is_person(None, &picture));
+        assert_eq!(person_text(true, &picture), None);
+        let note = send(
+            serde_json::json!({"role": "custom", "custom_type": "notice",
+            "timestamp": 1, "content": [{"type": "text", "text": "hi"}]}),
+        );
+        assert!(!is_person(None, &note));
+    }
+
+    // Prevents: a send that is no person's message settling the cards of the
+    // iii model (only a person's own text answers one).
+    #[test]
+    fn only_a_persons_text_to_an_existing_session_answers_a_card() {
+        let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let person_text = |ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest| {
+            person_text(is_person(ctx, req), req)
+        };
+        let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
+            iii_sdk::InvocationCtx {
+                function_id: crate::functions::SEND_ID.into(),
+                invocation_id: "inv".into(),
+                caller: worker.map(|name| iii_sdk::protocol::Caller {
+                    worker_name: Some(name.into()),
+                    ..Default::default()
+                }),
+                activation: activation.then(|| iii_sdk::protocol::Activation {
+                    observer_id: "obs".into(),
+                    activation_id: None,
+                }),
+                observe_depth: 0,
+                metadata,
+                traceparent: None,
+                baggage: None,
+            }
+        };
+        let text = send(serde_json::json!({"session_id": "s",
+            "message": " Builds: Isolate \n", "idempotency_key": "msg-1"}));
+        assert_eq!(person_text(None, &text).as_deref(), Some("Builds: Isolate"));
+        let app = ctx(Some(serde_json::json!({"k": 1})), false, Some("iii-app"));
+        assert_eq!(
+            person_text(Some(&app), &text).as_deref(),
+            Some("Builds: Isolate")
+        );
+        let stamped = ctx(
+            Some(crate::clients::engine::session_stamp("agent")),
+            false,
+            None,
+        );
+        assert_eq!(person_text(Some(&stamped), &text), None);
+        assert_eq!(person_text(Some(&ctx(None, true, None)), &text), None);
+        for worker in AUTOMATED_SENDERS {
+            let automated = ctx(None, false, Some(worker));
+            assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
+        }
+        for other in [
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
+            serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate",
+                "idempotency_key": "msg-1", "options": {"voice": {}}}),
+            serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "idempotency_key": "msg-1",
+                "message": {"role": "custom", "custom_type": "note",
+                "content": [{"type": "text", "text": "x"}], "timestamp": 1}}),
+        ] {
+            assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
+        }
+    }
 
     fn catalog_model(row: serde_json::Value) -> Model {
         let mut base = serde_json::json!({
@@ -3492,6 +4188,33 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_with_no_words_is_stored_without_a_blank_text_block() {
+        let message = |content: serde_json::Value| {
+            let input = serde_json::from_value(serde_json::json!({
+                "role": "user", "content": content, "timestamp": 1
+            }));
+            let stored = normalize_message(input.unwrap()).unwrap();
+            serde_json::to_value(stored).unwrap()["content"].clone()
+        };
+        let blank = serde_json::json!({"type": "text", "text": ""});
+        let words = serde_json::json!({"type": "text", "text": "what is this?"});
+        let image = serde_json::json!({"type": "image", "mime": "image/png", "data": "QUJD"});
+        assert_eq!(
+            message(serde_json::json!([blank, image])),
+            serde_json::json!([image])
+        );
+        assert_eq!(
+            message(serde_json::json!([words, image])),
+            serde_json::json!([words, image])
+        );
+        // Never left with no content.
+        assert_eq!(
+            message(serde_json::json!([blank])),
+            serde_json::json!([blank])
+        );
+    }
+
+    #[test]
     fn assistant_message_is_rejected() {
         let assistant = AgentMessage::Assistant(crate::types::message::empty_assistant("p", "m"));
         let err = normalize_message(MessageInput::Message(Box::new(assistant))).unwrap_err();
@@ -3537,7 +4260,9 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: 0,
             }
         }
@@ -3545,6 +4270,47 @@ mod tests {
         let hit = rows.iter().find(|r| r.entry_id == "e_idem_msg-2");
         assert_eq!(hit.map(|r| r.id.as_str()), Some("q_bbb"));
         assert!(rows.iter().all(|r| r.entry_id != "e_idem_msg-3"));
+    }
+
+    #[test]
+    fn move_queued_reorders_by_handing_out_the_existing_stamps() {
+        fn row(entry: &str, at: i64) -> crate::state::QueuedMessage {
+            crate::state::QueuedMessage {
+                id: format!("q_{entry}"),
+                session_id: "s_1".into(),
+                message: AgentMessage::user_text(entry),
+                entry_id: entry.into(),
+                origin: None,
+                channel: None,
+                written_at: None,
+                turn_opts: None,
+                voice: None,
+                queued_at: at,
+            }
+        }
+        let order = |rows: &[crate::state::QueuedMessage]| {
+            let mut sorted = rows.to_vec();
+            sorted.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
+            sorted.into_iter().map(|r| r.entry_id).collect::<Vec<_>>()
+        };
+        let rows = vec![row("a", 10), row("b", 20), row("c", 30)];
+        // Send next: c before a.
+        let next = reorder_queued(rows.clone(), "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        assert_eq!(
+            next.iter().map(|r| r.queued_at).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        // To the end.
+        let next = reorder_queued(rows.clone(), "a", None).unwrap();
+        assert_eq!(order(&next), ["b", "c", "a"]);
+        // Tied stamps still come out strictly in the new order.
+        let tied = vec![row("a", 5), row("b", 5), row("c", 5)];
+        let next = reorder_queued(tied, "c", Some("a")).unwrap();
+        assert_eq!(order(&next), ["c", "a", "b"]);
+        // A row that is gone moves nothing.
+        assert!(reorder_queued(rows.clone(), "z", None).is_none());
+        assert!(reorder_queued(rows, "a", Some("z")).is_none());
     }
 
     #[test]
@@ -3559,7 +4325,9 @@ mod tests {
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
+            written_at: None,
             turn_opts: None,
+            voice: None,
             queued_at: 4242,
         };
         let before = (
@@ -3675,7 +4443,8 @@ mod tests {
             exchange_finished: false,
             continues: false,
             owes_completion: false,
-            took_wakes: Vec::new(),
+            reseed_queue_id: None,
+            fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: options_with(None),
@@ -3701,11 +4470,17 @@ mod tests {
             autocompact: None,
             compacting: None,
             compaction_stopped: false,
+            stopped_at: None,
+            written_at: None,
+            opened_at: None,
+            sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            length_cuts: 0,
+            native_json_refused: false,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -3765,7 +4540,7 @@ mod tests {
     }
 
     #[test]
-    fn a_woken_child_keeps_its_leaf_boundary_and_depth() {
+    fn a_notified_child_keeps_its_leaf_boundary_and_depth() {
         let policy = policy::CompiledPolicy::from(Some(&FunctionPolicy {
             allow: vec!["harness::observe".into(), "state::*".into()],
             deny: vec![],
@@ -3803,7 +4578,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_wake_stays_a_root_and_explicit_spawn_lineage_wins() {
+    fn a_notified_root_stays_a_root_and_explicit_spawn_lineage_wins() {
         let root = terminal_record_with_skill_state(1, true);
         for prior in [None, Some(&root)] {
             let lineage = TurnLineage::default().for_seed(prior);
@@ -4013,7 +4788,7 @@ mod tests {
         };
 
         let cfg = WorkerConfig::default();
-        // A steer with no policy of its own keeps the run armed exactly as
+        // A steer with no policy of its own keeps the run equipped exactly as
         // the prior turn left it.
         let steer = agent_send_request(SendOptions::default());
         let compiled = policy::CompiledPolicy::from(send_functions(&cfg, &steer, Some(&broad)));
@@ -4261,6 +5036,7 @@ mod tests {
             turn_id: "t_original".into(),
             entry_id: "e_original".into(),
             ts: 1,
+            person: false,
         };
 
         let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)
@@ -4590,6 +5366,25 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// Words said aloud never compact a conversation, whatever they are.
+    #[test]
+    fn a_command_said_aloud_is_plain_words() {
+        let send = |options: Value| -> SendRequest {
+            serde_json::from_value(json!({
+                "session_id": "s_1", "message": "/compact keep the ids", "options": options,
+                "idempotency_key": "msg-1"
+            }))
+            .unwrap()
+        };
+        assert!(command_of(&send(json!({}))).is_some());
+        assert!(command_of(&send(json!({ "voice": {} }))).is_none());
+        assert!(command_of(&send(json!({ "voice": { "heard": "" } }))).is_none());
+        // A person's words all the same, but no answer to a card.
+        let spoken = send(json!({ "voice": {} }));
+        assert!(is_person(None, &spoken) && !is_person(None, &send(json!({}))));
+        assert_eq!(person_text(true, &spoken), None);
     }
 
     /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`

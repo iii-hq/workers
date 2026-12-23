@@ -2,9 +2,9 @@
 
 [package]
 name = "iii-queue"
-version = "0.22.6"
+version = "0.22.8"
 edition = "2024"
-description = "Durable queue worker for iii - queue::on-message subscribers and queue service functions"
+description = "Durable queue worker for iii - queue::on-message subscribers and queue::* functions"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
@@ -30,6 +30,7 @@ test-adapters = []
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
+iii-native-ui = { path = "../crates/native-ui" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +40,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-opentelemetry = "0.33"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 uuid = { version = "1", features = ["v4"] }
@@ -51,7 +54,11 @@ lapin = { version = "3", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
+# A connection that never says its name: every SDK client says one. The version
+# iii-sdk brings.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
 # Paused-clock tests (`start_paused`) prove consumers wake on events, not on
 # a timer: under a paused clock any periodic re-check would have to advance
 # virtual time to make progress.

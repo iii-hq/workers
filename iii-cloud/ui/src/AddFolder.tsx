@@ -3,12 +3,13 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, IconButton, SearchField, Select, Skeleton, TerminalCommandLine } from '@iii-dev/console-ui'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
 import { type Listed, ReadFailure, type useAccountProjects, useFolders } from './AddProject'
+import * as cl from './cloud'
 import { plainMessage, plural, tilde } from './model'
-import { Notice, PathMono, SectionCard, Spinner } from './parts'
+import { Notice, PathMono, Spinner } from './parts'
 import type { Place } from './Start'
 import type { Status } from './types'
 
@@ -102,9 +103,11 @@ export function FolderStep({
           }
         />
       ) : (
-        <SectionCard
+        <cl.Panel
           title={`Git folders in ${shown}`}
-          sub={data ? `${git.length} found` : undefined}
+          aria-label={`Git folders in ${shown}`}
+          role="region"
+          after={data ? `${git.length} found` : undefined}
           flush
           end={
             <IconButton label="Read the folders again" variant="ghost" onClick={refetch}>
@@ -152,7 +155,7 @@ export function FolderStep({
               }
             />
           )}
-        </SectionCard>
+        </cl.Panel>
       )}
       <p className="iii-cloud-add-foot-note">
         Not listed? Type its path above and press Enter, or Browse. A folder needs a GitHub remote: iii cloud builds
@@ -235,11 +238,15 @@ export function CloudStep({
         </div>
       </div>
       <ReadFailure failed={account.failed} teams={teams.length} error={account.error} retry={account.retry} />
-      <SectionCard
+      <cl.Panel
         title={
           account.loaded ? `${plural(account.projects.length, 'project')} in your teams` : 'Projects in your teams'
         }
-        sub={account.loaded && (q.trim() || team !== ALL) ? `${shown.length} found` : undefined}
+        aria-label={
+          account.loaded ? `${plural(account.projects.length, 'project')} in your teams` : 'Projects in your teams'
+        }
+        role="region"
+        after={account.loaded && (q.trim() || team !== ALL) ? `${shown.length} found` : undefined}
         flush
         end={
           <IconButton label="Read the projects again" variant="ghost" onClick={account.retry}>
@@ -312,7 +319,7 @@ export function CloudStep({
             }
           />
         )}
-      </SectionCard>
+      </cl.Panel>
       <p className="iii-cloud-add-foot-note">
         A project is missing? It is in a team you are not in, or it was deleted.{' '}
         <a href={status.connection.cloud_url} target="_blank" rel="noreferrer">

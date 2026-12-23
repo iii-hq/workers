@@ -151,8 +151,8 @@ where
             RunStatusV1::Queued | RunStatusV1::Materializing => self.materialize(run).await,
             RunStatusV1::Materialized | RunStatusV1::Dispatching => self.start_analysis(run).await,
             RunStatusV1::Analyzing => {
-                let woke = self.reconcile_analysis(&run).await?;
-                if woke {
+                let advanced = self.reconcile_analysis(&run).await?;
+                if advanced {
                     let current =
                         self.runtime
                             .get_run(&request.run_id)
@@ -240,13 +240,13 @@ where
     ) -> Result<TurnCompletedResponseV1, SecurityScanError> {
         if !event.terminal {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         }
         let Some(run) = self.runtime.get_run_by_session(&event.session_id).await? else {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: None,
             });
         };
@@ -256,7 +256,7 @@ where
             || run.harness.is_none()
         {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: Some(run.status),
             });
         }
@@ -266,7 +266,7 @@ where
         // inject a report into the durable run record.
         let Some(authoritative) = self.runtime.completed_analysis(&run).await? else {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: Some(run.status),
             });
         };
@@ -284,7 +284,7 @@ where
             })
         {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: Some(run.status),
             });
         }
@@ -346,7 +346,7 @@ where
 
         if !self.runtime.replace_run(&run, finished.clone()).await? {
             return Ok(TurnCompletedResponseV1 {
-                woke: false,
+                advanced: false,
                 status: Some(run.status),
             });
         }
@@ -354,7 +354,7 @@ where
             tracing::warn!(run_id = %finished.run_id, %error, "terminal checkout cleanup failed");
         }
         Ok(TurnCompletedResponseV1 {
-            woke: true,
+            advanced: true,
             status: Some(finished.status),
         })
     }
@@ -366,7 +366,7 @@ where
         let Some(event) = self.runtime.completed_analysis(run).await? else {
             return Ok(false);
         };
-        Ok(self.finish_analysis(run.clone(), event).await?.woke)
+        Ok(self.finish_analysis(run.clone(), event).await?.advanced)
     }
 
     async fn finalize_cancel(

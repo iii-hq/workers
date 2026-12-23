@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ctx, EmptyInput, EmptyOutput, FunctionSpec, register_fn, spec};
 use crate::accounts::launch::Launch;
+use crate::accounts::panes::PinnedFrom;
+use crate::accounts::project::{self, ProjectPin};
 use crate::accounts::{GLOBAL, tmux_env};
 use crate::model::{
     ClaudeAccount, ClaudeSnapshot, LoginBrowser, RulesMode, SwitchRules, Threshold,
@@ -27,15 +29,15 @@ pub const RULES: &str = "tmux::accounts::rules";
 pub const DISMISS: &str = "tmux::accounts::dismiss";
 pub const CREDENTIAL: &str = "tmux::accounts::credential";
 
-const LIST_DESC: &str = "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.";
+const LIST_DESC: &str = "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows or sessions outside tmux on the new account's folder to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.";
 const ADD_DESC: &str = "Add a Claude Code account: a config folder of its own (CLAUDE_CONFIG_DIR) under the accounts folder, sharing with ~/.claude what `shared` names (settings, extensions, plugins, conversations; all of them by default) through links. It starts signed out: tmux::accounts::login_start signs it in.";
 const LOGIN_START_DESC: &str = "Start signing a Claude Code account in: runs `claude auth login` (with `--email` when the account has one) on the account's folder, or on ~/.claude for the global account, in a hidden terminal (no tmux window), and answers with the sign-in link (`url`) once Claude Code printed it. The page it opens shows a code to pass to tmux::accounts::login_code. `browser`: `none` (the default) keeps Claude Code from opening a browser on this computer; `host` lets it, for an app running on this computer: coming back from that page finishes the sign-in with no code (`browser_url` is the link it opened; only this answer carries it, never the feed or tmux::accounts::list). `host` fails when nothing here can open a browser (no BROWSER, and no xdg-open with a display). The link works for 10 minutes (`expires_at_ms`); then Claude Code is stopped (a code being checked, or with `host` a return from the page, gets 15 seconds more to finish). A new start for the same account cancels the one under way, and one still starting answers `gone`. While a sign-in runs (or its Claude Code is still there), switching the global account away from or to the accounts it involves is refused (`signing_in`); while a switch left half-way is being settled, no sign-in starts on ~/.claude or on its two accounts. The feed's `logins` shows every sign-in under way (`waiting_code`, `checking`) and those that ended in the last minute (`done`, `failed`, `expired`). Signing in to another account on ~/.claude makes that one global (added when it is new). On macOS, Claude Code keeps the sign-in in the login Keychain, which only a worker running in the user's GUI session (a LaunchAgent, not an SSH or background shell) can write. Errors are one JSON object `{code, message}`: `failed`, or `gone` when a later start for the account replaced this one (or the account was removed, or the worker is stopping).";
-const LOGIN_CODE_DESC: &str = "Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start): its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: \"done\", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.";
+const LOGIN_CODE_DESC: &str = "Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start), as `secret_code` (iii masks it in its traces) or `code`, one of them: its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: \"done\", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.";
 const LOGIN_CANCEL_DESC: &str = "Stop a sign-in under way (tmux::accounts::login_start): Claude Code is stopped and the sign-in leaves the feed's `logins`; a tmux::accounts::login_code waiting on it answers `gone`. Nothing happens for one that is over or unknown.";
 const UPDATE_DESC: &str = "Rename or recolour a Claude Code account, or change what it shares with ~/.claude (links are made for groups added and the worker's links removed for groups dropped; files of the account's own are never touched).";
-const REMOVE_DESC: &str = "Take a Claude Code account off the list. Not the default account, the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone).";
+const REMOVE_DESC: &str = "Take a Claude Code account off the list. Not the built-in account (`default`), the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone). With only_if_signed_out (for a caller that cleans up without asking anybody), an account that holds a sign-in stays whatever delete_files says; the error is then one JSON object `{code, message}`: `signed_in`, `signing_in` (a sign-in of it runs, or its Claude Code is still there; or one on ~/.claude, which may be for any account) or `unreadable` (nothing tells whether it holds one). The other refusals stay sentences.";
 
-const GLOBAL_DESC: &str = "Make a Claude Code account the global one (it must be signed in), like /login: its sign-in moves into ~/.claude and the old global account's goes to that account's folder. Every Claude Code on ~/.claude that isn't pinned, started by the worker or by hand, uses the new account with its next message, without a restart (`following`; within `switch_delay_s` seconds on macOS). Windows pinned to the new account are restarted on ~/.claude and windows pinned to the old one on its folder, resuming their conversations (`restarted`; working ones after their turn: `after_turn`). While a window pinned to the new account is in a turn, the switch waits (`state: waiting`, `waiting_for`, the snapshot's `pending_global`) and the worker finishes it once they are idle (a failure that may pass is tried again; one that can't calls it off, and the panes it waited for say why in `move_error`); another switch replaces it, switching to the current global account cancels it. A window pinned to the old account that can't be moved stays on ~/.claude and follows the new account from then on (counted in `following`, with a `move_error`). Errors are one JSON object `{code, message, blocked_by?}` with `code` `not_signed_in`, `busy` (Claude Code is renewing its sign-in), `blocked` (a Claude Code on that account's folder can't be restarted: `blocked_by`), `owner_check_on`, `signing_in` (a sign-in from tmux::accounts::login_start runs on ~/.claude or on either account's folder: finish or cancel it first; the rules and a waiting switch go on after it) or `failed` (anything else).";
+const GLOBAL_DESC: &str = "Make a Claude Code account the global one (it must be signed in), like /login: its sign-in moves into ~/.claude and the old global account's goes to that account's folder. Every Claude Code on ~/.claude that isn't pinned, started by the worker or by hand, uses the new account with its next message, without a restart (`following`; within `switch_delay_s` seconds on macOS). Windows pinned to the new account are restarted on ~/.claude and windows pinned to the old one on its folder, resuming their conversations (`restarted`; working ones after their turn: `after_turn`). While a window pinned to the new account is in a turn, or a Claude Code on its folder outside tmux (a background session such as the Chat's conversations on that account, `claude --bg` by hand, or Claude Code in a terminal) is working or waiting on the person for a permission or a dialog, the switch waits (`state: waiting`, `waiting_for`, `waiting_for_sessions` with each session's name and folder, `sessions_error` when they could not be listed, the snapshot's `pending_global`) and the worker finishes it once they are idle (idle sessions don't hold it, nor does one with only a command or a monitor left in the background: the Chat moves each conversation to ~/.claude at its next message; after 5 minutes of listings that only failed it goes on, and `last_switch.sessions_error` says why) (a failure that may pass is tried again; one that can't calls it off, and the panes it waited for say why in `move_error`); another switch replaces it, switching to the current global account cancels it. A window pinned to the old account that can't be moved stays on ~/.claude and follows the new account from then on (counted in `following`, with a `move_error`). Errors are one JSON object `{code, message, blocked_by?}` with `code` `not_signed_in`, `busy` (Claude Code is renewing its sign-in), `blocked` (a Claude Code on that account's folder can't be restarted: `blocked_by`), `owner_check_on`, `signing_in` (a sign-in from tmux::accounts::login_start runs on ~/.claude or on either account's folder: finish or cancel it first; the rules and a waiting switch go on after it) or `failed` (anything else).";
 const MOVE_IDLE_DESC: &str = "Move the idle Claude Code panes using account `from` (on its folder, or on ~/.claude when it is the global one) to account `to` and pin them there, resuming their conversations: those that follow the global account, are pinned to `from` or were started by hand (never those pinned elsewhere, nor working or waiting ones).";
 
 const RULES_DESC: &str = "Change the rules for when the global Claude Code account runs low (what is left out stays): mode `off`, `suggest` (a suggestion in the feed) or `switch` (the worker makes another account global by itself, even with the app closed, and leaves `last_switch`; never one with Claude Code working on its folder); `at` `week_80`, `week_90` or `limit`; `five_hour` also acts when the 5-hour window is full; `back_after_reset` switches back once the old account's window resets; `order` the accounts to try first, then the one with most room this week.";
@@ -87,12 +89,17 @@ pub struct LoginStartOutput {
     pub browser: LoginBrowser,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+// No `Debug`: it carries the code.
+#[derive(Deserialize, JsonSchema)]
 pub struct LoginCodeInput {
     /// From tmux::accounts::login_start.
     pub login_id: String,
-    /// The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out.
-    pub code: String,
+    /// The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out. Either this or `code`: iii masks a `secret_` field in its traces and logs.
+    #[serde(default)]
+    pub secret_code: Option<String>,
+    /// The same code, in the clear in iii's traces.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 /// Always `done`: anything else is an error.
@@ -138,14 +145,20 @@ pub struct RemoveAccountInput {
     /// Delete its folder too (default false: the folder stays where it was).
     #[serde(default)]
     pub delete_files: bool,
+    /// Remove it only if it holds no sign-in (default false), decided while nothing can sign it in: an account that holds one, or may, stays, and the error is one JSON object `{code, message}`.
+    #[serde(default)]
+    pub only_if_signed_out: bool,
 }
 
 /// `claude` on tmux::windows::create and tmux::sessions::create.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ClaudeLaunchInput {
-    /// `global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).
+    /// `global` (the default) or an account id (pinned to it). With `global`, in the folder of a project pinned to an account, the pane is pinned to that account; anywhere else it runs on the global account and moves when that changes.
     #[serde(default = "global_account")]
     pub account: String,
+    /// With `account: global`: the global account even in the folder of a project pinned to another one (default false).
+    #[serde(default)]
+    pub over_project: bool,
     /// Start it with --dangerously-skip-permissions (default false). Refused when the host runs as root.
     #[serde(default)]
     pub skip_permissions: bool,
@@ -155,14 +168,73 @@ fn global_account() -> String {
     GLOBAL.to_string()
 }
 
-/// The launch `claude` asks for; never together with `command`. It comes
-/// with the swap gate, held until Claude Code has started
-/// ([`create_with_claude`]): a switch would move the sign-in out of the
-/// folder it starts on.
+/// The account a call asks for a pane.
+pub(super) enum Chosen {
+    /// This one, for this window.
+    Account(String),
+    Global,
+    /// The one the folder's project pins: nobody chose.
+    Project(ProjectPin),
+}
+
+impl Chosen {
+    /// For `account` (`global` or an id) as the call gave it and the pane's
+    /// `folder`. The harness is asked before the swap gate is taken: it may
+    /// read tmux's accounts to answer, and no switch has to wait for it.
+    /// `kept` says what does not happen without its answer.
+    pub(super) async fn of(
+        ctx: &Ctx,
+        account: &str,
+        over_project: bool,
+        folder: &str,
+        kept: &str,
+    ) -> Result<Self, String> {
+        let account = account.trim();
+        if account != GLOBAL {
+            return Ok(Self::Account(account.to_string()));
+        }
+        if over_project {
+            return Ok(Self::Global);
+        }
+        match ctx.projects.pin_of(folder).await {
+            Ok(Some(pin)) => Ok(Self::Project(pin)),
+            Ok(None) => Ok(Self::Global),
+            Err(error) => {
+                tracing::warn!(%error, "{} did not say which account a folder uses", project::RESOLVE);
+                Err(project::unavailable(kept))
+            }
+        }
+    }
+
+    /// The account, `global` or an id, and who pins it. A project's account
+    /// that is gone from `registry` is the global one.
+    pub(super) fn settle(
+        self,
+        registry: &crate::accounts::registry::Registry,
+    ) -> (String, Option<PinnedFrom>) {
+        match self {
+            Self::Account(id) => (id, Some(PinnedFrom::Window)),
+            Self::Project(pin) if registry.has(&pin.account) => {
+                (pin.account, Some(PinnedFrom::Project(pin.project_id)))
+            }
+            Self::Project(pin) => {
+                tracing::warn!(account = %pin.account, project = %pin.project_id, "a project's account is gone; its window uses the global one");
+                (GLOBAL.to_string(), None)
+            }
+            Self::Global => (GLOBAL.to_string(), None),
+        }
+    }
+}
+
+/// The launch `claude` asks for in `folder` (absolute, as it was asked for);
+/// never together with `command`. It comes with the swap gate, held until
+/// Claude Code has started ([`create_with_claude`]): a switch would move the
+/// sign-in out of the folder it starts on.
 pub(super) async fn plan(
     ctx: &Ctx,
     claude: Option<&ClaudeLaunchInput>,
     command: Option<&str>,
+    folder: Option<String>,
 ) -> Result<Option<(Launch, crate::accounts::Gate)>, String> {
     let Some(claude) = claude else {
         return Ok(None);
@@ -174,9 +246,22 @@ pub(super) async fn plan(
     if accounts.logins.claude().is_none() {
         return Err(crate::binary::CLAUDE_MISSING.to_string());
     }
+    let chosen = Chosen::of(
+        ctx,
+        &claude.account,
+        claude.over_project,
+        folder.as_deref().unwrap_or_default(),
+        "nothing was opened",
+    )
+    .await?;
     let gate = accounts.gate().await;
     let unsettled = accounts.unsettled_swap().await;
-    let launch = accounts.plan_launch(&claude.account, claude.skip_permissions, None)?;
+    let (account, from) = chosen.settle(&accounts.registry());
+    let launch = Launch {
+        from,
+        folder,
+        ..accounts.plan_launch(&account, claude.skip_permissions, None)?
+    };
     if unsettled.is_some_and(|journal| {
         launch.on_slot || journal.from == launch.account || journal.to == launch.account
     }) {
@@ -203,7 +288,13 @@ pub(super) async fn create_with_claude(
     tokio::spawn(async move {
         let _gate = gate;
         let output = tmux.run(&args).await.map_err(|error| error.sentence())?;
-        let pane = pane_of(&output)?;
+        let pane = match pane_of(&output) {
+            Ok(pane) => pane,
+            Err(error) => {
+                tmux.drop_held(&output).await;
+                return Err(error);
+            }
+        };
         let runs = start_claude(&tmux, &pane, &launch, remain_on_exit).await?;
         Ok((output, runs))
     })
@@ -234,7 +325,11 @@ pub(super) async fn start_claude(
             }
         }
     }
-    let mut options = launch.marks();
+    let marks = launch.marks();
+    let mut options: Vec<(&str, &str)> = marks
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     // Off unless asked for, whatever tmux's own default says.
     options.push(("remain-on-exit", if remain_on_exit { "on" } else { "off" }));
     tmux.start_with_options(pane, &options, Some(&command))
@@ -269,6 +364,11 @@ pub struct GlobalOutput {
     pub after_turn: Vec<String>,
     /// Panes on the new account's folder the switch waits for.
     pub waiting_for: Vec<String>,
+    /// Claude Code sessions on the new account's folder outside tmux the switch waits for: background sessions (the Chat's conversations on that account, or a `claude --bg` started there by hand), and Claude Code in a terminal (`id` `pid-<pid>`).
+    pub waiting_for_sessions: Vec<crate::model::WaitingSession>,
+    /// Why the sessions on the new account's folder outside tmux could not be listed: the switch waits until they can be (or, for a switch that went on after minutes of such failures, what it did not know, as `last_switch.sessions_error`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -315,6 +415,10 @@ pub async fn global(ctx: &Ctx, input: GlobalInput) -> Result<GlobalOutput, Strin
     use crate::accounts::switch::{By, SwitchError, switch_locked};
     ctx.tmux().await?;
     let collector = ctx.collector.clone();
+    // Claude Code lists the sessions outside tmux on that folder before the
+    // gate is taken; once more, briefly, right before the swap.
+    let listed =
+        crate::accounts::switch::list_before_gate(collector.accounts(), &input.account).await;
     let switched = gated(ctx, move || async move {
         // The server as configured once it is this call's turn, and its
         // panes as they are then: the new account's folder must be free
@@ -330,6 +434,7 @@ pub async fn global(ctx: &Ctx, input: GlobalInput) -> Result<GlobalOutput, Strin
             &panes,
             &input.account,
             By::Person,
+            listed,
         )
         .await
     })
@@ -348,6 +453,8 @@ pub async fn global(ctx: &Ctx, input: GlobalInput) -> Result<GlobalOutput, Strin
         restarted: outcome.restarted,
         after_turn: outcome.after_turn,
         waiting_for: outcome.waiting_for,
+        waiting_for_sessions: outcome.waiting_for_sessions,
+        sessions_error: outcome.sessions_error,
     })
 }
 
@@ -568,7 +675,14 @@ pub async fn remove(ctx: &Ctx, input: RemoveAccountInput) -> Result<EmptyOutput,
             0
         };
         let accounts = collector.accounts().clone();
-        blocking(move || accounts.remove(&input.account, input.delete_files, running)).await
+        blocking(move || {
+            if input.only_if_signed_out {
+                accounts.remove_if_signed_out(&input.account, input.delete_files, running)
+            } else {
+                accounts.remove(&input.account, input.delete_files, running)
+            }
+        })
+        .await
     })
     .await??;
     ctx.monitor.poke();
@@ -636,11 +750,21 @@ pub async fn login_start(ctx: &Ctx, input: LoginStartInput) -> Result<LoginStart
 pub async fn login_code(ctx: &Ctx, input: LoginCodeInput) -> Result<LoginCodeOutput, String> {
     use crate::accounts::login::to_wire;
     use crate::model::LoginError;
+    let code = match (input.secret_code, input.code) {
+        (Some(code), None) | (None, Some(code)) => code,
+        _ => {
+            return Err(to_wire(&LoginError {
+                code: "invalid_code".into(),
+                message: "Give the code the sign-in page shows as `secret_code` or as `code`, one of them."
+                    .into(),
+            }));
+        }
+    };
     let id = ctx
         .collector
         .accounts()
         .logins
-        .code(input.login_id.trim(), &input.code, poke_of(ctx))
+        .code(input.login_id.trim(), &code, poke_of(ctx))
         .await
         .map_err(|error| to_wire(&error))?;
     let account = account(ctx, &id).await.map_err(|message| {

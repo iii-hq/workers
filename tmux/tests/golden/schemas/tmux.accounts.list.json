@@ -1,5 +1,5 @@
 {
-  "description": "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.",
+  "description": "The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows or sessions outside tmux on the new account's folder to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.",
   "function_id": "tmux::accounts::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -65,6 +65,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "sessions_error": {
+            "description": "The switch waited for Claude Code to list the sessions on `to`'s folder outside tmux (background sessions, Claude Code in a terminal) and went on after minutes of listings that failed: the last one's error. Absent otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "to": {
             "description": "The global account after.",
@@ -144,6 +151,11 @@
             },
             "type": "array"
           },
+          "sign_in_refused": {
+            "default": false,
+            "description": "Anthropic refused to renew its sign-in: it works until its token expires, then someone has to sign in again. False again with the new sign-in, and until the refusal is met again after the worker starts.",
+            "type": "boolean"
+          },
           "signed_in": {
             "description": "It holds a Claude sign-in.",
             "type": "boolean"
@@ -221,12 +233,23 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "landed_on": {
+            "description": "With `done`: the account that has the sign-in, `account` or, on `~/.claude`, another one the person signed in to (it is the global one now). A switch made since doesn't change it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "login_id": {
             "description": "Pass it to `tmux::accounts::login_code` and `login_cancel`.",
             "type": "string"
           },
           "state": {
             "$ref": "#/definitions/LoginState"
+          },
+          "unreadable": {
+            "description": "With `failed`: someone did sign in, and nothing tells yet as which account (see `error`).",
+            "type": "boolean"
           },
           "url": {
             "description": "The sign-in page to open on any device: it shows the code to paste.",
@@ -521,10 +544,25 @@
             "description": "`person` or `rule`.",
             "type": "string"
           },
+          "sessions_error": {
+            "description": "Why the background sessions on its folder could not be listed: the switch waits until they can be.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "waiting_for": {
             "description": "The Claude Code panes on its folder still working or waiting.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting_for_sessions": {
+            "default": [],
+            "description": "The Claude Code sessions on its folder outside tmux (`claude --bg`: the Chat's conversations, or one started by hand; Claude Code in a terminal, `id` `pid-<pid>`) still working or waiting on the person for a permission or a dialog, as last listed.",
+            "items": {
+              "$ref": "#/definitions/WaitingSession"
             },
             "type": "array"
           }
@@ -668,6 +706,63 @@
             "description": "The week's limit.",
             "enum": [
               "limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WaitingSession": {
+        "description": "A Claude Code session outside tmux (a background session, `claude --bg`: a Chat conversation or one started by hand; or Claude Code in a terminal) on the folder of the account a switch makes global, which the switch waits for (agent-accounts G4): its sign-in can't leave that folder while the session works there.",
+        "properties": {
+          "cwd": {
+            "description": "The folder it works in.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Claude Code's short id for a background session (`claude attach <id>`); `pid-<pid>` for Claude Code in a terminal.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name as Claude Code lists it (a Chat conversation's is its first message, or the title Claude Code gave it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "Its conversation's id (Claude Code's session UUID).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/WaitingSessionState"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "WaitingSessionState": {
+        "description": "What a background session a switch waits for is doing.",
+        "oneOf": [
+          {
+            "description": "In a turn (its sub-agents included).",
+            "enum": [
+              "working"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Waiting on the person: a permission or a dialog.",
+            "enum": [
+              "waiting"
             ],
             "type": "string"
           }

@@ -125,8 +125,8 @@ describe('status lines', () => {
     expect(line).toBe('Stored in secrets · updated 5m ago')
     expect(line).not.toContain('wJa')
     expect(secretStatusText({ name: 'K', consumers: [] }, true, now)).toBe('Stored in secrets')
-    expect(secretStatusText(null, true, now)).toBe('Missing from the secrets store — the bucket cannot resolve it')
-    expect(secretStatusText(undefined, undefined, now)).toBe('Checking the secrets store…')
+    expect(secretStatusText(null, true, now)).toBe('Missing from the secrets store. The bucket will fail.')
+    expect(secretStatusText(undefined, undefined, now)).toBe('Checking the secrets store')
     expect(secretStatusText(undefined, false, now)).toBe('The secrets worker is not running')
   })
 

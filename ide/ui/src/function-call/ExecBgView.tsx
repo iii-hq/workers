@@ -1,6 +1,6 @@
 import { Badge, Button, Chip, type Host } from '@iii-dev/console-ui'
 import { errorMessage, formatDuration } from '@iii-dev/console-ui/format'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { execItems, ShellExecPreviewRow } from './ExecView'
 import { formatArgv, formatShellCommand } from './format'

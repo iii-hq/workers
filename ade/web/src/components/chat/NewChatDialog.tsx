@@ -1,14 +1,19 @@
-import { CornerDownLeft, Maximize2 } from 'lucide-react'
+import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
-import { Hint } from '@/components/ui/Hint'
+import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
-import { loadLastModel, loadLastThinkingLevel } from '@/lib/storage'
+import {
+  loadLastModel,
+  loadLastThinkingLevel,
+  loadNewChatNoProject,
+} from '@/lib/storage'
 import { useExtComposerActions } from '@/lib/ui-slots'
+import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   type AgentProfileChangeOptions,
   type AgentProfileSnapshot,
@@ -21,19 +26,24 @@ import {
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { AttachmentChip } from './AttachmentChip'
-import { toolbarIconButtonClass } from './composer-chrome'
 import { DirectoryPicker } from './DirectoryPicker'
 import { ModelPicker } from './ModelPicker'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptState,
 } from './system-prompt-selection'
+import { VoiceSetupMic } from './VoiceSetupMic'
 
 export interface NewChatDraft {
   text: string
   model: ModelId | null
   thinkingLevel: ThinkingLevel
   workingDir: string | null
+  /** The chat's name, when it is not to come from its first message. */
+  title?: string
+  /** "No project" was picked: the chat starts without a folder, and the
+      last-used one is not filled in behind it. */
+  noProject?: boolean
   /** The Directory agent profile to freeze onto the chat, if one is chosen. */
   agentProfile?: AgentProfileSnapshot
   systemPrompt: SystemPromptState
@@ -91,6 +101,7 @@ export function NewChatDialog({
     DEFAULT_THINKING_LEVEL,
   )
   const [workingDir, setWorkingDir] = useState<string | null>(null)
+  const [noProject, setNoProject] = useState(false)
   const [agentProfile, setAgentProfile] = useState<AgentProfileSnapshot>()
   const [systemPrompt, setSystemPrompt] = useState<SystemPromptState>(
     DEFAULT_SYSTEM_PROMPT_STATE,
@@ -111,7 +122,11 @@ export function NewChatDialog({
     setAttachments([])
     setModel(startingModel(modelOptions))
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
-    setWorkingDir(recentFolderPaths()[0] ?? null)
+    // A last new chat set to "No project" makes this one start without a
+    // folder too; otherwise the most recent folder.
+    const startUnscoped = loadNewChatNoProject()
+    setNoProject(startUnscoped)
+    setWorkingDir(startUnscoped ? null : (recentFolderPaths()[0] ?? null))
   }, [open, modelOptions])
 
   // A profile brings its model and reasoning effort, as it does in the
@@ -139,19 +154,22 @@ export function NewChatDialog({
   // same component the composer's toolbar mounts. Dictation types into the
   // field that had focus, so it lands in the prompt below.
   const extActions = useExtComposerActions()
-  const actions = useMemo(
-    () =>
-      [...extActions]
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .map(({ id, render: Action }) => (
-          <Action
-            key={id}
-            sessionId={DIALOG_ACTION_SESSION}
-            isStreaming={false}
-          />
-        )),
-    [extActions],
-  )
+  const actions = useMemo(() => {
+    const nodes = [...extActions]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(({ id, render: Action }) => (
+        <Action
+          key={id}
+          sessionId={DIALOG_ACTION_SESSION}
+          isStreaming={false}
+        />
+      ))
+    // No voice worker yet: the ADE's stand-in mic sets it up.
+    if (!extActions.some((action) => action.id === VOICE_ACTION_ID)) {
+      nodes.unshift(<VoiceSetupMic key="voice-setup" />)
+    }
+    return nodes
+  }, [extActions])
 
   const attach = (next: Attachment[]) => {
     if (next.length > 0) setAttachments((current) => [...current, ...next])
@@ -163,6 +181,7 @@ export function NewChatDialog({
     model,
     thinkingLevel,
     workingDir,
+    ...(noProject && !workingDir ? { noProject: true } : {}),
     agentProfile,
     systemPrompt,
     attachments,
@@ -194,7 +213,17 @@ export function NewChatDialog({
         <div className="flex h-12 items-center gap-2 border-b border-border pr-12 pl-2">
           <DirectoryPicker
             value={workingDir}
-            onChange={setWorkingDir}
+            onChange={(dir) => {
+              setNoProject(false)
+              setWorkingDir(dir)
+            }}
+            noProject={{
+              selected: noProject,
+              onSelect: () => {
+                setNoProject(true)
+                setWorkingDir(null)
+              },
+            }}
             triggerAppearance="chip"
             emptyLabel="Choose folder"
             popoverAlign="start"
@@ -203,16 +232,14 @@ export function NewChatDialog({
           {/* The way out to the full composer, beside the close button:
  what is typed and chosen here comes along, unsent. */}
           {onOpenFull ? (
-            <Hint label="Open as a full chat" side="bottom">
-              <button
-                type="button"
-                onClick={openFull}
-                aria-label="Open as a full chat"
-                className={`ml-auto ${toolbarIconButtonClass}`}
-              >
-                <Maximize2 className="size-4" aria-hidden />
-              </button>
-            </Hint>
+            <IconButton
+              label="Open as a full chat"
+              tooltipSide="bottom"
+              onClick={openFull}
+              className="ml-auto"
+            >
+              <Maximize2 className="size-4" aria-hidden />
+            </IconButton>
           ) : null}
         </div>
 
@@ -293,10 +320,7 @@ export function NewChatDialog({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {actions}
-            <AttachmentButton
-              onAttach={attach}
-              className={toolbarIconButtonClass}
-            />
+            <AttachmentButton onAttach={attach} />
             <Button
               type="button"
               onClick={create}

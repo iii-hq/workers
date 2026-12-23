@@ -20,13 +20,13 @@
     "@xterm/xterm": "^6.0.0"
   },
   "devDependencies": {
+    "@iii-workers/icons": "workspace:*",
     "@types/node": "^22.10.0",
     "@types/react": "^19.2.14",
-    "lucide-react": "catalog:",
-    "react": "^19.2.8",
-    "typescript": "^5.9.2",
     "@types/react-dom": "catalog:",
+    "react": "^19.2.8",
     "react-dom": "catalog:",
+    "typescript": "^5.9.2",
     "vitest": "catalog:"
   }
 }

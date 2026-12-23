@@ -1,6 +1,6 @@
 import { ActionLine, Badge, Card, MetaRow } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Pencil } from 'lucide-react'
+import { Pencil } from '@iii-workers/icons'
 import { ago } from '../lib/format'
 import { Identity, kv, Loading } from '../lib/widgets'
 import {

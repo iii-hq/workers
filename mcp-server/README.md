@@ -5,8 +5,8 @@ Formerly the `mcp` worker; renamed so its job is clear from its name.
 Model Context Protocol (MCP) server for the [iii engine](https://iii.dev), as a
 single Rust binary worker. It serves MCP 2025-06-18 over **Streamable HTTP**
 (`POST`, `GET` and `DELETE` on `/mcp`, through the `http` worker) and gives
-any MCP client (Claude Code, Codex, OpenCode, Cursor, ...) the whole engine
-through twelve tools:
+MCP clients (Claude Code, Codex, OpenCode, Cursor, ...) access to the engine
+through nine gateway tools by default:
 
 - **`iii_call`** calls any function by id;
 - **`iii_secret_store`** stores a credential in the
@@ -309,11 +309,11 @@ filters them itself (the iii Claude plugin does). Skills are also MCP resources 
 `iii://<id>`. Only loading a profile keeps a tool, because `activate` changes
 this server's session.
 
-The `initialize` instructions tell the agent, in this order, to:
+With all tools enabled, the `initialize` instructions tell the agent to:
 
 1. load the default profile with `iii_get_agent { activate: true }` (no id; it reads
    `directory::agents::get {"id": "default"}` from iii-directory) and
-   follow it, reading its harness tools as the MCP ones (`agent_call` as
+   follow it, reading its harness functions as the MCP tools (`agent_call` as
    `iii_call`, `harness::observe` as `iii_observe`, …) and ignoring its ban
    on the `iii` CLI;
 2. call functions with `iii_call` or, from a shell, `iii call`: whichever is
@@ -435,6 +435,35 @@ max_observers_per_session: 100
 max_buffered_observations: 500
 ```
 
+To offer only synchronous calls and server status, add these settings and
+restart the worker.
+
+```yaml
+tools: [iii_call, iii_status]
+allow_void: false
+```
+
+Omitting `tools` enables all nine tools. An empty list disables all gateway
+tools. Only enabled names appear in `tools/list` and the initial instructions.
+Calling a disabled tool returns the same error as calling an unknown one.
+By default `allow_void` is true. When false, the gateway omits `void` from
+the `iii_call` schema and rejects any top-level `void` argument before
+calling the engine. A field named `void` inside `payload` still belongs to
+the target function.
+
+If you enable observers, include `iii_unobserve` so clients can remove
+individual observers before the session ends. Include `iii_observations_poll`
+to read observations buffered by `iii_observe` without a target.
+
+Tool selection does not change MCP resources or function permissions.
+Keep rbac-proxy rules for the functions `iii_call` can reach, including
+calls that other tools would have made on the client's behalf.
+
+Unknown configuration keys and unknown or duplicate tool names stop startup.
+When upgrading, remove obsolete keys such as `hidden_prefixes`,
+`require_expose` and `max_buffered_events`. Replace `tools: functions` with
+an explicit list of gateway tool names or omit it to use the defaults.
+
 | Environment | Meaning |
 |---|---|
 | `III_MCP_ENGINE_URL` | rbac-proxy's WebSocket URL (wins over `III_URL`; `--url` wins over both) |
@@ -453,3 +482,149 @@ III_ENGINE_HTTP_URL=http://127.0.0.1:3111/mcp \
 
 The BDD harness connects straight to the engine, so it runs in the mode
 `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` would select.
+
+## Restricted reads
+
+Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only make
+synchronous reads. This is an alternative transport in the same binary.
+It binds `127.0.0.1` at the specified port, accepts JSON responses over
+Streamable HTTP at `/mcp` and never registers the usual http routes or
+observer sink. Keep the listener private. Without `public_host`, Host must
+be `127.0.0.1:<port>` or `localhost:<port>`. The worker rejects requests
+carrying Forwarded, X-Forwarded-For or X-Forwarded-Host in this mode.
+Absence of those headers does not prove a direct connection. Never expose
+this mode through a proxy or rewrite Host to the loopback address.
+
+For remote access, the trusted HTTPS proxy must be the only way remote
+clients can reach the configured Host. Preserve Host, the exact path,
+Authorization and Mcp-Session-Id. Set `public_host` to the proxy's DNS name
+and include any nonstandard port (e.g. `mcp.example.org:9443`). Only port
+443 can be omitted from Host. Once configured, even a local health check
+must send this Host while connecting to the loopback socket.
+Other hosts, duplicate Host headers,
+browser origins and query strings are refused. GET returns
+405 because this mode offers no server stream.
+
+```yaml
+port: 8082
+public_host: mcp.example.org  # optional
+clients_function: accounts::active-clients
+guard_function: policy::check
+reads:
+  "books::list": books
+hints:
+  library: ["books::list"]
+```
+
+Give each client a different cryptographically random 32-byte bearer,
+encoded as 64 lowercase hex characters. Keep it in the client's credential
+store. Supply a trusted `clients_function` that accepts `{supports_functions: true}`
+from this worker only, with observation and trace payloads disabled. It
+returns `{clients: [{id, digest}]}` for active clients only. The digest is
+the lowercase SHA-256 hex string of the ASCII bearer. Authentication runs
+on every request, including DELETE. A session belongs to the client id and
+digest that opened it. Revocation takes effect on the next fresh lookup (three-second timeout).
+In-flight reads can complete. An unavailable client list refuses access.
+Concurrent authentication attempts share a single lookup. Each account
+can occupy at most half the shared session limit, rounded up, and 16 of
+32 simultaneous requests. Two busy accounts can fill either pool. Apply
+connection and rate limits at the trusted proxy as well.
+The audit log records the account id, tool, known function id and outcome.
+Policies see an opaque per-session id. Use non-sensitive account ids.
+
+Clients may have an optional `functions` list of up to 256 exact function ids.
+For example, `functions: ["books::list"]` restricts a client to that one
+read if the operator also included it in `reads`. Omitting the field keeps
+the full operator list for legacy clients. An empty list permits no reads.
+Each id must match `^[a-z0-9][a-z0-9_-]*(::[a-z0-9][a-z0-9_-]*)+$` and
+be at most 128 characters. A malformed list or an unsupported `scope`
+field refuses authentication for that client.
+
+Search filters the results before pagination. Describe and call check the
+same intersection before looking up a function. Existing sessions use
+the current grant on each fresh lookup. Clients with a function list do
+not receive the `skills` tool because a worker's instructions can describe
+other functions. Function lists do not restrict accounts or arguments.
+
+The registry must select records by the authenticated calling worker.
+If a record includes `doors`, the list must include `"mcp"` for this
+server. Omitting it means MCP only. An empty list, an unknown name or
+a malformed list refuses access. A record that also names `"engine"`
+requires an explicit function list. Never return engine-only records
+to this server, including to versions that ignore the field.
+
+Only return clients with function lists when the caller sends
+`supports_functions: true`. Older servers send `{}` and cannot enforce
+these limits. Keep restricted records out of any legacy store that
+could drop the field on rollback. Never remove a restriction in place.
+
+Restricted mode requires rbac-proxy even in local development. Give the
+worker only exact `allowed_functions` for the reads, both configured
+functions, `engine::functions::info`, `engine::observers::list`,
+`harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`
+and `directory::search_functions`. Keep `expose_functions` empty, scope the grants to
+the default namespace, and disable function registration. The read map pairs
+each exact function id with its expected worker name. At call time the
+function must also have `metadata.read_only: true`, be model-visible,
+and have no `on_behalf` or `returns_credential` marker. Only include
+trusted reads whose output is safe for the client. A content filter cannot
+detect arbitrary secrets in free text or prevent indirect calls made by
+an allowed function. Keep raw dispatch, credential access and administrative
+functions out of both lists.
+
+This mode supports a specific two-hook policy. The guard must observe
+`harness::hook::on-pre-call` ahead of `approval::gate`, both active,
+unfiltered, fail-closed, for every session and function. Any additional
+pre-call observer visible through the proxy stops reads. The guard accepts
+`{session_id, call: {function_id, namespace}}` and must return
+`{decision: "continue"}` without mutations. Each read, including a
+directory or schema lookup, then needs `approval::evaluate` to return
+`{verdict: "allow"}` for that session, function and arguments. An approval
+requirement refuses the call without opening a pending approval. A missing
+hook or unexpected response refuses the call as well. The startup log
+and the authenticated JSON-RPC method `mcp::status` report whether the
+expected hooks are active. This checks registrations only. The method
+requires a session and registers no engine function.
+
+Supply the expected lowercase SHA-256 from a trusted launch configuration
+outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
+the files it opens before connecting, then serves the same bytes from memory.
+It refuses symlinks, hard-linked files, unexpected entries and changed bytes
+or permissions. Keep the executable and launch configuration protected.
+A checksum cannot protect against someone who can replace the verifier itself.
+
+The bundle contains `mcp-server` (up to 256 MiB), `seed.yaml` (4 MiB) and
+`skills/` with up to 1,024 worker directories. Each worker in that folder
+must occur in the read map and contain only `SKILL.md` (64 KiB). Worker
+names use ASCII letters, digits, hyphens and underscores. The policy path
+must not traverse symlinks or contain `..`. To compute the digest at build
+time, hash the following UTF-8 records in order, each ending in one LF.
+Use octal permission bits without a leading zero and lowercase SHA-256
+of the raw file bytes. Sort worker names by ASCII within each group.
+
+```text
+F mcp-server <mode> <sha256>
+F seed.yaml <mode> <sha256>
+D skills <mode>
+D skills/<worker> <mode>                (one per worker)
+F skills/<worker>/SKILL.md <mode> <sha256>   (one per worker)
+```
+
+The two parenthetical notes above are omitted from the records. Root
+`.commit` and `.content-sha256` are excluded. If present, the latter must
+contain the same digest followed by one LF.
+
+Use YAML front matter between lines of three hyphens in each skill.
+Missing or malformed front matter and `disable-model-invocation: true`
+hide a document. Restart to reload. Project overrides have no effect.
+The guard and gate still check the corresponding `directory::skills::list`
+and `directory::skills::get` operations. Leave both out of the proxy grants.
+The worker never queries the directory for skill content.
+
+The four tools for legacy clients are `search` (query, optional worker namespace and offset),
+`describe` (function_id), `skills` (list, or read a listed id) and `call`
+(function_id and input). Search combines the directory's installed results
+with optional phrase hints and a worker fallback. Directory settings govern
+whether search queries also reach a registry or a judge. Results larger
+than 100,000 bytes are refused. Disabled operations cannot be invoked
+through the ordinary gateway tool names.

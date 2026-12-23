@@ -65,6 +65,11 @@ fn issues_become_problems_with_the_iii_code_and_the_owner_table() {
     // Ids are stable across checks.
     assert_eq!(first.id, plan_problems(&plan_fixture()["plan"])[0].id);
     assert_eq!(first.id.len(), 40);
+    let mut moved = plan_fixture()["plan"].clone();
+    moved["issues"][0]["location"]["line"] = json!(36);
+    assert_eq!(first.id, plan_problems(&moved)[0].id);
+    moved["issues"][0]["location"]["path"] = json!("containers.jobs.worker");
+    assert_ne!(first.id, plan_problems(&moved)[0].id);
 }
 
 #[test]
@@ -1181,6 +1186,25 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
     }
 }
 
+/// A `|` inside a cell splits the row: the worker read only the text after the last one as the fix.
+#[test]
+fn no_table_row_of_the_codes_has_a_pipe_inside_a_cell() {
+    let text = include_str!("../skills/plan-codes.md");
+    for line in text.lines().filter(|l| l.starts_with("| `")) {
+        let cells = line.trim().trim_matches('|').split('|').count();
+        assert!(cells == 3 || cells == 5, "{cells} cells: {line}");
+    }
+    let fix = iii_cloud::problems::fix_for("LITERAL_CREDENTIAL", false).unwrap();
+    assert!(
+        fix.starts_with("Edit the file at the issue's line"),
+        "{fix}"
+    );
+    assert!(
+        fix.contains("Never put the value in a call's input"),
+        "{fix}"
+    );
+}
+
 #[test]
 fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
     let known = iii_cloud::problems::known_codes();
@@ -1559,6 +1583,30 @@ fn a_failed_command_that_printed_no_error_is_silent() {
         Some("worker")
     );
     assert_eq!(failure_source("X", "validation"), None);
+}
+
+#[test]
+fn diagnostic_lines_keep_each_workers_early_cause_in_the_same_budget() {
+    use iii_cloud::error::diagnostic_lines;
+    let mut lines: Vec<(Option<String>, String)> = (1..=391)
+        .map(|n| (Some(format!("worker-{}", n % 24)), format!("line {n}")))
+        .collect();
+    lines[54] = (
+        Some("auth".into()),
+        "[auth] SQLSTATE 42P01: relation accounts does not exist".into(),
+    );
+    lines[205] = (
+        Some("web".into()),
+        "[web] RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters".into(),
+    );
+    let selected = diagnostic_lines(&lines, 40);
+    assert_eq!(selected.len(), 40);
+    assert!(
+        selected[0].contains("EXAMPLE_SESSION_SECRET"),
+        "{selected:?}"
+    );
+    assert!(selected[1].contains("42P01"), "{selected:?}");
+    assert_eq!(selected.last().map(String::as_str), Some("line 1"));
 }
 
 #[test]

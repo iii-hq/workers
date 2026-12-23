@@ -172,5 +172,7 @@ describe('menu group label contract', () => {
       ungroupedLabels(readFileSync(path, 'utf8'), relative(repoRoot, path)),
     )
     expect(offenders).toEqual([])
-  })
+    // Reads every console and worker UI source file; on a loaded CI runner
+    // that can outlast the 5s default.
+  }, 30_000)
 })

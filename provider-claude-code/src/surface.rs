@@ -17,6 +17,10 @@ pub const STREAM_ID: &str = "provider::claude-code::stream";
 pub const STREAM_DESC: &str = "Stream a Claude (subscription) chat completion: resolve credentials, call the \
      upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.";
 
+pub const AUTH_STATUS_ID: &str = "provider::claude-code::auth::status";
+pub const AUTH_STATUS_DESC: &str = "Read who the Claude Code sign-in belongs to (email, \
+     organization, plan) from Claude Code's local config. Never returns tokens.";
+
 pub const ABORT_ID: &str = "provider::claude-code::abort";
 pub const ABORT_DESC: &str = "Cancel the in-flight upstream stream for a request_id \
      (router::abort fan-out), stopping billed generation immediately.";
@@ -48,7 +52,7 @@ fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
         .into_root_schema_for::<T>()
 }
 
-fn spec<Req, Resp>(function_id: &'static str, description: &'static str) -> FunctionSpec
+pub(crate) fn spec<Req, Resp>(function_id: &'static str, description: &'static str) -> FunctionSpec
 where
     Req: schemars::JsonSchema,
     Resp: schemars::JsonSchema,
@@ -72,6 +76,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::count_tokens::CountTokensRequest, crate::count_tokens::CountTokensResponse>(
             COUNT_TOKENS_ID,
             COUNT_TOKENS_DESC,
+        ),
+        spec::<crate::profile::AuthStatusRequest, crate::profile::AuthStatusResponse>(
+            AUTH_STATUS_ID,
+            AUTH_STATUS_DESC,
         ),
     ]
 }

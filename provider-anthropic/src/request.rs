@@ -6,11 +6,12 @@ use crate::wire::cache::{
     apply_messages_cache_anchor, apply_tools_cache_control, build_system_blocks,
     build_system_field, messages_ttl,
 };
+use crate::wire::format::output_format;
 use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::PromptSection;
+use llm_router::types::router::{PromptSection, ResponseFormat};
 use serde_json::{Value, json};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -32,6 +33,9 @@ pub struct BodyArgs {
     pub thinking: Option<ThinkingConfig>,
     /// `output_config.effort` for the adaptive-thinking generation.
     pub effort: Option<&'static str>,
+    /// The router's `response_format`, sent as `output_config.format`
+    /// (structured outputs); see `wire::format`.
+    pub response_format: Option<ResponseFormat>,
     /// Top-level `speed` (`"fast"`) — fast mode, GA on the models
     /// `curated::supports_fast` names; `None` sends nothing (standard).
     pub speed: Option<String>,
@@ -120,8 +124,18 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
             body["thinking"]["block_binding"] = json!({ "prefix_mismatch_behavior": behavior });
         }
     }
+    let mut output_config = serde_json::Map::new();
     if let Some(effort) = args.effort {
-        body["output_config"] = json!({ "effort": effort });
+        output_config.insert("effort".into(), json!(effort));
+    }
+    if let Some(format) = &args.response_format {
+        // A schema-less format was refused before the request was built.
+        if let Some(format) = output_format(format) {
+            output_config.insert("format".into(), format);
+        }
+    }
+    if !output_config.is_empty() {
+        body["output_config"] = Value::Object(output_config);
     }
     if let Some(speed) = &args.speed {
         body["speed"] = json!(speed);
@@ -189,6 +203,7 @@ mod tests {
             tools: vec![],
             thinking: None,
             effort: None,
+            response_format: None,
             speed: None,
             prefix_mismatch: None,
             cache_enabled: false,
@@ -326,6 +341,57 @@ mod tests {
         assert_eq!(body["thinking"]["display"], "summarized");
         assert!(body["thinking"].get("budget_tokens").is_none());
         assert_eq!(body["output_config"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn response_format_rides_in_output_config_beside_effort() {
+        let schema = json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"]
+        });
+        let mut a = args();
+        a.effort = Some("high");
+        a.response_format = Some(ResponseFormat {
+            r#type: "json".into(),
+            schema: Some(schema),
+        });
+        let mut warnings = Vec::new();
+        let body = build_body(&a, &mut warnings);
+        assert_eq!(body["output_config"]["effort"], "high");
+        assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(
+            body["output_config"]["format"]["schema"]["additionalProperties"],
+            false
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // GA: no beta header rides with it.
+        assert!(betas(&build_headers(&cfg(AuthMode::ApiKey), &body)).is_empty());
+
+        // without effort, output_config carries the format alone
+        a.effort = None;
+        let body = build_body(&a, &mut Vec::new());
+        assert_eq!(
+            body["output_config"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["format"]
+        );
+    }
+
+    #[test]
+    fn a_schemaless_response_format_is_not_sent() {
+        let mut a = args();
+        a.response_format = Some(ResponseFormat {
+            r#type: "json".into(),
+            schema: None,
+        });
+        let mut warnings = Vec::new();
+        let body = build_body(&a, &mut warnings);
+        assert!(body.get("output_config").is_none(), "{body}");
+        assert!(warnings.is_empty());
     }
 
     #[test]

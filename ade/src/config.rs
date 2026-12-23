@@ -7,10 +7,16 @@
 //! - `http_port` — first-registration seed/fallback for the TCP port serving
 //!   `/`, `/assets/*`, and `/ws`. Defaults to `3113`; after registration the
 //!   central `console.http_port` value is authoritative and hot-reloads.
+//! - `http_port_up_to` — when `http_port` is in use, the ADE tries each next
+//!   port in order up to this one. Defaults to `3999`.
 //! - `injectable_ui` — kill switch for runtime-injected worker UI
 //!   (the `ade::ui::asset` and `ade::ui::on-assets-changed`
 //!   functions, the `/ui` + `/vendor` routes, and the SPA loader). Defaults
 //!   to `true`.
+//! - `allowed_origins` — origins (`https://console.example`) the console
+//!   answers under when it is served under a name, typically behind a TLS
+//!   proxy or a Tailscale Serve link. A page reached by IP address or
+//!   `localhost` needs no entry. The stored value applies live.
 //! - `data_dir` — first-registration seed/fallback for the directory holding
 //!   ephemeral per-instance state (the workspace tabs/panes layout). Defaults
 //!   to `data/ade`, resolved against `III_COMPOSE_DIR` like every other
@@ -53,12 +59,45 @@ pub struct ConsoleConfig {
     pub http_host: String,
     #[serde(default = "default_http_port")]
     pub http_port: u16,
+    /// Highest port tried when `http_port` is already in use: the ADE binds
+    /// the first free port in `http_port..=http_port_up_to`. Defaults to 3999.
+    #[serde(default = "default_http_port_up_to")]
+    pub http_port_up_to: u16,
     #[serde(default = "default_injectable_ui")]
     pub injectable_ui: bool,
     /// Directory for ephemeral per-instance state (`workspace.json`).
     /// Relative paths resolve against the Compose project directory.
     #[serde(default = "default_data_dir")]
     pub data_dir: String,
+    /// Origins the ADE answers under when it is served under a host name (the
+    /// `Host` check on every route and the socket `Origin` check). Each is
+    /// checked by [`normalize_origin`] at boot. The stored list, when set,
+    /// wins and applies live.
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+}
+
+/// `origin` as browsers serialize it (`https://console.example`, default
+/// port dropped), or why it is not an `http`/`https` origin.
+pub fn normalize_origin(origin: &str) -> Result<String, String> {
+    let invalid = |why: &str| {
+        format!(
+            "allowed_origins entry {origin:?} {why}: use an origin such as \"https://console.example\""
+        )
+    };
+    let url = url::Url::parse(origin.trim()).map_err(|_| invalid("is not a URL"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(invalid("is not http or https"));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid("has more than a scheme, host and port"));
+    }
+    Ok(url.origin().ascii_serialization())
 }
 
 fn default_http_host() -> String {
@@ -67,6 +106,10 @@ fn default_http_host() -> String {
 
 fn default_http_port() -> u16 {
     3113
+}
+
+fn default_http_port_up_to() -> u16 {
+    crate::server::DEFAULT_HTTP_PORT_UP_TO
 }
 
 fn default_injectable_ui() -> bool {
@@ -82,8 +125,10 @@ impl Default for ConsoleConfig {
         Self {
             http_host: default_http_host(),
             http_port: default_http_port(),
+            http_port_up_to: default_http_port_up_to(),
             injectable_ui: default_injectable_ui(),
             data_dir: default_data_dir(),
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -113,6 +158,7 @@ mod tests {
         let cfg: ConsoleConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg.http_host, "127.0.0.1");
         assert_eq!(cfg.http_port, 3113);
+        assert_eq!(cfg.http_port_up_to, 3999);
         assert!(cfg.injectable_ui);
         assert_eq!(cfg.data_dir, "data/ade");
     }
@@ -164,6 +210,33 @@ mod tests {
         assert_eq!(from_empty.http_host, from_default.http_host);
         assert_eq!(from_empty.http_port, from_default.http_port);
         assert_eq!(from_empty.data_dir, from_default.data_dir);
+    }
+
+    #[test]
+    fn allowed_origins_are_normalized_or_refused() {
+        assert_eq!(
+            normalize_origin("HTTPS://Console.Example:443/").unwrap(),
+            "https://console.example"
+        );
+        assert_eq!(
+            normalize_origin("http://lan.example:8080").unwrap(),
+            "http://lan.example:8080"
+        );
+        for bad in [
+            "console.example",
+            "ws://console.example",
+            "https://console.example/app",
+            "https://user@console.example",
+            "null",
+            "*",
+            "",
+        ] {
+            assert!(normalize_origin(bad).is_err(), "{bad:?}");
+        }
+        let cfg: ConsoleConfig =
+            serde_yaml_ng::from_str("allowed_origins: [https://console.example]\n").unwrap();
+        assert_eq!(cfg.allowed_origins, ["https://console.example"]);
+        assert!(ConsoleConfig::default().allowed_origins.is_empty());
     }
 
     #[test]

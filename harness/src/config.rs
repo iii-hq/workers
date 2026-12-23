@@ -217,6 +217,11 @@ pub struct WorkerConfig {
     /// in this entry, as `default_model`.
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
+
+    /// [`ChatEntry::claude_code`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub claude_code: ClaudeCodeConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -255,6 +260,13 @@ pub struct ChatEntry {
         skip_serializing_if = "is_default_handoff_budget_bytes"
     )]
     pub handoff_budget_bytes: usize,
+
+    /// The Chat's Claude Code settings (claude-code-skip-permissions §1):
+    /// `skip_permissions`, the global default projects inherit. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left
+    /// out while it is the default.
+    #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
+    pub claude_code: ClaudeCodeConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -267,6 +279,7 @@ impl Default for ChatEntry {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            claude_code: ClaudeCodeConfig::default(),
         }
     }
 }
@@ -308,6 +321,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("claude_code") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<ClaudeCodeConfig>(stored.clone()) {
+                Ok(claude_code) => entry.claude_code = claude_code,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable claude_code in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -316,6 +338,7 @@ impl ChatEntry {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
+            claude_code: cfg.claude_code.clone(),
         }
     }
 
@@ -324,6 +347,7 @@ impl ChatEntry {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
+        cfg.claude_code = self.claude_code;
     }
 
     pub fn to_json(&self) -> Value {
@@ -375,6 +399,25 @@ pub struct AutocompactConfig {
 }
 
 impl AutocompactConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::claude_code`]: the Chat's settings for the `claude-code`
+/// harness (claude-code-skip-permissions §1). Read leniently: a key a later
+/// harness adds is ignored, so its entry never stops this one.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct ClaudeCodeConfig {
+    /// Claude Code runs with `--dangerously-skip-permissions` in the
+    /// conversations of every project that inherits it: it edits files, runs
+    /// commands and uses tools without asking. Off by default (D1). A
+    /// project's `skip_permissions` overrides it.
+    #[serde(default)]
+    pub skip_permissions: bool,
+}
+
+impl ClaudeCodeConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -704,6 +747,7 @@ impl Default for WorkerConfig {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            claude_code: ClaudeCodeConfig::default(),
         }
     }
 }
@@ -886,6 +930,55 @@ mod tests {
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "handoff_budget_bytes": 1 })).is_err()
         );
+    }
+
+    /// claude-code-skip-permissions §1: the global switch lives in the chat
+    /// entry, left out while off, read leniently, and never in the harness
+    /// entry, so a rollback to a harness without it still boots.
+    #[test]
+    fn the_claude_code_settings_live_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert!(!cfg.claude_code.skip_permissions);
+        assert!(ChatEntry::of(&cfg).to_json().get("claude_code").is_none());
+        let on = ChatEntry::from_stored(&serde_json::json!({
+            "claude_code": { "skip_permissions": true }
+        }));
+        assert!(on.claude_code.skip_permissions);
+        assert_eq!(
+            on.to_json(),
+            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+        );
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(applied.claude_code.skip_permissions);
+        assert!(ChatEntry::of(&applied).claude_code.skip_permissions);
+        let stored = applied.to_json();
+        assert!(stored.get("claude_code").is_none(), "{stored}");
+        assert!(v1_14::WorkerConfig::from_json(&stored).is_ok());
+        assert!(
+            WorkerConfig::from_json(&serde_json::json!({ "claude_code": {} })).is_err(),
+            "the harness entry refuses it"
+        );
+        // Off is the default, stored or not; a later harness's key is
+        // ignored, and a value it cannot read is off.
+        let off = ChatEntry::from_stored(&serde_json::json!({
+            "claude_code": { "skip_permissions": false }
+        }));
+        assert_eq!(off, ChatEntry::default());
+        let later = ChatEntry::from_stored(&serde_json::json!({
+            "claude_code": { "skip_permissions": true, "something_new": 1 }
+        }));
+        assert!(later.claude_code.skip_permissions);
+        for odd in [
+            serde_json::json!({ "claude_code": { "skip_permissions": "yes" } }),
+            serde_json::json!({ "claude_code": true }),
+            serde_json::json!({ "claude_code": null }),
+        ] {
+            assert!(
+                !ChatEntry::from_stored(&odd).claude_code.skip_permissions,
+                "{odd}"
+            );
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/ui/Tooltip'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { parseContextItems } from '@/lib/backend/context-items'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { getChatMessageFocus, resetTraceLinksForTests } from '@/lib/trace-links'
@@ -100,7 +100,7 @@ async function render(
   root = createRoot(container)
   await act(async () => {
     root?.render(
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider delay={0}>
         <ChatContextPanel
           conversation={conversation}
           conversations={[conversation]}
@@ -203,6 +203,58 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(text).toContain('Created here')
     expect(view.querySelector('[data-pr-state]')).toBeNull()
     expect(text).not.toContain('Open')
+  })
+
+  it('names a sub-agent once when its title is its display name', async () => {
+    const child = (session_id: string, title: string, display: string) => ({
+      session_id,
+      title,
+      display,
+      status: 'done',
+      started_at_ms: 1,
+      descendants: 0,
+    })
+    const view = await render(chat(), {
+      items: parseContextItems({
+        session_id: 'main',
+        subagents: [
+          child('s-1', 'Count files', 'Count files'),
+          child('s-2', 'Read the retry code', 'Explore'),
+        ],
+      }),
+    })
+    const text = view.textContent ?? ''
+    expect(text.split('Count files')).toHaveLength(2)
+    expect(text).toContain('ExploreRead the retry code')
+  })
+
+  it('names a loaded sub-agent once too, and by its new title', async () => {
+    const child = (id: string, extra: Partial<Conversation>) =>
+      chat({ id, parentId: 'main', status: 'done', ...extra })
+    const main = chat()
+    const view = await render(main, {
+      conversations: [
+        main,
+        child('s-1', {
+          title: 'Count files',
+          subagentAppearance: { name: 'Count files' },
+        }),
+        child('s-2', {
+          title: 'Retry code',
+          titleManual: true,
+          subagentAppearance: { name: 'Read notes' },
+        }),
+        child('s-3', {
+          title: 'Read the login',
+          subagentAppearance: { name: 'Explore' },
+        }),
+      ],
+    })
+    const text = view.textContent ?? ''
+    expect(text.split('Count files')).toHaveLength(2)
+    expect(text.split('Retry code')).toHaveLength(2)
+    expect(text).not.toContain('Read notes')
+    expect(text).toContain('ExploreRead the login')
   })
 
   it("keeps the engine's pull requests when gh in the folder reads none", async () => {

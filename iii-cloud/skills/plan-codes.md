@@ -73,7 +73,7 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `QUEUE_ADAPTER_MISSING` | block | fix_in_repo | agent | Edit the queue worker's config: declare the adapter explicitly. Verify: `check` again. |
 | `QUEUE_TOPOLOGY_IMMUTABLE` | block | fix_in_repo | agent | Edit: restore the queue names and settings the environment already has. A new topology needs a new environment: ask the person. Verify: `check` again. |
 | `STATE_ADAPTER_UNSUPPORTED` | block | fix_in_repo | agent | Edit the state worker's config: use an adapter the cloud supports (the message names them). Verify: `check` again. |
-| `LITERAL_CREDENTIAL` | block | fix_in_repo | person | Edit the file at the issue's line: replace the whole line by its number (`sed -i.bak -E '<N>s|^([[:space:]-]*<KEY>[:=][[:space:]]*).*|\1${NAME}|' <file> && rm <file>.bak`; check the line now reads `${NAME}` and the file parses), then call `iii-cloud::secret` for that one name (the only case where you still ask). Never put the value in a tool input, chat, a commit message or the pull request body. Tell the person to rotate the value if it was real. Verify: `check` again. |
+| `LITERAL_CREDENTIAL` | block | fix_in_repo | person | Edit the file at the issue's line: replace the whole line by its number (`sed -i.bak -E '<N>s#^([[:space:]-]*<KEY>[:=][[:space:]]*).*#\1${NAME}#' <file> && rm <file>.bak`; check the line now reads `${NAME}` and the file parses), then call `iii-cloud::secret` for that one name (the only case where you still ask). Never put the value in a call's input, chat, a commit message or the pull request body. Tell the person to rotate the value if it was real. Verify: `check` again. |
 | `SECRET_MISSING` | block | resolve_here | person | The page asks for it where it is set: do not ask for it or list it. Say in one sentence that the page waits for values. Verify: `status` shows the secret as `set`. |
 | `LIMIT_EXCEEDED` | block | resolve_here | person | Person decides: a plan limit is reached. Reduce what the file asks for, or the person changes the plan on iii cloud's website. Verify: `check` again. |
 | `LOCAL_CONFIG_NOT_SET` | warn | resolve_here | person | Tell the person: a worker setting has no value in the cloud. Set it in the compose file's `config`, or on iii cloud's website. Verify: `check` again. |
@@ -134,8 +134,10 @@ These come from the checks on this machine. All block, except where noted. Ready
 ## Local run failures
 
 A failed `check {run: true}` has `run.error {stage, code, message}` and `run.log_tail`
-(the last 40 lines of the run's log; after a compose or workers failure it also holds
-the compose output). Read the stage, then the log, then fix. The stages, in order:
+(up to 40 diagnostic lines; for a workers failure it preserves error-shaped lines
+from each named worker, then the newest lines, and also holds compose output).
+Read every named worker's cause; use `check::read` for the whole redacted log when
+one is absent. Read the stage, then the log, then fix. The stages, in order:
 `install`, `build`, `release`, `compose_up`, `workers`, `routes`, `healthcheck`.
 The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 `ROUTE_OUTSIDE_HTTP_GROUP` and `HEALTHCHECK_FAILED`; here they are read from the run.
@@ -180,6 +182,7 @@ Besides problems, a call can fail with a code:
 - `BRANCH_NOT_MOVED`: the environment could not be pointed at its own branch (the message says what iii cloud answered). Nothing was deployed; deploying again retries without pushing again.
 - `PR_HEAD_CHANGED`: the pull request's head moved after the check. Check again.
 - `SOURCE_CHANGED`: the environment's source or compose file changed after the check (the workspace was selected again for another one). Check again.
+- `VALUES_CHANGED`: values were saved for the environment after the check, and iii cloud's plan reads which names are set: a deployment of that check would be cancelled at validation. Nothing was pushed. Check again, then deploy.
 - `WORKTREE_FAILED`: `git worktree add` failed. Read the message.
 - `KEY_SIGN_IN_UNAVAILABLE`: this iii cloud has no API key sign-in yet (and no team and environment ids were sent). Call `iii-cloud::connect {method: "browser"}`, or send `team_id` and `environment_id` with the key.
 - `IDEMPOTENCY_KEY_REUSED`: the key was used for another request. Use a new key.

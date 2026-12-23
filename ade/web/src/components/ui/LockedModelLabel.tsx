@@ -1,10 +1,10 @@
-import { cn } from 'cn'
-import { Lock } from 'lucide-react'
+import { Lock } from '@iii-workers/icons'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
+import { cn } from '@/lib/utils'
 
 /**
  * A side chat's model, in the composer where the model picker would be
@@ -26,7 +26,7 @@ export function LockedModelLabel({
         data-locked-model=""
         aria-label={`${label}, locked`}
         className={cn(
-          'flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 font-inter text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11',
+          'flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11',
           className,
         )}
       >

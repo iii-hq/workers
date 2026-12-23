@@ -1,6 +1,6 @@
 'use client'
 
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy } from '@iii-workers/icons'
 import { useState } from 'react'
 
 async function copy(text: string): Promise<void> {

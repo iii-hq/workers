@@ -1,8 +1,8 @@
-import { ShadcnButton, ShadcnCard } from '@iii-dev/console-ui'
-import { ArrowLeft, ChevronRight, ChevronsUpDown, type LucideIcon } from 'lucide-react'
+import { ProjectFolder, ShadcnButton, ShadcnCard } from '@iii-dev/console-ui'
+import { ArrowLeft, ChevronRight, ChevronsUpDown, type LucideIcon } from '@iii-workers/icons'
 import { forwardRef, type ReactNode } from 'react'
 import type { AgentProfile, GlyphTone } from '../shared'
-import { AssigneeAvatar } from '../ui/avatar'
+
 import { OptionMenu } from '../ui/option-menu'
 import { type PickerOption, SearchPicker } from '../ui/search-picker'
 import { humanize } from '../ui/tone'
@@ -12,13 +12,13 @@ export const PROJECT_TONES: GlyphTone[] = ['blue', 'purple', 'teal', 'green', 'a
 
 const titleCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-/** A project's identity: a 6px dot in its hue on a 16px slot (a ghost dot without one). Colour lives only here. */
+/**
+ * A project's mark, the one chat shows: the console's filled folder in the
+ * colour picked for the project; no colour is the plain folder in the quiet
+ * ink (all projects, or a project without one).
+ */
 export function FolderGlyph({ color }: { color: GlyphTone | null }) {
-  return (
-    <span aria-hidden="true" className="kb-plan-glyph">
-      <span className="kb-label__dot" data-tone={color ?? undefined} />
-    </span>
-  )
+  return <ProjectFolder color={color ?? undefined} />
 }
 
 /**
@@ -63,30 +63,31 @@ export function LeadPicker({
   const known = new Map(agents.map((agent) => [agent.id, agent.name]))
   const name = (id: string) => (id === 'user' ? 'User' : (known.get(id) ?? humanize(id)))
   const options: PickerOption[] = [
-    { value: '', label: 'No lead', icon: <AssigneeAvatar agents={agents} id={null} /> },
+    { value: '', label: 'No lead' },
     ...[...agents]
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((agent) => ({
         value: agent.id,
         label: agent.name,
         description: 'Agent',
-        icon: <AssigneeAvatar agents={agents} id={agent.id} />,
       })),
-    { value: 'user', label: 'User', description: 'Person', icon: <AssigneeAvatar agents={agents} id="user" /> },
+    { value: 'user', label: 'User', description: 'Person' },
     // A lead whose profile is gone still shows as what it is.
-    ...(value && value !== 'user' && !known.has(value)
-      ? [{ value, label: name(value), icon: <AssigneeAvatar agents={agents} id={value} /> }]
-      : []),
+    ...(value && value !== 'user' && !known.has(value) ? [{ value, label: name(value) }] : []),
   ]
   const trigger = quiet ? (
-    <ShadcnButton className="kb-prop" data-empty={value ? undefined : 'true'} data-quiet="true" size="sm" type="button" variant="ghost">
-      <AssigneeAvatar agents={agents} id={value} />
+    <ShadcnButton
+      className="kb-prop"
+      data-empty={value ? undefined : 'true'}
+      data-quiet="true"
+      size="sm"
+      type="button"
+      variant="ghost"
+    >
       {value ? name(value) : 'Set a lead'}
     </ShadcnButton>
   ) : (
-    <PickerButton icon={<AssigneeAvatar agents={agents} id={value} />} placeholder={!value}>
-      {value ? name(value) : 'No lead'}
-    </PickerButton>
+    <PickerButton placeholder={!value}>{value ? name(value) : 'No lead'}</PickerButton>
   )
   return (
     <SearchPicker
@@ -204,7 +205,13 @@ export function Callout({
 export function Crumbs({ root, name, onBack }: { root: string; name: string; onBack: () => void }) {
   return (
     <nav aria-label={`${root} navigation`} className="kb-plan-crumbs">
-      <ShadcnButton aria-label={`Back to the ${root.toLowerCase()}`} onClick={onBack} size="sm" type="button" variant="ghost">
+      <ShadcnButton
+        aria-label={`Back to the ${root.toLowerCase()}`}
+        onClick={onBack}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
         <ArrowLeft size={16} />
         {root}
       </ShadcnButton>

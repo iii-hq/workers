@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "iii-stories"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

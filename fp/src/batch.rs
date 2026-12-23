@@ -26,7 +26,7 @@ use crate::pipe;
 use crate::util;
 
 pub const BATCH_ID: &str = "fp::batch";
-pub const BATCH_DESC: &str = r#"Run several INDEPENDENT calls in one request and get every answer in place: { calls: [{ id?, function, payload?, namespace?, timeout_ms? }], concurrency?, stop_on_error?, timeout_ms? (default 10000 per call), max_entry_bytes? (default 16384), max_calls? (default 12; more only warns) } → { ok, completed, failed, results: [{ id, function, status: "ok", result, chars, truncated? } | { id, function, status: "error", code, message }], warnings }. Nothing is threaded between calls; for that use fp::pipe. A batch is not a pipe step and a pipe is not a batch call: fp::batch and fp::pipe cannot be calls, and the same refusals as pipe steps apply. While the approval gate runs, a call naming another namespace is refused; call it directly with namespace. ok is true only when every call answered; completed and failed count the outcomes. A refusal lists every problem in the request."#;
+pub const BATCH_DESC: &str = r#"Run several INDEPENDENT calls in one request and get every answer in place: { calls: [{ id?, function, payload?, namespace?, timeout_ms? }], concurrency?, stop_on_error?, timeout_ms? (default 10000 per call), max_entry_bytes? (default 16384), max_calls? (default 12; more only warns) } → { ok, completed, failed, results: [{ id, function, status: "ok", result, chars, truncated? } | { id, function, status: "error", code, message }], warnings }. A result over max_entry_bytes comes back as the first bytes of its JSON text ending in "… [truncated: N chars in all; call <function> directly for the whole result]", with truncated: true: it is not the whole result. Nothing is threaded between calls; for that use fp::pipe. A batch is not a pipe step and a pipe is not a batch call: fp::batch and fp::pipe cannot be calls, and the same refusals as pipe steps apply. While the approval gate runs, a call naming another namespace is refused; call it directly with namespace. ok is true only when every call answered; completed and failed count the outcomes. A refusal lists every problem in the request."#;
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_MAX_ENTRY_BYTES: usize = 16 * 1024;
@@ -52,7 +52,9 @@ pub struct BatchRequest {
     #[serde(default)]
     pub timeout_ms: Option<u64>,
     /// Largest serialized result kept per entry (default 16384); a bigger
-    /// one is cut to this many bytes of its JSON text and marked `truncated`.
+    /// one is cut to the first bytes of its JSON text, ending in `… [truncated:
+    /// N chars in all; call <function> directly for the whole result]`, all
+    /// within this many bytes, and marked `truncated`.
     #[serde(default)]
     pub max_entry_bytes: Option<u64>,
     /// Calls per request before a warning (default 12).
@@ -93,7 +95,9 @@ pub enum BatchResult {
         result: Value,
         /// Size of the full result (chars of its string or serialized form).
         chars: usize,
-        /// Set when `result` is a cut of the JSON text, not the value.
+        /// Set when `result` is a cut of the JSON text, not the value; the cut
+        /// ends in `… [truncated: N chars in all; call <function> directly for
+        /// the whole result]`.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
@@ -221,6 +225,21 @@ fn capped(value: Value, max_bytes: usize) -> (Value, usize, bool) {
     (Value::String(text[..end].to_string()), chars, true)
 }
 
+/// End a cut entry with a marker that says it is not the whole result and
+/// where the whole result is. The marker counts inside `max_bytes`, so the
+/// documented bound holds even when the limit is shorter than the marker:
+/// then the entry is only the marker's first `max_bytes` bytes (on a char
+/// boundary), with no result text.
+fn marked(cut: &str, chars: usize, function: &str, max_bytes: usize) -> String {
+    let marker = format!(
+        "… [truncated: {chars} chars in all; call {function} directly for the whole result]"
+    );
+    let keep = cut.floor_char_boundary(max_bytes.saturating_sub(marker.len()));
+    let mut text = format!("{}{marker}", &cut[..keep]);
+    text.truncate(text.floor_char_boundary(max_bytes));
+    text
+}
+
 async fn one(
     iii: Arc<IIIClient>,
     index: usize,
@@ -261,6 +280,12 @@ async fn one(
     match outcome {
         Ok(value) => {
             let (result, chars, truncated) = capped(value, max_bytes);
+            let result = match result {
+                Value::String(cut) if truncated => {
+                    Value::String(marked(&cut, chars, &function, max_bytes))
+                }
+                other => other,
+            };
             BatchResult::Ok {
                 id,
                 function,
@@ -709,6 +734,70 @@ mod tests {
         let (whole, _, truncated) = capped(json!({ "content": handle }), 16_384);
         assert!(!truncated);
         assert_eq!(whole["content"]["access_key"], "secret-key");
+    }
+
+    #[tokio::test]
+    async fn a_cut_entry_ends_in_a_marker_inside_the_limit() {
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:1"));
+        // Keys sort, so a long history leads and the cut lands before `description`.
+        let card = json!({ "activity": "a".repeat(600), "description": "Scope", "title": "t" });
+        let small = json!({ "title": "t" });
+        let whole = card.to_string().chars().count();
+        let req = parse(json!({ "max_entry_bytes": 400, "calls": [
+            { "function": "fp::get", "payload": { "value": card, "path": "" } },
+            { "function": "fp::get", "payload": { "value": small, "path": "" } },
+        ]}));
+        let response = run(iii, req).await.unwrap();
+        let BatchResult::Ok {
+            result: Value::String(text),
+            chars,
+            truncated: true,
+            ..
+        } = &response.results[0]
+        else {
+            panic!("expected a cut entry, got {:?}", response.results[0]);
+        };
+        assert_eq!(*chars, whole);
+        let marker = format!(
+            "… [truncated: {whole} chars in all; call fp::get directly for the whole result]"
+        );
+        assert!(text.ends_with(&marker), "{text}");
+        assert!(text.starts_with(r#"{"activity":"aaa"#), "{text}");
+        assert_eq!(text.len(), 400, "ASCII text fills the limit exactly");
+        // An entry under the limit is the value itself, with no marker.
+        assert_eq!(
+            response.results[1],
+            BatchResult::Ok {
+                id: "1".into(),
+                function: "fp::get".into(),
+                result: small.clone(),
+                chars: small.to_string().chars().count(),
+                truncated: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_limit_shorter_than_the_marker_keeps_the_bound() {
+        let marker = "… [truncated: 600 chars in all; call fp::get directly for the whole result]";
+        // The bound wins: no result text, and the marker's first bytes.
+        assert_eq!(marked("abc", 600, "fp::get", 20), &marker[..20]);
+        assert_eq!(marked("abc", 600, "fp::get", marker.len()), marker);
+        assert_eq!(
+            marked("abc", 600, "fp::get", marker.len() + 1),
+            format!("a{marker}")
+        );
+        // `…` is three bytes: a limit inside it keeps nothing rather than half a char.
+        assert_eq!(marked("abc", 600, "fp::get", 2), "");
+        assert_eq!(marked("abc", 600, "fp::get", 0), "");
+    }
+
+    #[test]
+    fn a_marked_cut_lands_on_a_char_boundary() {
+        let marker = "… [truncated: 20 chars in all; call f directly for the whole result]";
+        // Seven bytes of room land inside the fourth `é`, so three are kept.
+        let text = marked(&"é".repeat(20), 20, "f", marker.len() + 7);
+        assert_eq!(text, format!("ééé{marker}"));
     }
 
     #[test]

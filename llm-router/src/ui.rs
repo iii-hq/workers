@@ -73,7 +73,7 @@ mod tests {
     fn embedded_page_carries_the_env_var_guidance() {
         // The plain-text-secret warning is the UX this UI exists for.
         assert!(
-            PAGE_JS.contains("plain-text secret"),
+            PAGE_JS.contains("stored as plain text"),
             "built page.js lost the plain-text api-key warning"
         );
     }

@@ -5,7 +5,7 @@
    Working Tree) renders them without the tick boxes. */
 
 import { Checkbox, IconButton } from '@iii-dev/console-ui'
-import { Archive, ChevronDown, ChevronRight, Folder, FolderOpen, Undo2 } from 'lucide-react'
+import { Archive, ChevronDown, ChevronRight, Folder, FolderOpen, Undo2 } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { anchorFromEvent, type ContextMenuAnchor } from './ContextMenu'
 import type { ChangeRow, TreeEntry } from './commit-tree'

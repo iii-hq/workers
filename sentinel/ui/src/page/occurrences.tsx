@@ -18,7 +18,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import type { Host } from '@iii-dev/console-ui'
-import { ChevronRight, MessageSquare } from 'lucide-react'
+import { ChevronRight, MessageSquare } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Client, OccurrenceSummary } from '../api'
 import { ago, spaced, stamp } from './present.js'

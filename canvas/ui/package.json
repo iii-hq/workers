@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "watch": "node build.mjs --watch",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "node --test tests/outside.browser.mjs"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",
@@ -16,10 +17,10 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@iii-workers/icons": "workspace:*",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "esbuild": "catalog:",
-    "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "typescript": "catalog:",

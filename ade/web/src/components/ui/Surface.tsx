@@ -21,7 +21,9 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
       size="sm"
       data-selected={selected || undefined}
       data-interactive={interactive || undefined}
-      className={cn(uiClasses.card, 'block gap-0 py-0', className)}
+      // `.iii-ui-card` draws the edge as a border; drop the shadcn ring so
+      // the card has one 1px line, not a 2px double.
+      className={cn(uiClasses.card, 'block gap-0 py-0 ring-0', className)}
       {...props}
     />
   ),

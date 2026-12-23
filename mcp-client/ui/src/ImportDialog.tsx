@@ -22,7 +22,7 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { FileUp } from 'lucide-react'
+import { FileUp } from '@iii-workers/icons'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { coded } from './AgentAccessView'
 import type { Api } from './api'

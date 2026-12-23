@@ -23,7 +23,8 @@ describe('ThoughtMessage', () => {
     expect(html).toContain('Thinking')
     expect(html).toContain('Inspecting the message stream')
     expect(html).toContain('data-state="streaming"')
-    expect(html).toContain('<details class="iii-details group/thought" open')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('class="chat-thought__fold" data-open="true"')
     expect(html).toContain('chat-thought__viewport')
   })
 
@@ -35,12 +36,15 @@ describe('ThoughtMessage', () => {
     expect(html).toContain('data-state="done"')
     expect(html).toContain('Thought for 1s')
     expect(html).toContain('Inspecting the message stream')
-    expect(html).not.toContain(
-      '<details class="iii-details group/thought" open',
-    )
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('class="chat-thought__fold" data-open="true"')
     expect(html).not.toContain('<div class="chat-thought" aria-hidden')
-    expect(html).not.toContain('inert=""')
-    expect(html).not.toContain('class="h-[10px] w-[5px]"')
+    // The folded body is out of the tab order and the live caret's layer is
+    // hidden, so a finished thought reads as one line.
+    expect(html).toContain(
+      'class="chat-thought__fold" aria-hidden="true" inert=""',
+    )
+    expect(html).toMatch(/thinking-shimmer" aria-hidden="true"/)
   })
 
   it('labels a thought without a known duration plainly', () => {

@@ -84,10 +84,12 @@ export interface RegisteredContextSection extends ContextSectionRegistration {
 /** The Context panel's own sections, in their default order. */
 /**
  * The Context panel's own sections in their default order (chat-projects
- * D11): the common ones every surface shows first — Subagents, Pull
- * requests, Links, Attachments, Images — then the ADE's own.
+ * D11): the agent's finished Checklists, then the common ones every
+ * surface shows — Subagents, Pull requests, Links, Attachments, Images —
+ * then the ADE's own.
  */
 export const CONTEXT_PANEL_GROUPS = [
+  'checklists',
   'sidechats',
   'subagents',
   'prs',
@@ -96,6 +98,7 @@ export const CONTEXT_PANEL_GROUPS = [
   'images',
   'tracking',
   'project',
+  'changes',
   'tickets',
   'observers',
 ] as const
@@ -653,6 +656,11 @@ function dedupeComposerActions(
 /** Composer toolbar actions deduplicated by id; last registration wins. */
 export function getExtComposerActions(): readonly RegisteredComposerAction[] {
   return dedupeComposerActions(composerActionsStore.get())
+}
+
+/** Told whenever a composer action registers or leaves. */
+export function subscribeExtComposerActions(listener: () => void): () => void {
+  return composerActionsStore.subscribe(listener)
 }
 
 function dedupeComposerControls(

@@ -11,14 +11,29 @@
       "HarnessCapabilities": {
         "description": "What a harness supports: the composer controls, and whether a chat can leave or enter it. A capability it does not name is one it does not support, so a new one never shows on an older harness.",
         "properties": {
+          "accounts": {
+            "default": false,
+            "description": "Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and \"Continue in\" apply to the conversation.",
+            "type": "boolean"
+          },
           "attachments": {
             "default": false,
             "description": "Images and files attached to a message.",
             "type": "boolean"
           },
+          "background": {
+            "default": false,
+            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "type": "boolean"
+          },
           "compact": {
             "default": false,
-            "description": "The `/compact` command.",
+            "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",
+            "type": "boolean"
+          },
+          "delegation": {
+            "default": false,
+            "description": "Its worker runs an iii agent's sub-agent safely (chat-harnesses H32): a turn that carries `parent_session_id` never runs with more permission than the person's own conversations (no bypass mode, its own settings), its permission questions are cards only the person answers, and a sub-agent turn for a conversation the person started is refused. `harness::spawn { harness }` starts a child only in a harness that declares it and `permissions`. iii's own loop runs its sub-agents itself and declares none.",
             "type": "boolean"
           },
           "effort": {
@@ -31,9 +46,24 @@
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
             "type": "boolean"
           },
+          "permissions": {
+            "default": false,
+            "description": "The permission rules its conversations use, listed and removed in `<id>::permissions::list|remove`, and a failed card relay retried in `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps show the Permission rules screen when it is set. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "type": "boolean"
+          },
           "profiles": {
             "default": false,
             "description": "Agent profiles and kits (iii-directory).",
+            "type": "boolean"
+          },
+          "retry": {
+            "default": false,
+            "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
+            "type": "boolean"
+          },
+          "steer": {
+            "default": false,
+            "description": "A message sent while a turn runs reaches that turn at its agent's next model step, as iii's own steering does: the harness hands it to `<namespace>::harness::steer` and, when the worker takes it, appends it to the transcript and answers the send `merged: true`. Without it, or when the worker does not take it, the message waits in the queue for the turn to end.",
             "type": "boolean"
           },
           "stop": {
@@ -57,6 +87,14 @@
       "HarnessEntry": {
         "description": "One harness in the catalogue.",
         "properties": {
+          "account_family": {
+            "default": null,
+            "description": "The account family its turns run on (harness-hub D101): a family id of `harness::accounts::list`, `null` for none. Always written.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capabilities": {
             "$ref": "#/definitions/HarnessCapabilities"
           },
@@ -71,9 +109,23 @@
               "null"
             ]
           },
+          "icon_svg": {
+            "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
             "type": "string"
+          },
+          "mark": {
+            "description": "The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "description": "The name on screen (\"iii\", \"Claude Code\").",

@@ -19,7 +19,7 @@ import {
   SettingsField,
   type SettingsFieldControlProps,
 } from '@iii-dev/console-ui'
-import { Upload } from 'lucide-react'
+import { Upload } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { errText } from '../lib/errors'
 import { getSecret, type SecretMeta, secretRefName, storeSecret } from '../lib/secrets'
@@ -215,14 +215,13 @@ function SecretValueControl({
         {notPem ? <span className="db-cfg-warn">This does not look like a PEM or OpenSSH key.</span> : null}
         {secretsUp === false && !draftIsPath ? (
           <div className="db-cfg-notice" role="alert">
-            The secrets worker is not running, so this value cannot be kept out of configuration. Start it, or keep the
-            value as plain text in the configuration file.
+            The secrets worker isn’t running. Start it, or keep this as plain text.
           </div>
         ) : null}
         <div className="db-cfg-secret-actions">
           <span className="db-cfg-secret-dest">
             {draftIsPath
-              ? 'A path on the engine host, kept in configuration'
+              ? 'Path on the engine host'
               : secretsUp === false
                 ? 'Plain text in configuration'
                 : `Stored as secret://${target}`}
@@ -315,10 +314,10 @@ function SecretValueControl({
             {meta === undefined
               ? secretsUp === false
                 ? 'The secrets worker is not running'
-                : 'Reading the secrets store…'
+                : 'Reading the secrets store'
               : meta
                 ? ['Stored in secrets', meta.hint].filter(Boolean).join(' · ')
-                : 'Not in the secrets store — the connection cannot resolve it'}
+                : 'Missing from the secrets store. The connection will fail.'}
           </span>
         </span>
         <span className="db-cfg-secret-buttons">
@@ -344,7 +343,7 @@ function SecretValueControl({
     body = (
       <div className="db-cfg-secret-row">
         <span className="db-cfg-secret-copy">
-          <span className="db-cfg-secret-status">A stored value the worker keeps hidden</span>
+          <span className="db-cfg-secret-status">Hidden stored value</span>
         </span>
         <span className="db-cfg-secret-buttons">{replace}</span>
       </div>
@@ -354,7 +353,7 @@ function SecretValueControl({
       <div className="db-cfg-secret-row">
         <span className="db-cfg-secret-copy">
           <span className="db-cfg-secret-ref">{text}</span>
-          <span className="db-cfg-secret-status">Expanded from the engine’s environment</span>
+          <span className="db-cfg-secret-status">From the engine’s environment</span>
         </span>
         <span className="db-cfg-secret-buttons">
           {replace}
@@ -367,7 +366,7 @@ function SecretValueControl({
       <div className="db-cfg-secret-row">
         <span className="db-cfg-secret-copy">
           <span className="db-cfg-secret-ref">{text}</span>
-          <span className="db-cfg-secret-status">A file on the engine host; the worker reads the key from it</span>
+          <span className="db-cfg-secret-status">Key file on the engine host</span>
         </span>
         <span className="db-cfg-secret-buttons">
           {replace}
@@ -380,7 +379,7 @@ function SecretValueControl({
       <div className="db-cfg-secret-row">
         <span className="db-cfg-secret-copy">
           <Chip tone="warning">Plain text</Chip>
-          <span className="db-cfg-secret-status">Saved in configuration, which is meant to be shared.</span>
+          <span className="db-cfg-secret-status">Anyone with the configuration can read it.</span>
         </span>
         <span className="db-cfg-secret-buttons">
           {secretsUp !== false ? (

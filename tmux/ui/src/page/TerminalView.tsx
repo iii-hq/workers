@@ -16,7 +16,7 @@ import {
   Toolbar,
 } from '@iii-dev/console-ui'
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, stepFontSize, useTerminalFontSize } from '@iii-workers/terminal-font'
-import { Minus, Plus, RotateCcw, SquareTerminal } from 'lucide-react'
+import { Minus, Plus, RotateCcw, SquareTerminal } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import type { TerminalStatus, TmuxTerminal } from './use-terminal'
 

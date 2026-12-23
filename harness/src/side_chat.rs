@@ -13,17 +13,23 @@
 //!   the side chat after its first message.
 //! - `close`, `keep` and `summarize`; a summary reply's entry id joins
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
+//! - A side chat may be spoken: [`voice`]. Its summary may name, for each
+//!   conclusion, the message it was said in: [`summary`].
 //! - `harness::delete-session-tree` deletes a conversation's side chats with
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
+pub mod summary;
+pub mod voice;
+
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
+use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
@@ -50,7 +56,8 @@ pub const KEEP_DESC: &str = "Internal control-plane: make a side chat an ordinar
 pub const SUMMARIZE_ID: &str = "harness::side-chat::summarize";
 pub const SUMMARIZE_DESC: &str = "Internal control-plane: ask a side chat for a summary for its conversation (a turn with a \
      fixed prompt). When the reply completes, its entry id is appended to the side chat's \
-     `side_chat_summaries`.";
+     `side_chat_summaries`. With `items` it waits for the reply, up to a minute, and returns \
+     each conclusion with the message of the side chat it was said in.";
 
 /// Harness state scope of the full lock, keyed by the side chat's id.
 pub const LOCK_SCOPE: &str = "harness_side_chat";
@@ -82,6 +89,10 @@ pub const SIDE_CHAT_SUMMARIES: &str = "side_chat_summaries";
 /// conversation) and how many messages the fork copied (so a pane counts
 /// only the side chat's own).
 pub const SIDE_CHAT_FORK_POINT: &str = "side_chat_fork_point";
+/// Session metadata of a chat that its opener says only reads (sentinel's
+/// investigations): the chat's own id. A fork copies it, and says so of itself
+/// from its first turn on. Clients show it beside the composer.
+pub(crate) const HELD_TO_READS: &str = "held_to_reads";
 /// Turn metadata (`options.metadata`) of a `summarize` turn.
 pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 
@@ -172,9 +183,32 @@ pub struct SideChatKeepResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SideChatSummarizeRequest {
+    /// The side chat.
+    pub session_id: String,
+    /// Wait for the reply and return it line by line, each conclusion with
+    /// the message it was said in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub items: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SideChatSummarizeResponse {
-    /// The summary turn.
-    pub turn_id: String,
+    /// The summary turn. Absent only with `items`, when the person sent
+    /// nothing in the side chat: no model is asked, and `items` is `[]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// With `items`: the reply in the side chat. Absent when it took longer
+    /// than a minute; `side_chat_summary_items` in the side chat's metadata
+    /// has the rest once it completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    /// With `items`: the text for the conversation, a line a conclusion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// With `items`: the conclusions, `[]` when nothing was concluded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<summary::SideChatSummaryItem>>,
 }
 
 /// The full lock (`harness_side_chat/<sid>`): the conversation's turn options
@@ -378,7 +412,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
 /// continues from it as from any previous turn — the same system prompt,
 /// skills, policy, working folder and language — so the request it sends
 /// is the conversation's. Nothing that belongs to the conversation's
-/// running work travels: no calls, no parent, no wakes, no budget.
+/// running work travels: no calls, no parent, no observers, no budget.
 pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     let mut record = parent.clone();
     let now = AgentMessage::now_ms();
@@ -394,7 +428,9 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
-    record.took_wakes.clear();
+    record.fired_observers.clear();
+    // What it answered was sent to the conversation.
+    record.sends.clear();
     record.watermark_entry_id = None;
     record.stream_request_id = None;
     record.calls.clear();
@@ -416,6 +452,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.validation_retries = 0;
     record.transient_resumes = 0;
     record.transient_resumes_total = 0;
+    record.length_cuts = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
     record.created_at = now;
@@ -425,11 +462,13 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.options.budget_ledger = None;
     record.options.max_total_tokens = None;
     record.options.max_cost_usd = None;
-    // Only the working folder survives from the turn's own metadata.
+    // Only the working folder survives from the turn's own metadata, and
+    // that the conversation is held to it.
     record.options.metadata = record
         .options
         .filesystem_root()
         .map(|root| json!({ FS_SCOPE_KEY: { FS_SCOPE_ROOT_KEY: root } }));
+    record.options.keep_to_folder_as(&parent.options);
     record
 }
 
@@ -652,6 +691,7 @@ pub async fn open(
         &entry_id,
         copied,
         req.quote,
+        parent.meta_str(HELD_TO_READS) == Some(parent_id),
     )
     .await;
     match tagged {
@@ -668,6 +708,7 @@ pub async fn open(
 }
 
 /// Lock and tag a fresh fork; returns its session record.
+#[allow(clippy::too_many_arguments)]
 async fn tag(
     deps: &Deps,
     session: &SessionClient,
@@ -676,6 +717,7 @@ async fn tag(
     entry_id: &str,
     copied: u64,
     quote: Option<SideChatQuote>,
+    says_it_only_reads: bool,
 ) -> Result<Value, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // The fork's copy of the entry it was cut at: its last copied message.
@@ -744,7 +786,7 @@ async fn tag(
     patch.unset = SPAWN_LINK_KEYS
         .iter()
         .chain(OWN_NAME_KEYS.iter())
-        .chain([SIDE_CHAT_SUMMARIES].iter())
+        .chain([SIDE_CHAT_SUMMARIES, crate::accounts::IN_USE_KEY].iter())
         .map(|key| key.to_string())
         .collect();
     // A kept side chat that is now a conversation still carries its own
@@ -754,6 +796,9 @@ async fn tag(
             patch.set.insert(SIDE_CHAT_QUOTES.into(), json!([quote]));
         }
         None => patch.unset.push(SIDE_CHAT_QUOTES.into()),
+    }
+    if says_it_only_reads && seeded.options.keeps_to_folder() {
+        patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));
     }
     session.patch_meta(side_chat_id, &patch).await
 }
@@ -864,8 +909,16 @@ async fn lazy_lock(
         crate::state::put_turn(&deps.iii, &seeded_record(&record, session_id), timeout).await?;
     }
     save_lock(deps, &lock).await?;
-    let display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
-    if let Err(error) = deps.session().await.patch_meta(session_id, &display).await {
+    let session = deps.session().await;
+    let mut display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
+    // It is held from here on as its conversation is, so it says so as well.
+    if record.options.keeps_to_folder()
+        && let Ok(Some((_, conversation))) = session.origin(parent).await
+        && conversation.get(HELD_TO_READS) == Some(&json!(parent))
+    {
+        display.set.insert(HELD_TO_READS.into(), json!(session_id));
+    }
+    if let Err(error) = session.patch_meta(session_id, &display).await {
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))
@@ -1112,12 +1165,16 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
 /// `side_chat_busy` while the side chat's turn compacts at its end (D158).
 pub const SIDE_CHAT_COMPACTING: &str = "Wait for the side chat to finish compacting.";
 
+/// Longest `summarize` waits for its reply when asked for `items`.
+const SUMMARY_WAIT: Duration = Duration::from_secs(60);
+const SUMMARY_POLL: Duration = Duration::from_millis(300);
+
 pub async fn summarize(
     deps: &Deps,
-    req: SideChatRequest,
+    req: SideChatSummarizeRequest,
 ) -> Result<SideChatSummarizeResponse, HarnessError> {
     let session = deps.session().await;
-    side_chat(&session, &req.session_id).await?;
+    let (chat, _) = side_chat(&session, &req.session_id).await?;
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Some(record) = crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, timeout)
         .await?
@@ -1136,6 +1193,21 @@ pub async fn summarize(
             json!({ "session_id": req.session_id }),
         ));
     }
+    let mut metadata = json!({ SUMMARY_TURN_KEY: true });
+    if req.items {
+        let entries = session.messages_strict(&req.session_id).await?;
+        let own = summary::own(&entries, chat.meta_str(SIDE_CHAT_FROM));
+        if !own.iter().any(summary::is_from_the_person) {
+            // The model would sum up the conversation before the fork.
+            return Ok(SideChatSummarizeResponse {
+                items: Some(Vec::new()),
+                ..SideChatSummarizeResponse::default()
+            });
+        }
+        let summaries = summaries_of(&chat);
+        let summaries: Vec<&str> = summaries.iter().map(String::as_str).collect();
+        metadata[summary::SOURCES_KEY] = json!(summary::sources(own, &summaries));
+    }
     let sent = crate::functions::send::handle(
         deps,
         SendRequest {
@@ -1146,21 +1218,97 @@ pub async fn summarize(
             idempotency_key: None,
             session: None,
             options: Some(SendOptions {
-                metadata: Some(json!({ SUMMARY_TURN_KEY: true })),
+                metadata: Some(metadata),
                 ..SendOptions::default()
             }),
             harness: None,
         },
     )
     .await?;
+    let reply = if req.items {
+        summary_reply(deps, &session, &req.session_id, &sent.turn_id).await?
+    } else {
+        None
+    };
+    let (entry_id, outcome) = reply.unzip();
+    let (summary, items) = outcome.map(|o| (o.summary, o.items)).unzip();
     Ok(SideChatSummarizeResponse {
-        turn_id: sent.turn_id,
+        turn_id: Some(sent.turn_id),
+        entry_id,
+        summary,
+        items,
     })
+}
+
+/// The reply of a `summarize` turn with `items`, once it completes. `None`
+/// when that takes longer than [`SUMMARY_WAIT`].
+async fn summary_reply(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<(String, summary::Outcome)>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let until = tokio::time::Instant::now() + SUMMARY_WAIT;
+    while tokio::time::Instant::now() < until {
+        tokio::time::sleep(SUMMARY_POLL).await;
+        let Some(record) = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
+            .await?
+            .filter(|record| record.turn_id == turn_id)
+        else {
+            // Another turn already: the reply is in the side chat's metadata.
+            return Ok(None);
+        };
+        match record.status {
+            TurnStatus::Running | TurnStatus::AwaitingFunctions => {}
+            TurnStatus::Completed => {
+                let entries = session.messages_strict(session_id).await?;
+                return Ok(reply_of(&entries, turn_id).and_then(|reply| {
+                    Some((reply.entry_id.clone(), summary::outcome(&record, reply)?))
+                }));
+            }
+            TurnStatus::Cancelled | TurnStatus::Failed => {
+                return Err(HarnessError::rejected(
+                    "side_chat_summary_failed",
+                    record
+                        .result_error
+                        .as_deref()
+                        .unwrap_or("The summary was stopped."),
+                    json!({ "session_id": session_id, "turn_id": turn_id }),
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The last assistant message a turn wrote.
+fn reply_of<'a>(entries: &'a [LoadedEntry], turn_id: &str) -> Option<&'a LoadedEntry> {
+    let prefix = format!("e_{turn_id}_");
+    entries.iter().rev().find(|entry| {
+        entry.entry_id.starts_with(&prefix)
+            && matches!(entry.message, Some(AgentMessage::Assistant(_)))
+    })
+}
+
+/// The replies in `side_chat_summaries`.
+fn summaries_of(summary: &SessionSummary) -> Vec<String> {
+    summary
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(SIDE_CHAT_SUMMARIES))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 /// At the end of a `summarize` turn: append its reply's entry id (the last
 /// assistant message the turn wrote) to `side_chat_summaries`, keeping the
-/// newest [`SUMMARIES_KEPT`]. Best effort and idempotent on a redelivered
+/// newest [`SUMMARIES_KEPT`], and its conclusions, when they were asked for,
+/// to `side_chat_summary_items`. Best effort and idempotent on a redelivered
 /// step; any other turn is left alone.
 pub async fn record_summary_reply(session: &SessionClient, record: &TurnRecord) {
     let summary_turn = record
@@ -1178,38 +1326,34 @@ pub async fn record_summary_reply(session: &SessionClient, record: &TurnRecord) 
 }
 
 async fn append_summary(session: &SessionClient, record: &TurnRecord) -> Result<(), HarnessError> {
-    let prefix = format!("e_{}_", record.turn_id);
     let entries = session.messages_strict(&record.session_id).await?;
-    let Some(reply) = entries.iter().rev().find(|entry| {
-        entry.entry_id.starts_with(&prefix)
-            && matches!(entry.message, Some(AgentMessage::Assistant(_)))
-    }) else {
+    let Some(reply) = reply_of(&entries, &record.turn_id) else {
         return Ok(());
     };
     let Some(summary) = session.summary(&record.session_id).await? else {
         return Ok(());
     };
-    let mut ids: Vec<String> = summary
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get(SIDE_CHAT_SUMMARIES))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
+    let mut ids = summaries_of(&summary);
     if ids.contains(&reply.entry_id) {
         return Ok(());
     }
     ids.push(reply.entry_id.clone());
     let skip = ids.len().saturating_sub(SUMMARIES_KEPT);
     let ids: Vec<String> = ids.into_iter().skip(skip).collect();
+    let mut patch = MetaPatch::default();
+    if let Some(outcome) = summary::outcome(record, reply) {
+        let known = summary
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(summary::SIDE_CHAT_SUMMARY_ITEMS));
+        patch.set.insert(
+            summary::SIDE_CHAT_SUMMARY_ITEMS.into(),
+            summary::stored(known, &ids, &reply.entry_id, &outcome),
+        );
+    }
+    patch.set.insert(SIDE_CHAT_SUMMARIES.into(), json!(ids));
     session
-        .patch_meta(
-            &record.session_id,
-            &MetaPatch::set(SIDE_CHAT_SUMMARIES, json!(ids)),
-        )
+        .patch_meta(&record.session_id, &patch)
         .await
         .map(drop)
 }

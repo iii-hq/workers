@@ -1,5 +1,5 @@
 import { ActionLine, Badge } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { truncateMiddle } from '../lib/format'
 import { jobStatusPill } from './format'
 import {

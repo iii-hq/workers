@@ -89,6 +89,8 @@ fn ready_req() -> HandoffRequest {
         problem_ids: None,
         draft: None,
         mode: None,
+        intent: None,
+        context: None,
     }
 }
 

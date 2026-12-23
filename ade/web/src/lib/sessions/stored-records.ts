@@ -8,6 +8,10 @@
  *   `config` in place of `observer_id`, `function_id`, `args` and `filters`;
  * - activity entry ids, `e_obs<kind>_…`, recorded as `e_trig<kind>_…`.
  *
+ * It also reads a direct call with the wrapper's arguments, which the
+ * harness recorded as the model wrote it until it began recording it as the
+ * `agent_call` it ran as.
+ *
  * Everything here reads; nothing writes the old names.
  */
 
@@ -56,6 +60,83 @@ const recordOf = (value: unknown): Record<string, unknown> | null =>
 
 const stringOf = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value : undefined
+
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'description',
+  'payload',
+  'namespace',
+])
+
+/**
+ * The calls the harness plans as themselves, never as a wrapper's target:
+ * its own functions (`is_own_tool`) and the turn's result.
+ */
+const OWN_FUNCTIONS: ReadonlySet<string> = new Set([
+  'harness::set-description',
+  'harness::todo',
+  'submit_result',
+])
+
+/** The marks of arguments the harness refuses to run (`DEGRADED_MARKERS`). */
+const DEGRADED_MARKERS = ['_partial', '_raw', '_invalid'] as const
+
+/**
+ * The envelope of a direct call recorded as the model wrote it. In
+ * `agent_call` exposure a model sometimes calls the target by its own name
+ * with the wrapper's arguments (`coder::read-file` with `{description,
+ * payload}`), and the harness runs it as it would the wrapper. The harness
+ * now records such a call as `agent_call`; transcripts written before keep
+ * the raw form. The arguments are an envelope when their keys are some of
+ * `description`, `payload` and `namespace`, `payload` among them, and the
+ * payload is an object or strict JSON text holding one object and nothing
+ * else, with no `_partial`, `_raw` or `_invalid` mark: what the harness
+ * dispatched (it never routed the `namespace`). The harness refused any
+ * other payload, so that call shows as written. The harness's own functions,
+ * `submit_result` and the wrappers are never envelopes. `null` for any other
+ * call, a real function's own arguments included.
+ *
+ * The transcript does not say which exposure a turn ran in. In native
+ * exposure a function whose own arguments are exactly `{payload}` or
+ * `{description, payload}`, `payload` an object, reads as an envelope too:
+ * its card puts the description in the header and shows the payload alone as
+ * the input. The ADE itself always sends `agent_call`; native turns come only
+ * from other callers' sends and spawns.
+ */
+export function directCallEnvelope(
+  functionId: string,
+  args: unknown,
+): { description?: string; payload: Record<string, unknown> } | null {
+  if (OWN_FUNCTIONS.has(functionId) || isAgentCall(functionId)) return null
+  const fields = recordOf(args)
+  if (!fields || Object.keys(fields).some((key) => !ENVELOPE_KEYS.has(key))) {
+    return null
+  }
+  // No `payload` reads as none: such arguments were the target's own.
+  const payload = payloadObject(fields.payload)
+  if (!payload || DEGRADED_MARKERS.some((marker) => marker in payload)) {
+    return null
+  }
+  const description =
+    typeof fields.description === 'string' && fields.description.trim()
+      ? fields.description.trim()
+      : undefined
+  return { ...(description ? { description } : {}), payload }
+}
+
+/**
+ * The object a payload is, or the one its JSON text holds whole. `JSON.parse`
+ * is as strict as the harness's parser: no `NaN`, hex or leading zeros, no
+ * raw control characters in strings, nothing but whitespace after the
+ * object.
+ */
+function payloadObject(payload: unknown): Record<string, unknown> | null {
+  if (typeof payload !== 'string') return recordOf(payload)
+  try {
+    return recordOf(JSON.parse(payload))
+  } catch {
+    return null
+  }
+}
 
 /**
  * The functions that replaced the engine's and the workers' event types

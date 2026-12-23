@@ -1,5 +1,5 @@
 // "E2E runs" of one suggestion: the latest baseline/candidate link as the E2E
-// service reported it, the signal the monitor counted in each run, the outcome
+// worker reported it, the signal the monitor counted in each run, the outcome
 // the code proposes from the registered criterion, the measures of each
 // scenario with the difference between the sides, and the person's verdict.
 // Differences are computed in code and never colored; unknown stays unknown.
@@ -20,7 +20,7 @@ import {
   TableViewport,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronUp, ExternalLink, Lock, TriangleAlert, Unlink } from 'lucide-react'
+import { ChevronDown, ChevronUp, ExternalLink, Lock, TriangleAlert, Unlink } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import type {
   Criterion,
@@ -235,7 +235,7 @@ function ReportNotice({ problem }: { problem: { ids: string[]; errors: string[] 
       headline="Runs linked, report unavailable"
       detail={
         <>
-          {"The E2E service didn't return the report for "}
+          {"The E2E worker didn't return the report for "}
           <span className="eval-ui-val-mono eval-ui-val-ink">{ids}</span>. The IDs are saved; the numbers below are
           missing what that report holds.
           {problem.errors.map((error) => (

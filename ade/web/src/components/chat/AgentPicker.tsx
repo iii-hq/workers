@@ -1,5 +1,5 @@
 import { Select as SelectPrimitive } from '@base-ui/react/select'
-import { Check, type LucideProps } from 'lucide-react'
+import { Check, type LucideProps } from '@iii-workers/icons'
 import { type ComponentType, useCallback, useState } from 'react'
 import {
   SelectContent,
@@ -54,7 +54,7 @@ function AgentItem({
       value={value}
       className={cn(
         'relative flex cursor-pointer items-start gap-2 rounded-md py-2 pr-8 pl-2 outline-none select-none',
-        'data-highlighted:bg-muted data-highlighted:text-foreground',
+        'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
         'data-selected:text-foreground',
       )}
     >
@@ -139,7 +139,7 @@ export function AgentPicker({
       <SelectTrigger
         aria-label="agent profile"
         className={cn(
-          'h-9 w-full justify-between border-transparent bg-bg px-3 font-inter hover:bg-surface-hover data-popup-open:bg-surface-active',
+          'h-9 w-full justify-between px-3 font-inter hover:bg-surface-hover data-popup-open:bg-surface-selected',
           disabled && 'pointer-events-none opacity-40',
           className,
         )}

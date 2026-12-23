@@ -1,7 +1,8 @@
-//! The six `state::*` service functions, SDK-registered. Ids, inputs, outputs,
-//! and descriptions are byte-parity with the builtin's `#[function]` macros
-//! (state.rs:569-761). Error codes become message prefixes (SDK handlers carry
-//! a message, not a coded body) — documented in the README parity table.
+//! The `state::*` service functions, SDK-registered. The ids, inputs, outputs
+//! and descriptions of the six the builtin had are byte-parity with its
+//! `#[function]` macros (state.rs:569-761). Error codes become message
+//! prefixes (SDK handlers carry a message, not a coded body) — documented in
+//! the README parity table.
 
 use std::sync::Arc;
 
@@ -14,12 +15,15 @@ use tokio::sync::RwLock;
 
 use crate::adapters::{CompareAndSetOutcome, StateAdapter};
 use crate::config::StateConfig;
+use crate::entries;
 use crate::on_changed::{ChangeEmitter, emit_lazy};
 use crate::structs::{
-    StateDeleteInput, StateEventData, StateEventType, StateGetGroupInput, StateGetInput,
-    StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateSetInput,
-    StateUpdateInput,
+    StateDeleteInput, StateEntriesInput, StateEventData, StateEventType, StateGetGroupInput,
+    StateGetInput, StateListGroupsInput, StateListGroupsResult, StateListKeysResult, StateScope,
+    StateScopeOption, StateScopeOptionsResult, StateScopesInput, StateScopesResult, StateSetInput,
+    StateUpdateInput, StateWatchersInput, StateWriter,
 };
+use crate::watchers;
 
 pub type ConfigCell = Arc<RwLock<Arc<StateConfig>>>;
 
@@ -237,9 +241,14 @@ pub struct CompareAndSetInput {
     pub key: String,
     /// The value the caller believes is there. Omit to mean "expect absent" —
     /// the set-if-absent form.
+    /// A stored `null` counts as absent.
     #[serde(default)]
     pub expected: Option<Value>,
     pub value: Value,
+    /// Write only when the scope has no such key. Unlike without `expected`,
+    /// one that holds `null` is there and stays. Not with `expected`.
+    #[serde(default)]
+    pub create: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -254,7 +263,7 @@ pub struct CompareAndSetResult {
 pub struct PrivateCompareAndSetInput {
     #[serde(flatten)]
     pub update: CompareAndSetInput,
-    /// Flush the adapter before acknowledging, including an unmatched retry.
+    /// Persist the scope before acknowledging, including an unmatched retry.
     #[serde(default)]
     pub durable: bool,
 }
@@ -265,7 +274,14 @@ pub struct PrivateCompareAndSetResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<Value>,
     /// Explicitly acknowledge the requested flush; older workers omit this field.
+    /// It says the flush succeeded, not that the adapter keeps anything:
+    /// callers refuse a write without it, in memory too. See `volatile`.
     pub durable: bool,
+    /// `true` when the adapter keeps nothing past the worker's process (`kv`
+    /// with `store_method: in_memory`), so this write dies with it whatever
+    /// `durable` says. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub volatile: bool,
 }
 
 async fn private_compare_and_set(
@@ -275,34 +291,39 @@ async fn private_compare_and_set(
 ) -> Result<PrivateCompareAndSetResult, Error> {
     let update = input.update;
     require_owned_scope(&ctx.private.owned_scopes(prefix), prefix, &update.scope)?;
+    if update.create {
+        return Err(Error::Handler(
+            "INVALID_INPUT: private state holds no `null`: leave `expected` out in place of `create`"
+                .into(),
+        ));
+    }
+    // A namespace has no delete accessor: a swap to `null` is how its worker
+    // deletes. It reads a key with no value and one that is not there alike.
+    let value = Some(update.value).filter(|value| !value.is_null());
     let outcome = ctx
         .adapter
-        .compare_and_set(
-            &update.scope,
-            &update.key,
-            update.expected.as_ref(),
-            update.value,
-        )
+        .compare_and_set(&update.scope, &update.key, update.expected.as_ref(), value)
         .await
         .map_err(|_| Error::Handler("CAS_ERROR: private state update failed".into()))?;
     if input.durable {
         // A previous attempt may have cleared memory but failed to persist it.
         // Flush even when this retry's expected value no longer matches.
-        ctx.adapter.flush().await.map_err(|_| {
-            Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
-        })?;
+        ctx.adapter
+            .flush_durable(&update.scope)
+            .await
+            .map_err(|_| {
+                Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
+            })?;
     }
-    Ok(match outcome {
-        CompareAndSetOutcome::Swapped { .. } => PrivateCompareAndSetResult {
-            swapped: true,
-            current: None,
-            durable: input.durable,
-        },
-        CompareAndSetOutcome::NotSwapped { current } => PrivateCompareAndSetResult {
-            swapped: false,
-            current: Some(current),
-            durable: input.durable,
-        },
+    let (swapped, current) = match outcome {
+        CompareAndSetOutcome::Swapped { .. } => (true, None),
+        CompareAndSetOutcome::NotSwapped { current } => (false, Some(current)),
+    };
+    Ok(PrivateCompareAndSetResult {
+        swapped,
+        current,
+        durable: input.durable,
+        volatile: ctx.adapter.is_volatile(),
     })
 }
 
@@ -338,6 +359,7 @@ impl StateCtx {
         key: &str,
         old_value: Option<&Value>,
         new_value: &Value,
+        order: Option<u64>,
     ) {
         if self.private.is_reserved(scope) {
             return;
@@ -350,6 +372,8 @@ impl StateCtx {
                 key.to_owned(),
                 old_value.cloned(),
                 new_value.clone(),
+                writer(),
+                order,
             )
         };
         // A fire-and-forget local call, and a no-op unless someone observes
@@ -379,12 +403,14 @@ fn json_value_or_null_schema(title: &str, description: &str) -> Value {
     })
 }
 
-fn event(
+pub(crate) fn event(
     event_type: StateEventType,
     scope: String,
     key: String,
     old_value: Option<Value>,
     new_value: Value,
+    writer: Option<StateWriter>,
+    order: Option<u64>,
 ) -> StateEventData {
     StateEventData {
         message_type: "state".to_string(),
@@ -393,7 +419,28 @@ fn event(
         key,
         old_value,
         new_value,
+        writer,
+        order,
     }
+}
+
+/// Who called the state function running now. An observer can capture the same
+/// from the envelope's `caller.parent`, but the iii app's native UI receives a
+/// function's output alone, so the event carries it. Reads the task-local
+/// invocation: call it from the writing handler's own future.
+fn writer() -> Option<StateWriter> {
+    let caller = iii_sdk::current_invocation()?.caller?;
+    let writer = StateWriter {
+        function_id: caller.function_id,
+        worker_name: caller.worker_name,
+    };
+    (writer.function_id.is_some() || writer.worker_name.is_some()).then_some(writer)
+}
+
+/// The metadata of a public function: its title, which the iii app and the
+/// registry show a person. The description is for agents.
+pub(crate) fn titled(title: &str) -> Value {
+    serde_json::json!({ "title": title })
 }
 
 pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
@@ -430,14 +477,15 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         StateEventType::Updated
                     };
                     ctx.emit_change(et, &input.scope, &input.key,
-                        result.old_value.as_ref(), &result.new_value)
+                        result.old_value.as_ref(), &result.new_value, result.order)
                     .await;
-                    Ok(result)
+                    Ok(result.result)
                 }
             })
             .description(
                 "Store or write a value at a key in a state scope; it persists across sessions",
-            ),
+            )
+            .metadata(titled("Save a value under a key")),
         );
     }
 
@@ -452,18 +500,24 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let swapped = ctx
-                        .adapter
-                        .compare_and_set(
-                            &input.scope,
-                            &input.key,
-                            input.expected.as_ref(),
-                            input.value.clone(),
-                        )
-                        .await
-                        .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
+                    if input.create && input.expected.is_some() {
+                        return Err(Error::Handler(
+                            "INVALID_INPUT: `create` writes a key that is not there, so it takes no `expected`"
+                                .into(),
+                        ));
+                    }
+                    let (scope, key, value) = (&input.scope, &input.key, input.value.clone());
+                    let swapped = if input.create {
+                        ctx.adapter.create(scope, key, value).await
+                    } else {
+                        let expected = input.expected.as_ref();
+                        ctx.adapter
+                            .compare_and_set(scope, key, expected, Some(value))
+                            .await
+                    }
+                    .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
                     match swapped {
-                        CompareAndSetOutcome::Swapped { old_value } => {
+                        CompareAndSetOutcome::Swapped { old_value, order } => {
                             // Same event a plain set emits: a watcher must not
                             // miss a write just because it went through CAS.
                             let et = if old_value.is_none() {
@@ -477,6 +531,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                                 &input.key,
                                 old_value.as_ref(),
                                 &input.value,
+                                order,
                             )
                             .await;
                             Ok(CompareAndSetResult {
@@ -495,9 +550,11 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             })
             .description(
                 "Atomically set a value only if it currently equals `expected` (omit `expected` \
-                 to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is \
-                 the stored value, so the caller can recompute and retry.",
-            ),
+                 to mean 'only if absent', which a stored `null` counts as; `create: true` writes \
+                 only when the key is not there at all). Returns { swapped, current }; on a miss \
+                 `current` is the stored value, so the caller can recompute and retry.",
+            )
+            .metadata(titled("Save a value only if it hasn't changed")),
         );
     }
 
@@ -530,7 +587,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "Fan-in gate for an observer condition: record one arrival and answer `skip` until \
                  the expected set has arrived, then `allow` exactly once carrying every \
                  arrival's payload.",
-            ),
+            )
+            .metadata(titled("Go on only when everything has arrived")),
         );
     }
 
@@ -550,6 +608,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("Read the value stored at a key in a state scope")
+            .metadata(titled("Read one value"))
             .response_format(json_value_or_null_schema(
                 "StateGetResponse",
                 "The raw value stored at scope/key, or null if absent.",
@@ -557,8 +616,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
         );
     }
 
-    // state::delete — read-before-delete (returns the deleted value), GET_ERROR
-    // if the lookup fails; the deleted event fires even when nothing existed.
+    // state::delete — returns the deleted value; GET_ERROR if it cannot be read
+    // first; the deleted event fires even when nothing existed.
     {
         let ctx = ctx.clone();
         iii.register_function(
@@ -567,8 +626,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let old = ctx
-                        .adapter
+                    // A value that cannot be read is not deleted.
+                    ctx.adapter
                         .get(&input.scope, &input.key)
                         .await
                         .map_err(|e| {
@@ -576,7 +635,10 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                                 "GET_ERROR: Failed to get value before delete: {e}"
                             ))
                         })?;
-                    ctx.adapter
+                    // What it was when it went, not when it was read: two
+                    // deletes at once must not both tell of the same value.
+                    let old = ctx
+                        .adapter
                         .delete(&input.scope, &input.key)
                         .await
                         .map_err(|e| {
@@ -588,12 +650,14 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         &input.key,
                         old.as_deref(),
                         &Value::Null,
+                        old.order,
                     )
                     .await;
-                    Ok(old)
+                    Ok(old.result)
                 }
             })
             .description("Delete the value stored at a key in a state scope")
+            .metadata(titled("Delete a key and its value"))
             .response_format(json_value_or_null_schema(
                 "StateDeleteResponse",
                 "The value that was deleted (read before delete), or null if it did not exist.",
@@ -628,14 +692,16 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         &input.key,
                         result.old_value.as_ref(),
                         &result.new_value,
+                        result.order,
                     )
                     .await;
-                    Ok(result)
+                    Ok(result.result)
                 }
             })
             .description(
                 "Update part of a stored value: set, merge, increment, append or remove fields",
-            ),
+            )
+            .metadata(titled("Change part of a value")),
         );
     }
 
@@ -655,6 +721,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 }
             })
             .description("List every value stored in a state scope")
+            .metadata(titled("List every value in a scope"))
             .response_format(json_value_or_null_schema(
                 "StateListResponse",
                 "The values in the given scope, as a JSON array (or null on the \
@@ -680,7 +747,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateListKeysResult { keys })
                 }
             })
-            .description("List the keys stored in a state scope"),
+            .description("List the keys stored in a state scope")
+            .metadata(titled("List every key in a scope")),
         );
     }
 
@@ -705,9 +773,168 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateListGroupsResult { groups: normalized })
                 }
             })
-            .description("List all state scopes (groups) that hold values"),
+            .description("List all state scopes (groups) that hold values")
+            .metadata(titled("List the names of all scopes")),
         );
     }
+
+    // state::entries: keys with their values, paged. `state::list` has no keys
+    // and `state::list_keys` no values, and neither stops before the engine's
+    // frame limit.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            "state::entries",
+            RegisterFunction::new_async(move |input: StateEntriesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    reject_reserved_scope(&ctx.private, &input.scope)?;
+                    let limit = input.limit.map_or(entries::DEFAULT_LIMIT, |n| n as usize);
+                    let named = input.keys.as_ref().map(Vec::len);
+                    if named.is_some_and(|keys| keys > entries::MAX_LIMIT) {
+                        return Err(Error::Handler(format!(
+                            "INVALID_KEYS: at most {} keys are read at once",
+                            entries::MAX_LIMIT
+                        )));
+                    }
+                    let page = entries::EntriesPage {
+                        after: input.cursor,
+                        prefix: input.prefix.filter(|_| named.is_none()),
+                        keys: input.keys.map(|keys| keys.into_iter().collect()),
+                        limit: named.unwrap_or(limit).clamp(1, entries::MAX_LIMIT),
+                        reverse: input.reverse,
+                    };
+                    ctx.adapter.entries(&input.scope, &page).await.map_err(|e| {
+                        Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
+                    })
+                }
+            })
+            .description(
+                "Read the keys of a state scope with their values, one page at a time in key \
+                 order. Pass `next_cursor` back as `cursor` until it is absent: a key that stays \
+                 in the scope comes exactly once, whatever is written meanwhile. A page also \
+                 ends at about 1 MB; `prefix` selects keys by how they start, `keys` reads \
+                 only the ones it names, and `reverse` gives the greatest keys first.",
+            )
+            .metadata(titled("Read a scope's keys and their values")),
+        );
+    }
+
+    // state::scopes: what list_groups plus one list_keys per scope would tell.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            "state::scopes",
+            RegisterFunction::new_async(move |_input: StateScopesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    let mut scopes = public_scopes(&ctx).await?;
+                    scopes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                    Ok(StateScopesResult { scopes })
+                }
+            })
+            .description("List every state scope with how many keys it holds, in one call")
+            .metadata(titled("List every scope and count its keys")),
+        );
+    }
+
+    // state::watchers: who a write of a key reaches. The native app cannot call
+    // the engine, which is who knows.
+    {
+        let ctx = ctx.clone();
+        let engine = iii.clone();
+        iii.register_function(
+            "state::watchers",
+            RegisterFunction::new_async(move |input: StateWatchersInput| {
+                let ctx = ctx.clone();
+                let engine = engine.clone();
+                async move {
+                    reject_reserved_scope(&ctx.private, &input.scope)?;
+                    let told = ctx.snapshot().await.events_enabled.unwrap_or(true);
+                    watchers::watchers(&engine, &input.scope, input.key.as_deref(), told).await
+                }
+            })
+            .description(
+                "Who reacts when a key changes: the functions that observe state::on-changed, \
+                 or a function that writes (state::set, state::update, state::delete, \
+                 state::compare-and-set), with filters that a write of this key meets (of any \
+                 key of the scope, without `key`). `exact` is false for one that only may \
+                 react, because that depends on how or by whom it is written, on what, or on a \
+                 condition it checks itself. Leaves out open screens and observers that are \
+                 not delivering, and does not see who polls the key.",
+            )
+            .metadata(titled("See who reacts when a key changes")),
+        );
+    }
+
+    // state::scope-options: the scope parameter of the native app's widgets.
+    {
+        let ctx = ctx.clone();
+        iii.register_function(
+            SCOPE_OPTIONS_FN,
+            RegisterFunction::new_async(move |_input: StateScopesInput| {
+                let ctx = ctx.clone();
+                async move {
+                    Ok::<_, Error>(StateScopeOptionsResult {
+                        options: scope_options(public_scopes(&ctx).await?),
+                    })
+                }
+            })
+            .description(
+                "The scopes with the most keys, as the options of a widget's parameter: \
+                 { options: [{ value, label, detail }] }",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+}
+
+/// What the widgets' form of the native app offers as scopes.
+pub const SCOPE_OPTIONS_FN: &str = "state::scope-options";
+/// `limits.maxWidgetParamOptions` of the native UI catalogue.
+const MAX_SCOPE_OPTIONS: usize = 64;
+
+async fn public_scopes(ctx: &StateCtx) -> Result<Vec<StateScope>, Error> {
+    let mut scopes = ctx
+        .adapter
+        .scopes()
+        .await
+        .map_err(|e| Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}")))?;
+    scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
+    Ok(scopes)
+}
+
+/// The form has no search and takes 64 options, and a store may have a scope
+/// per session: the ones with the most keys are the ones a person would watch.
+fn scope_options(mut scopes: Vec<StateScope>) -> Vec<StateScopeOption> {
+    scopes.sort_unstable_by(|a, b| b.keys.cmp(&a.keys).then_with(|| a.name.cmp(&b.name)));
+    scopes
+        .into_iter()
+        .take(MAX_SCOPE_OPTIONS)
+        .map(|scope| StateScopeOption {
+            detail: format!(
+                "{} {}",
+                grouped(scope.keys),
+                if scope.keys == 1 { "key" } else { "keys" }
+            ),
+            label: scope.name.clone(),
+            value: scope.name,
+        })
+        .collect()
+}
+
+/// `1205` as `1,205`. The host asks for the options without the person's
+/// locale, so the thousands are apart as in English.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// Input for [`CLAIM_NAMESPACE_ID`]. The handler resolves the caller (see
@@ -875,7 +1102,8 @@ fn register_claim_namespace(iii: &Arc<IIIClient>, ctx: &Arc<StateCtx>) {
              only): its scopes leave public state::* and state::on-changed, and \
              `<prefix>::state::{get, list, compare-and-set}` accessors are registered. \
              Idempotent.",
-        ),
+        )
+        .metadata(titled("Reserve scopes for one worker")),
     );
 }
 
@@ -916,8 +1144,24 @@ async fn claim_and_persist(
             ctx.private.release(functions_prefix, &fresh);
             return Err(error);
         }
+        remove_stored_nulls(ctx, &fresh).await;
     }
     Ok((claimed, namespace_is_new, scopes))
+}
+
+/// Keys a worker deleted with a swap to `null` before that removed them. They
+/// read as absent, so nobody misses them; a failure leaves them for the next
+/// boot.
+async fn remove_stored_nulls(ctx: &Arc<StateCtx>, scopes: &[String]) {
+    for scope in scopes {
+        match ctx.adapter.remove_nulls(scope).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(%scope, removed, "removed the deleted keys of a scope"),
+            Err(error) => {
+                tracing::warn!(%scope, %error, "could not remove the deleted keys of a scope");
+            }
+        }
+    }
 }
 
 async fn persist_claim(
@@ -936,7 +1180,7 @@ async fn persist_claim(
         .map_err(|e| Error::Handler(format!("CLAIM_PERSIST_ERROR: {e}")))
 }
 
-/// Re-arm claims persisted by earlier runs. Called at boot, before the public
+/// Restore claims persisted by earlier runs. Called at boot, before the public
 /// `state::*` functions are registered: a state restart restores the accessors
 /// and reservations on its own, with no window where a persisted private
 /// scope answers public calls. An unreadable ledger fails the boot — starting
@@ -967,6 +1211,7 @@ pub async fn restore_persisted_claims(
                 );
             }
             _ => {
+                remove_stored_nulls(ctx, &namespace.scopes).await;
                 register_private_namespace_functions(iii, ctx, &namespace);
                 tracing::info!(
                     prefix = %namespace.functions_prefix,
@@ -981,7 +1226,7 @@ pub async fn restore_persisted_claims(
 
 /// Private persistence primitives for the workers that claimed a namespace
 /// in `StateConfig::private_namespaces`. They never emit `state::on-changed`
-/// by design: an observer claim must not recursively wake a catch-all state
+/// by design: an observer claim must not recursively fire a catch-all state
 /// observer.
 /// Each accessor is hard-scoped to ITS namespace's own scopes — one tenant
 /// can never reach another tenant's bookkeeping.
@@ -1073,6 +1318,44 @@ fn register_private_namespace_functions(
 #[cfg(test)]
 mod private_namespace_tests {
     use super::*;
+    use crate::order::Ordered;
+
+    #[test]
+    fn scope_options_are_the_fullest_and_fit_the_form() {
+        let scopes = (0..100u64)
+            .map(|i| StateScope {
+                name: format!("s{i:02}"),
+                keys: i / 2,
+            })
+            .collect();
+        let options = scope_options(scopes);
+        assert_eq!(options.len(), MAX_SCOPE_OPTIONS);
+        let names: Vec<&str> = options.iter().take(3).map(|o| o.value.as_str()).collect();
+        assert_eq!(names, ["s98", "s99", "s96"], "a tie goes by name");
+        assert_eq!(options[0].detail, "49 keys");
+    }
+
+    #[test]
+    fn scope_options_write_their_counts_with_the_thousands_apart() {
+        let details: Vec<String> = [1_205u64, 1, 999, 1_000, 1_234_567]
+            .into_iter()
+            .map(|keys| StateScope {
+                name: format!("s{keys}"),
+                keys,
+            })
+            .map(|scope| scope_options(vec![scope]).remove(0).detail)
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "1,205 keys",
+                "1 key",
+                "999 keys",
+                "1,000 keys",
+                "1,234,567 keys"
+            ]
+        );
+    }
 
     #[test]
     fn durable_private_cas_is_opt_in() {
@@ -1108,10 +1391,7 @@ mod private_namespace_tests {
                 .swapped
         );
         let reopened = crate::adapters::KvStoreAdapter::new(Some(config));
-        assert_eq!(
-            reopened.get(scope, "session").await.unwrap().as_deref(),
-            Some(&Value::Null)
-        );
+        assert_eq!(reopened.get(scope, "session").await.unwrap(), None);
         for file in std::fs::read_dir(&dir).unwrap().flatten() {
             assert!(
                 !std::fs::read(file.path())
@@ -1122,6 +1402,129 @@ mod private_namespace_tests {
         }
         adapter.destroy().await.unwrap();
         reopened.destroy().await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_private_swap_to_null_removes_the_key_and_the_public_one_stores_it() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("state-removal-{}", uuid::Uuid::new_v4()));
+        let config =
+            json!({"store_method":"file_based", "file_path":dir, "save_interval_ms":3_600_000});
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
+        let emitter = Arc::new(RecordingEmitter::default());
+        emitter
+            .observed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = ctx_with(adapter.clone(), emitter.clone());
+        ctx.private.claim("harness", &["bindings".into()]);
+        let swap = async |key: &str, expected: Value, value: Value, durable: bool| {
+            let input = serde_json::from_value(json!({
+                "scope":"bindings", "key":key, "expected":expected, "value":value, "durable":durable
+            }))
+            .unwrap();
+            let result = private_compare_and_set(&ctx, "harness", input).await;
+            serde_json::to_value(result.unwrap()).unwrap()
+        };
+        // The scopes' files; the last place given is kept next to them.
+        let files = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|file| file.as_ref().unwrap().path().extension() == Some("bin".as_ref()))
+                .count()
+        };
+        let swapped = |durable| json!({"swapped": true, "durable": durable});
+
+        for key in ["a", "b", "c"] {
+            swap(key, Value::Null, json!({"fires": 1}), false).await;
+        }
+        assert_eq!(
+            swap("b", json!({"fires": 2}), Value::Null, false).await,
+            json!({"swapped": false, "current": {"fires": 1}, "durable": false})
+        );
+        assert_eq!(
+            swap("b", json!({"fires": 1}), Value::Null, false).await,
+            swapped(false)
+        );
+        assert_eq!(adapter.list_keys("bindings").await.unwrap(), ["a", "c"]);
+        // Nothing there, and nothing left behind by saying so.
+        assert_eq!(
+            swap("b", Value::Null, Value::Null, false).await,
+            swapped(false)
+        );
+        assert_eq!(adapter.list_keys("bindings").await.unwrap(), ["a", "c"]);
+        // It can be claimed again, as a key that never was.
+        assert_eq!(
+            swap("b", Value::Null, json!(7), false).await,
+            swapped(false)
+        );
+        assert_eq!(swap("b", json!(7), Value::Null, true).await, swapped(true));
+
+        // The last key takes the scope with it, from the disk too.
+        assert_eq!(files(), 1);
+        for key in ["a", "c"] {
+            swap(key, json!({"fires": 1}), Value::Null, true).await;
+        }
+        assert_eq!(adapter.list_groups().await.unwrap(), Vec::<String>::new());
+        assert_eq!(files(), 0);
+        assert!(emitter.emitted.lock().await.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_nulls_of_a_scope_go_when_it_is_claimed() {
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(
+            serde_json::json!({"store_method": "in_memory"}),
+        )));
+        for (scope, key, value) in [
+            ("ours", "gone", Value::Null),
+            ("ours", "kept", serde_json::json!({"n": null})),
+            ("ours", "gone too", Value::Null),
+            ("all gone", "x", Value::Null),
+            ("theirs", "reserved", Value::Null),
+        ] {
+            adapter.set(scope, key, value).await.unwrap();
+        }
+        let ctx = test_ctx(adapter.clone());
+        claim_and_persist(&ctx, "harness", &["ours".into(), "all gone".into()])
+            .await
+            .unwrap();
+        assert_eq!(adapter.list_keys("ours").await.unwrap(), ["kept"]);
+        assert_eq!(adapter.list_keys("theirs").await.unwrap(), ["reserved"]);
+        let mut scopes = adapter.list_groups().await.unwrap();
+        scopes.sort();
+        assert_eq!(scopes, [CLAIMS_SCOPE, "ours", "theirs"]);
+    }
+
+    #[tokio::test]
+    async fn private_cas_says_when_the_write_lives_in_memory_only() {
+        let dir = std::env::temp_dir().join(format!("state-volatile-{}", uuid::Uuid::new_v4()));
+        for (config, volatile) in [
+            (serde_json::json!({"store_method": "in_memory"}), true),
+            (
+                serde_json::json!({"store_method": "file_based", "file_path": dir}),
+                false,
+            ),
+        ] {
+            let ctx = test_ctx(Arc::new(crate::adapters::KvStoreAdapter::new(Some(config))));
+            ctx.private.claim("cron", &["cron_schedules".into()]);
+            let answer = async |durable: bool| {
+                let input = serde_json::from_value(serde_json::json!({
+                    "scope": "cron_schedules", "key": "nightly", "value": 1, "durable": durable,
+                }))
+                .unwrap();
+                let result = private_compare_and_set(&ctx, "cron", input).await.unwrap();
+                serde_json::to_value(result).unwrap()
+            };
+            let mut swapped = serde_json::json!({"swapped": true, "durable": true});
+            let mut missed = serde_json::json!({"swapped": false, "current": 1, "durable": false});
+            if volatile {
+                swapped["volatile"] = true.into();
+                missed["volatile"] = true.into();
+            }
+            assert_eq!(answer(true).await, swapped);
+            assert_eq!(answer(false).await, missed);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1147,13 +1550,16 @@ mod private_namespace_tests {
             _scope: &str,
             _key: &str,
             value: Value,
-        ) -> anyhow::Result<iii_helpers::stream::StreamSetResult> {
+        ) -> anyhow::Result<Ordered<iii_helpers::stream::StreamSetResult>> {
             if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("disk full");
             }
-            Ok(iii_helpers::stream::StreamSetResult {
-                old_value: None,
-                new_value: value,
+            Ok(Ordered {
+                result: iii_helpers::stream::StreamSetResult {
+                    old_value: None,
+                    new_value: value,
+                },
+                order: None,
             })
         }
         async fn get(
@@ -1163,7 +1569,11 @@ mod private_namespace_tests {
         ) -> anyhow::Result<Option<crate::structs::StateValue>> {
             unreachable!()
         }
-        async fn delete(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        async fn delete(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> anyhow::Result<Ordered<Option<crate::structs::StateValue>>> {
             unreachable!()
         }
         async fn update(
@@ -1171,7 +1581,7 @@ mod private_namespace_tests {
             _: &str,
             _: &str,
             _: Vec<iii_helpers::stream::UpdateOp>,
-        ) -> anyhow::Result<iii_helpers::stream::StreamUpdateResult> {
+        ) -> anyhow::Result<Ordered<iii_helpers::stream::StreamUpdateResult>> {
             unreachable!()
         }
         async fn compare_and_set(
@@ -1179,18 +1589,28 @@ mod private_namespace_tests {
             _: &str,
             _: &str,
             expected: Option<&Value>,
-            value: Value,
+            value: Option<Value>,
         ) -> anyhow::Result<CompareAndSetOutcome> {
             let mut current = self.cas_value.lock().await;
             if crate::adapters::cas_matches(expected, current.as_ref()) {
                 Ok(CompareAndSetOutcome::Swapped {
-                    old_value: current.replace(value),
+                    old_value: std::mem::replace(&mut *current, value),
+                    order: None,
                 })
             } else {
                 Ok(CompareAndSetOutcome::NotSwapped {
                     current: current.clone().unwrap_or(Value::Null),
                 })
             }
+        }
+        async fn create(&self, _: &str, _: &str, _: Value) -> anyhow::Result<CompareAndSetOutcome> {
+            unreachable!()
+        }
+        async fn remove_nulls(&self, _: &str) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+        fn is_volatile(&self) -> bool {
+            false
         }
         async fn flush(&self) -> anyhow::Result<()> {
             self.flush_calls
@@ -1219,6 +1639,16 @@ mod private_namespace_tests {
             unreachable!()
         }
         async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
+            unreachable!()
+        }
+        async fn entries(
+            &self,
+            _: &str,
+            _: &entries::EntriesPage,
+        ) -> anyhow::Result<crate::structs::StateEntriesResult> {
+            unreachable!()
+        }
+        async fn scopes(&self) -> anyhow::Result<Vec<crate::structs::StateScope>> {
             unreachable!()
         }
         async fn destroy(&self) -> anyhow::Result<()> {
@@ -1267,7 +1697,7 @@ mod private_namespace_tests {
                 .await
                 .is_err()
         );
-        assert_eq!(*adapter.cas_value.lock().await, Some(Value::Null));
+        assert_eq!(*adapter.cas_value.lock().await, None);
         let retried = private_compare_and_set(&ctx, "provider-openai-codex", request())
             .await
             .unwrap();
@@ -1292,6 +1722,14 @@ mod private_namespace_tests {
                 .swapped
         );
         assert_eq!(adapter.flush_calls.load(Ordering::SeqCst), 2);
+
+        // It removes a key by swapping it to `null`, so it creates none.
+        let create = serde_json::from_value(serde_json::json!({
+            "scope":"auth", "key":"new", "value":null, "create":true
+        }))
+        .unwrap();
+        let refused = private_compare_and_set(&ctx, "provider-openai-codex", create).await;
+        assert!(refused.unwrap_err().to_string().contains("INVALID_INPUT"));
     }
 
     fn ctx_with(
@@ -1315,10 +1753,24 @@ mod private_namespace_tests {
         let ctx = ctx_with(Arc::new(FailFirstAdapter::default()), emitter.clone());
         let old = serde_json::json!({"status": "pending"});
         let new = serde_json::json!({"status": "shipped"});
-        ctx.emit_change(StateEventType::Updated, "orders", "o1", Some(&old), &new)
-            .await;
-        ctx.emit_change(StateEventType::Deleted, "orders", "o2", None, &Value::Null)
-            .await;
+        ctx.emit_change(
+            StateEventType::Updated,
+            "orders",
+            "o1",
+            Some(&old),
+            &new,
+            None,
+        )
+        .await;
+        ctx.emit_change(
+            StateEventType::Deleted,
+            "orders",
+            "o2",
+            None,
+            &Value::Null,
+            None,
+        )
+        .await;
 
         let emitted = emitter.emitted.lock().await;
         assert_eq!(emitted.len(), 2);
@@ -1334,20 +1786,51 @@ mod private_namespace_tests {
     }
 
     #[tokio::test]
+    async fn an_event_names_the_function_that_wrote() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        emitter
+            .observed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = ctx_with(Arc::new(FailFirstAdapter::default()), emitter.clone());
+        let v = serde_json::json!(1);
+        let emit = || ctx.emit_change(StateEventType::Created, "orders", "o1", None, &v, None);
+
+        let mut from_a_function = invocation(Some("w-1"));
+        let caller = from_a_function.caller.as_mut().unwrap();
+        caller.worker_name = Some("checkout".into());
+        caller.function_id = Some("checkout::confirm".into());
+        iii_sdk::scope(from_a_function, emit()).await;
+        // A call made outside any function, then one nobody is named for.
+        iii_sdk::scope(invocation(Some("w-2")), emit()).await;
+        emit().await;
+
+        let emitted = emitter.emitted.lock().await;
+        assert_eq!(
+            emitted[0]["writer"],
+            serde_json::json!({"function_id": "checkout::confirm", "worker_name": "checkout"})
+        );
+        assert_eq!(
+            emitted[1]["writer"],
+            serde_json::json!({"worker_name": "harness"})
+        );
+        assert!(emitted[2].get("writer").is_none());
+    }
+
+    #[tokio::test]
     async fn every_scope_is_emitted_while_observed_and_none_while_not() {
         // Observers select with their own filters: the worker emits every
         // scope while anyone observes, and nothing while nobody does.
         let emitter = Arc::new(RecordingEmitter::default());
         let ctx = ctx_with(Arc::new(FailFirstAdapter::default()), emitter.clone());
         let v = serde_json::json!(1);
-        ctx.emit_change(StateEventType::Created, "orders", "a", None, &v)
+        ctx.emit_change(StateEventType::Created, "orders", "a", None, &v, None)
             .await;
         emitter
             .observed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        ctx.emit_change(StateEventType::Created, "users", "b", None, &v)
+        ctx.emit_change(StateEventType::Created, "users", "b", None, &v, None)
             .await;
-        ctx.emit_change(StateEventType::Created, "orders", "c", None, &v)
+        ctx.emit_change(StateEventType::Created, "orders", "c", None, &v, None)
             .await;
         let emitted = emitter.emitted.lock().await;
         assert_eq!(emitted.len(), 2, "the unobserved write emitted nothing");
@@ -1364,15 +1847,15 @@ mod private_namespace_tests {
         let ctx = ctx_with(Arc::new(FailFirstAdapter::default()), emitter.clone());
         ctx.private.claim("acme", &scopes(&["acme_ledger"]));
         let v = serde_json::json!(1);
-        ctx.emit_change(StateEventType::Created, "acme_ledger", "k", None, &v)
+        ctx.emit_change(StateEventType::Created, "acme_ledger", "k", None, &v, None)
             .await;
-        ctx.emit_change(StateEventType::Created, CLAIMS_SCOPE, "k", None, &v)
+        ctx.emit_change(StateEventType::Created, CLAIMS_SCOPE, "k", None, &v, None)
             .await;
         *ctx.config.write().await = Arc::new(StateConfig {
             events_enabled: Some(false),
             ..StateConfig::default()
         });
-        ctx.emit_change(StateEventType::Created, "orders", "k", None, &v)
+        ctx.emit_change(StateEventType::Created, "orders", "k", None, &v, None)
             .await;
         assert!(emitter.emitted.lock().await.is_empty());
     }

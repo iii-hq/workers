@@ -6,7 +6,7 @@
  * Matches the ids in `WORKFLOW_FUNCTION_IDS`. Error outputs and pending
  * approvals return null so the console's default cards (error chips,
  * approval bar, JSON panes) keep handling them; so do the internal
- * lifecycle ids (tick/sweep/wake), which only get the branded label.
+ * lifecycle ids (tick/sweep/advance), which only get the branded label.
  */
 
 import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/console-ui'
@@ -28,7 +28,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
     <>
       <span style={{ color: 'var(--color-ink-faint)' }}>workflow::</span>
-      <span style={{ color: 'var(--color-ink)', fontWeight: 500 }}>{functionId.slice('workflow::'.length)}</span>
+      <span style={{ color: 'var(--color-ink)' }}>{functionId.slice('workflow::'.length)}</span>
     </>
   )
 }

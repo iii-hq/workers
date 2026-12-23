@@ -18,16 +18,17 @@ in-process.
 | [src/resync.rs](../src/resync.rs) | `resync_observers`: after an adapter swap, replays the new store's state (`session::on-created` + per-entry `session::on-message-added` / `session::on-message-updated`) through the local emitter and calls `session::on-deleted` for vanished sessions, so observers stay real-time without a refetch. It builds only the events the emitter wants (`Emitter::wants`), reads entries only while a message event is wanted, and reads nothing when no event is. |
 | [src/reading.rs](../src/reading.rs) | What an attachment is and how an agent reads it: `AttachmentKind` (the ADE's order: pdf, office document, markup as text, image, text, else binary; non-UTF-8 text is binary), the text window, `human_size`, the notes on an office document (`document_note`, `unconverted`), and `how_to_read`, the `fp::pipe` recipes (`pdf::to-markdown`, saving a copy in a temporary folder through `shell::exec`) for the functions the engine has. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
-| [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
+| [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
-| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (18 methods, `attachment_owners` with a scanning default) + `StoreError` (maps to `session/storage`). |
+| [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (19 methods, `attachment_owners` with a scanning default; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 29 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 32 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (11 raw store functions + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (19 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -125,7 +126,10 @@ embeds `(order_tag, sort_key, session_id)` and is **bound to the order it was
 issued for** (`session/invalid_cursor` on mismatch); ties break by id so
 pagination is gapless under identical timestamps. The messages cursor is the
 last returned entry id, resolved against the (filtered) active path. Limits
-clamp to `[1, max_list_limit]`, default `default_list_limit`.
+clamp to `[1, max_list_limit]`, default `default_list_limit`. A first page's
+`start_at` is resolved on the unfiltered path over the entry summaries (custom
+type and id are in the index), then the page opens at the first filtered entry
+at or after it; only that page's bodies are read.
 
 ## 4. Concurrency and determinism
 
@@ -183,12 +187,14 @@ Record per line, discriminated by `type`:
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; there is **no compaction** today (see §11).
-- **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
-  `delete_meta` (the service calls all three when deleting a session) rewrite
+- **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. `delete_active_leaf` appends a
+  `{"type":"leaf","entry_id":null}` line instead (nothing when there is no
+  leaf): deleting a session clears the leaf, then the entries, then the
+  meta, so no step copies the transcript it is about to remove.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
-  replayed on first access (read one line at a time, never whole), then kept
+  replayed on first transcript access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
   last record of each entry plus the current meta, so a large draft counts;
   superseded revisions and metas do not) the least recently
@@ -207,10 +213,13 @@ Record per line, discriminated by `type`:
 - **Crash tolerance.** A truncated trailing line (crash mid-append) and any
   malformed line are warn-and-skipped on replay; one corrupt row never takes
   down the session or `list_metas`.
-- `list_metas` = read dir; a cached session answers from the cache, any
-  other from its file's last meta-bearing record, read backwards from the
-  end. It neither replays nor caches sessions, so listing is cheap and does
-  not fill the cache.
+- `get_meta` and `list_metas` return metadata from resident sessions or a
+  separate, size-bounded index. A cold lookup scans backwards to the last
+  valid metadata record. The index checks the file stamp before reuse, and
+  listings enumerate the directory to discover new or removed sessions.
+  Cold scans run one at a time. An individual lookup can use an indexed
+  result while a listing reads a different file.
+  Metadata reads do not load or evict transcript entries.
 - **Attachment index.** `attachment_owners` (lookup by attachment id alone,
   for `session::read-attachment` and the `@attachment` mention) answers from
   `attachment id -> sessions`, built by one walk of
@@ -228,15 +237,19 @@ Implements the same trait by calling the **main** instance's
 `config.timeout_ms`. Failures (unreachable main, malformed replies)
 map to `StoreError` → `session/storage`; the bridged mutation fails cleanly.
 The bridged instance never caches — the main's store (and its cache) is the
-source of truth.
+source of truth. A transcript read asks for summaries
+(`list-entry-summaries`) and then only the bodies it returns
+(`get-entries`), never the whole session twice; against an older main that
+answers `function_not_found` for those two, it falls back to `list-entries`.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twelve functions registered by `store_protocol::register_store_protocol`:
-the 11 trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
-`list_metas`, `get_entry`, `put_entry`, `list_entries`, `delete_entries`,
-`get_active_leaf`, `set_active_leaf`, `delete_active_leaf`) plus
-`publish_events` (§6.3). They bypass all domain logic by design — they are
+Twenty functions registered by `store_protocol::register_store_protocol`:
+the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
+`list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
+`list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
+`set_active_leaf`, `delete_active_leaf`, the attachment calls and
+`stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must

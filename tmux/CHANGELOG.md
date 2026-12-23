@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Codex starts on its account** (harness-hub W8). `tmux::windows::create`
+  and `tmux::sessions::create` take `codex {account?, over_project?}`: Codex
+  on the account asked for, else on the one the project of the window's
+  folder is pinned to for Codex (`harness::accounts::resolve` with
+  `harness: "codex"`), else on the default account as it is now. The worker
+  that holds the Codex accounts names the folder
+  (`provider::openai-codex::accounts::home`), and the window runs
+  `env CODEX_HOME=<folder> codex` (`runs`); the built-in account runs plain
+  `codex`, or `env -u CODEX_HOME codex` when tmux's environment sets the
+  variable. The pane is marked `@iii_codex_account` and `@iii_folder`. A
+  chosen account whose folder can't be named opens nothing, in words (the
+  `accounts_unavailable` object, `retry: true`, when the owner doesn't
+  answer, for the default account too); with no worker naming the default's
+  folder it is plain `codex`, as typed in a shell, marked as the built-in
+  account (`default`). Windows run the `codex` the worker found, by its
+  path. An owner that doesn't answer `describe` either opens nothing
+  (`retry: true`). Without `codex` installed the create says so.
+
+- **A window opens on its project's account.** `tmux::windows::create` and
+  `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
+  ask the harness (`harness::accounts::resolve`) which account the project of the window's
+  folder is pinned to, and pin the window there. A harness without that function, or none,
+  leaves it as before: the global account. One that is there and doesn't answer in 2 seconds,
+  then in 5 more, fails the create with `{code: "accounts_unavailable", message, retry: true}`,
+  and no window is made. An account the worker doesn't have is the global one. A folder no
+  project has is asked for once more by its real path (a link into a project). A pin that
+  changes later moves no open window. `over_project: true` beside `account: global` takes the
+  global account, whatever the project says. Without a `cwd`, the window starts in the
+  session's folder as it was read for the question (tmux 3.2 on), not as it may be by then.
+- `over_project: false` beside `account: global` on `tmux::panes::account` gives an open pane
+  back to its folder's project. Without it, `global` follows the global account as before. A
+  pane started again in another folder while the harness was asked changes nothing:
+  `{code: "folder_changed", message, retry: true}`.
+- The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
+  `project`) and `project_id`, and so does `tmux::panes::account`'s answer. `follow` stays
+  `pinned`. tmux keeps both, and the folder the
+  pane was opened for (or was started again in, by `tmux::panes::respawn` with a `cwd`), as
+  `@iii_account_from` and `@iii_folder`. tmux before 3.0 keeps those per window: there a
+  respawn changes the folder only of a pane alone in its window.
+- `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
+  clears it; it is kept in memory, so a restarted worker says it again once the renewal is
+  refused again.
+- `tmux::accounts::login_code` takes the code as `secret_code`, which iii masks in its traces,
+  or as `code`, as before: one of them, else `invalid_code`.
+- `tmux::accounts::remove` with `only_if_signed_out: true` never removes an account that holds
+  a sign-in, or may: `signed_in`, `signing_in` or `unreadable`, as one JSON object. A sign-in
+  under way on `~/.claude` may be for any account, and one stored in a way this version doesn't
+  know counts as one.
+- An entry of `logins` that is `done` has `landed_on`, the account that has the sign-in. One
+  that `failed` though someone signed in, as the worker can't tell on which account (a switch
+  left half-way holds `~/.claude`, the account changed meanwhile, or the sign-in can't be read
+  again after it was seen), has `unreadable: true`.
+
+### Changed
+
+- A pinned pane whose Claude Code ended still has its `account` in the feed; it was null.
+- The worker's sentences for people say "default account" where they said "global account", as
+  the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
+  `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+
+## 0.5.0
+
+### Fixed
+
+- **A command left in the background no longer holds a switch.** A session outside tmux on
+  the new account's folder (a Chat conversation, `claude --bg` by hand, Claude Code in a
+  terminal) whose turn ended with only a background command or a monitor running kept the
+  switch waiting for ever: `claude agents` lists it as `busy`, as it does one at work. The
+  worker now reads the word Claude Code itself recorded for the session
+  (`sessions/<pid>.json`), `shell` for this one, and a switch waits only for a turn, a
+  sub-agent, or a permission or a dialog. A `busy` session with no record, one that can't be
+  read, or another word in it still counts as at work. So does a `shell` one whose job
+  (`jobs/<id>/state.json`) lists a running sub-agent, or that cannot tell (the file missing,
+  unreadable, or with no `inFlight.kinds`): only a job that lists no sub-agent lets it move. A tmux window on that folder with
+  such a command waits as before: moving it would end the command.
+
 ## 0.4.0
 
 ### Added
@@ -53,6 +133,36 @@
   token.
 
 ### Fixed
+
+- **A switch of the global account waits for the Chat's sessions on the new account's
+  folder.** A switch only looked at tmux panes on that folder, so it moved the sign-in from
+  under Claude Code background sessions working there (the Chat's conversations pinned to
+  that account, run by provider-claude-code with `claude --bg`), whose next request failed
+  with "Not logged in · Please run /login". The worker now lists what runs there outside
+  tmux with `claude agents --json --all` (`CLAUDE_CONFIG_DIR` = the folder; only on a folder
+  with `jobs/`, a `daemon.lock` or a `sessions/<pid>.json`, that is signed in and holds its
+  `.claude.json`, and never starting Claude Code's background service): background sessions,
+  and Claude Code in a terminal outside tmux (a pane's own Claude Code is left to the panes).
+  One working, or waiting on the person for a permission or a dialog (`waitingFor`), makes the
+  switch wait as a pane in a turn does, and so does an idle one whose job reads `working` while
+  a sub-agent of its runs (`local_agent` in its `jobs/<id>/state.json`), and a listing that
+  fails; one whose reply ended with a question (its job `blocked`, idle, nothing in
+  `waitingFor`) does not, nor does an idle one whose job reads `working` with only a shell or a
+  monitor in the background, or nothing (woken by `claude attach`, or a job whose summing up
+  failed), nor does a row whose process is gone or whose pid another program took since (not
+  Claude Code, or started after the row's `startedAt`).
+  `tmux::accounts::global` and `pending_global` add `waiting_for_sessions`
+  (`{id, name?, cwd?, session_id?, state: working|waiting}`) and `sessions_error`; while it
+  waits, the worker lists them again every 10 seconds, before it takes the lock switches and
+  moves share, and finishes the switch once none is busy. The folder is listed once more,
+  within 5 seconds, right before the sign-in moves: a session that started working while the
+  panes stopped puts them back, and the switch waits. After 5 minutes of listings that only
+  failed, the switch goes on, and `last_switch.sessions_error` (new) keeps the failure it gave
+  up on, also when the last listing then answers; a pane that keeps it waiting meanwhile does
+  not start that count again. Idle
+  sessions don't hold it (the Chat moves each conversation to `~/.claude` at its next
+  message), and the rules pick another account instead of one with a busy session (a pick
+  is listed only when signed in with its `.claude.json`, within 20 seconds for all picks).
 
 - **Claude Code missing is said, not a dead window.** On a computer without `claude` (on
   PATH or in `~/.local/bin`), `tmux::windows::create`, `tmux::sessions::create`,

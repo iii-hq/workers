@@ -5,7 +5,7 @@
  */
 
 import { Badge } from '@iii-dev/console-ui'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { safeParseResponse, stopRequestSchema, stopResponseSchema } from './parsers'
 import { Chip, SandboxIdChip } from './shared'
 

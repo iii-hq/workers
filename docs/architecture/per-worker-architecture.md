@@ -22,7 +22,7 @@ Add a folder when **any** of these apply:
 - Storage, event, or security model is non-obvious from the README.
 - Maintainers need internals separate from integrator docs.
 
-Skip it when the worker is a thin tool with a handful of functions and no
+Skip it when the worker is thin, with a handful of functions and no
 reactive surface (a README + tests may suffice).
 
 ## Recommended layout

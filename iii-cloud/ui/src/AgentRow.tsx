@@ -126,7 +126,7 @@ export function AgentControls({
 }
 
 /** How the last hand-off reached a chat: delivered to the agent's chat, or an error that is never silent. */
-export function LaunchNote({ check }: { check?: string | null }) {
+export function LaunchNote({ host, check }: { host: Host; check?: string | null }) {
   const raw = useLaunch()
   // What it says is about the check it was pressed for: a newer check (or another environment's) shows nothing.
   const launch =
@@ -168,6 +168,39 @@ export function LaunchNote({ check }: { check?: string | null }) {
             <Button size="sm" variant="ghost" onClick={clearRefusal}>
               Dismiss
             </Button>
+          }
+        />
+      </div>
+    )
+  }
+  if (launch?.kind === 'model') {
+    const open = host.chat?.openDraft
+    const setup = host.palette?.open
+    return (
+      <div className="iii-cloud-body">
+        <Notice
+          variant="info"
+          headline="Set up a model for your agent"
+          detail="The Harness has no model to start this agent with. Set up a model, then ask again. The check and deploy remain available without one. Nothing was sent."
+          action={
+            <span className="iii-cloud-cs-acts-row">
+              {setup ? (
+                <Button size="sm" variant="secondary" onClick={() => setup({ query: 'Set up models and keys' })}>
+                  Set up models
+                </Button>
+              ) : open ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void open({ text: '', title: 'Your agent' }, { show: true })}
+                >
+                  Pick a model in a chat
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={launch.retry}>
+                Ask again
+              </Button>
+            </span>
           }
         />
       </div>

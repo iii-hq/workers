@@ -1,0 +1,572 @@
+{
+  "description": "Internal: a background shell or monitor of a claude-code conversation changed: added, new output, new monitor events, or a new state. Observers filter on input.session_id (the conversation) or input.transcript_session_id (the transcript that holds the call, a sub-agent's included). The payload is the item as claude-code::background::list answers it, plus session_id, change (added | output | events | state), now_ms (the worker's clock) and, for a monitor, its new events (at most 20) and next, the last event seq. Apply a notice only when its rev is above the last applied for that item. Output and events notices come at most 4 times a second per item.",
+  "function_id": "claude-code::background::on-changed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Change": {
+        "enum": [
+          "added",
+          "output",
+          "events",
+          "state"
+        ],
+        "type": "string"
+      },
+      "Event": {
+        "description": "A monitor's event.",
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "At most 500 characters, without terminal escapes.",
+            "type": "string"
+          },
+          "seq": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stderr": {
+            "description": "Present, and true, for a line Claude Code marked `[stderr]`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms",
+          "line",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "shell",
+          "monitor"
+        ],
+        "type": "string"
+      },
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No longer followed: its file never ended, nothing writes it any more, or it is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBy": {
+        "description": "Who stopped it: this worker's `stop`, the agent's own TaskStop, or the deadline (inferred).",
+        "enum": [
+          "user",
+          "agent",
+          "timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`claude-code::background::on-changed`'s payload: the item as `list` answers it, and what changed.",
+    "properties": {
+      "bytes": {
+        "description": "The output `read` can serve so far.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "change": {
+        "$ref": "#/definitions/Change"
+      },
+      "command": {
+        "description": "Cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "deadline_ms": {
+        "description": "When Claude Code stops a monitor (`timeout_ms`); a persistent monitor and a shell have none.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "Cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ended_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "event_count": {
+        "description": "Monitors only: the events so far.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "events": {
+        "description": "A monitor's new events, at most 20.",
+        "items": {
+          "$ref": "#/definitions/Event"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "exit_code": {
+        "description": "Only when `exited`; null when unknown.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Claude Code's task id.",
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "last_line": {
+        "description": "The last line of output, or a monitor's last event, without terminal escapes.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n": {
+        "description": "Numbers the conversation's shells and its monitors apart (shell 1, monitor 1).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "next": {
+        "description": "With `events`: the last event's `seq`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "now_ms": {
+        "description": "The worker's clock.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "output_gen": {
+        "description": "Shells only: up each time the output starts over (its file replaced or rewritten); a viewer drops what it read and reads again from the start when it changes.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "rev": {
+        "description": "Up on every change of the item, kept across restarts: apply a notice only when its `rev` is above the last applied.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "description": "The conversation's iii session.",
+        "type": "string"
+      },
+      "started_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/definitions/State"
+      },
+      "stop_error": {
+        "description": "Why the last stop failed, until the state changes again.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "stop_requested_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "stopped_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only when `stopped`; null when nothing says why."
+      },
+      "subagent_session_id": {
+        "description": "The sub-agent's iii session, when a sub-agent started it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tool_call_id": {
+        "description": "The Bash or Monitor call that started it.",
+        "type": "string"
+      },
+      "transcript_session_id": {
+        "description": "The iii session whose transcript holds that call: the conversation's, or a sub-agent's.",
+        "type": "string"
+      },
+      "ws_url": {
+        "description": "A WebSocket monitor's address, cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "bytes",
+      "change",
+      "id",
+      "kind",
+      "n",
+      "now_ms",
+      "rev",
+      "session_id",
+      "started_at_ms",
+      "state",
+      "tool_call_id",
+      "transcript_session_id"
+    ],
+    "title": "Notice",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Change": {
+        "enum": [
+          "added",
+          "output",
+          "events",
+          "state"
+        ],
+        "type": "string"
+      },
+      "Event": {
+        "description": "A monitor's event.",
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "At most 500 characters, without terminal escapes.",
+            "type": "string"
+          },
+          "seq": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stderr": {
+            "description": "Present, and true, for a line Claude Code marked `[stderr]`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms",
+          "line",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "shell",
+          "monitor"
+        ],
+        "type": "string"
+      },
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No longer followed: its file never ended, nothing writes it any more, or it is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBy": {
+        "description": "Who stopped it: this worker's `stop`, the agent's own TaskStop, or the deadline (inferred).",
+        "enum": [
+          "user",
+          "agent",
+          "timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`claude-code::background::on-changed`'s payload: the item as `list` answers it, and what changed.",
+    "properties": {
+      "bytes": {
+        "description": "The output `read` can serve so far.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "change": {
+        "$ref": "#/definitions/Change"
+      },
+      "command": {
+        "description": "Cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "deadline_ms": {
+        "description": "When Claude Code stops a monitor (`timeout_ms`); a persistent monitor and a shell have none.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "Cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ended_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "event_count": {
+        "description": "Monitors only: the events so far.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "events": {
+        "description": "A monitor's new events, at most 20.",
+        "items": {
+          "$ref": "#/definitions/Event"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "exit_code": {
+        "description": "Only when `exited`; null when unknown.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Claude Code's task id.",
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/Kind"
+      },
+      "last_line": {
+        "description": "The last line of output, or a monitor's last event, without terminal escapes.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "n": {
+        "description": "Numbers the conversation's shells and its monitors apart (shell 1, monitor 1).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "next": {
+        "description": "With `events`: the last event's `seq`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "now_ms": {
+        "description": "The worker's clock.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "output_gen": {
+        "description": "Shells only: up each time the output starts over (its file replaced or rewritten); a viewer drops what it read and reads again from the start when it changes.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "rev": {
+        "description": "Up on every change of the item, kept across restarts: apply a notice only when its `rev` is above the last applied.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "description": "The conversation's iii session.",
+        "type": "string"
+      },
+      "started_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "state": {
+        "$ref": "#/definitions/State"
+      },
+      "stop_error": {
+        "description": "Why the last stop failed, until the state changes again.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "stop_requested_at_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "stopped_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only when `stopped`; null when nothing says why."
+      },
+      "subagent_session_id": {
+        "description": "The sub-agent's iii session, when a sub-agent started it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tool_call_id": {
+        "description": "The Bash or Monitor call that started it.",
+        "type": "string"
+      },
+      "transcript_session_id": {
+        "description": "The iii session whose transcript holds that call: the conversation's, or a sub-agent's.",
+        "type": "string"
+      },
+      "ws_url": {
+        "description": "A WebSocket monitor's address, cut to 2 KiB.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "bytes",
+      "change",
+      "id",
+      "kind",
+      "n",
+      "now_ms",
+      "rev",
+      "session_id",
+      "started_at_ms",
+      "state",
+      "tool_call_id",
+      "transcript_session_id"
+    ],
+    "title": "Notice",
+    "type": "object"
+  }
+}

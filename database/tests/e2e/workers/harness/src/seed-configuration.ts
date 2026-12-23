@@ -62,7 +62,7 @@ async function main(): Promise<void> {
   await callWithRetry(iii, 'configuration::register', {
     id: DATABASE_CONFIG_ID,
     name: 'Database',
-    description: 'Connection pools for PostgreSQL, MySQL, and SQLite.',
+    description: 'Your PostgreSQL, MySQL and SQLite databases.',
     schema,
     initial_value: DATABASE_CONFIG_VALUE,
   });

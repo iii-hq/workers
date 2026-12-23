@@ -18,7 +18,7 @@
   max-height: 360px;
   overflow: hidden;
   background: var(--color-surface, var(--color-panel));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 [data-iii-ui='provider-openai'] .oai-image-img {
@@ -102,6 +102,6 @@
 }
 
 [data-iii-ui='provider-openai'] .oai-image-fn-op {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }

@@ -4,11 +4,11 @@
 // commits the non-empty ones to the filter state. While the list is empty
 // the common OTel keys sit below as one-click chips.
 
-import { Check, Plus, X } from 'lucide-react'
+import { Check, Plus, X } from '@iii-workers/icons'
 import { useState } from 'react'
-import { Hint } from '../ui/Hint'
 import { Button } from '../ui/shadcn/button'
 import { Input } from '../ui/shadcn/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/shadcn/tooltip'
 
 interface AttributesFilterProps {
   value: [string, string][]
@@ -105,18 +105,23 @@ export function AttributesFilter({ value, onChange }: AttributesFilterProps) {
                 onKeyDown={handleKeyDown}
                 className="h-7 flex-1 rounded-md px-2 font-mono text-sm"
               />
-              <Hint label="Remove">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => handleRemove(id)}
-                  aria-label="remove attribute"
-                  className="text-muted-foreground"
-                >
-                  <X />
-                </Button>
-              </Hint>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => handleRemove(id)}
+                      aria-label="remove attribute"
+                      className="text-muted-foreground"
+                    >
+                      <X />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="bottom">Remove</TooltipContent>
+              </Tooltip>
             </div>
           ))}
         </div>

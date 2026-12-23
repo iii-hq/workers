@@ -1,7 +1,7 @@
 import { ShadcnButton, ShadcnSkeleton } from '@iii-dev/console-ui'
-import { Plus } from 'lucide-react'
+import { Plus } from '@iii-workers/icons'
 import type { DragEvent, ReactNode } from 'react'
-import type { BoardColumn as Lane, Column, TicketSummary } from '../shared'
+import type { Column, BoardColumn as Lane, TicketSummary } from '../shared'
 import type { DropTarget } from '../swimlanes'
 import { ColumnStatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
@@ -37,7 +37,9 @@ export function ColumnHeader({
   return (
     <header className="tw:flex tw:h-12 tw:shrink-0 tw:items-center tw:gap-2.5 tw:pr-2 tw:pl-3.5">
       <ColumnStatusIcon canceledStatus={canceledStatus} columns={columns} doneStatus={doneStatus} status={column.id} />
-      <h3 className="tw:m-0 tw:truncate tw:text-sm tw:font-medium tw:text-neutral-900 tw:dark:text-neutral-100">{column.label}</h3>
+      <h3 className="tw:m-0 tw:truncate tw:text-sm tw:font-medium tw:text-neutral-900 tw:dark:text-neutral-100">
+        {column.label}
+      </h3>
       <span className={`tw:text-sm tw:font-medium tw:tabular-nums ${MUTED}`}>{count}</span>
       <span className="tw:flex-1" />
       <IconAction label={`New ticket in ${column.label}`} onClick={onAdd} size="icon-xs">
@@ -138,7 +140,9 @@ export function BoardColumnView({
         ) : null}
         {cards.map((ticket) => (
           <div className="tw:flex tw:flex-col tw:gap-2" key={ticket.id}>
-            {isDropping && dropTarget && others[dropTarget.index]?.id === ticket.id ? <DropSlot height={slotHeight} /> : null}
+            {isDropping && dropTarget && others[dropTarget.index]?.id === ticket.id ? (
+              <DropSlot height={slotHeight} />
+            ) : null}
             {renderCard(ticket, drag?.id === ticket.id)}
           </div>
         ))}

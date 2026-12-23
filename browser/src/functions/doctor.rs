@@ -56,6 +56,9 @@ pub struct DoctorOutput {
     pub allow_cookie_import: bool,
     /// Whether attach mode is enabled (allow_attach).
     pub attach_enabled: bool,
+    /// How many proxies an incognito tab may be opened through
+    /// (`allowed_proxies`); 0 = per-tab proxies are off.
+    pub allowed_proxy_count: u64,
     /// Whether ffmpeg is on PATH, which browser::recording requires.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,

@@ -95,7 +95,7 @@ describe('credential fields', () => {
   it('shows a reference and whether the store has it, never a value', () => {
     const html = field({ value: 'secret://STORAGE_PHOTOS_SECRET_ACCESS_KEY' })
     expect(html).toContain('secret://STORAGE_PHOTOS_SECRET_ACCESS_KEY')
-    expect(html).toContain('Checking the secrets store…')
+    expect(html).toContain('Checking the secrets store')
     expect(html).toContain('Replace')
     expect(html).toContain('Remove')
     expect(html).not.toContain('<input')
@@ -105,13 +105,13 @@ describe('credential fields', () => {
     expect(field({ value: 'env://AWS_SECRET_ACCESS_KEY' })).toContain('A variable of the secrets worker’s env file')
     const template = field({ value: '${AWS_SECRET_ACCESS_KEY}' })
     expect(template).toContain('${AWS_SECRET_ACCESS_KEY}')
-    expect(template).toContain('Expanded from the engine’s environment')
+    expect(template).toContain('From the engine’s environment')
   })
 
   it('flags a plain-text secret without printing it', () => {
     const html = field({ value: 'wJalrXUtnFEMI-K7MDENG' })
     expect(html).toContain('Plain text')
-    expect(html).toContain('Saved in configuration, which is meant to be shared.')
+    expect(html).toContain('Anyone with the configuration can read it.')
     expect(html).not.toContain('wJalrXUtnFEMI')
   })
 
@@ -171,7 +171,7 @@ describe('credential fields', () => {
 
   it('keeps a stored value the worker hides', () => {
     const html = field({ value: '__redacted__' })
-    expect(html).toContain('A stored value the worker keeps hidden')
+    expect(html).toContain('Hidden stored value')
     expect(html).toContain('Replace')
     expect(html).not.toContain('Remove')
   })
@@ -239,6 +239,6 @@ describe('the form', () => {
     expect(html).toContain('GCS')
     expect(html).toContain('Local')
     expect(html).toContain('color:#2563EB')
-    expect(html).toContain('lucide-cloud')
+    expect(html).toContain('data-iii-icon="cloud"')
   })
 })

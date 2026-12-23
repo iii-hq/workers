@@ -6,7 +6,7 @@ const toneClass: Record<AnsiTone, string> = {
   alert: 'text-alert',
   ok: 'text-ok',
   warn: 'text-warn',
-  accent: 'text-accent',
+  accent: 'text-accent-ink',
 }
 
 interface AnsiTextProps {

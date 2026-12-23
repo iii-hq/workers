@@ -2,7 +2,8 @@
 //! The receiver dropping aborts the upstream: every send error returns,
 //! which drops the reqwest response mid-body and closes the connection.
 use crate::PROVIDER_ID;
-use crate::errors::classify;
+use crate::errors::{USAGE_LIMIT_REACHED, classify};
+use crate::limits::usage_limit_details;
 use crate::sse::{
     PartialState, build_partial, handle_sse_event, synthetic_error_event,
     synthetic_error_event_from_state,
@@ -13,7 +14,7 @@ use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, tail_frame_is_partial, truncated_stream_error,
 };
-use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
+use llm_router::types::events::{AssistantMessageEvent, ErrorDetails, ErrorKind};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -82,6 +83,46 @@ async fn drain_blocks(
     .await
 }
 
+/// The error frame for a refused request. A usage limit is `rate_limited`
+/// and carries its details so the router does not retry it.
+fn failure_event(
+    status: reqwest::StatusCode,
+    details: Option<ErrorDetails>,
+    text: String,
+    model: &str,
+) -> AssistantMessageEvent {
+    let kind = if details.is_some() {
+        ErrorKind::RateLimited
+    } else {
+        classify(Some(status.as_u16()), &text)
+    };
+    let msg = if details.is_some() {
+        usage_limit_message(&text)
+    } else if text.is_empty() {
+        format!("anthropic http {status}")
+    } else {
+        text
+    };
+    let mut event = synthetic_error_event(&msg, model, kind);
+    if let AssistantMessageEvent::Error { error } = &mut event {
+        error.error_details = details;
+    }
+    event
+}
+
+/// What a person reads when the usage limit is reached: that, then
+/// Anthropic's own reason in parentheses when it gave one.
+fn usage_limit_message(body: &str) -> String {
+    let reason = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_owned))
+        .filter(|reason| !reason.is_empty());
+    match reason {
+        Some(reason) => format!("{USAGE_LIMIT_REACHED} ({reason})"),
+        None => USAGE_LIMIT_REACHED.to_string(),
+    }
+}
+
 async fn run_upstream(
     client: reqwest::Client,
     args: UpstreamArgs,
@@ -115,8 +156,14 @@ async fn run_upstream(
     if !status.is_success()
         && let Some(fallback) = &args.standard_fallback
     {
+        // Headers first: reading the body consumes the response.
+        let details = usage_limit_details(status.as_u16(), resp.headers());
         let text = resp.text().await.unwrap_or_default();
-        match llm_router::chat::speed::refused_fast(status.as_u16(), &text) {
+        // A usage limit is not about the speed: it is not retried at standard
+        // speed, as in provider-claude-code.
+        let reason = llm_router::chat::speed::refused_fast(status.as_u16(), &text)
+            .filter(|_| details.is_none());
+        match reason {
             Some(reason) => {
                 tracing::warn!(
                     session_id = %args.session_id.as_deref().unwrap_or("-"),
@@ -141,15 +188,8 @@ async fn run_upstream(
                 status = resp.status();
             }
             None => {
-                let kind = classify(Some(status.as_u16()), &text);
-                let msg = if text.is_empty() {
-                    format!("anthropic http {status}")
-                } else {
-                    text
-                };
-                let _ = tx
-                    .send(synthetic_error_event(&msg, &args.model, kind))
-                    .await;
+                let event = failure_event(status, details, text, &args.model);
+                let _ = tx.send(event).await;
                 return;
             }
         }
@@ -157,16 +197,10 @@ async fn run_upstream(
     args.warnings.extend(refused);
 
     if !status.is_success() {
+        let details = usage_limit_details(status.as_u16(), resp.headers());
         let text = resp.text().await.unwrap_or_default();
-        let kind = classify(Some(status.as_u16()), &text);
-        let msg = if text.is_empty() {
-            format!("anthropic http {status}")
-        } else {
-            text
-        };
-        let _ = tx
-            .send(synthetic_error_event(&msg, &args.model, kind))
-            .await;
+        let event = failure_event(status, details, text, &args.model);
+        let _ = tx.send(event).await;
         return;
     }
 
@@ -283,6 +317,23 @@ mod tests {
             warnings: vec![],
             standard_fallback: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_is_not_followed_so_the_key_stays_home() {
+        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = elsewhere.local_addr().unwrap().port();
+        let url = stub(
+            format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: http://localhost:{port}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .leak(),
+        )
+        .await;
+        let rx = spawn_upstream(crate::register::http_client(), args(url));
+        let followed =
+            tokio::time::timeout(std::time::Duration::from_millis(500), elsewhere.accept()).await;
+        assert!(followed.is_err(), "the redirect target was contacted");
+        let events = drain(rx).await;
+        assert!(format!("{events:?}").contains("http 307"), "{events:?}");
     }
 
     /// Sequential HTTP stub: answers one connection per response, in order,
@@ -410,6 +461,81 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    /// A subscription account's usage limit, as a gateway forwards it:
+    /// Anthropic's 429 with the unified headers saying `rejected`.
+    const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: five_hour\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account's rate limit. Please try again later.\"}}";
+    /// A busy 429: the unified status still allows requests.
+    const BUSY_WITH_UNIFIED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: allowed_warning\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nretry-after: 5\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit\"}}";
+
+    fn the_error(
+        events: &[AssistantMessageEvent],
+    ) -> &llm_router::types::messages::AssistantMessage {
+        match events {
+            [AssistantMessageEvent::Error { error }] => error,
+            other => panic!("want one error frame, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_usage_limit_429_is_rate_limited_with_its_details() {
+        let events = drain(spawn_upstream(
+            reqwest::Client::new(),
+            args(stub(USAGE_LIMIT).await),
+        ))
+        .await;
+        let error = the_error(&events);
+        assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+        assert_eq!(
+            error.error_details,
+            Some(ErrorDetails::usage_limit(
+                Some(llm_router::types::events::UsageWindow::FiveHour),
+                Some(1_800_000_000_000)
+            ))
+        );
+        let message = error.error_message.as_deref().unwrap_or_default();
+        assert!(message.starts_with(USAGE_LIMIT_REACHED), "{message}");
+        assert!(
+            message.contains("exceed your account's rate limit"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ordinary_429_has_no_usage_limit_details() {
+        for response in [RATE_LIMITED, BUSY_WITH_UNIFIED] {
+            let events = drain(spawn_upstream(
+                reqwest::Client::new(),
+                args(stub(response).await),
+            ))
+            .await;
+            let error = the_error(&events);
+            assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+            assert_eq!(error.error_details, None, "{response}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_usage_limit_on_a_fast_request_is_not_retried_at_standard_speed() {
+        let (url, bodies) = stub_seq(vec![USAGE_LIMIT, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let error = the_error(&events);
+        assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+        assert!(error.error_details.as_ref().is_some_and(|d| d.usage_limit));
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+    }
+
+    const FAST_NOT_ALLOWED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"speed: fast mode is not available for this account\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_usage_limit_on_the_standard_retry_keeps_its_details() {
+        let (url, bodies) = stub_seq(vec![FAST_NOT_ALLOWED, USAGE_LIMIT]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let error = the_error(&events);
+        assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+        assert!(error.error_details.as_ref().is_some_and(|d| d.usage_limit));
+        assert_eq!(bodies.lock().unwrap().len(), 2);
     }
 
     async fn drain(mut rx: mpsc::Receiver<AssistantMessageEvent>) -> Vec<AssistantMessageEvent> {
@@ -611,13 +737,13 @@ mod tests {
     async fn warnings_arrive_on_the_final_message() {
         let url = stub(HAPPY).await;
         let mut a = args(url);
-        a.warnings = vec!["response_format ignored".into()];
+        a.warnings = vec!["a test warning".into()];
         let events = drain(spawn_upstream(reqwest::Client::new(), a)).await;
         match events.last() {
             Some(AssistantMessageEvent::Done { message }) => {
                 assert_eq!(
                     message.warnings.as_deref(),
-                    Some(&["response_format ignored".to_string()][..])
+                    Some(&["a test warning".to_string()][..])
                 );
             }
             other => panic!("want done, got {other:?}"),

@@ -1,5 +1,5 @@
 {
-  "description": "Search a bank's past conversations for what was said (session-manager's word search; no LLM): the user's and the agent's messages of the top-level user sessions whose turns ran in that bank, never the calling session, a sub-agent, an automation or test session, or tool output. Every query word must match (as a word's start or a typo away) somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 characters cut around the query's longest word. Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and never from an automation or test session. A bank created again under a deleted bank's name finds only messages written after its latest deletion. retrieval session-search-unavailable (no lines, NOT \"no match\") means session-manager did not answer or cannot filter by bank.",
+  "description": "Search a bank's past conversations for what was said (session-manager's word search; no LLM): the user's and the agent's messages of the top-level user sessions whose turns ran in that bank, never the calling session, a sub-agent, an automation or test session, or function results. Every query word must match (as a word's start or a typo away) somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 characters cut around the query's longest word, with the date it was written. When that line does not hold the answer, call again with its session_id and entry_id: the conversation around it comes back, the user's messages first, 500 characters each and 12,000 in all. Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and never from an automation or test session. A bank created again under a deleted bank's name finds only messages written after its latest deletion, and reads around none. retrieval session-search-unavailable (no lines, NOT \"no match\") means session-manager did not answer or cannot filter by bank.",
   "function_id": "memory::conversations",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -12,9 +12,16 @@
           "null"
         ]
       },
+      "entry_id": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "limit": {
         "default": null,
-        "description": "Lines returned, 1 to 10 (default 5).",
+        "description": "Lines a search returns, 1 to 10 (default 5).",
         "format": "uint32",
         "minimum": 0.0,
         "type": [
@@ -23,13 +30,19 @@
         ]
       },
       "query": {
-        "description": "2 to 5 distinctive words, each matched (as a word's start or a typo away) somewhere in a session's messages of the bank; its line is the session's best message, which may hold only some of them.",
+        "default": "",
+        "description": "2 to 5 distinctive words, each matched (as a word's start or a typo away) somewhere in a session's messages of the bank; its line is the session's best message, which may hold only some of them. Required to search; not used with `session_id` and `entry_id`.",
         "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "With `entry_id`, both from one line of a search: read that conversation around the line instead of searching.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
-    "required": [
-      "query"
-    ],
     "title": "ConversationsRequest",
     "type": "object"
   },
@@ -39,25 +52,35 @@
       "ConversationLine": {
         "description": "One message quoted from a past conversation: not a memory.",
         "properties": {
-          "entry_id": {
+          "date": {
+            "description": "When it was written, `YYYY-MM-DD Weekday HH:MM` in local time.",
             "type": "string"
+          },
+          "entry_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "role": {
             "description": "`user` or `assistant`.",
             "type": "string"
           },
           "session_id": {
-            "type": "string"
+            "description": "Absent, like `entry_id`, when one conversation is read around a line.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "text": {
-            "description": "The message's text, redacted; past 1,000 characters, a window of 1,000 around the query's longest word, with `…` where it was cut.",
+            "description": "The message's text, redacted; past 1,000 characters, a window of 1,000 around the query's longest word, with `…` where it was cut. Read around a line: its first 500 characters.",
             "type": "string"
           }
         },
         "required": [
-          "entry_id",
+          "date",
           "role",
-          "session_id",
           "text"
         ],
         "type": "object"
@@ -67,6 +90,13 @@
       "bank": {
         "type": "string"
       },
+      "hint": {
+        "description": "What to do next: after a search with lines, how to read around one; after one that found nothing, to try fewer words.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "lines": {
         "items": {
           "$ref": "#/definitions/ConversationLine"
@@ -74,7 +104,7 @@
         "type": "array"
       },
       "retrieval": {
-        "description": "`session-search`: the search ran, and no lines means no match. `session-search-unavailable`: session-manager did not answer in time, or cannot filter by bank; no lines then says nothing.",
+        "description": "`session-search`: the search or the reading ran, and no lines means no match. `session-search-unavailable`: session-manager did not answer in time, or cannot filter by bank; no lines then says nothing.",
         "type": "string"
       }
     },

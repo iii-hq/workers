@@ -27,7 +27,7 @@ export function TabLimitNotice({ limit }: { limit: number }) {
       {shown > 0 ? (
         <p
           data-tab-limit-notice
-          className="rounded-xl bg-popover px-3.5 py-2.5 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+          className="rounded-lg bg-popover px-3.5 py-2.5 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
         >
           {tabLimitReachedTitle(limit)}
         </p>

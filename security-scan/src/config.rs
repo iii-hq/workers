@@ -9,9 +9,9 @@ use crate::{ScanModeV1, SecurityScanError};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryScheduleV1 {
-    /// Six-field (seconds through weekday) or seven-field (plus year) UTC cron expression.
+    /// Cron schedule with six or seven fields, in UTC.
     pub expression: String,
-    /// Local Git ref resolved to a commit when the schedule fires.
+    /// Branch or Git ref to scan.
     pub target_ref: String,
     pub mode: ScanModeV1,
 }
@@ -19,7 +19,7 @@ pub struct RepositoryScheduleV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryGitHubConfigV1 {
-    /// GitHub repository in the exact form `owner/name`.
+    /// GitHub repository as `owner/name`.
     pub full_name: String,
 }
 
@@ -28,10 +28,10 @@ pub struct RepositoryGitHubConfigV1 {
 pub struct RepositoryConfigV1 {
     pub id: String,
     pub path: String,
-    /// Omit when this local checkout has no operator-verified GitHub mapping.
+    /// Optional. The GitHub repository this folder matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<RepositoryGitHubConfigV1>,
-    /// Omit to disable scheduled scans for this repository.
+    /// Optional. Leave empty for no scheduled scans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<RepositoryScheduleV1>,
 }
@@ -52,9 +52,9 @@ pub struct AnalysisConfigV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveConfigV1 {
-    /// Worker-facing `storage` bucket that stores JSON run records.
+    /// Storage bucket for run records.
     pub bucket: String,
-    /// Object key prefix. Defaults to `runs/`.
+    /// Key prefix. Empty means `runs/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
 }
@@ -64,8 +64,7 @@ pub struct ArchiveConfigV1 {
 pub struct WorkerConfig {
     pub repositories: Vec<RepositoryConfigV1>,
     pub analysis: AnalysisConfigV1,
-    /// Optional `storage` bucket for durable JSON copies of run records.
-    /// History in `state` remains authoritative for the Console list.
+    /// Optional. Keeps a copy of each run in storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<ArchiveConfigV1>,
 }

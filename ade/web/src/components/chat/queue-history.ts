@@ -21,6 +21,47 @@ export type HistoryNavResult =
   | { kind: 'load'; target: HistoryTarget }
 
 /**
+ * Whether the editor holds nothing of the person's own: blank for a live
+ * draft, or exactly the browsed message unedited (text and chips).
+ */
+function isPristine(
+  list: QueuedForEdit[],
+  browseId: string | null,
+  current: string,
+  currentAttachments: readonly Attachment[],
+): boolean {
+  const browsed = browseId ? list.find((m) => m.id === browseId) : undefined
+  const originalAttachments = browsed?.attachments ?? []
+  const sameChips =
+    currentAttachments.length === originalAttachments.length &&
+    currentAttachments.every((a, i) => a.id === originalAttachments[i]?.id)
+  return browseId === null
+    ? current === ''
+    : current === (browsed?.text ?? '') && sameChips
+}
+
+/**
+ * Jump straight to one queued message (the strip's Edit), under the same
+ * rule as the arrows: only from a pristine editor, so a draft in progress
+ * is never clobbered. `noop` when it would be, or the message is not
+ * browsable (gone, or already the one in the editor).
+ */
+export function queuedTargetFor(
+  list: QueuedForEdit[],
+  browseId: string | null,
+  current: string,
+  targetId: string,
+  currentAttachments: readonly Attachment[] = [],
+): HistoryNavResult {
+  if (browseId === targetId) return { kind: 'noop' }
+  if (!isPristine(list, browseId, current, currentAttachments)) {
+    return { kind: 'noop' }
+  }
+  const target = list.find((m) => m.id === targetId)
+  return target ? { kind: 'load', target } : { kind: 'noop' }
+}
+
+/**
  * Pure ↑/↓ queue-history navigation. `browseId` is the message the editor
  * currently holds (`null` = a live draft); `current` is the editor's text
  * and `currentAttachments` its chips.
@@ -39,16 +80,9 @@ export function nextHistoryTarget(
   direction: 'up' | 'down',
   currentAttachments: readonly Attachment[] = [],
 ): HistoryNavResult {
-  const browsed = browseId ? list.find((m) => m.id === browseId) : undefined
-  const originalAttachments = browsed?.attachments ?? []
-  const sameChips =
-    currentAttachments.length === originalAttachments.length &&
-    currentAttachments.every((a, i) => a.id === originalAttachments[i]?.id)
-  const pristine =
-    browseId === null
-      ? current === ''
-      : current === (browsed?.text ?? '') && sameChips
-  if (!pristine) return { kind: 'noop' }
+  if (!isPristine(list, browseId, current, currentAttachments)) {
+    return { kind: 'noop' }
+  }
 
   const load = (target: HistoryTarget): HistoryNavResult => ({
     kind: 'load',

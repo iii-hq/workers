@@ -21,11 +21,13 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useState } from 'react'
+import { type Choices, choicesList } from '../lib/choices'
 import { modelsDownload, modelsList } from '../lib/client'
 import { ModelDownload } from '../lib/ModelDownload'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
+import { VoicePicker } from '../lib/VoicePicker'
 import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
@@ -120,18 +122,30 @@ export function createVoiceConfigForm(host: Host) {
     const customWhisper = models !== null && !whisper.some((m) => m.id === whisperModel)
     const routerStt = useRouterSpeechModels(host.iii, 'stt', sttBackend === 'router')
     const routerTts = useRouterSpeechModels(host.iii, 'tts', ttsBackend === 'router')
+    const [choices, setChoices] = useState<Choices | null>(null)
+    useEffect(() => {
+      if (ttsBackend !== 'router') return
+      let cancelled = false
+      choicesList(host.iii).then((next) => { if (!cancelled) setChoices(next) }).catch(() => undefined)
+      return () => { cancelled = true }
+    }, [ttsBackend])
+    // The service that reads with the model of this draft; without a model, the one that reads now.
+    const routerModel = stringAt(value, ['tts', 'router', 'model'])
+    const services = choices?.reading.options.filter((option) => option.kind === 'service' && option.ready) ?? []
+    const routerService = routerModel
+      ? services.find((option) => option.models?.some((model) => routerModel.endsWith(`::${model.id}`)))
+      : (services.find((option) => option.id === choices?.reading.chosen) ?? services[0])
 
     return (
       <>
-        {downloadError ? <StatusPanel variant="alert" headline="Model download or catalog failed" detail={downloadError} /> : null}
+        {downloadError ? <StatusPanel variant="alert" headline="Couldn't load or download models" detail={downloadError} /> : null}
         <SettingsSection
           title="Speech to text"
-          description="Where spoken words become text. Bundled models and whisper.cpp run on this machine; remote engines send audio to their configured provider."
+          description="Local engines keep your audio on this machine."
         >
           <SettingsList>
             <SettingsField
               label="Engine"
-              description="Bundled local models, embedded whisper.cpp, a speech provider registered with llm-router, or an OpenAI-compatible audio server."
               renderControl={(c) => (
                 <OptionSelect
                   id={c.id}
@@ -150,7 +164,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="A speech-to-text model the router lists; its provider's key lives in the router's own settings. Empty lets the router pick."
+                  description="Keys live in LLM Router. Empty lets it pick."
                   renderControl={(c) => (
                     <OptionSelect
                       id={c.id}
@@ -163,7 +177,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Language hint"
-                  description="BCP-47 tag sent with each request, for example en or hi. Empty lets the model detect it."
+                  description="BCP-47 tag, like en or hi. Empty detects it."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -179,7 +193,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Accurate model"
-                  description="Re-decodes each sentence after you pause, adding punctuation and casing. This is the text you keep. None keeps only the live words. Downloads use the saved models directory; save directory changes first."
+                  description="Adds punctuation and casing after each pause. Save directory changes before downloading."
                   renderControl={(c) => (
                     <span className="voice-choice">
                     <OptionSelect
@@ -201,7 +215,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Live model"
-                  description="Small streaming model that shows words as you speak and decides where a sentence ends."
+                  description="Shows words as you speak."
                   renderControl={(c) => (
                     <span className="voice-choice">
                     <OptionSelect
@@ -220,7 +234,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Pause that ends a sentence"
-                  description="Seconds of silence after speech before the sentence is committed. Lower feels snappier; higher tolerates thinking pauses."
+                  description="Seconds. Lower feels snappier; higher allows thinking pauses."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -234,7 +248,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Longest sentence"
-                  description="Seconds before a sentence is committed even without a pause."
+                  description="Seconds before a sentence ends without a pause."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -248,7 +262,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Silence before any speech"
-                  description="Seconds of silence that end an empty segment. Keep it above two seconds so the first words of a sentence are never cut."
+                  description="Seconds. Keep above 2 so first words aren't cut."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -262,7 +276,6 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Decoder threads"
-                  description="CPU threads for the local models."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -280,7 +293,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="External command (optional)"
-                  description="Leave empty for embedded Whisper. The stock name whisper-cli also uses the embedded runtime. To run an external program, enter its executable path or a custom command name."
+                  description="Empty uses built-in Whisper. Enter a path to run your own."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -292,7 +305,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Whisper model"
-                  description="Multilingual GGML weights. Larger models need more memory and processing time. Save changes to the models directory before you download."
+                  description="Bigger models need more memory and time. Save directory changes before downloading."
                   renderControl={(c) => (
                     <span className="voice-choice">
                       <OptionSelect id={c.id} value={customWhisper ? '__custom__' : whisperModel}
@@ -308,7 +321,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 {customWhisper ? <SettingsField
                   label="GGML model path"
-                  description="An existing model file. Relative paths start at the Compose project directory. Custom paths are not downloaded or deleted by the worker."
+                  description="An existing model file. Relative paths start at the project folder."
                   renderControl={(c) => (
                     <Input id={c.id} value={whisperModel}
                       onChange={(raw) => set(['stt', 'whisper_cpp', 'model'], raw)} preserveCase />
@@ -316,7 +329,7 @@ export function createVoiceConfigForm(host: Host) {
                 /> : null}
                 <SettingsField
                   label="Compute device"
-                  description="For embedded Whisper, Auto prefers Vulkan on Linux or Metal on macOS and uses CPU when GPU acceleration is unavailable."
+                  description="Auto uses the GPU when it can."
                   controlSize="compact"
                   renderControl={(c) => (
                     <OptionSelect
@@ -332,7 +345,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Language"
-                  description="ISO 639-1 code such as pt, or auto to detect the language. A request can override this value."
+                  description="ISO 639-1 code like pt, or auto to detect."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -344,7 +357,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Transcription timeout"
-                  description="Maximum seconds allowed for one Whisper transcription."
+                  description="Most seconds one transcription may take."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -363,7 +376,6 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Decoder threads"
-                  description="CPU threads used for Whisper transcription."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -381,7 +393,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Base URL"
-                  description="The API root, for example https://api.openai.com/v1 or http://127.0.0.1:8000/v1."
+                  description="For example https://api.openai.com/v1."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -393,7 +405,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="API key"
-                  description="Bearer token. ${OPENAI_API_KEY} reads it from the engine's environment. Leave empty for servers that need none."
+                  description="${OPENAI_API_KEY} reads it from the environment. Empty if not needed."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -417,7 +429,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Language hint"
-                  description="ISO 639-1 code sent with each request; empty lets the server detect it."
+                  description="ISO 639-1 code. Empty detects it."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -434,12 +446,12 @@ export function createVoiceConfigForm(host: Host) {
 
         <SettingsSection
           title="Clean-up"
-          description="When a dictation stops, a language model rewrites the transcript into what you meant: grammar, punctuation, misheard words and pronouns fixed, fillers and false starts gone. Your words and meaning stay. The raw text is kept if the model is slow or unavailable."
+          description="A model fixes grammar and fillers when you stop dictating."
         >
           <SettingsList>
             <SettingsField
               label="Clean up dictation"
-              description="Runs through llm-router with the provider keys already in Settings."
+              description="Sends the text and the hints to the model below, through your LLM Router providers. The sound is never sent to it."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch
@@ -453,7 +465,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model as llm-router lists it. Empty uses the default model of the first configured provider. A small fast model keeps the pause after you stop short."
+                  description="provider::model. A small, fast model keeps it quick."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -465,7 +477,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Your vocabulary and style"
-                  description="Names, product terms, spellings and preferences the model should know, one per line. Example: “The product is iii, lowercase. I say ‘A D E’ for ADE.”"
+                  description="Names, terms and spellings to get right, one per line."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -476,7 +488,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Time limit"
-                  description="Milliseconds the clean-up may take before the raw transcript is used instead."
+                  description="Milliseconds before your raw text is used instead."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -493,11 +505,11 @@ export function createVoiceConfigForm(host: Host) {
           </SettingsList>
         </SettingsSection>
 
-        <SettingsSection title="Read aloud" description="How replies are spoken when you ask for it.">
+        <SettingsSection title="Read aloud">
           <SettingsList>
             <SettingsField
               label="Controls above the composer"
-              description="Show Read aloud, Read selection and Voice chat in every chat's footer. The voice page keeps read-aloud either way."
+              description="Shows read-aloud and voice chat buttons in every chat."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch
@@ -509,7 +521,6 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Engine"
-              description="All engines return audio to the requesting browser. Local synthesis uses say (macOS) or espeak-ng (Linux) on the worker without playing on the server."
               renderControl={(c) => (
                 <OptionSelect
                   id={c.id}
@@ -527,12 +538,12 @@ export function createVoiceConfigForm(host: Host) {
             />
             {ttsBackend === 'piper' ? (
               <>
-                <SettingsField label="Neural voice" description="Enter your language, choose a matching voice, then download it. Piper generates audio on the worker for your browser. Downloads use the saved models directory; save directory changes first."
+                <SettingsField label="Neural voice" description="Pick your language and a voice, then download it. Save directory changes first."
                   renderControl={(c) => <PiperVoicePicker controlId={c.id} models={models}
                     selected={stringAt(value, ['tts', 'piper', 'model'], DEFAULTS.piperModel)}
                     disabled={downloading !== null} busyId={downloading} progress={progress}
                     onSelect={(next) => set(['tts', 'piper', 'model'], next)} onDownload={downloadModel} />} />
-                <SettingsField label="Processing device" description="Auto requests NVIDIA CUDA first and falls back to CPU. GPU needs a compatible driver, CUDA/cuDNN and onnxruntime-gpu in Piper's environment; nothing is installed automatically. This does not change the voice or your listening models."
+                <SettingsField label="Processing device" description="Auto tries an NVIDIA GPU, then CPU. You install CUDA yourself."
                   renderControl={(c) => <OptionSelect id={c.id}
                     value={stringAt(value, ['tts', 'piper', 'device'], DEFAULTS.piperDevice)}
                     onChange={(next) => set(['tts', 'piper', 'device'], next)}
@@ -540,7 +551,7 @@ export function createVoiceConfigForm(host: Host) {
                       { value: 'auto', label: 'Automatic · prefer GPU, fall back to CPU' },
                       { value: 'cpu', label: 'CPU only' },
                     ]} />} />
-                <SettingsField label="Piper executable" description="Install piper-tts on the worker. Use an absolute executable path if it is not on the worker's PATH."
+                <SettingsField label="Piper executable" description="Install piper-tts first. Use a full path if it isn't on PATH."
                   renderControl={(c) => <Input id={c.id} value={stringAt(value, ['tts', 'piper', 'command'], DEFAULTS.piperCommand)}
                     onChange={(raw) => set(['tts', 'piper', 'command'], raw)} preserveCase />} />
               </>
@@ -549,7 +560,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="A text-to-speech model the router lists. Empty lets the router pick."
+                  description="Empty lets LLM Router pick."
                   renderControl={(c) => (
                     <OptionSelect
                       id={c.id}
@@ -562,8 +573,21 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Voice"
-                  description="A voice id or name as the provider knows it (for ElevenLabs, a voice on the account such as George). Empty uses the provider's default."
-                  renderControl={(c) => (
+                  description={routerService?.voices === 'list'
+                    ? 'Your own voices come first. Empty uses the default.'
+                    : 'The id of a voice of this service. Empty uses the default.'}
+                  renderControl={(c) => routerService?.voices === 'list' ? (
+                    <VoicePicker
+                      id={c.id}
+                      iii={host.iii}
+                      option={routerService.id}
+                      service={routerService.name}
+                      model={routerModel.split('::')[1]}
+                      value={stringAt(value, ['tts', 'router', 'voice'])}
+                      name={routerService.voice?.name}
+                      onChange={(voice) => set(['tts', 'router', 'voice'], voice)}
+                    />
+                  ) : (
                     <Input
                       id={c.id}
                       value={stringAt(value, ['tts', 'router', 'voice'])}
@@ -574,7 +598,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Audio format"
-                  description="What the browser receives. mp3 works everywhere."
+                  description="mp3 works everywhere."
                   controlSize="compact"
                   renderControl={(c) => (
                     <OptionSelect
@@ -595,7 +619,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Voice"
-                  description="A voice name the command knows (say -v, espeak-ng -v). Empty uses the system default."
+                  description="A name from say -v or espeak-ng -v. Empty uses the default."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -607,7 +631,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Speaking rate"
-                  description="Words per minute. 0 uses the command's default."
+                  description="Words per minute. 0 uses the default."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -675,7 +699,7 @@ export function createVoiceConfigForm(host: Host) {
             {ttsBackend !== 'off' ? (
               <SettingsField
                 label="Longest text per request"
-                description="Characters one read-aloud call will speak."
+                description="Most characters read in one go."
                 controlSize="compact"
                 renderControl={(c) => (
                   <Input
@@ -695,7 +719,7 @@ export function createVoiceConfigForm(host: Host) {
           <SettingsList>
             <SettingsField
               label="Models directory"
-              description="Where downloaded models live. Relative paths resolve against the project directory."
+              description="Relative paths start at the project folder."
               renderControl={(c) => (
                 <Input
                   id={c.id}
@@ -706,8 +730,22 @@ export function createVoiceConfigForm(host: Host) {
               )}
             />
             <SettingsField
+              label="Free the memory of unused models"
+              description="Minutes without use. The next sentence waits for the model to load again. 0 keeps them."
+              controlSize="compact"
+              renderControl={(c) => (
+                <Input
+                  id={c.id}
+                  type="number"
+                  step="1"
+                  min="0"
+                  {...numberField(['unload_after_minutes'], DEFAULTS.unloadAfterMinutes, true, 0)}
+                />
+              )}
+            />
+            <SettingsField
               label="Largest inline audio file"
-              description="Megabytes accepted by voice::transcribe when the file is sent inline; larger files are passed by path."
+              description="Megabytes. Bigger files are passed by path."
               controlSize="compact"
               renderControl={(c) => (
                 <Input
@@ -736,7 +774,7 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Open dictation sessions"
-              description="Across every caller at once."
+              description="Most open at once, across all callers."
               controlSize="compact"
               renderControl={(c) => (
                 <Input
@@ -750,7 +788,7 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Idle session timeout"
-              description="Seconds without audio before the worker closes a dictation session."
+              description="Seconds without audio before a session closes."
               controlSize="compact"
               renderControl={(c) => (
                 <Input

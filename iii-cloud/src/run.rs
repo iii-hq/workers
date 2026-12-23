@@ -951,7 +951,7 @@ async fn prepare(
         restored: vec![],
         moved: vec![],
         // The whole redacted log (`note` and the output pumps redact with this run's secrets, as
-        // `log_tail`, its last lines, does).
+        // the diagnostic lines in `log_tail` do).
         log_path: Some(dir.join("run.log").to_string_lossy().into_owned()),
         left_redacted: false,
     };
@@ -1054,6 +1054,27 @@ impl Exec {
     }
 
     fn log_tail(&self) -> Vec<String> {
+        if self
+            .run
+            .error
+            .as_ref()
+            .is_some_and(|error| error.stage == StageName::Workers)
+        {
+            let text = std::fs::read_to_string(self.dir.join("run.log")).unwrap_or_default();
+            let lines: Vec<(Option<String>, String)> = text
+                .lines()
+                .rev()
+                .map(|line| {
+                    let line = cut(&self.redact(line), 400);
+                    let source = line
+                        .strip_prefix('[')
+                        .and_then(|rest| rest.split_once("] "))
+                        .map(|(name, _)| name.to_string());
+                    (source, line)
+                })
+                .collect();
+            return crate::error::diagnostic_lines(&lines, TAIL);
+        }
         tail_of(&self.dir.join("run.log"))
             .iter()
             .map(|l| cut(&self.redact(l), 400))

@@ -12,7 +12,7 @@
 
 import { IconButton } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Globe, HatGlasses, LoaderCircle, Moon, Plus, X } from 'lucide-react'
+import { Globe, HatGlasses, LoaderCircle, Moon, Plus, X } from '@iii-workers/icons'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'

@@ -24,6 +24,7 @@ import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import {
   Avatar as ShadcnAvatar,
@@ -114,6 +115,9 @@ import {
   Tooltip as ShadcnTooltip,
   TooltipContent as ShadcnTooltipContent,
   TooltipTrigger as ShadcnTooltipTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ActionLine, MetaRow } from '@/components/ui/ActivityMetadata'
 import { AnnotationLayer, AnnotationList } from '@/components/ui/Annotations'
@@ -171,6 +175,7 @@ import { Input } from '@/components/ui/Input'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { List, ListGroup, ListGroupLabel, ListItem } from '@/components/ui/List'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { MarkdownPreview } from '@/components/ui/MarkdownPreview'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
@@ -221,11 +226,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { TerminalCommandLine } from '@/components/ui/TerminalCommandLine'
 import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/Tooltip'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { components } from '@/lib/console-api'
 import { Markdown } from '@/lib/markdown'
@@ -399,6 +399,8 @@ const conformance: {
   ShadcnTabsList: typeof ConsoleUi.ShadcnTabsList
   ShadcnTabsTrigger: typeof ConsoleUi.ShadcnTabsTrigger
   Skeleton: typeof ConsoleUi.Skeleton
+  LiveBadge: typeof ConsoleUi.LiveBadge
+  ProjectFolder: typeof ConsoleUi.ProjectFolder
   StatusDot: typeof ConsoleUi.StatusDot
   StatusPanel: typeof ConsoleUi.StatusPanel
   Switch: typeof ConsoleUi.Switch
@@ -582,6 +584,8 @@ const conformance: {
   ShadcnTabsList,
   ShadcnTabsTrigger,
   Skeleton,
+  LiveBadge,
+  ProjectFolder,
   StatusDot,
   StatusPanel,
   Switch,
@@ -759,10 +763,30 @@ describe('@iii-dev/console-ui surface', () => {
     const row = recipesCss.match(/\.iii-ui-tree-item\s*\{([^}]*)\}/)?.[1]
     expect(row).toContain('var(--iii-ui-tree-depth, 0)')
     expect(row).toContain('font-size: 0.8125rem;')
-    expect(row).toContain('font-weight: 500;')
+    expect(row).toContain('font-weight: var(--font-weight-medium);')
     expect(recipesCss).toContain(
       '.iii-ui-tree-item__caret[aria-expanded="true"] > svg',
     )
+  })
+
+  it('disables pointer events only on the navigation tree caret placeholder', () => {
+    const recipesCss = readFileSync(
+      new URL('../styles/ui-recipes.css', import.meta.url),
+      'utf8',
+    )
+    const caretPointerRules = [
+      ...recipesCss.matchAll(
+        /^([^\n{}]*\.iii-ui-tree-item__caret[^\n{}]*)\s*\{([^{}]*)\}/gm,
+      ),
+    ]
+      .filter(([, , declarations]) =>
+        declarations.includes('pointer-events: none'),
+      )
+      .map(([, selector]) => selector.trim())
+
+    expect(caretPointerRules).toEqual([
+      '.iii-ui-tree-item__caret[data-caret-placeholder]',
+    ])
   })
 
   it('publishes the lift elevation as one composed token tinted per theme', () => {

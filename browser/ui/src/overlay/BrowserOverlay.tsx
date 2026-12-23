@@ -1,6 +1,6 @@
 import { Card, type Host, IconButton } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ExternalLink, Maximize, X } from 'lucide-react'
+import { ExternalLink, Maximize, X } from '@iii-workers/icons'
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,

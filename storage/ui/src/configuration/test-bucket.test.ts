@@ -69,7 +69,7 @@ describe('running the test', () => {
       status: 'done',
       ok: true,
       text: 'Connected · 9 ms',
-      hint: 'Files can be read through the worker only: this bucket cannot sign download URLs.',
+      hint: 'This bucket can’t sign download links. Files are read through the worker.',
     })
     expect(calls.map((c) => c.fn)).toEqual(['storage::getBucket', 'storage::testBucket'])
   })
@@ -86,7 +86,7 @@ describe('running the test', () => {
       ok: false,
       text: 'Authentication failed · HTTP 403 InvalidAccessKeyId',
     })
-    expect(result.status === 'done' && result.hint).toContain('save it, then test again')
+    expect(result.status === 'done' && result.hint).toContain('Save, then test again')
   })
 
   it('explains a worker without testBucket', async () => {

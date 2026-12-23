@@ -1,0 +1,23 @@
+{
+  "description": "Internal: a Chat conversation was deleted (session::on-deleted); stop following it and end its background session.",
+  "function_id": "claude-code::on-session-deleted",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The `session::on-deleted` observation: its input and output, each with the deleted conversation's `session_id`.",
+    "properties": {
+      "input": {
+        "default": null
+      },
+      "output": {
+        "default": null
+      }
+    },
+    "title": "SessionDeleted",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Null",
+    "type": "null"
+  }
+}

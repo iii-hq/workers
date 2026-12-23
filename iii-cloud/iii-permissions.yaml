@@ -17,7 +17,7 @@
 # page, and the agent only sees that it was saved.
 #
 # A deny here blocks only the agent: the gate is the harness's pre-call hook
-# on agent tool calls, and the page calls the worker directly.
+# on agent function calls, and the page calls the worker directly.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
 # iii-permissions.yaml, which carries these same rules. This per-worker copy
@@ -33,6 +33,8 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
+  - '!iii-cloud::handoff::bind'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'

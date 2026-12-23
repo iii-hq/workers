@@ -15,7 +15,7 @@ import {
   Plug,
   RefreshCw,
   TriangleAlert,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import type { CatalogModel, E2eCatalogScenario, SuggestionReview, ValidationLink, ValidationPlan } from '../../../types'
@@ -335,7 +335,7 @@ function StartForm({
                 : failure.unconfirmed
                   ? "The E2E didn't answer in time"
                   : failure.field === 'e2e'
-                    ? "The E2E service isn't answering"
+                    ? "The E2E worker isn't answering"
                     : "Couldn't start the validation"
             }
             detail={

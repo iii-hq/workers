@@ -13,11 +13,11 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
+    "@iii-workers/icons": "workspace:*",
     "@types/qrcode": "^1.5.5",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "esbuild": "catalog:",
-    "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "typescript": "catalog:",

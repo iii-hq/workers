@@ -55,9 +55,10 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigError::NotConfigured => f.write_str(
-                "provider claude-code not configured: sign in with Claude Code (`claude`), \
-                 or provide a Claude Pro/Max OAuth credential via the auth-credentials vault \
-                 (~/.claude/.credentials.json is read as a dev fallback)",
+                "provider claude-code not configured: sign a Claude Code account in from \
+                 Claude Code accounts in the iii app or the ADE (they need the tmux worker on \
+                 this engine), or provide a Claude Pro/Max OAuth credential via the \
+                 auth-credentials vault (~/.claude/.credentials.json is read as a dev fallback)",
             ),
             ConfigError::ApiKeyRejected => f.write_str(
                 "provider claude-code requires a Claude Pro/Max OAuth login (oauth::claude-code); \

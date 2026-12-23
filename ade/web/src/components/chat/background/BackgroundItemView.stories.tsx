@@ -50,7 +50,7 @@ type Story = StoryObj<typeof meta>
 /** A running shell, live: its output grows as the server prints. */
 export const ShellLive: Story = { render: (args) => <LiveShell {...args} /> }
 
-/** Stop asked: "Stopping…" until the agent ends it. */
+/** Stop asked: "Stopping" until the agent ends it. */
 export const ShellStopping: Story = {
   args: { item: { ...items.dev, state: 'stopping' } },
 }

@@ -17,7 +17,7 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   activeTraceViewId,
@@ -106,25 +106,25 @@ const FILTER_ROWS: ReadonlyArray<{
   {
     key: 'hiddenGroups',
     label: 'Hidden span groups',
-    description: 'Function groups hidden from trace detail by default.',
+    description: 'Function groups hidden in trace detail.',
     placeholder: 'harness::send',
   },
   {
     key: 'hiddenWorkers',
     label: 'Hidden workers',
-    description: 'Workers whose spans stay out of trace detail by default.',
+    description: 'Workers whose spans are hidden in trace detail.',
     placeholder: 'context-manager',
   },
   {
     key: 'shownGroups',
     label: 'Shown producer-hidden groups',
-    description: 'Groups explicitly shown even when a worker marks them hidden.',
+    description: 'Groups shown even when a worker hides them.',
     placeholder: 'worker::function',
   },
   {
     key: 'shownInternal',
     label: 'Shown internal families',
-    description: 'Internal span families explicitly revealed in trace detail.',
+    description: 'Internal span families shown in trace detail.',
     placeholder: 'session-events',
   },
 ]
@@ -188,7 +188,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       .map((worker) => ({
         worker,
         title: worker,
-        description: 'This worker is not currently registering ADE assets.',
+        description: 'Not adding anything to the ADE right now.',
         assets: 0,
       }))
     return [...workers, ...unavailable].sort((a, b) => a.title.localeCompare(b.title))
@@ -223,12 +223,12 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
 
   return (
     <div className="console-ui-form" ref={rootRef}>
-      <SettingsSection title="Server" description="Connection settings for this ADE instance.">
+      <SettingsSection title="Server">
         <SettingsList>
           <SettingsRow
             data-field="http_port"
             label="HTTP port"
-            description="Serves the ADE, injected assets, and the WebSocket proxy. Changes apply without restarting the worker."
+            description="Port the ADE serves on. No restart needed."
             meta="Use 0 to let the operating system choose an available port."
             control={
               <Input
@@ -253,7 +253,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
           <SettingsRow
             data-field="data_dir"
             label="Data directory"
-            description="Where this ADE keeps ephemeral per-instance state: the workspace tabs and panes layout (workspace.json). It changes on every click, so it stays out of the committed configuration."
+            description="Where the ADE keeps your tab and pane layout."
             meta={`Relative paths resolve against the Compose project directory. Default: ${DEFAULT_DATA_DIR}. Changes apply without restarting; a new location starts from the default layout.`}
             control={
               <Input
@@ -270,12 +270,12 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection data-field="onboarding" title="Setup" description="The first-run wizard that connects a model.">
+      <SettingsSection data-field="onboarding" title="Setup">
         <SettingsList>
           <SettingsRow
             data-field="onboarding-auto_open"
             label="Open setup on first run"
-            description="Opens the setup wizard by itself the first time a person loads this ADE, while no model is connected. Turn it off for a deployed ADE: its fresh data directory reads as a first run."
+            description="Opens setup until a model is connected. Turn off for a deployed ADE."
             meta="The command palette still opens it. III_CONSOLE_ONBOARDING_AUTO_OPEN=false in the worker's environment turns it off for one environment, whatever is set here."
             control={
               <Switch
@@ -288,16 +288,12 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        data-field="traces"
-        title="Traces"
-        description="Preferences shared by every browser connected to this ADE."
-      >
+      <SettingsSection data-field="traces" title="Traces" description="Shared by every browser on this ADE.">
         <SettingsList>
           <SettingsRow
             data-field="traces-followTurns"
             label="Follow active turns"
-            description="Automatically open the trace for a live turn in the active chat."
+            description="Opens the trace of the active chat’s live turn."
             control={
               <Switch
                 checked={typeof traces.followTurns === 'boolean' ? traces.followTurns : true}
@@ -309,7 +305,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
           <SettingsRow
             data-field="traces-activeViewId"
             label="Active saved view"
-            description="Choose the view used when the Traces pane opens."
+            description="Shown when Traces opens."
             control={
               <div className="console-ui-select-control">
                 <Select
@@ -327,7 +323,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       <SettingsSection
         data-field="traces-views"
         title="Saved trace views"
-        description="Rename or remove saved filter snapshots. View details remain unchanged."
+        description="Rename or remove saved filters."
         action={
           <Button
             type="button"
@@ -341,10 +337,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       >
         <SettingsList>
           {views.length === 0 ? (
-            <SettingsRow
-              label="No saved views"
-              description="Add a view here or save the current filters from the Traces pane."
-            />
+            <SettingsRow label="No saved views" description="Add one here or save filters from Traces." />
           ) : (
             views.map((view) => (
               <SettingsRow
@@ -381,7 +374,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       <SettingsSection
         data-field="traces-spanFilters"
         title="Span visibility"
-        description="Control which spans are hidden or explicitly revealed in trace detail."
+        description="Which spans trace detail hides or shows."
       >
         <SettingsList>
           {FILTER_ROWS.map((row) => (
@@ -407,7 +400,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       <SettingsSection
         data-field="injectableUi"
         title="Worker interface extensions"
-        description="Choose which workers can add pages, renderers, and configuration forms to the ADE. Changes apply to open tabs after saving."
+        description="Workers that can add pages and forms to the ADE."
       >
         {rows === null && loadError === null ? (
           <div className="console-ui-toggle-list" aria-hidden="true">
@@ -419,7 +412,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
           <StatusPanel variant="alert" role="alert" headline="Could not load the worker list" detail={loadError} />
         ) : null}
         {rows?.length === 0 ? (
-          <EmptyState compact title="No worker interfaces" description="No worker is currently registering ADE assets." />
+          <EmptyState compact title="No worker interfaces" description="No worker is adding anything to the ADE." />
         ) : null}
         {rows && rows.length > 0 ? (
           <SettingsList>
@@ -429,7 +422,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
                 <SettingsRow
                   key={row.worker}
                   label={row.title}
-                  description={row.description || 'Injected ADE interface'}
+                  description={row.description || 'Adds to the ADE'}
                   meta={
                     row.assets > 0 ? `${row.assets} asset${row.assets === 1 ? '' : 's'}` : 'Not currently registered'
                   }

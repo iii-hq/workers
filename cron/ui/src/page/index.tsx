@@ -4,7 +4,6 @@ import {
   Eyebrow,
   type Host,
   IconButton,
-  Input,
   List,
   type ObserveSource,
   PageBody,
@@ -15,6 +14,10 @@ import {
   PageSidebar,
   SearchField,
   SegmentedControl,
+  ShadcnTabs,
+  ShadcnTabsContent,
+  ShadcnTabsList,
+  ShadcnTabsTrigger,
   Skeleton,
   StatusPanel,
   Table,
@@ -24,15 +27,11 @@ import {
   TableHeader,
   TableRow,
   TableViewport,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from 'lucide-react'
+import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   allowScheduleCalls,
@@ -114,6 +113,23 @@ function subscribe<T>(
   }
 }
 
+/** Starting points under the empty composer: a short label, and the
+    sentence it puts in the field for the user to adjust. */
+const ROUTINE_IDEAS: ReadonlyArray<{ label: string; request: string }> = [
+  {
+    label: 'Summarize new PRs each weekday',
+    request: 'Every weekday at 9:00, summarize the pull requests opened since yesterday',
+  },
+  {
+    label: 'Check the build hourly',
+    request: 'Every hour, check the latest build and tell me only if it failed',
+  },
+  {
+    label: 'List stale branches on Mondays',
+    request: 'Every Monday at 10:00, list branches with no commits in two weeks',
+  },
+]
+
 export function CronSchedulesPage({
   host,
   panelSide = 'left',
@@ -154,7 +170,7 @@ export function CronSchedulesPage({
   const sendRequest = useRef(0)
   const inspectorRef = useRef<HTMLElement | null>(null)
   const lastFocus = useRef<HTMLElement | null>(null)
-  const composerRef = useRef<HTMLInputElement | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const openConversationRef = useRef<(sessionId: string) => void>(() => {})
 
@@ -700,34 +716,11 @@ export function CronSchedulesPage({
       <PageHeader
         icon={<Clock />}
         title="Cron"
-        description="Schedules and system observers."
+        description="Schedules and system observers"
         actions={
           <div className="cron-ui-header-actions">
-            <SearchField
-              ref={searchRef}
-              className="cron-ui-search"
-              value={query}
-              onChange={setQuery}
-              placeholder="Search schedules"
-              aria-label="Search schedules"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <IconButton
-              label="Refresh schedules"
-              onClick={() => void refreshAll()}
-              disabled={tasksLoading || observersLoading}
-            >
-              <RefreshCw
-                className={
-                  loading
-                    ? `${uiClasses.icon} ${uiClasses.spin}`
-                    : uiClasses.icon
-                }
-              />
-            </IconButton>
             <Button
-              variant="primary"
+              variant="secondary"
               size="sm"
               onClick={() => {
                 setView('tasks')
@@ -761,36 +754,95 @@ export function CronSchedulesPage({
             <div className="cron-ui-content" ref={layoutRef}>
               <form
                 className="cron-ui-composer"
+                data-disabled={sending || !model ? '' : undefined}
                 onSubmit={(event) => {
                   event.preventDefault()
                   void submitNaturalTask()
                 }}
-              >
-                <Sparkles
-                  className={`${uiClasses.icon} cron-ui-composer-icon`}
-                  aria-hidden
-                />
-                <Input
-                  ref={composerRef}
-                  data-autofocus=""
-                  value={composer}
-                  onChange={setComposer}
-                  placeholder={
-                    replacementTask
-                      ? `Describe the replacement for ${replacementTask.label ?? 'this schedule'}…`
-                      : 'Describe a routine to schedule…'
+                onPointerDown={(event) => {
+                  // The whole card is the field: a press on its padding
+                  // focuses the text, never steals focus from a chip.
+                  if (event.target === event.currentTarget) {
+                    event.preventDefault()
+                    composerRef.current?.focus()
                   }
-                  aria-label="Describe a routine to schedule"
-                  disabled={sending || !model}
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={sending || !model || composer.trim().length === 0}
-                >
-                  {sending ? 'Scheduling…' : 'Schedule'}
-                </Button>
+                }}
+              >
+                <div className="cron-ui-composer-field">
+                  <Sparkles
+                    className={`${uiClasses.icon} cron-ui-composer-icon`}
+                    aria-hidden
+                  />
+                  <textarea
+                    ref={composerRef}
+                    className="cron-ui-composer-input"
+                    data-autofocus=""
+                    rows={1}
+                    value={composer}
+                    onChange={(event) => setComposer(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === 'Enter' &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault()
+                        event.currentTarget.form?.requestSubmit()
+                      }
+                    }}
+                    placeholder={
+                      replacementTask
+                        ? `Describe the replacement for ${replacementTask.label ?? 'this schedule'}`
+                        : 'Describe a routine, and when it should run'
+                    }
+                    aria-label="Describe a routine to schedule"
+                    disabled={sending || !model}
+                  />
+                </div>
+                <div className="cron-ui-composer-foot">
+                  {composer.trim().length === 0 && !replacementTask ? (
+                    <div
+                      className="cron-ui-composer-ideas"
+                      role="group"
+                      aria-label="Example routines"
+                    >
+                      {ROUTINE_IDEAS.map((idea) => (
+                        <button
+                          key={idea.label}
+                          type="button"
+                          className="cron-ui-composer-idea"
+                          disabled={sending || !model}
+                          onClick={() => {
+                            setComposer(idea.request)
+                            window.requestAnimationFrame(() => {
+                              const field = composerRef.current
+                              if (!field) return
+                              field.focus()
+                              field.setSelectionRange(
+                                field.value.length,
+                                field.value.length,
+                              )
+                            })
+                          }}
+                        >
+                          {idea.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="cron-ui-composer-hint" aria-hidden>
+                      Enter to schedule, Shift Enter for a new line
+                    </span>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={sending || !model || composer.trim().length === 0}
+                  >
+                    {sending ? 'Scheduling' : 'Schedule'}
+                  </Button>
+                </div>
               </form>
 
               {feedback ? (
@@ -823,21 +875,51 @@ export function CronSchedulesPage({
                 />
               )}
 
-              <Tabs
+              <ShadcnTabs
                 value={view}
                 onValueChange={(value) => setView(value as View)}
               >
+                {/* One strip: the two lists on the left; finding and
+                    refreshing what they show on the right. */}
                 <div className="cron-ui-toolbar">
-                  <TabsList>
-                    <TabsTrigger value="tasks">
+                  <ShadcnTabsList variant="line" activateOnFocus>
+                    <ShadcnTabsTrigger value="tasks">
                       Schedules
                       <span className="cron-ui-count">{tasks.length}</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="observers">
+                    </ShadcnTabsTrigger>
+                    <ShadcnTabsTrigger value="observers">
                       System observers
                       <span className="cron-ui-count">{observers.length}</span>
-                    </TabsTrigger>
-                  </TabsList>
+                    </ShadcnTabsTrigger>
+                  </ShadcnTabsList>
+                  <div className="cron-ui-toolbar-tools">
+                    <SearchField
+                      ref={searchRef}
+                      className="cron-ui-search"
+                      value={query}
+                      onChange={setQuery}
+                      placeholder="Search schedules"
+                      aria-label="Search schedules"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <IconButton
+                      label="Refresh schedules"
+                      onClick={() => void refreshAll()}
+                      disabled={tasksLoading || observersLoading}
+                    >
+                      <RefreshCw
+                        className={
+                          loading
+                            ? `${uiClasses.icon} ${uiClasses.spin}`
+                            : uiClasses.icon
+                        }
+                      />
+                    </IconButton>
+                  </div>
+                </div>
+
+                <ShadcnTabsContent value="tasks" className="cron-ui-tab-content">
                   {view === 'tasks' ? (
                     <SegmentedControl
                       aria-label="Filter by status"
@@ -867,9 +949,6 @@ export function CronSchedulesPage({
                       ]}
                     />
                   ) : null}
-                </div>
-
-                <TabsContent value="tasks" className="cron-ui-tab-content">
                   {error ? (
                     <StatusPanel
                       variant="alert"
@@ -968,9 +1047,9 @@ export function CronSchedulesPage({
                       </TableFrame>
                     </TableViewport>
                   )}
-                </TabsContent>
+                </ShadcnTabsContent>
 
-                <TabsContent value="observers" className="cron-ui-tab-content">
+                <ShadcnTabsContent value="observers" className="cron-ui-tab-content">
                   {observersError ? (
                     <StatusPanel
                       variant="alert"
@@ -1040,8 +1119,8 @@ export function CronSchedulesPage({
                       </TableFrame>
                     </TableViewport>
                   )}
-                </TabsContent>
-              </Tabs>
+                </ShadcnTabsContent>
+              </ShadcnTabs>
             </div>
           )}
         </PageMain>

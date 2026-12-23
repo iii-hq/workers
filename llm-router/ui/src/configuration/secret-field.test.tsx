@@ -114,7 +114,7 @@ describe('provider keys in the router form', () => {
       />,
     )
     expect(html).toContain('type="password"')
-    expect(html).toContain('plain-text secret will be stored')
+    expect(html).toContain('secret will be stored as plain text')
   })
 
   it('shows no key field for a provider that signs in on its own', () => {

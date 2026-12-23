@@ -2,7 +2,7 @@
 
 [package]
 name = "acp-client"
-version = "0.1.7"
+version = "0.3.2"
 edition = "2024"
 publish = false
 
@@ -29,6 +29,10 @@ iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# The `@attachment(id="…")` token a person's message may carry.
+mention-contract = { path = "../crates/mention-contract" }
+# Pictures and attached files travel as base64.
+base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
@@ -46,10 +50,15 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# The terminal an agent's sign-in command runs in.
+portable-pty = "0.9.0"
 
 [dev-dependencies]
 # `start_paused` for the timing tests.
 tokio = { version = "1", features = ["test-util"] }
+# The SDK's own trace masking, run over the sign-in's answers.
+# Not `=`: the lock holds 0.27.1, which masks more.
+iii-helpers = "0.27.0"
 
 [profile.release]
 lto = "thin"

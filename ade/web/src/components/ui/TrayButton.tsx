@@ -9,7 +9,7 @@ export function Tray({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       data-slot="tray"
-      className={cn('overflow-hidden rounded-xl bg-surface', className)}
+      className={cn('overflow-hidden rounded-lg bg-surface', className)}
       {...props}
     />
   )

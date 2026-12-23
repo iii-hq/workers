@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react'
+import { Search, X } from '@iii-workers/icons'
 import * as React from 'react'
 import {
   InputGroup,
@@ -87,7 +87,8 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
             {label}
           </label>
         ) : null}
-        <InputGroup className="h-12 sm:h-9">
+        {/* In a page header it matches the header's 32px controls. */}
+        <InputGroup className="h-12 sm:h-9 sm:in-[header]:h-control-md">
           <InputGroupAddon>
             <Search aria-hidden className="text-ink-ghost" />
           </InputGroupAddon>

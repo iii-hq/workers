@@ -31,7 +31,7 @@ use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::config::WorkerConfig;
+use crate::config::{StorageAdapter, WorkerConfig};
 use crate::events::EventKind;
 use crate::runtime::{SessionBuildContext, SessionRuntime, build_runtime};
 
@@ -158,9 +158,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Session Manager",
-        "description": "Durable conversation store settings: the storage adapter (fs / bridge) \
-                        and its config, plus the default and maximum page sizes for \
-                        session::list / session::messages.",
+        "description": "Where chats are stored.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -268,7 +266,13 @@ pub async fn apply_runtime(state: &AppState, cfg: WorkerConfig) -> Result<(), St
         // reads per call. No store/sink rebuild, no resync.
         let next = Arc::new(cfg);
         *state.ctx.config_cell.write().await = next.clone();
-        state.runtime.write().await.config = next;
+        let mut rt = state.runtime.write().await;
+        // The fs index cache budget is outside the signature: it changes
+        // on the live store, never through a second one over the same files.
+        if let (StorageAdapter::Fs(fs_cfg), Some(fs_store)) = (&next.adapter, &rt.fs_store) {
+            fs_store.set_index_cache_bytes(fs_cfg.index_cache_bytes());
+        }
+        rt.config = next;
         tracing::info!("session-manager list limits reloaded (adapter unchanged)");
         return Ok(());
     }
@@ -563,7 +567,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::config::{BridgeBackendConfig, FsBackendConfig, StorageAdapter};
+    use crate::config::{BridgeBackendConfig, FsBackendConfig};
     use crate::events::recording::RecordingDeliverer;
     use crate::events::{Emitter, ON_DELETED_FN};
     use crate::store::counting::CountingStore;
@@ -595,6 +599,7 @@ mod tests {
         WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: data_dir.display().to_string(),
+                ..FsBackendConfig::default()
             }),
             ..WorkerConfig::default()
         }
@@ -620,6 +625,31 @@ mod tests {
             WorkerConfig::default().default_list_limit + 7,
             "the shared snapshot the service reads must reflect the new limit"
         );
+    }
+
+    /// A change of `index_cache_mb` alone keeps the store: a second one
+    /// over the same `data_dir` would have its own cache and lock, so an
+    /// append still running on the old one and one on the new one could
+    /// both commit from the same leaf.
+    #[tokio::test]
+    async fn index_cache_only_change_keeps_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = fs_state(tmp.path());
+        let store_before = state.runtime.read().await.store.clone();
+
+        let mut cfg = fs_config(tmp.path());
+        if let StorageAdapter::Fs(fs) = &mut cfg.adapter {
+            fs.index_cache_mb = 3;
+        }
+        apply_runtime(&state, cfg).await.expect("budget reload");
+
+        let store_after = state.runtime.read().await.store.clone();
+        assert!(
+            Arc::ptr_eq(&store_before, &store_after),
+            "store must NOT be rebuilt on an index_cache_mb-only change"
+        );
+        let fs_store = state.runtime.read().await.fs_store.clone().unwrap();
+        assert_eq!(fs_store.index_cache_budget(), 3 * 1024 * 1024);
     }
 
     #[tokio::test]

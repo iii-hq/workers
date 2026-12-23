@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "iii live view",
+  "description": "Streams the iii browser worker's tabs to the console over WebRTC and carries the viewer's input back. Loaded by the worker into its own Chromium only.",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqpeS/z/6coqfUB0n5gmg/3tZazWzcKk8+V9qKOSz3HO6aPIU5/xMrUr7uDWuXzxfDh5kXhdgBeTgUFmgw8MqEZ6n+l/DHH/FYTXzrsGOIVxohSwsPfmp35HIEYO96tgoq3EaLVHVsATHJmrGlAEtNHDm4ztmJB+kPJbB2u5ZULxYmcoKnNUYqASi9hfpPkc7g5radla+qDcQxIiTr+PLkdmVPj6u/5bvt7uqoOHRioQi6IEMfZ/qjVeRlJ1dwuRNif3SZSORfwXeOljTRpP/e0Y6rINtC5ZsuDOTt86PfEnqlY0/h644SKezn14Yl/PrdHcbO3H+QMzsH4Z8+7jOwIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["tabCapture", "debugger", "tabs"]
+}

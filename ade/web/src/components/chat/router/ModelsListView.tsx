@@ -41,7 +41,7 @@ export function ModelsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <MetaRow>
           <span className="font-mono text-meta text-ink-ghost animate-pulse">
             listing models…
@@ -61,7 +61,7 @@ export function ModelsListView({
   const groups = groupByProvider(resp.models)
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <MetaRow>
         <StatusPill
           label={
@@ -74,7 +74,7 @@ export function ModelsListView({
         <RequestFilters provider={req?.provider} capability={req?.capability} />
       </MetaRow>
       {groups.length === 0 ? (
-        <div className="px-3 py-4 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-4 font-mono text-body text-ink-ghost">
           · catalog is empty
         </div>
       ) : (
@@ -83,7 +83,7 @@ export function ModelsListView({
             key={provider}
             className="border-b border-border last:border-b-0"
           >
-            <div className="flex items-baseline gap-2 px-3 py-1.5 bg-paper-2 border-b border-border">
+            <div className="flex items-baseline gap-2 px-3 py-1.5 border-b border-border">
               <span className="iii-ui-eyebrow">{provider}</span>
               <span className="font-mono text-meta text-ink-ghost tabular-nums">
                 {models.length}
@@ -107,7 +107,7 @@ function ModelRow({ model }: { model: RouterModel }) {
   return (
     <li className="px-3 py-2 flex flex-col gap-1">
       <div className="flex items-baseline gap-2 flex-wrap">
-        <span className="font-mono text-[12.5px] text-accent break-all">
+        <span className="font-mono text-body text-accent-ink break-all">
           {model.display_name ?? model.id}
         </span>
         {model.display_name ? (

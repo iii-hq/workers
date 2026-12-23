@@ -14,3 +14,8 @@ description: A browser on the iii bus - shared Chromium with persistent, restora
 resources:
   memory: 4096
   cpus: 2
+
+# ui-runtime runs this worker's screen in the iii app (src/native_ui.rs) for an iPhone or iPad, which run no script
+# themselves (iii-hq/app projects/worker-ui-on-engine).
+dependencies:
+  ui-runtime: "latest"

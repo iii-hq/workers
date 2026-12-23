@@ -1,0 +1,548 @@
+//! What the worker's functions do to each other: the real `github` binary
+//! over a fake `gh` that refuses what GitHub refuses, called as anybody on the
+//! bus calls it.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+#[path = "support/loopback.rs"]
+mod loopback;
+use loopback::{Engine, Worker, worker};
+
+const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
+/// The one before it, still in the pull request.
+const BEFORE: &str = "a7733e1000000000000000000000000000000000";
+
+struct Day {
+    engine: std::sync::Arc<Engine>,
+    folder: tempfile::TempDir,
+    _worker: Worker,
+}
+
+impl Day {
+    async fn new(config: Value) -> Self {
+        let engine = Engine::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let worker = worker(&engine, folder.path(), config, &[]);
+        Self {
+            engine,
+            folder,
+            _worker: worker,
+        }
+    }
+
+    async fn call(&self, function: &str, data: Value) -> Value {
+        self.engine.call(function, data).await
+    }
+
+    /// The code and the words of the error it ends with.
+    async fn refused(&self, function: &str, data: Value) -> (String, String) {
+        let error = match self.engine.ask(function, data).await {
+            Ok(answer) => panic!("{function} did it: {answer}"),
+            Err(error) => error,
+        };
+        let words = |key: &str| error[key].as_str().unwrap_or_default().to_string();
+        (words("code"), words("message"))
+    }
+
+    fn state(&self) -> PathBuf {
+        self.folder.path().join("day.json")
+    }
+
+    /// The state changes by itself, as when somebody pushes.
+    fn change(&self, with: impl FnOnce(&mut Value)) {
+        let mut state = read(&self.state());
+        with(&mut state);
+        std::fs::write(self.state(), state.to_string()).unwrap();
+    }
+
+    /// The gh runs so far.
+    fn runs(&self) -> Vec<Value> {
+        read(&self.state())["calls"].as_array().unwrap().clone()
+    }
+
+    async fn item(&self, number: u64) -> Value {
+        self.call(
+            "github::item",
+            json!({ "repo": "acme/shop", "number": number }),
+        )
+        .await
+    }
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn the(state: &mut Value, number: u64) -> &mut Value {
+    let items = state["items"].as_array_mut().unwrap();
+    items.iter_mut().find(|i| i["number"] == number).unwrap()
+}
+
+/// A commit that arrives while somebody reads.
+fn push(state: &mut Value) {
+    let item = the(state, 482);
+    item["sha"] = json!("eeeeeee");
+    item["talk"].as_array_mut().unwrap().push(json!({
+        "__typename": "PullRequestCommit", "createdAt": "2026-12-18T17:25:00Z",
+        "commit": { "oid": format!("eeeeeee{}", "0".repeat(33)), "abbreviatedOid": "eeeeeee", "messageHeadline": "One more thing",
+            "committedDate": "2026-12-18T17:25:00Z", "author": { "name": "acme-agent", "user": "acme-agent" } }
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_approved_is_the_commit_that_was_read() {
+    let day = Day::new(json!({})).await;
+    let review = |event: &str, commit: &str| json!({ "repo": "acme/shop", "number": 482, "event": event, "body": "Seen", "commit_sha": commit });
+    day.item(482).await;
+    // One that was never there, and one that is no longer the newest.
+    for commit in ["0".repeat(40).as_str(), BEFORE] {
+        for event in ["approve", "request-changes"] {
+            let (code, words) = day
+                .refused("github::pr::review", review(event, commit))
+                .await;
+            assert_eq!(code, "head_moved", "{words}");
+            assert!(
+                words.contains("acme/shop#482") && words.contains("9f2c1ab"),
+                "{words}"
+            );
+        }
+    }
+    let item = day.item(482).await;
+    assert_eq!(item["pull"]["my_review"], Value::Null);
+    // A comment stays on the code it was written on.
+    day.call("github::pr::review", review("comment", BEFORE))
+        .await;
+    day.call("github::pr::review", review("approve", HEAD))
+        .await;
+    let mine = &day.item(482).await["pull"]["my_review"];
+    assert_eq!(
+        (&mine["approved"], &mine["older"]),
+        (&json!(true), &json!(false))
+    );
+    let reviews: Vec<Value> = the(&mut read(&day.state()), 482)["talk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["__typename"] == "PullRequestReview" && t["author"] == "ana")
+        .map(|t| t["commit"]["oid"].clone())
+        .collect();
+    assert_eq!(reviews, [BEFORE, HEAD]);
+    // Nobody named a commit: as before, the newest one.
+    day.change(push);
+    let any = json!({ "repo": "acme/shop", "number": 482, "event": "approve" });
+    day.call("github::pr::review", any).await;
+    // The merge says it the same way.
+    let merge = json!({ "repo": "acme/shop", "number": 482, "method": "squash", "auto": true, "head_sha": HEAD });
+    let (code, _) = day.refused("github::pr::merge", merge).await;
+    assert_eq!(code, "head_moved");
+    assert_eq!(day.item(482).await["card"]["state"], "OPEN");
+}
+
+/// gh merges whatever is there when it is given an empty commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_that_is_not_whole_is_refused() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    let before = day.runs().len();
+    for sha in ["", "9f2c1ab", "HEAD"] {
+        for (function, more) in [
+            (
+                "github::pr::merge",
+                json!({ "method": "squash", "head_sha": sha }),
+            ),
+            (
+                "github::pr::review",
+                json!({ "event": "approve", "commit_sha": sha }),
+            ),
+            (
+                "github::pr::review",
+                json!({ "event": "comment", "body": "x", "commit_sha": sha }),
+            ),
+        ] {
+            let mut data = json!({ "repo": "acme/shop", "number": 482 });
+            data.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let (code, words) = day.refused(function, data).await;
+            assert_eq!(code, "invalid_commit", "{function} {sha}: {words}");
+        }
+    }
+    assert_eq!(day.runs().len(), before, "gh was asked: {:?}", day.runs());
+}
+
+/// Its author sends it to another branch while somebody reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_goes_into_the_branch_that_was_read() {
+    let day = Day::new(json!({})).await;
+    let item = day.item(482).await;
+    assert_eq!(item["pull"]["base"], "main");
+    day.change(|s| the(s, 482)["base"] = json!("production"));
+    let merge = |base: &str| json!({ "repo": "acme/shop", "number": 482, "method": "squash", "auto": true, "head_sha": HEAD, "base": base });
+    let (code, words) = day.refused("github::pr::merge", merge("main")).await;
+    assert_eq!(code, "base_moved");
+    assert!(
+        words.contains("acme/shop#482") && words.contains("production"),
+        "{words}"
+    );
+    assert!(
+        !day.runs().iter().any(|r| r[1] == "merge"),
+        "{:?}",
+        day.runs()
+    );
+    day.call("github::pr::merge", merge("production")).await;
+    assert_eq!(day.item(482).await["pull"]["auto_method"], "squash");
+}
+
+/// Everything as long as GitHub takes it: more than one answer of gh may have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_longest_conversation_is_still_read() {
+    let day = Day::new(json!({})).await;
+    day.item(478).await;
+    let long = "w".repeat(65_536);
+    day.change(|s| {
+        let item = the(s, 482);
+        let said = |n: usize| {
+            json!({ "__typename": "IssueComment", "fullDatabaseId": (9_000 + n).to_string(), "author": "leo", "body": long,
+                "createdAt": "2026-12-18T17:07:00Z", "isMinimized": false, "minimizedReason": null })
+        };
+        item["talk"] = json!((0..80).map(said).collect::<Vec<_>>());
+        let thread = item["threads"][0].clone();
+        let of = |n: usize| {
+            let mut t = thread.clone();
+            let one = t["comments"][0].clone();
+            t["comments"] = json!((0..30).map(|c| {
+                let mut one = one.clone();
+                one["fullDatabaseId"] = json!((20_000 + n * 100 + c).to_string());
+                one["body"] = json!(long);
+                one
+            }).collect::<Vec<_>>());
+            t
+        };
+        item["threads"] = json!((0..10).map(of).collect::<Vec<_>>());
+    });
+    let ask = |more: Value| {
+        let mut data = json!({ "repo": "acme/shop", "number": 482, "fresh": true });
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        data
+    };
+    let mut before = json!({});
+    let mut found = Vec::new();
+    loop {
+        let item = day.call("github::item", ask(before)).await;
+        assert_eq!(item["card"]["number"], 482);
+        for e in item["talk"].as_array().unwrap().iter().rev() {
+            found.extend(e["id"].as_u64().filter(|_| e["kind"] == "comment"));
+        }
+        if item["earlier"].is_null() {
+            break;
+        }
+        before = json!({ "before": item["earlier"] });
+    }
+    assert_eq!(found, (9_000..9_080).rev().collect::<Vec<u64>>());
+    // The threads on the code: the start of each, and how many are left out.
+    let files = day
+        .call("github::pr::files", ask(json!({ "patches": true })))
+        .await;
+    let threads = files["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 10);
+    let mut texts = 0;
+    for t in threads {
+        let comments = t["comments"].as_array().unwrap();
+        assert!(comments[0]["body"].as_str().unwrap().len() >= 1_000);
+        assert_eq!(comments.len() as u64 + t["more"].as_u64().unwrap(), 30);
+        texts += comments
+            .iter()
+            .map(|c| c["body"].as_str().unwrap().len())
+            .sum::<usize>();
+    }
+    assert!(texts <= 240_000, "{texts}");
+}
+
+/// GitHub's body is on stdout, and gh's own line has no reason in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_comes_with_githubs_reason() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    day.change(|s| the(s, 482)["author"] = json!("ana"));
+    for (event, reason) in [
+        (
+            json!({ "event": "approve" }),
+            "Can not approve your own pull request",
+        ),
+        (
+            json!({ "event": "comment", "comments": [{ "path": "no/such.ts", "line": 1, "body": "x" }] }),
+            "Pull request review thread path is invalid",
+        ),
+    ] {
+        let mut data = json!({ "repo": "acme/shop", "number": 482, "commit_sha": HEAD });
+        data.as_object_mut()
+            .unwrap()
+            .extend(event.as_object().unwrap().clone());
+        let (_, words) = day.refused("github::pr::review", data).await;
+        assert!(words.contains(reason), "{words}");
+    }
+    let dismiss =
+        json!({ "repo": "acme/shop", "number": 482, "review_id": 1, "message": "No longer" });
+    let (_, words) = day.refused("github::pr::dismiss-review", dismiss).await;
+    assert!(words.contains("Not Found"), "{words}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_that_is_not_there_is_said_in_its_place() {
+    let day = Day::new(json!({})).await;
+    let asked = json!({ "repos": ["acme/gone", "acme/shop"] });
+    let got = day.call("github::pending", asked).await;
+    let repos = got["repos"].as_array().unwrap();
+    let row = |name: &str| repos.iter().find(|r| r["repo"] == name).unwrap();
+    assert!(!row("acme/shop")["items"].as_array().unwrap().is_empty());
+    assert_eq!(row("acme/shop")["problem"], Value::Null);
+    assert_eq!(row("acme/gone")["problem"]["code"], "not_found");
+    assert_eq!(row("acme/gone")["items"], json!([]));
+    // It is not one more thing GitHub kept back from the whole list.
+    assert_eq!(got["problems"], json!([]));
+    let only = json!({ "repos": ["acme/gone"] });
+    let got = day.call("github::pending", only).await;
+    assert_eq!(got["repos"][0]["problem"]["code"], "not_found");
+    let (code, _) = day
+        .refused("github::repo::overview", json!({ "repo": "acme/gone" }))
+        .await;
+    assert_eq!(code, "not_found");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_what_writes_makes_the_lists_old() {
+    let day = Day::new(json!({})).await;
+    let reads = |runs: Vec<Value>| runs.iter().filter(|r| r[1] == "graphql").count();
+    day.call("github::pending", json!({})).await;
+    let first = reads(day.runs());
+    // An agent that looks around.
+    for args in [
+        json!(["pr", "list", "-R", "acme/shop"]),
+        json!(["auth", "status"]),
+        json!(["api", "repos/acme/shop/pulls/482"]),
+        json!(["search", "prs", "cart"]),
+    ] {
+        let _ = day
+            .engine
+            .ask("github::exec", json!({ "args": args }))
+            .await;
+    }
+    let path = json!({ "path": "repos/acme/shop/pulls/482" });
+    day.call("github::api", path).await;
+    day.call("github::pending", json!({})).await;
+    assert_eq!(reads(day.runs()), first, "nothing was written");
+    let close = json!({ "args": ["issue", "close", "478", "-R", "acme/shop"] });
+    day.call("github::exec", close).await;
+    let left = day.call("github::pending", json!({})).await;
+    assert!(
+        reads(day.runs()) > first && !left["order"].to_string().contains("478"),
+        "{}",
+        left["order"]
+    );
+}
+
+/// Each write, and what the next read says of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_write_the_next_read_is_a_new_one() {
+    let day = Day::new(json!({})).await;
+    day.change(|s| {
+        *s = json!({ "now": "2026-12-18T17:26:00Z", "labels": { "area: a, b": ["ededed", ""], "say \"hi\"": ["ededed", ""] } });
+    });
+    let on = |number: u64, more: Value| {
+        let mut data = json!({ "repo": "acme/shop", "number": number });
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        data
+    };
+    let odd = json!(["area: a, b", "say \"hi\""]);
+    for (number, function, data, place, wants) in [
+        (
+            478,
+            "github::issue::edit",
+            on(478, json!({ "add_labels": odd, "title": "Sold twice" })),
+            "/card/title",
+            json!("Sold twice"),
+        ),
+        (
+            478,
+            "github::issue::comment",
+            on(478, json!({ "body": "Mine" })),
+            "/card/comments",
+            json!(4),
+        ),
+        (
+            478,
+            "github::issue::close",
+            on(478, json!({})),
+            "/card/state",
+            json!("CLOSED"),
+        ),
+        (
+            478,
+            "github::issue::reopen",
+            on(478, json!({})),
+            "/card/state",
+            json!("OPEN"),
+        ),
+        (
+            482,
+            "github::pr::comment",
+            on(482, json!({ "body": "Mine" })),
+            "/card/comments",
+            json!(3),
+        ),
+        (
+            482,
+            "github::pr::edit",
+            on(482, json!({ "add_labels": odd, "title": "Wait for it" })),
+            "/card/title",
+            json!("Wait for it"),
+        ),
+        (
+            482,
+            "github::pr::review",
+            on(482, json!({ "event": "approve" })),
+            "/pull/my_review/approved",
+            json!(true),
+        ),
+        (
+            482,
+            "github::pr::merge",
+            on(482, json!({ "method": "squash", "auto": true })),
+            "/card/pr/auto_merge",
+            json!(true),
+        ),
+        (
+            482,
+            "github::pr::disable-auto-merge",
+            on(482, json!({})),
+            "/card/pr/auto_merge",
+            json!(false),
+        ),
+        (
+            482,
+            "github::run::rerun",
+            json!({ "repo": "acme/shop", "run_id": 482001, "failed": true }),
+            "/card/pr/checks/failed",
+            json!(0),
+        ),
+    ] {
+        let before = day.item(number).await;
+        assert_ne!(
+            before.pointer(place),
+            Some(&wants),
+            "{function} has to change {place}"
+        );
+        day.call(function, data).await;
+        let after = day.item(number).await;
+        assert_eq!(after.pointer(place), Some(&wants), "{function}");
+    }
+    for number in [478, 482] {
+        let labels = day.item(number).await["card"]["labels"].to_string();
+        assert!(
+            labels.contains("area: a, b") && labels.contains("say \\\"hi\\\""),
+            "{labels}"
+        );
+    }
+    let file = json!({ "repo": "acme/shop", "number": 482, "path": "inventory/src/sync.ts" });
+    let viewed =
+        async || day.call("github::pr::files", file.clone()).await["files"][0]["viewed"].clone();
+    assert_eq!(viewed().await, false);
+    let mut mark = file.clone();
+    mark["viewed"] = json!(true);
+    day.call("github::pr::viewed", mark).await;
+    assert_eq!(viewed().await, true);
+    // An answer in a thread, and a review taken back.
+    let thread = async || {
+        day.call(
+            "github::pr::files",
+            json!({ "repo": "acme/shop", "number": 482, "patches": true }),
+        )
+        .await["threads"][0]
+            .clone()
+    };
+    let before = thread().await;
+    let id = before["comment_id"].as_u64().unwrap();
+    let reply = json!({ "repo": "acme/shop", "number": 482, "comment_id": id, "body": "Done" });
+    day.call("github::pr::reply", reply).await;
+    let said = |t: &Value| t["comments"].as_array().unwrap().len();
+    assert_eq!(said(&thread().await), said(&before) + 1);
+    let mine = day.item(482).await["pull"]["my_review"]["id"].clone();
+    let dismiss =
+        json!({ "repo": "acme/shop", "number": 482, "review_id": mine, "message": "Not yet" });
+    day.call("github::pr::dismiss-review", dismiss).await;
+    assert_eq!(day.item(482).await["pull"]["my_review"], Value::Null);
+    // What is new in the list.
+    let open = async || {
+        let got = day.call("github::repo::overview", json!({ "repo": "acme/shop" }));
+        let got = got.await;
+        (got["open_prs"].clone(), got["open_issues"].clone())
+    };
+    let (prs, issues) = open().await;
+    let more = |n: &Value| json!(n.as_u64().unwrap() + 1);
+    let new = json!({ "repo": "acme/shop", "title": "New", "body": "", "labels": odd });
+    day.call("github::issue::create", new).await;
+    assert_eq!(open().await, (prs.clone(), more(&issues)));
+    let revert = json!({ "repo": "acme/shop", "number": 475 });
+    day.call("github::pr::revert", revert).await;
+    assert_eq!(open().await, (more(&prs), more(&issues)));
+}
+
+/// `gh auth switch` changes who asks without a word to the worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_belongs_to_the_account_it_was_read_with() {
+    let day = Day::new(json!({ "token": "" })).await;
+    let active = day.folder.path().join("active-login");
+    let other = day.folder.path().join("leo.json");
+    std::fs::write(&active, day.state().to_str().unwrap()).unwrap();
+    std::fs::write(&other, r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
+    let ana = day.call("github::pending", json!({})).await;
+    assert_eq!(ana["viewer"]["login"], "ana");
+    std::fs::write(&active, other.to_str().unwrap()).unwrap();
+    // The first answer makes the state; then it is leo's.
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    day.call(
+        "github::item",
+        json!({ "repo": "acme/shop", "number": 482 }),
+    )
+    .await;
+    let mut state = read(&other);
+    state["login"] = json!("leo");
+    state["fails"] = json!("error connecting to api.github.com");
+    std::fs::write(&other, state.to_string()).unwrap();
+    // GitHub does not answer: what stands in is never another person's list.
+    let (code, _) = day.refused("github::pending", json!({})).await;
+    assert_eq!(code, "offline");
+    state["fails"] = Value::Null;
+    std::fs::write(&other, state.to_string()).unwrap();
+    let leo = day.call("github::pending", json!({})).await;
+    assert_eq!(leo["viewer"]["login"], "leo");
+}
+
+/// The switch comes between the look at whose token it is and the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_read_during_a_switch_is_not_kept_for_the_one_before() {
+    let day = Day::new(json!({ "token": "" })).await;
+    let (ana, leo) = (day.state(), day.folder.path().join("leo.json"));
+    let active = day.folder.path().join("active-login");
+    std::fs::write(&active, ana.to_str().unwrap()).unwrap();
+    day.call("github::pending", json!({})).await;
+    let mut state = read(&ana);
+    state["login"] = json!("leo");
+    std::fs::write(&leo, state.to_string()).unwrap();
+    let switch = day.folder.path().join("switch-login");
+    std::fs::write(&switch, leo.to_str().unwrap()).unwrap();
+    assert_eq!(day.item(482).await["viewer"]["login"], "leo");
+    assert!(!switch.exists(), "gh was asked as ana, and read as leo");
+    // Ana is back before what was read grows old.
+    std::fs::write(&active, ana.to_str().unwrap()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(day.item(482).await["viewer"]["login"], "ana");
+}

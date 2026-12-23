@@ -13,7 +13,7 @@ export function ConversationSkeleton({ className }: { className?: string }) {
     <div
       aria-busy="true"
       className={cn(
-        'mx-auto flex w-full max-w-[720px] flex-col gap-y-8 px-4 pt-6',
+        'mx-auto flex w-full max-w-180 flex-col gap-y-8 px-4 pt-6',
         className,
       )}
     >
@@ -42,7 +42,7 @@ function Exchange({
 }) {
   return (
     <div aria-hidden className="flex flex-col gap-y-4">
-      <Skeleton className={cn('ml-auto h-10 rounded-2xl', BAR, question)} />
+      <Skeleton className={cn('ml-auto h-10 rounded-xl', BAR, question)} />
       <div className="flex flex-col gap-y-2.5">
         {lines.map((width) => (
           <Skeleton className={cn('h-4', BAR, width)} key={width} />

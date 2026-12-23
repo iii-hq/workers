@@ -1,9 +1,10 @@
 import type { Conversation, Message } from '@/types/chat'
 
 /**
- * Session status covers model wait/reasoning/answering, tools and approvals,
- * including subagents and sessions in other workspace panels. Never infer
- * liveness from old transcript flags, armed observers or a connected socket.
+ * Session status covers model wait/reasoning/answering, function calls and
+ * approvals, including subagents and sessions in other workspace panels. Never
+ * infer liveness from old transcript flags, active observers or a connected
+ * socket.
  */
 export function hasWorkingConversation(
   conversations: readonly Pick<Conversation, 'status'>[],
@@ -29,6 +30,29 @@ export function isAwaitingAnswer(
     conversation.status === 'done' &&
     conversation.statusReason === AWAITING_ANSWER_REASON
   )
+}
+
+/**
+ * Whether the session finished its turn and a live observer will notify it
+ * (`harness::observers::waiting`): it waits on an observation, it is not
+ * idle. A working, failed or question-asking chat says that instead.
+ */
+export function isWaitingOnObserver(
+  conversation: Pick<Conversation, 'status' | 'statusReason' | 'waitingOn'>,
+): boolean {
+  return (
+    !!conversation.waitingOn &&
+    conversation.status !== 'working' &&
+    conversation.status !== 'error' &&
+    !isAwaitingAnswer(conversation)
+  )
+}
+
+/** The words for a chat waiting on its observers (the sidebar row's). */
+export function waitingOnObserverText(observers: number): string {
+  return observers === 1
+    ? 'Waiting on an observer'
+    : `Waiting on ${observers} observers`
 }
 
 /** The function id of the agent's question card. */

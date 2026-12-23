@@ -36,7 +36,7 @@ import {
   SettingsSection,
   Switch,
 } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { probe } from '../lib/capabilities'
 import { ConnectionIcon } from '../lib/connection-icons'
@@ -122,32 +122,29 @@ function fieldError(errors: ConfigFormProps['errors'], parts: readonly string[])
 }
 
 const CAPTURE_HINTS: Record<Driver, string> = {
-  postgres:
-    'Native: any client’s committed writes reach database::on-row-changed via database triggers + LISTEN/NOTIFY, carrying the changed rows’ primary keys (not their contents). The role needs DDL rights on watched tables; observers must name a table.',
-  sqlite:
-    'Native: database triggers + changelog table + filesystem watch hear every process writing the file, carrying the changed rows’ primary keys. Writers need libsqlite ≥ 3.38 (JSON built in). Observers must name a table.',
-  mysql:
-    'Native: streams the binlog as a replica — nothing installed in the schema, but the user needs GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.*; primary keys ride the events only with binlog_row_metadata=FULL.',
-  unknown: 'Set a URL first — capture support depends on the driver.',
+  postgres: 'Native catches writes from any client. The role needs DDL rights on watched tables.',
+  sqlite: 'Native catches writes from any process. Writers need SQLite 3.38 or later.',
+  mysql: 'Native reads the binlog. The user needs REPLICATION SLAVE and REPLICATION CLIENT.',
+  unknown: 'Set a URL first. Support depends on the driver.',
 }
 
 const POOL_FIELDS = [
   {
     key: 'max',
     label: 'Maximum connections',
-    description: 'Upper bound for open connections in this pool.',
+    description: 'Most connections open at once.',
     placeholder: '10',
   },
   {
     key: 'idle_timeout_ms',
     label: 'Idle timeout',
-    description: 'Close unused connections after this many milliseconds.',
+    description: 'Close unused connections after this many ms.',
     placeholder: '30000',
   },
   {
     key: 'acquire_timeout_ms',
     label: 'Acquire timeout',
-    description: 'Wait this many milliseconds for a connection before failing.',
+    description: 'How long to wait for a free connection, in ms.',
     placeholder: '5000',
   },
 ] as const
@@ -409,14 +406,14 @@ function HistorySettings({
     <SettingsSection
       className="db-cfg-history"
       title="Query history"
-      description="Per-database history is stored by the state worker. The first limit reached removes the oldest entries."
+      description="Oldest queries drop first when a limit is hit."
     >
       <SettingsList>
         <SettingsField
           id="db-cfg-history-max-entries"
           field="history_max_entries"
           label="Maximum entries"
-          description="Off at 0 (default): queries make no state call. Set above 0 to record."
+          description="0 turns history off."
           meta={`${asNumber(value.history_max_entries, DEFAULT_HISTORY_MAX_ENTRIES).toLocaleString('en-US')} entries per database`}
           error={entriesError}
           controlSize="compact"
@@ -435,7 +432,7 @@ function HistorySettings({
           id="db-cfg-history-max-bytes"
           field="history_max_bytes"
           label="Maximum storage"
-          description="Maximum JSON-serialized history size. Set 0 to disable recording."
+          description="History size limit per database. 0 turns history off."
           meta={`${asNumber(value.history_max_bytes, DEFAULT_HISTORY_MAX_BYTES).toLocaleString('en-US')} bytes per database`}
           error={bytesError}
           controlSize="compact"
@@ -464,14 +461,14 @@ export function DatabaseConfigForm(props: DatabaseConfigFormProps) {
       <div className="db-cfg">
         <SettingsSection
           title="Database configuration"
-          description="This worker configuration is provided as one opaque value. It remains unchanged until you edit it or explicitly replace it."
+          description="Set as one raw value. It stays as is until you edit or replace it."
         >
           <SettingsList>
             <OpaqueSetting
               id="db-cfg-root"
               field="configuration"
               label="Configuration value"
-              description="Edit the template as-is, or replace it with a local SQLite connection."
+              description="Edit it, or replace it with a local SQLite connection."
               value={props.value}
               error={rootError}
               replacementLabel="SQLite defaults"
@@ -714,7 +711,7 @@ function StructuredDatabaseConfigForm(props: DatabaseConfigFormProps & { rootVal
       <SettingsSection
         className="db-cfg-connections"
         title="Connections"
-        description="Each handle identifies a connection pool used by database functions."
+        description="Databases your functions can query."
         action={
           !databasesOpaque && names.length > 0
             ? addAction({ 'data-settings-deck-fallback': 'true' }, 'ghost')
@@ -727,7 +724,7 @@ function StructuredDatabaseConfigForm(props: DatabaseConfigFormProps & { rootVal
               id="db-cfg-databases"
               field="databases"
               label="Connection collection"
-              description="This configuration provides the complete database map as an opaque value. It remains unchanged until you edit it or explicitly replace it."
+              description="Set as one raw value. It stays as is until you edit or replace it."
               value={databasesValue}
               error={fieldError(props.errors, ['databases'])}
               replacementLabel="an empty collection"
@@ -738,7 +735,7 @@ function StructuredDatabaseConfigForm(props: DatabaseConfigFormProps & { rootVal
         ) : names.length === 0 ? (
           <div className="db-cfg-empty">
             <strong>No databases configured</strong>
-            <p>The worker needs at least one connection before it can start.</p>
+            <p>Add one so the worker can start.</p>
             {addAction({ 'data-settings-deck-fallback': 'true', 'data-settings-narrow-action': 'true' })}
           </div>
         ) : (
@@ -879,7 +876,7 @@ function DatabaseDetail(card: DatabaseDetailProps) {
       <SettingsSection
         className="db-cfg-detail-section"
         title="Connection payload"
-        description="This connection is provided as an opaque value and will not be coerced by the Console."
+        description="Set as one raw value. It stays as is until you edit or replace it."
         action={
           card.removable ? (
             <Button
@@ -900,7 +897,7 @@ function DatabaseDetail(card: DatabaseDetailProps) {
             id={`db-cfg-value-${card.name}`}
             field={field}
             label="Raw connection configuration"
-            description="Edit the template as-is, or explicitly replace it with a regular SQLite connection."
+            description="Edit it, or replace it with a SQLite connection."
             value={card.value}
             error={fieldError(card.errors, ['databases', card.name])}
             replacementLabel="SQLite defaults"
@@ -1163,7 +1160,6 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
       <SettingsSection
         className="db-cfg-detail-section"
         title="Connection"
-        description="Connection identity, driver, and endpoint."
         action={
           card.removable ? (
             <Button
@@ -1184,7 +1180,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
             id={fieldId('handle')}
             field={`databases.${name}.handle`}
             label="Handle"
-            description="Used as the database argument in worker functions."
+            description="The name functions use for this database."
             error={handleError}
             controlSize="full"
             renderControl={(controlProps) => (
@@ -1227,7 +1223,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
             <>
               <SettingsRow
                 label="Driver"
-                description="Inferred from the connection URL and not stored separately."
+                description="Read from the URL."
                 control={
                   <Chip tone={driver === 'unknown' ? 'warning' : 'accent'} data-field={`databases.${name}.driver`}>
                     {driver === 'unknown' && environmentUrl ? 'From environment' : DRIVER_LABELS[driver]}
@@ -1239,7 +1235,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                 id={fieldId('url')}
                 field={`databases.${name}.url`}
                 label="Connection URL"
-                description="PostgreSQL, MySQL, and SQLite URLs are supported. Credentials stay masked for network URLs."
+                description="A PostgreSQL, MySQL or SQLite URL."
                 meta={testStatus}
                 error={urlError}
                 controlSize="full"
@@ -1276,8 +1272,8 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   label="Connection fields"
                   description={
                     urlParse?.ok
-                      ? 'Split this URL into driver, host, port, user, password and database fields. A password moves to the secrets worker.'
-                      : `This URL stays a URL: ${urlParse && !urlParse.ok ? urlParse.reason : ''}`
+                      ? 'Split the URL into fields. The password moves to the secrets store.'
+                      : `Can’t split this URL: ${urlParse && !urlParse.ok ? urlParse.reason : ''}`
                   }
                   meta={convertNote ? <span className="db-cfg-warn">{convertNote}</span> : undefined}
                   control={
@@ -1301,7 +1297,6 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                 id={fieldId('driver')}
                 field={`databases.${name}.driver`}
                 label="Driver"
-                description="The database server this connection talks to."
                 error={errorAt('driver')}
                 controlSize="full"
                 renderControl={() => (
@@ -1322,24 +1317,24 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
               />
               {network ? (
                 <>
-                  {textField('host', 'Host', 'Name or address of the database server.', 'db.example.com', db.host)}
+                  {textField('host', 'Host', 'Server name or address.', 'db.example.com', db.host)}
                   {portField('port', 'Port', DEFAULT_PORTS[driver === 'mysql' ? 'mysql' : 'postgres'], db.port)}
-                  {textField('user', 'User', 'The role or account to log in as.', 'app', db.user)}
-                  {secretField('password', 'Password', 'Kept by the secrets worker; configuration holds a reference.')}
-                  {textField('database', 'Database', 'The database to open on the server.', 'app', db.database)}
+                  {textField('user', 'User', 'Account to sign in as.', 'app', db.user)}
+                  {secretField('password', 'Password', 'Kept in the secrets store.')}
+                  {textField('database', 'Database', 'Database to open.', 'app', db.database)}
                 </>
               ) : (
                 textField(
                   'database',
                   'Database file',
-                  'Path of the SQLite file on the engine host, or :memory: for a throwaway database.',
+                  'File path on the engine host, or :memory: for a temporary one.',
                   './data/app.db',
                   db.database,
                 )
               )}
               <SettingsRow
                 label="Test connection"
-                description="Opens one throwaway connection with these settings — secrets resolved, through the tunnel when one is set."
+                description="Try these settings with one connection."
                 meta={testStatus}
                 control={testButton}
               />
@@ -1349,11 +1344,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
       </SettingsSection>
 
       {card.structured ? (
-        <SettingsSection
-          className="db-cfg-detail-section"
-          title="Display"
-          description="How apps show this connection, and where its query files live."
-        >
+        <SettingsSection className="db-cfg-detail-section" title="Display">
           <SettingsList>
             <SettingsField
               id={fieldId('icon')}
@@ -1389,7 +1380,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
             {textField(
               'folder',
               'Queries folder',
-              'Absolute path on the engine host that holds this connection’s .sql files. Optional.',
+              'Optional. Absolute path to this database’s .sql files.',
               '/home/me/project/queries',
               db.folder,
             )}
@@ -1400,7 +1391,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
       <SettingsSection
         className="db-cfg-detail-section"
         title="Change capture"
-        description="Choose which writes can emit database::on-row-changed events."
+        description="Which writes trigger row-change events."
       >
         <SettingsList>
           <SettingsField
@@ -1445,18 +1436,14 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
       </SettingsSection>
 
       {showTls || tlsOpaque ? (
-        <SettingsSection
-          className="db-cfg-detail-section"
-          title="Transport security"
-          description="TLS settings remain available for network and environment-provided connection URLs."
-        >
+        <SettingsSection className="db-cfg-detail-section" title="Transport security">
           <SettingsList>
             {tlsOpaque ? (
               <OpaqueSetting
                 id={`db-cfg-tls-${name}`}
                 field={`databases.${name}.tls`}
                 label="TLS configuration"
-                description="This connection supplies the entire TLS block as an opaque value."
+                description="Set as one raw value."
                 value={tlsValue}
                 error={tlsBlockError}
                 replacementLabel="TLS defaults"
@@ -1479,7 +1466,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   label="TLS mode"
                   description={
                     tlsModes.find((m) => m.value === (asString(tls.mode) || 'require'))?.description ??
-                    'Control encryption and hostname verification for network connections.'
+                    'How strictly to encrypt and verify the server.'
                   }
                   error={tlsModeError}
                   renderControl={(controlProps) => (
@@ -1504,7 +1491,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                       id={`db-cfg-ca-${name}`}
                       field={`databases.${name}.tls.ca_cert`}
                       label="CA certificate"
-                      description="Optional bundle for private certificate authorities: a path on the engine host, or paste / upload the PEM."
+                      description="Optional. For private certificate authorities. A path, or paste or upload the PEM."
                       error={errorAt('tls', 'ca_cert')}
                       value={tls.ca_cert}
                       pathPlaceholder="/etc/ssl/private-ca.pem"
@@ -1514,7 +1501,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                       id={`db-cfg-client-cert-${name}`}
                       field={`databases.${name}.tls.client_cert`}
                       label="Client certificate"
-                      description="For servers that require mutual TLS. A path on the engine host, or paste / upload the PEM."
+                      description="For mutual TLS. A path, or paste or upload the PEM."
                       error={errorAt('tls', 'client_cert')}
                       value={tls.client_cert}
                       pathPlaceholder="/etc/ssl/client.crt"
@@ -1523,7 +1510,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                     {secretField(
                       'tls.client_key',
                       'Client key',
-                      'The client certificate’s private key, kept by the secrets worker.',
+                      'Key for the client certificate. Kept in the secrets store.',
                       true,
                     )}
                   </>
@@ -1532,7 +1519,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                     id={`db-cfg-ca-${name}`}
                     field={`databases.${name}.tls.ca_cert`}
                     label="Extra CA bundle"
-                    description="Optional path to a PEM bundle for private certificate authorities."
+                    description="Optional. A PEM bundle for private certificate authorities."
                     error={errorAt('tls', 'ca_cert')}
                     renderControl={(controlProps) => (
                       <Input
@@ -1554,8 +1541,8 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   label="Use the system trust store"
                   description={
                     driver === 'mysql'
-                      ? 'MySQL always includes its bundled public roots. This setting only changes PostgreSQL behavior.'
-                      : 'Combine native system roots with the optional CA bundle. Turn off to trust only the supplied bundle.'
+                      ? 'Only affects PostgreSQL. MySQL always trusts its bundled roots.'
+                      : 'Trust your system’s certificates as well as the CA bundle.'
                   }
                   error={tlsTrustError}
                   layout={trustNativeRaw !== undefined ? 'stacked' : 'inline'}
@@ -1617,7 +1604,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
         <SettingsSection
           className="db-cfg-detail-section"
           title="SSH tunnel"
-          description="Reach a database that only a bastion host can see. TLS still verifies the database host, not the tunnel."
+          description="Reach a database through a bastion host."
         >
           <SettingsList>
             {sshOpaque ? (
@@ -1625,7 +1612,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                 id={`db-cfg-ssh-${name}`}
                 field={`databases.${name}.ssh`}
                 label="SSH configuration"
-                description="This connection supplies the entire SSH block as an opaque value."
+                description="Set as one raw value."
                 value={sshValue}
                 error={sshBlockError}
                 replacementLabel="no tunnel"
@@ -1646,7 +1633,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                   id={fieldId('ssh-enabled')}
                   field={`databases.${name}.ssh`}
                   label="Connect through an SSH tunnel"
-                  description="The worker opens the tunnel and connects to the database host and port from the bastion."
+                  description="Connects to the database from the bastion."
                   error={sshBlockError}
                   controlSize="fit"
                   renderControl={(controlProps) => (
@@ -1669,14 +1656,14 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                 />
                 {sshOn ? (
                   <>
-                    {textField('ssh.host', 'SSH host', 'The bastion’s name or address.', '203.0.113.7', ssh.host)}
+                    {textField('ssh.host', 'SSH host', 'Bastion name or address.', '203.0.113.7', ssh.host)}
                     {portField('ssh.port', 'SSH port', DEFAULT_SSH_PORT, ssh.port)}
-                    {textField('ssh.user', 'SSH user', 'The account to log in to the bastion as.', 'ubuntu', ssh.user)}
+                    {textField('ssh.user', 'SSH user', 'Account to sign in to the bastion as.', 'ubuntu', ssh.user)}
                     {secretField('ssh.password', 'SSH password', 'Optional when a private key is set.')}
                     {secretField(
                       'ssh.private_key',
                       'Private key',
-                      'OpenSSH or PEM (RSA, ECDSA, Ed25519): paste it or upload the file.',
+                      'OpenSSH or PEM. Paste it or upload the file.',
                       true,
                     )}
                     {secretField('ssh.passphrase', 'Key passphrase', 'Only for an encrypted private key.')}
@@ -1684,7 +1671,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
                       id={fieldId('ssh-host-key')}
                       field={`databases.${name}.ssh.host_key`}
                       label="Pinned host key"
-                      description="The bastion must present this key. Empty accepts whichever key it presents."
+                      description="Only connect if the bastion shows this key. Leave empty to accept any."
                       error={errorAt('ssh', 'host_key')}
                       layout="stacked"
                       controlSize="full"
@@ -1752,11 +1739,7 @@ function StructuredDatabaseDetail(card: DatabaseDetailProps & { db: JsonObject }
         </SettingsSection>
       ) : null}
 
-      <SettingsSection
-        className="db-cfg-detail-section"
-        title="Connection pool"
-        description="Bound concurrency and how long callers wait for an available connection."
-      >
+      <SettingsSection className="db-cfg-detail-section" title="Connection pool">
         <SettingsList>
           {poolOpaque ? (
             <OpaqueSetting

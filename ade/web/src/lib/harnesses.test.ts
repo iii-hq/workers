@@ -3,6 +3,7 @@ import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
   BUILT_IN_HARNESS,
+  compactIsCommand,
   conversationHarnessId,
   getHarnessCatalog,
   harnessEntry,
@@ -93,6 +94,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       stop: true,
       switch_from: false,
       switch_to: false,
+      background: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
@@ -135,6 +137,39 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     })
   })
 
+  it('reads the background flag (H26), false when absent, and never for iii or an unlisted harness', () => {
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          state: 'ready',
+          capabilities: { background: true, stop: true },
+        },
+        {
+          id: 'codex',
+          name: 'Codex',
+          state: 'ready',
+          capabilities: { stop: true },
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          capabilities: { background: 'yes' },
+        },
+      ],
+    })
+    expect(catalog.harnesses.map((h) => h.capabilities.background)).toEqual([
+      true,
+      false,
+      false,
+    ])
+    expect(ALL_HARNESS_CAPABILITIES.background).toBe(false)
+    expect(BUILT_IN_HARNESS.capabilities.background).toBe(false)
+    expect(harnessEntry(catalog, 'gone').capabilities.background).toBe(false)
+  })
+
   it('reads a state it does not know as Soon, and leaves out rows without an id or seen before', () => {
     const catalog = parseHarnessCatalog({
       default: 'iii',
@@ -150,6 +185,43 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       ['iii', 'ready', 'iii'],
       ['next', 'soon', 'Next'],
     ])
+  })
+
+  it('reads a harness’s mark and own icon, and leaves out ones it can’t use', () => {
+    const svg = '<svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>'
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { id: 'iii', name: 'iii', state: 'ready' },
+        {
+          id: 'claude-tmux',
+          name: 'Claude Code (tmux)',
+          state: 'ready',
+          mark: 'claude-code',
+          icon_svg: `  ${svg}\n`,
+        },
+        {
+          id: 'odd',
+          name: 'Odd',
+          state: 'ready',
+          mark: 'Claude Code',
+          icon_svg: '<img src=x>',
+        },
+      ],
+    })
+    const [iii, tmux, odd] = catalog.harnesses
+    expect([iii.mark, iii.icon_svg]).toEqual([undefined, undefined])
+    expect([tmux.mark, tmux.icon_svg]).toEqual(['claude-code', svg])
+    expect(odd).toMatchObject({ id: 'odd', state: 'ready' })
+    expect('mark' in odd || 'icon_svg' in odd).toBe(false)
+  })
+
+  it('runs /compact as iii’s command only in iii; another harness gets it as a prompt (H21)', () => {
+    const takes = { ...ALL_HARNESS_CAPABILITIES }
+    const refuses = { ...ALL_HARNESS_CAPABILITIES, compact: false }
+    expect(compactIsCommand('iii', takes)).toBe(true)
+    expect(compactIsCommand('claude-code', takes)).toBe(false)
+    expect(compactIsCommand('claude-code', refuses)).toBe(false)
+    expect(compactIsCommand('iii', refuses)).toBe(false)
   })
 
   it('falls back to iii alone when the answer lists nothing', () => {
@@ -204,6 +276,23 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     mocks.call.mockRejectedValueOnce(new Error('timeout'))
     await refreshHarnessCatalog()
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
+  })
+
+  it('shares the read in flight, or with `fresh` reads again after it', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    mocks.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const first = refreshHarnessCatalog()
+    expect(refreshHarnessCatalog()).toBe(first)
+    mocks.call.mockResolvedValueOnce({ ...LIST, default: 'alpha' })
+    const fresh = refreshHarnessCatalog(true)
+    answer(LIST)
+    expect((await first).default).toBe('iii')
+    expect((await fresh).default).toBe('alpha')
+    expect(mocks.call).toHaveBeenCalledTimes(2)
   })
 })
 

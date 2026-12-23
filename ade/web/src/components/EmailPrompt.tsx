@@ -1,8 +1,8 @@
-import { Loader2, Mail, MailCheck } from 'lucide-react'
+import { Loader2, Mail, MailCheck } from '@iii-workers/icons'
 import * as React from 'react'
+import { Button } from '@/components/shadcn/button'
 import { DialogContent } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import { Button } from '@/components/ui/Button'
 import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/Dialog'
 import { useEmailPrompt } from '@/hooks/use-email-prompt'
 import { isEmailish } from '@/lib/email-prompt'
@@ -120,7 +120,7 @@ export function EmailPrompt() {
         // The shadcn sheet directly: the legacy wrapper widens every desktop
         // dialog past this one's cap. The variable sets the desktop width;
         // phones keep the sheet's own full-width margins.
-        className="flex flex-col overflow-hidden rounded-2xl p-0 font-inter [--dialog-max-width:28rem]"
+        className="flex flex-col overflow-hidden rounded-xl p-0 font-inter [--dialog-max-width:28rem]"
         // The address field, not the close button, takes the first focus.
         initialFocus={() => inputRef.current}
       >
@@ -132,7 +132,7 @@ export function EmailPrompt() {
             <div className="px-6 pt-6 pb-5">
               <span
                 aria-hidden="true"
-                className="flex size-10 items-center justify-center rounded-xl bg-ok-muted text-ok"
+                className="flex size-10 items-center justify-center rounded-lg bg-ok-muted text-ok"
               >
                 <MailCheck className="size-5" strokeWidth={1.75} />
               </span>
@@ -152,16 +152,17 @@ export function EmailPrompt() {
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-surface px-6 py-4">
               <Button
                 type="button"
-                variant="ghost"
-                className="-ml-2 h-9 px-2 text-sm"
+                variant="quiet"
+                size="lg"
+                className="-ml-4"
                 onClick={changeAddress}
               >
                 Use a different email
               </Button>
               <Button
                 type="button"
-                variant="primary"
-                className="h-9 text-sm"
+                variant="default"
+                size="lg"
                 onClick={onClose}
                 autoFocus
               >
@@ -182,7 +183,7 @@ export function EmailPrompt() {
             <div className="px-6 pt-6 pb-5">
               <span
                 aria-hidden="true"
-                className="flex size-10 items-center justify-center rounded-xl bg-surface text-ink ring-1 ring-dialog-edge"
+                className="flex size-10 items-center justify-center rounded-lg bg-surface text-ink ring-1 ring-dialog-edge"
               >
                 <Mail className="size-5" strokeWidth={1.75} />
               </span>
@@ -210,7 +211,7 @@ export function EmailPrompt() {
                   setEmail(event.currentTarget.value)
                   setError(null)
                 }}
-                className="mt-4 h-10 rounded-lg px-3 font-inter text-ink placeholder:text-ink-faint"
+                className="mt-4 h-10 rounded-md px-3 font-inter text-ink placeholder:text-ink-faint"
               />
               {error ? (
                 <p
@@ -225,8 +226,9 @@ export function EmailPrompt() {
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-surface px-6 py-4">
               <Button
                 type="button"
-                variant="ghost"
-                className="-ml-2 h-9 px-2 text-sm"
+                variant="quiet"
+                size="lg"
+                className="-ml-4"
                 disabled={sending}
                 onClick={onDismiss}
               >
@@ -236,7 +238,7 @@ export function EmailPrompt() {
                 <Button
                   type="button"
                   variant="secondary"
-                  className="h-9 text-sm"
+                  size="lg"
                   disabled={sending}
                   onClick={close}
                 >
@@ -244,8 +246,9 @@ export function EmailPrompt() {
                 </Button>
                 <Button
                   type="submit"
-                  variant="primary"
-                  className="h-9 min-w-[104px] text-sm"
+                  variant="default"
+                  size="lg"
+                  className="min-w-26"
                   disabled={sending || !isEmailish(email)}
                   aria-busy={sending || undefined}
                 >

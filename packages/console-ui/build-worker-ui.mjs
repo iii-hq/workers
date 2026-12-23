@@ -31,7 +31,7 @@ export const workerUiExternals = Object.freeze([
   'react-dom/client',
   'react/jsx-runtime',
   '@iii-dev/console-ui',
-  'lucide-react',
+  '@iii-workers/icons',
 ])
 
 /**

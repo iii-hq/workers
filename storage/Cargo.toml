@@ -2,7 +2,7 @@
 
 [package]
 name = "storage"
-version = "0.2.9"
+version = "0.3.1"
 edition = "2024"
 publish = false
 
@@ -49,11 +49,16 @@ aws-smithy-types = "1"
 gcloud-storage = "1"
 gcloud-auth = "1"
 gcloud-pubsub = "1"
+# The trait of gcloud-auth's token sources, for the calls gcloud-storage has no
+# request type for.
+token-source = "1"
 reqwest = { version = "0.12", features = ["rustls-tls", "multipart"], default-features = false }
 # =0.8.8: last axum on tokio-tungstenite 0.28, the iii-sdk major; lift when iii-sdk moves to 0.29.
 axum = { version = "=0.8.8", features = ["multipart"] }
 tower-http = { version = "0.6", features = ["cors"] }
 hmac = "0.12"
+# Content-MD5 of DeleteObjects: S3-compatible stores (MinIO) still require it.
+md-5 = "0.11"
 sha2 = "0.10"
 iii-console-ui = { path = "../crates/console-ui" }
 

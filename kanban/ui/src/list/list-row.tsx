@@ -1,6 +1,6 @@
 import { ShadcnCheckbox } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { CornerDownRight, FolderOpen, ListTree, Milestone } from 'lucide-react'
+import { CornerDownRight, Folder, ListTree, Milestone } from '@iii-workers/icons'
 import { memo } from 'react'
 import { type AgentProfile, type Column, NeedsYouMark, Pills, type TicketSummary } from '../shared'
 import { LabelList } from '../ui/label-badge'
@@ -68,7 +68,11 @@ export const ListRow = memo(function ListRow({
     >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a click guard around the checkbox, not a control */}
       <span className="kb-lrow__check" onClick={swallow} onKeyDown={swallow}>
-        <ShadcnCheckbox aria-label={`Select ${ticket.key}`} checked={selected} onCheckedChange={() => onToggle(ticket.id)} />
+        <ShadcnCheckbox
+          aria-label={`Select ${ticket.key}`}
+          checked={selected}
+          onCheckedChange={() => onToggle(ticket.id)}
+        />
       </span>
       <span className="kb-lrow__priority">
         <PriorityMenu
@@ -130,7 +134,7 @@ export const ListRow = memo(function ListRow({
         {plan.project ? (
           <span className="kb-lrow__chip" title={`Project: ${plan.project.name}`}>
             <span className="kb-project-dot" data-tone={plan.project.color ?? undefined}>
-              <FolderOpen size={16} />
+              <Folder size={16} />
             </span>
             <span className="kb-lrow__chip-text">{plan.project.name}</span>
           </span>
@@ -144,7 +148,12 @@ export const ListRow = memo(function ListRow({
       </span>
       <span className="kb-lrow__time">
         {changed ? (
-          <span aria-label="Changed since your last visit" className="kb-card__changed-dot" role="img" title="Changed since your last visit" />
+          <span
+            aria-label="Changed since your last visit"
+            className="kb-card__changed-dot"
+            role="img"
+            title="Changed since your last visit"
+          />
         ) : null}
         <time dateTime={ticket.updated_at} title={new Date(ticket.updated_at).toLocaleString()}>
           {formatRelative(ticket.updated_at, now)}

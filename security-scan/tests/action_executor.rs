@@ -464,7 +464,7 @@ async fn a_terminal_completion_of_a_later_turn_in_the_session_finishes_the_actio
 
     let response = executor.on_turn_completed(doorbell).await.unwrap();
 
-    assert!(response.woke);
+    assert!(response.advanced);
     let stored = runtime.action.lock().await.clone();
     assert_eq!(stored.status, SecurityActionStatusV1::Failed);
     assert_eq!(stored.error.unwrap().message, "boom");

@@ -46,7 +46,7 @@ export const AutocompactTokenInput = forwardRef<
         onCommit?.()
       }}
       className={cn(
-        'h-9 w-24 rounded-lg bg-muted px-3 font-mono text-sm text-foreground tabular-nums ring-1 ring-transparent outline-none transition-shadow duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:ring-alert/60',
+        'h-9 w-24 rounded-md bg-muted px-3 font-mono text-sm text-foreground tabular-nums ring-1 ring-transparent outline-none transition-shadow duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:ring-alert/60',
         className,
       )}
       {...rest}

@@ -83,8 +83,8 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain(
       'data-timeline-activity-kind="observer-registration"',
     )
-    expect(html).toContain('lucide-radio-tower')
-    expect(html).toContain('stroke-ok')
+    expect(html).toContain('data-iii-icon="radio-tower"')
+    expect(html).toContain('text-ok')
     expect(html).toContain('data-timeline-activity-kind="function"')
     expect(html).not.toContain('data-function-display-slot=""')
   })
@@ -106,6 +106,26 @@ describe('MessageList function-call groups', () => {
       'The implementation uses one shared mapper; next I will update it.',
     )
     expect(html).toContain('The update is complete.')
+  })
+
+  it('folds harness::todo calls into one checklist notice', () => {
+    const todo = (id: string): FunctionCallMessage => ({
+      ...call(id),
+      functionId: 'harness::todo',
+      input: { items: [{ label: 'A', status: 'pending' }] },
+    })
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[todo('t1'), call('c1'), todo('t2')]}
+        defaultOpenCalls
+      />,
+    )
+
+    expect(html).not.toContain('harness::todo')
+    expect(html).not.toContain('data-message-row="t1"')
+    expect(html).toContain('data-message-row="t1:checklist"')
+    expect(html).toContain('Checklist started · 1 step')
+    expect(html).toContain('data-message-row="c1"')
   })
 
   it('renders every call when groups default to expanded', () => {
@@ -181,7 +201,7 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain('Thought for')
   })
 
-  it('reveals a hidden wake pair when the landing targets its notification', () => {
+  it('reveals a hidden notification pair when the landing targets its notification', () => {
     const notification: UserMessage = {
       id: 'e_fire_obs_1_1',
       role: 'user',

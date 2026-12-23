@@ -8,14 +8,16 @@
 
 import { Button, Eyebrow, type Host } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Cpu, FileText, TriangleAlert } from 'lucide-react'
+import { Cpu, FileText, TriangleAlert } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { TokenIcon } from '../page/agent-fields'
 import type { PlanRecord } from './api'
 import {
   type Choices,
+  copyFolders,
   decisionsPayload,
   effectiveDecision,
+  folderPrefix,
   primaryLabel,
   skillFolders,
   skillLabel,
@@ -33,12 +35,14 @@ import {
   WorkerPreview,
 } from './parts'
 import { RunDone, RunProgress, useApplyRun } from './run'
-import type { Plan, PlanFile } from './types'
+import type { Plan, PlanFile, SkillTarget } from './types'
 
 export interface ReviewProps {
   host: Host
   record: PlanRecord
   onBack: () => void
+  onLater?: () => void
+  backLabel?: string
   onDiscard: () => void
   onReplanned: (plan: Plan, message: string) => void
   onOpenProfile?: (id: string) => void
@@ -53,10 +57,17 @@ export function fileBody(record: PlanRecord, sha: string | undefined): string | 
   return record.contents?.blobs[sha]
 }
 
+/** The agents found on this machine that a group's copies are for. */
+function readers(plan: Plan, target: SkillTarget | undefined): string {
+  return (target && plan[target]?.readers?.join(', ')) || ''
+}
+
 export function InstallReview({
   host,
   record,
   onBack,
+  onLater = onBack,
+  backLabel,
   onDiscard,
   onReplanned,
   onOpenProfile,
@@ -73,7 +84,8 @@ export function InstallReview({
   const { phase, run, reset } = useApplyRun(host, plan, onReplanned)
   const blocked = plan.blocking.length > 0
   const agents = plan.files.filter((f) => f.kind === 'agent')
-  const folders = useMemo(() => skillFolders(plan.files), [plan.files])
+  const copies = useMemo(() => copyFolders(plan), [plan])
+  const folders = useMemo(() => skillFolders(plan.files, copies), [plan.files, copies])
   const skillCount = plan.files.length - agents.length
   const workers = plan.workers.filter((w) => w.range)
 
@@ -114,7 +126,7 @@ export function InstallReview({
 
   return (
     <div className="dir-ui-kit-screen">
-      <PlanHeader title={title} plan={plan} onBack={onBack} />
+      <PlanHeader title={title} plan={plan} backLabel={backLabel} onBack={onBack} />
       <div className="dir-ui-kit-scroll">
         {notice ? <p className="dir-ui-kit-notice">{notice}</p> : null}
         {blocked ? (
@@ -160,10 +172,13 @@ export function InstallReview({
             </Eyebrow>
             <div className={uiClasses.list}>
               {folders.map((group) => (
-                <div key={group.folder || 'root'} className="dir-ui-kit-folder">
+                <div key={`${group.target ?? ''} ${group.folder}`} className="dir-ui-kit-folder">
                   {group.folder ? (
                     <div className="dir-ui-kit-folder-head">
-                      {group.folder}/ <span className="dir-ui-kit-fine">({group.files.length})</span>
+                      {folderPrefix(group.folder)} <span className="dir-ui-kit-fine">({group.files.length})</span>
+                      {readers(plan, group.target) ? (
+                        <div className="dir-ui-kit-fine">for {readers(plan, group.target)}</div>
+                      ) : null}
                     </div>
                   ) : null}
                   {group.files.map((f) => (
@@ -172,7 +187,11 @@ export function InstallReview({
                       selected={selected?.type === 'file' && selected.path === f.path}
                       onClick={() => setSelected({ type: 'file', path: f.path })}
                       icon={<FileText />}
-                      label={group.folder ? skillLabel(f).slice(group.folder.length + 1) : skillLabel(f)}
+                      label={
+                        group.folder
+                          ? skillLabel(f, copies).slice(folderPrefix(group.folder).length)
+                          : skillLabel(f, copies)
+                      }
                       warn={!!f.collision}
                     />
                   ))}
@@ -229,7 +248,7 @@ export function InstallReview({
         </Button>
         <span className="dir-ui-kit-foot-gap" />
         <span className="dir-ui-kit-fine">expires {new Date(plan.expires_at).toLocaleString()}</span>
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onLater}>
           Not now
         </Button>
         {blocked ? null : (

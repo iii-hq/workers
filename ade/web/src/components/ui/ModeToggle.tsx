@@ -1,7 +1,11 @@
 import type * as React from 'react'
 import { ToggleGroup, ToggleGroupItem } from '@/components/shadcn/toggle-group'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { cn } from '@/lib/utils'
-import { Hint } from './Hint'
 import { TabIconSlot } from './TabIcon'
 
 export interface SegmentedControlOption<T extends string> {
@@ -77,7 +81,8 @@ export function SegmentedControl<T extends string>({
             data-selected={active || undefined}
             className={cn(
               'text-muted-foreground aria-pressed:text-foreground',
-              joined && 'aria-pressed:bg-background aria-pressed:shadow-sm',
+              joined &&
+                'aria-pressed:bg-background aria-pressed:shadow-sm dark:aria-pressed:bg-input/30',
               itemClassName,
               active && activeItemClassName,
             )}
@@ -90,9 +95,10 @@ export function SegmentedControl<T extends string>({
         )
         if (!renderIconOnly) return item
         return (
-          <Hint key={opt.value} label={opt.label}>
-            {item}
-          </Hint>
+          <Tooltip key={opt.value}>
+            <TooltipTrigger render={item} />
+            <TooltipContent side="bottom">{opt.label}</TooltipContent>
+          </Tooltip>
         )
       })}
     </ToggleGroup>

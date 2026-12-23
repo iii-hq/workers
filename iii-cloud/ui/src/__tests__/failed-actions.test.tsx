@@ -37,7 +37,7 @@ describe('one row of actions for a failed deployment', () => {
   it('a missing variable: "Set X" leads, the retry is beside it, on the failure page and on the Next card', async () => {
     await board('next-diagnosis', { ...ctx(diag.context) })
     await settle()
-    const head = el.querySelector('.iii-cloud-rec-head')
+    const head = el.querySelector('.cl-pagehead-actions')
     expect(row(head)).toEqual(['Set REDIS_URL in dev', 'Retry #8', 'Do it for me'])
     expect(btn('Set REDIS_URL in dev')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('secondary')
@@ -49,7 +49,7 @@ describe('one row of actions for a failed deployment', () => {
   it('once the variable is set the retry leads and the agent is secondary; its Retry opens the dialog', async () => {
     await board('next-diagnosis', {}, withCloud(names('REDIS_URL')))
     await settle()
-    const head = el.querySelector('.iii-cloud-rec-head')
+    const head = el.querySelector('.cl-pagehead-actions')
     expect(row(head)).toEqual(['Retry #8', 'Fix with your agent'])
     expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('secondary')
@@ -62,7 +62,7 @@ describe('one row of actions for a failed deployment', () => {
   it('another cause: the agent, the logs and the retry, as the Next card has them', async () => {
     await board('next-diagnosis', { ...ctx(diag.context) }, withCloud(other()))
     await settle()
-    expect(row(el.querySelector('.iii-cloud-rec-head'))).toEqual(['Fix with your agent', "Read #8's logs", 'Retry #8'])
+    expect(row(el.querySelector('.cl-pagehead-actions'))).toEqual(['Fix with your agent', "Read #8's logs", 'Retry #8'])
     expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('primary')
     await click(btn('Retry #8'))
     await settle()

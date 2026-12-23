@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
@@ -123,7 +124,12 @@ pub(crate) async fn state_set(
     value: Value,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope) || matches!(scope, crate::ask_store::SCOPE | IDEM_SCOPE) {
+    if is_deletion_scope(scope)
+        || matches!(
+            scope,
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+        )
+    {
         for _ in 0..8 {
             let current = state_get(iii, scope, key, timeout_ms).await?;
             if cas_value(
@@ -164,7 +170,12 @@ pub(crate) async fn state_delete(
     key: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope) || matches!(scope, crate::ask_store::SCOPE | IDEM_SCOPE) {
+    if is_deletion_scope(scope)
+        || matches!(
+            scope,
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+        )
+    {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
     }
     run_hidden(
@@ -237,6 +248,10 @@ pub async fn put_turn(
     let written =
         set_retrying_timeout(iii, TURN_SCOPE, &record.session_id, value, timeout_ms).await;
     mark_turn_changed(&record.session_id);
+    match &written {
+        Ok(()) => conversations::note(iii, record),
+        Err(_) => conversations::doubt(iii, conversations::Kind::Iii, &record.session_id),
+    }
     written
 }
 
@@ -256,6 +271,97 @@ async fn set_retrying_timeout(
         }
         other => other,
     }
+}
+
+/// Persist a terminal turn record ([`put_turn`]) and, only when the write
+/// timed out, read the record back once: the write may have committed with
+/// its acknowledgement lost, and the finalizer must not fail over a record
+/// that is already stored ([`confirm_terminal_write`]).
+pub async fn put_terminal_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let written = put_turn(iii, record, timeout_ms).await;
+    confirm_terminal_write(record, written, || {
+        get_turn_unhydrated(iii, &record.session_id, timeout_ms)
+    })
+    .await
+}
+
+/// Settle the outcome of a terminal write. A success or a rejection (any
+/// error but a timeout) returns as it is, with no read. A timeout reads the
+/// record back once through `read_back`: it is a success when the stored
+/// record equals `record` in the form the store keeps ([`stored_form`]), and
+/// the original error otherwise (no record, a different one, a failed read,
+/// or a `record` that does not survive the store's round trip).
+pub(crate) async fn confirm_terminal_write<F, Fut>(
+    record: &TurnRecord,
+    written: Result<(), HarnessError>,
+    read_back: F,
+) -> Result<(), HarnessError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<TurnRecord>, HarnessError>>,
+{
+    settle_terminal_write(record, written, read_back, stored_form).await
+}
+
+/// [`confirm_terminal_write`], with `expected` computing the stored form of
+/// the written record.
+async fn settle_terminal_write<F, Fut>(
+    record: &TurnRecord,
+    written: Result<(), HarnessError>,
+    read_back: F,
+    expected: fn(&TurnRecord) -> Option<Value>,
+) -> Result<(), HarnessError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<TurnRecord>, HarnessError>>,
+{
+    let error = match written {
+        Err(error) if is_timeout(&error) => error,
+        other => return other,
+    };
+    let confirmed = match read_back().await {
+        Ok(Some(stored)) => match (stored_form(&stored), expected(record)) {
+            (Some(stored), Some(expected)) => stored == expected,
+            _ => false,
+        },
+        Ok(None) => false,
+        Err(read_error) => {
+            tracing::warn!(session_id = %record.session_id, error = %read_error, "could not read back a timed-out terminal write");
+            false
+        }
+    };
+    if !confirmed {
+        return Err(error);
+    }
+    tracing::warn!(session_id = %record.session_id, %error, "terminal write timed out but its record is stored");
+    Ok(())
+}
+
+/// A turn record as the store keeps it, serialized: prompt texts moved to
+/// their refs ([`dehydrate`]), passed once through JSON text as the write and
+/// its readback carry it (a float can change on its first text round trip, so
+/// it compares as the readback returns it), then put through the same steps
+/// as a write and its readback ([`stored_round_trip`]), so the fields serde
+/// never writes (such as `recall_context`) and the optional fields set to
+/// `null` (read back as absent) are gone. `None` when it does not survive that.
+fn stored_form(record: &TurnRecord) -> Option<Value> {
+    let mut stored = record.clone();
+    dehydrate(&mut stored);
+    let text = serde_json::to_string(&stored).ok()?;
+    stored_round_trip(serde_json::from_str(&text).ok()?)
+}
+
+/// A serialized turn record after the store's round trip: refs moved into
+/// their text fields ([`refs_to_stored`]), parsed back ([`parse_stored_turn`])
+/// and serialized again. `None` when it does not parse to a record.
+fn stored_round_trip(mut value: Value) -> Option<Value> {
+    refs_to_stored(&mut value);
+    let parsed = parse_stored_turn(&mut value).ok()??;
+    serde_json::to_value(&parsed).ok()
 }
 
 /// Frozen prompt and skill-index bodies, content-addressed: the key is
@@ -517,7 +623,7 @@ pub(crate) fn is_lost_prompt_body(error: &HarnessError) -> bool {
 /// Whether a state error is the caller-side invocation timeout (the SDK's
 /// wording, carried through [`state_set`]'s error mapping). String-matched
 /// because `HarnessError::State` flattens the SDK error to text.
-fn is_timeout(error: &HarnessError) -> bool {
+pub(crate) fn is_timeout(error: &HarnessError) -> bool {
     error.to_string().contains("timed out")
 }
 
@@ -528,6 +634,10 @@ pub async fn delete_turn(
 ) -> Result<(), HarnessError> {
     let deleted = state_delete(iii, TURN_SCOPE, session_id, timeout_ms).await;
     mark_turn_changed(session_id);
+    match &deleted {
+        Ok(()) => conversations::forget(iii, conversations::Kind::Iii, session_id),
+        Err(_) => conversations::doubt(iii, conversations::Kind::Iii, session_id),
+    }
     deleted
 }
 
@@ -555,10 +665,16 @@ pub async fn list_turns(iii: &IIIClient, timeout_ms: u64) -> Result<TurnListing,
     let mut listing = TurnListing {
         records: Vec::with_capacity(keys.len()),
         unparsed_refs: BTreeSet::new(),
+        unparsed: Vec::new(),
     };
     for key in keys {
-        let record = read_listed_turn(iii, &key, timeout_ms, &mut listing.unparsed_refs).await?;
-        listing.records.extend(record);
+        match read_listed_turn(iii, &key, timeout_ms).await? {
+            Ok(record) => listing.records.extend(record),
+            Err(raw) => {
+                digests_in(&raw, &mut listing.unparsed_refs);
+                listing.unparsed.push(unparsed_turn(&key, &raw));
+            }
+        }
     }
     Ok(listing)
 }
@@ -572,23 +688,39 @@ pub struct TurnListing {
     /// a newer record shape. That build reads them again, so their bodies are
     /// still in use.
     pub unparsed_refs: BTreeSet<String>,
+    /// Those records, in what tells whether an account's folder may go.
+    pub(crate) unparsed: Vec<conversations::Turn>,
 }
 
 /// One listed key's record. `None` when the key was deleted after it was
-/// listed (null, skipped silently) or the record no longer parses (warned,
-/// its digests added to `unparsed_refs`), as `parse_list` skips it.
+/// listed (null, skipped silently); as stored when it no longer parses
+/// (warned).
 async fn read_listed_turn(
     iii: &IIIClient,
     key: &str,
     timeout_ms: u64,
-    unparsed_refs: &mut BTreeSet<String>,
-) -> Result<Option<TurnRecord>, HarnessError> {
+) -> Result<Result<Option<TurnRecord>, Value>, HarnessError> {
     let mut value = state_get(iii, TURN_SCOPE, key, timeout_ms).await?;
-    Ok(parse_stored_turn(&mut value).unwrap_or_else(|e| {
+    Ok(parse_stored_turn(&mut value).map_err(|e| {
         tracing::warn!(session_id = %key, error = %e, "skipping unparseable turn record");
-        digests_in(&value, unparsed_refs);
-        None
+        value
     }))
+}
+
+/// The stored record of a session, in what counts for its account.
+pub(crate) async fn stored_turn(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<conversations::Turn>, HarnessError> {
+    Ok(match read_listed_turn(iii, session_id, timeout_ms).await? {
+        Ok(record) => record.as_ref().map(conversations::Turn::from),
+        Err(raw) => Some(unparsed_turn(session_id, &raw)),
+    })
+}
+
+fn unparsed_turn(session_id: &str, raw: &Value) -> conversations::Turn {
+    conversations::Turn::unparsed(conversations::Kind::Iii, session_id, raw)
 }
 
 /// The orphan redrive's read: only what changed since its last pass. Every
@@ -626,7 +758,10 @@ pub async fn read_changed_turns(
             if view.get(&key) == Some(&false) && !changed.contains(&key) {
                 continue;
             }
-            let record = read_listed_turn(iii, &key, timeout_ms, &mut BTreeSet::new()).await?;
+            let record = read_listed_turn(iii, &key, timeout_ms)
+                .await?
+                .ok()
+                .flatten();
             view.insert(key, record.as_ref().is_some_and(TurnRecord::awaits_step));
             records.extend(record);
         }
@@ -875,7 +1010,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 10] = [
+const PRIVATE_SCOPES: [&str; 11] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -890,6 +1025,9 @@ const PRIVATE_SCOPES: [&str; 10] = [
     // Foreign turn records: a public state write could start or end a turn
     // that another harness runs.
     crate::functions::ext_turn::SCOPE,
+    // The turn loop is its only writer and the list is re-told to the model,
+    // so an agent's public state call must not reach it.
+    crate::todo::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -987,11 +1125,19 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
+    /// When a person's own message was queued, in ms; absent on any other row.
+    /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
+    /// message that came with or after a stop from one that waited before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_at: Option<i64>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_opts: Option<crate::functions::ext_turn::TurnOpts>,
+    /// The person said it aloud, in a side chat: what its send said of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     pub queued_at: i64,
 }
 
@@ -1037,6 +1183,60 @@ pub async fn delete_queued(
     state_delete(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await
 }
 
+/// Swap a queued row for `next` (`None` takes it out) only while it is
+/// still `current`: a drain delivering it and the console pulling it back
+/// for an edit should not both win, so an edited message is not also sent in
+/// its original form, and nothing writes back a row already delivered.
+/// `false` when the row is gone or was changed since it was read.
+pub async fn swap_queued(
+    iii: &IIIClient,
+    current: &QueuedMessage,
+    next: Option<&QueuedMessage>,
+    timeout_ms: u64,
+) -> Result<bool, HarnessError> {
+    let Some(_guard) = claim_queued(iii, current, timeout_ms).await? else {
+        return Ok(false);
+    };
+    match next {
+        Some(row) => enqueue_message(iii, row, timeout_ms).await?,
+        None => delete_queued(iii, &current.session_id, &current.id, timeout_ms).await?,
+    }
+    Ok(true)
+}
+
+/// Serialize a drain with edits to the same row, without taking the turn
+/// lock (the drain can already hold it). Keep the row in state until the
+/// append succeeds. Dropping the guard on cancellation leaves it for retry.
+/// Like the turn lock this coordinates only a single harness process. The
+/// public queue scope has no compare-and-set across processes.
+pub(crate) async fn claim_queued(
+    iii: &IIIClient,
+    current: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<crate::locks::LockGuard>, HarnessError> {
+    static ROWS: std::sync::LazyLock<crate::locks::SessionLocks> =
+        std::sync::LazyLock::new(crate::locks::SessionLocks::new);
+    let key = queue_key(&current.session_id, &current.id);
+    let guard = ROWS.guard(&key).await;
+    let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
+    if stored.is_null() {
+        return Ok(None);
+    }
+    // Compared as rows, not bytes: what is stored need not match a row read
+    // and serialized again (defaults, absent fields).
+    let canonical = |value: &Value| {
+        serde_json::from_value::<QueuedMessage>(value.clone())
+            .ok()
+            .and_then(|row| serde_json::to_value(row).ok())
+    };
+    let wanted = serde_json::to_value(current)
+        .map_err(|e| HarnessError::State(format!("queued message serialize: {e}")))?;
+    if canonical(&stored) != Some(wanted) {
+        return Ok(None);
+    }
+    Ok(Some(guard))
+}
+
 fn queue_key(session_id: &str, id: &str) -> String {
     format!("{session_id}:{id}")
 }
@@ -1064,6 +1264,23 @@ pub async fn put_idem(
     let value = serde_json::to_value(record)
         .map_err(|e| HarnessError::State(format!("idem record serialize: {e}")))?;
     state_set(iii, IDEM_SCOPE, key, value, timeout_ms).await
+}
+
+/// Note the keys of `sends` before what holds them goes: a turn record that
+/// another replaces, a queue row. The send itself does it when it returns, so
+/// only one the harness died in is missing. Best effort, as there.
+pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms: u64) {
+    for send in sends {
+        let Some(key) = crate::ids::idem_key_of(&send.entry_id) else {
+            continue;
+        };
+        if matches!(get_idem(iii, &key, timeout_ms).await, Ok(Some(_))) {
+            continue;
+        }
+        if let Err(error) = put_idem(iii, &key, send, timeout_ms).await {
+            tracing::warn!(session_id = %send.session_id, %error, "could not note a send's idempotency key");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1373,6 +1590,263 @@ mod tests {
         )));
     }
 
+    fn timed_out() -> HarnessError {
+        HarnessError::State("state::set harness_turn/s_1: invocation timed out".into())
+    }
+
+    fn failed_turn() -> TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.status = crate::types::turn::TurnStatus::Failed;
+        record.result_error = Some("provider failed".into());
+        record
+    }
+
+    /// Runs [`confirm_terminal_write`] with a readback that answers `readback`,
+    /// and counts how many times it was read.
+    async fn confirm_with(
+        record: &TurnRecord,
+        written: Result<(), HarnessError>,
+        readback: Result<Option<TurnRecord>, HarnessError>,
+    ) -> (Result<(), HarnessError>, usize) {
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = confirm_terminal_write(record, written, || {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { readback }
+        })
+        .await;
+        (outcome, reads.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn terminal_write_lost_ack_is_reconciled_without_another_write() {
+        let record = failed_turn();
+        let (outcome, reads) =
+            confirm_with(&record, Err(timed_out()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1, "exactly one readback");
+    }
+
+    #[tokio::test]
+    async fn terminal_write_ignores_fields_the_store_never_keeps() {
+        let mut record = failed_turn();
+        record.recall_context = Some(json!({ "text": "what the user said" }));
+        record.options.system_prompt = Some("system prompt body".into());
+        record.options.skill_context = Some(crate::types::turn::SkillContext {
+            filter: None,
+            baseline: Some("skill index body".into()),
+            baseline_ref: None,
+        });
+        // What the store holds after `put_turn`, read back as `get_turn_unhydrated` does.
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let mut value = serde_json::to_value(&stored).unwrap();
+        refs_to_stored(&mut value);
+        let readback = parse_stored_turn(&mut value).unwrap().unwrap();
+        assert_eq!(readback.recall_context, None);
+        assert_eq!(readback.options.system_prompt, None);
+        assert_ne!(
+            readback, record,
+            "the stored form differs from the written record"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    /// What the store holds after `put_turn` writes `record`, read back as
+    /// `get_turn_unhydrated` does.
+    fn stored_readback(record: &TurnRecord) -> TurnRecord {
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let mut value = serde_json::to_value(&stored).unwrap();
+        refs_to_stored(&mut value);
+        parse_stored_turn(&mut value).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_whose_result_is_null() {
+        let mut record = failed_turn();
+        record.result = Some(Value::Null);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.result, None,
+            "the store reads a null result back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_null_option_metadata() {
+        let mut record = failed_turn();
+        record.options.metadata = Some(Value::Null);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.options.metadata, None,
+            "the store reads null metadata back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_null_held_arguments() {
+        let mut record = failed_turn();
+        let mut call: crate::types::turn::CallCheckpoint =
+            serde_json::from_value(json!({ "state": "done" })).unwrap();
+        call.held_arguments = Some(Value::Null);
+        record.calls.insert("call_1".into(), call);
+        let readback = stored_readback(&record);
+        assert_eq!(
+            readback.calls["call_1"].held_arguments, None,
+            "the store reads null held arguments back as absent"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    /// What the store holds after `put_turn` writes `record`, carried as JSON
+    /// text the way the write and its readback carry it.
+    fn text_readback(record: &TurnRecord) -> TurnRecord {
+        let mut stored = record.clone();
+        dehydrate(&mut stored);
+        let text = serde_json::to_string(&stored).unwrap();
+        let mut value: Value = serde_json::from_str(&text).unwrap();
+        refs_to_stored(&mut value);
+        parse_stored_turn(&mut value).unwrap().unwrap()
+    }
+
+    /// A computed float whose shortest text, parsed back, is another float.
+    fn drifting_float() -> f64 {
+        "0.20953839999999999".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_record_with_a_computed_cost() {
+        let mut record = failed_turn();
+        let mut snapshot: crate::context_snapshot::ContextSnapshotV1 =
+            serde_json::from_value(json!({
+                "session_id": "s_1", "turn_id": "t_1", "step": 1, "model": "fake",
+                "usable": 1000, "effective_max_output_tokens": 100, "total": 10, "free": 990,
+                "categories": {"system_prompt": 1, "tools": 1, "overhead": 1,
+                    "messages": {"user": 1, "assistant": 1, "function_result": 1, "custom": 1}},
+                "compacted": false, "timestamp": 1
+            }))
+            .unwrap();
+        snapshot.session_cost_usd = Some(drifting_float());
+        record.context_snapshot = Some(snapshot);
+        let readback = text_readback(&record);
+        assert_ne!(
+            readback.context_snapshot.as_ref().unwrap().session_cost_usd,
+            Some(drifting_float()),
+            "the store reads the cost back as another float"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_confirms_a_float_in_the_result() {
+        let mut record = failed_turn();
+        record.result = Some(json!({ "score": drifting_float() }));
+        let readback = text_readback(&record);
+        assert_ne!(
+            readback.result, record.result,
+            "the store reads the result's float back as another float"
+        );
+
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(Some(readback))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_keeps_the_error_when_the_record_does_not_round_trip() {
+        let record = failed_turn();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = settle_terminal_write(
+            &record,
+            Err(timed_out()),
+            || {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let readback = Ok(Some(record.clone()));
+                async move { readback }
+            },
+            // The written record's own round trip fails.
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, Err(timed_out()));
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_unconfirmed_outcomes_remain_errors() {
+        let record = failed_turn();
+        let changed = |change: fn(&mut TurnRecord)| {
+            let mut other = record.clone();
+            change(&mut other);
+            Some(other)
+        };
+        let readbacks = [
+            ("no record", None),
+            (
+                "status",
+                changed(|r| r.status = crate::types::turn::TurnStatus::Running),
+            ),
+            ("turn id", changed(|r| r.turn_id = "t_2".into())),
+            ("turn count", changed(|r| r.turn_count += 1)),
+            ("step", changed(|r| r.step += 1)),
+            (
+                "calls",
+                changed(|r| {
+                    r.calls.insert(
+                        "call_1".into(),
+                        serde_json::from_value(json!({ "state": "done" })).unwrap(),
+                    );
+                }),
+            ),
+            ("result_error", changed(|r| r.result_error = None)),
+        ];
+        for (case, readback) in readbacks {
+            let (outcome, reads) = confirm_with(&record, Err(timed_out()), Ok(readback)).await;
+            assert_eq!(outcome, Err(timed_out()), "{case}");
+            assert_eq!(reads, 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_write_unavailable_readback_keeps_original_error() {
+        let record = failed_turn();
+        let read_error = HarnessError::State("state::get harness_turn/s_1: connection lost".into());
+        let (outcome, reads) = confirm_with(&record, Err(timed_out()), Err(read_error)).await;
+        assert_eq!(outcome, Err(timed_out()));
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_write_known_success_and_rejection_do_not_read_back() {
+        let record = failed_turn();
+        let (outcome, reads) = confirm_with(&record, Ok(()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(reads, 0, "a success reads nothing back");
+
+        let rejected = HarnessError::State("state::set harness_turn/s_1: FORBIDDEN: nope".into());
+        let (outcome, reads) =
+            confirm_with(&record, Err(rejected.clone()), Ok(Some(record.clone()))).await;
+        assert_eq!(outcome, Err(rejected));
+        assert_eq!(reads, 0, "a rejection reads nothing back");
+    }
+
     #[test]
     fn queued_messages_sort_by_arrival_then_id() {
         fn row(id: &str, at: i64) -> QueuedMessage {
@@ -1383,7 +1857,9 @@ mod tests {
                 entry_id: format!("e_{id}"),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: at,
             }
         }
@@ -1427,6 +1903,7 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::todo::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

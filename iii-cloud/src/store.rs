@@ -108,6 +108,10 @@ pub struct State {
     /// save of the name by the person drops the mark.
     pub auto_filled:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, AutoHow>>,
+    /// When a value last reached iii cloud from here (`values::save`, `secret::provide`,
+    /// `auto::fill`), per environment id. iii cloud's plan says which names are set, so a check
+    /// made before it is not the plan a deploy would get (`values_changed_since`).
+    pub values_saved_at: std::collections::BTreeMap<String, String>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -220,6 +224,18 @@ impl State {
             map.remove(k);
         }
         serde_json::from_value(serde_json::Value::Object(map)).map(|s| (s, bad))
+    }
+
+    /// A value reached iii cloud for the check's environment after the check: its plan read
+    /// another set of names than iii cloud's plan now (`VALUES_CHANGED`). The times are to the
+    /// millisecond: a value saved in the check's own millisecond may be missing from its plan, so
+    /// it counts as after.
+    pub fn values_changed_since(&self, check_id: &str) -> bool {
+        self.find_check(check_id).is_some_and(|c| {
+            self.values_saved_at
+                .get(&c.environment_id)
+                .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
+        })
     }
 
     pub fn find_check(&self, id: &str) -> Option<&Check> {

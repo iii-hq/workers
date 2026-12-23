@@ -10,6 +10,7 @@ import {
   followUp,
   HANDOFF_POINTER,
   handoffMessage,
+  hasAgentContext,
   type ImportChoice,
   importMessage,
   isFailedDeploy,
@@ -19,7 +20,7 @@ import {
   usablePr,
   workerError,
 } from './model'
-import type { AutoMode, Deploy, HandoffKind, HandoffResult, Status } from './types'
+import type { AutoMode, ChatContext, Deploy, HandoffKind, HandoffResult, Status } from './types'
 
 /**
  * Hands the work to the agent. The message is one plain sentence the person might have typed:
@@ -44,8 +45,11 @@ export async function handOff(
     problems?: string[]
     /** For `auto`: what the person chose. */
     mode?: AutoMode
+    /** Where the person is (the item they pressed it on): the worker says it to the agent. */
+    context?: ChatContext
   } = {},
 ): Promise<boolean> {
+  if (!hasAgentContext(status)) return false
   const compose = host.chat?.compose
   if (!compose) return false
   // One launch at a time, and never a second session for a hand-off the agent is already on.
@@ -90,8 +94,10 @@ export async function handOff(
       ...(more.candidate ? { candidate: true } : {}),
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
       ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
-      // A click leaves the message in the chat for the person to send (they may change the model first).
-      ...(more.auto ? {} : { draft: true }),
+      ...(more.context ? { context: more.context } : {}),
+      // A click leaves the message in the chat for the person to send (they may change the model first). A fix of the
+      // items they pressed it on is sent at once: the worker starts its chat on their model, under the fix's policy.
+      ...(more.auto || more.problems?.length ? {} : { draft: true }),
     })
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
@@ -160,6 +166,59 @@ export async function handOff(
   return true
 }
 
+/**
+ * What the person asks about where they are: `ask` explains from what is known, `investigate` reads the code and the
+ * logs too; neither changes anything (the worker sends it under a read-only function policy, into the journey's chat
+ * or a chat it starts). With no intent the worker reads the words, and only words that say to fix start a fix, of
+ * `context`. If no model is available, the person can choose one and retry through the worker.
+ */
+export async function askAgent(
+  host: Host,
+  status: Status,
+  text: string,
+  /** None: the worker reads the words (and words that say "fix" start a fix of `context`). */
+  intent: 'ask' | 'investigate' | undefined,
+  context: ChatContext,
+): Promise<boolean> {
+  if (!hasAgentContext(status)) return false
+  if (isLaunching()) return false
+  setLaunch({ kind: 'launching' })
+  let made: HandoffResult
+  try {
+    made = await host.iii.call<HandoffResult>('iii-cloud::handoff', {
+      kind: 'ask',
+      text,
+      context,
+      ...(intent ? { intent } : {}),
+    })
+  } catch (e) {
+    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    return false
+  }
+  const check = status.check?.id
+  // Only what reached the agent counts: anything else leaves the person's words where they wrote them, and says why.
+  if (made.delivered === true || made.sent === true) {
+    setLaunch({ kind: 'sent', check })
+    return true
+  }
+  if (made.asks) {
+    if (made.session_id) openChatFor(host, made.session_id)
+    setLaunch({ kind: 'asks', check })
+  } else if (made.session_id) {
+    setLaunch({
+      kind: 'refused',
+      error: {
+        code: 'NOT_SENT',
+        message: "Your agent's chat didn't take the message. Try again, or open the full chat.",
+      },
+    })
+  } else {
+    // No chat to start it in: never the console's own send, which would run it outside the read-only policy.
+    setLaunch({ kind: 'model', retry: () => void askAgent(host, status, text, intent, context) })
+  }
+  return false
+}
+
 /** The engine's answer for a function no worker registers (an older iii-cloud has no `handoff`). */
 const isMissingFunction = (e: unknown) => {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }
@@ -197,6 +256,9 @@ async function launchChat(
     const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
       if (!auto && handoffId) drafts.set(handoffId, id)
+      // The worker follows this chat by its id from its first send, and looks for no marker (an older worker has no bind).
+      if (handoffId)
+        void host.iii.call('iii-cloud::handoff::bind', { handoff_id: handoffId, session_id: id }).catch(() => undefined)
       // Automatic: the chat goes beside this page, which keeps the person's place.
       if (auto) {
         host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })

@@ -19,7 +19,7 @@ import {
   Toolbar,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Bot, Brain, CornerDownRight, MessageSquare, TriangleAlert, Wrench, X } from 'lucide-react'
+import { Bot, Brain, CornerDownRight, MessageSquare, TriangleAlert, Wrench, X } from '@iii-workers/icons'
 import { type ComponentType, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TmuxApi } from '../lib/api'
 import { type SubagentRow, transcriptItemLabel, transcriptPollMs } from '../lib/model'

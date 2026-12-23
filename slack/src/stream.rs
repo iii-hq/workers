@@ -112,6 +112,16 @@ pub async fn on_assistant_text(
     Ok(())
 }
 
+/// Drop a session's stream state and its lock, under that lock, without calling
+/// Slack: what [`finalize`] removes, for when there is no bot to finalize with.
+pub async fn forget(deps: &Deps, session_id: &str) {
+    let lock = deps.runtime.stream_lock(session_id);
+    let _guard = lock.lock().await;
+    deps.runtime.streams.remove(session_id);
+    // Revisions that took or wait on this lock keep it; it goes when none do.
+    deps.runtime.release_stream_lock(session_id, &lock);
+}
+
 /// Finalize the stream at turn end.
 pub async fn finalize(deps: &Deps, session_id: &str) -> Result<(), Error> {
     let lock = deps.runtime.stream_lock(session_id);
@@ -119,7 +129,7 @@ pub async fn finalize(deps: &Deps, session_id: &str) -> Result<(), Error> {
 
     let removed = deps.runtime.streams.remove(session_id);
     let Some((_, st)) = removed else {
-        deps.runtime.stream_locks.remove(session_id);
+        deps.runtime.release_stream_lock(session_id, &lock);
         return Ok(());
     };
     if let Some(ts) = &st.ts {
@@ -142,7 +152,7 @@ pub async fn finalize(deps: &Deps, session_id: &str) -> Result<(), Error> {
         json!({ "channel_id": st.channel, "thread_ts": st.thread_ts, "status": "" }),
     )
     .await;
-    deps.runtime.stream_locks.remove(session_id);
+    deps.runtime.release_stream_lock(session_id, &lock);
     Ok(())
 }
 

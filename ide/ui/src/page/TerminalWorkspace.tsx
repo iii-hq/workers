@@ -9,10 +9,12 @@ import {
   IconButton,
   Toolbar,
   Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Columns2, Ellipsis, Pencil, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react'
+import { Columns2, Ellipsis, Pencil, Plus, Rows2, SquareTerminal, Trash2, X } from '@iii-workers/icons'
 import {
   type CSSProperties,
   type Dispatch,
@@ -253,54 +255,67 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
         docked={docked}
         actions={
           <>
-            <Tooltip label="Split right">
-              <button
-                type="button"
-                className="shui-terminal-action"
-                onClick={() => split('horizontal')}
-                aria-label="Split right"
-                disabled={splitDisabled}
-              >
-                <Columns2 aria-hidden />
-              </button>
-            </Tooltip>
-            <Tooltip label="Split down">
-              <button
-                type="button"
-                className="shui-terminal-action"
-                onClick={() => split('vertical')}
-                aria-label="Split down"
-                disabled={splitDisabled}
-              >
-                <Rows2 aria-hidden />
-              </button>
-            </Tooltip>
-            <Tooltip
-              label={
-                session.status === 'disconnected'
-                  ? 'Remove terminal pane'
-                  : 'Close terminal pane'
-              }
-            >
-              <button
-                type="button"
-                className="shui-terminal-action"
-                onClick={() => {
-                  if (session.status === 'disconnected') {
-                    session.forget()
-                    context.removePane(paneId)
-                    return
-                  }
-                  void context.closePane(paneId)
-                }}
-                aria-label={
-                  session.status === 'disconnected'
-                    ? 'Remove terminal pane'
-                    : 'Close terminal pane'
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="shui-terminal-action"
+                    onClick={() => split('horizontal')}
+                    aria-label="Split right"
+                    disabled={splitDisabled}
+                  >
+                    <Columns2 aria-hidden />
+                  </button>
                 }
-              >
-                <X aria-hidden />
-              </button>
+              />
+              <TooltipContent side="bottom">Split right</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="shui-terminal-action"
+                    onClick={() => split('vertical')}
+                    aria-label="Split down"
+                    disabled={splitDisabled}
+                  >
+                    <Rows2 aria-hidden />
+                  </button>
+                }
+              />
+              <TooltipContent side="bottom">Split down</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="shui-terminal-action"
+                    onClick={() => {
+                      if (session.status === 'disconnected') {
+                        session.forget()
+                        context.removePane(paneId)
+                        return
+                      }
+                      void context.closePane(paneId)
+                    }}
+                    aria-label={
+                      session.status === 'disconnected'
+                        ? 'Remove terminal pane'
+                        : 'Close terminal pane'
+                    }
+                  >
+                    <X aria-hidden />
+                  </button>
+                }
+              />
+              <TooltipContent side="bottom">{
+              session.status === 'disconnected'
+                ? 'Remove terminal pane'
+                : 'Close terminal pane'
+            }</TooltipContent>
             </Tooltip>
           </>
         }
@@ -718,16 +733,21 @@ export const TerminalWorkspace = forwardRef<
         aria-label="Terminals"
         end={
           <>
-            <Tooltip label="New terminal">
-              <button
-                type="button"
-                className="shui-terminal-action"
-                onClick={createTab}
-                aria-label="New terminal"
-                disabled={totalPaneCount >= MAX_TERMINAL_SESSIONS}
-              >
-                <Plus aria-hidden />
-              </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="shui-terminal-action"
+                    onClick={createTab}
+                    aria-label="New terminal"
+                    disabled={totalPaneCount >= MAX_TERMINAL_SESSIONS}
+                  >
+                    <Plus aria-hidden />
+                  </button>
+                }
+              />
+              <TooltipContent side="bottom">New terminal</TooltipContent>
             </Tooltip>
             {/* Everything else about the terminals lives behind one menu, so
                 the strip stays a name and two buttons at any width. */}

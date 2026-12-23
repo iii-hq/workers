@@ -5,7 +5,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from '@iii-dev/console-ui'
-import { ChevronDown, ChevronRight, PanelBottom, PanelRight, SquareTerminal } from 'lucide-react'
+import { ChevronDown, ChevronRight, PanelBottom, PanelRight, SquareTerminal } from '@iii-workers/icons'
 import { type Dispatch, memo } from 'react'
 import { DockPanel } from './DockPanel'
 import type { TerminalDock } from './persist'

@@ -19,7 +19,12 @@
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
  * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
- * | `acpBackground`  | `acp-client::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in an `acp-<key>` chat (acp-agents §3, §4) |
+ * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
+ * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
+ * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
+ * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
+ * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
+ * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -39,6 +44,8 @@
  * the answer they want with `setChatCapabilitiesForTests`.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
+import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -68,20 +75,40 @@ export interface ChatCapabilities {
   harnesses: boolean
   /** `harness::harnesses::models`: each harness's model list (chat harnesses D15). */
   harnessModels: boolean
+  /** `acp-client::sessions::preview`: an acp-client that replays a listed session for the import dialog's preview. */
+  sessionPreview: boolean
+  /** `acp-client::sign_in::start`: an acp-client that signs its agents in and out from Settings. */
+  agentSignIn: boolean
+  /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
+  adoptHarnesses: string[]
+  /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
+  sessionHarnesses: string[]
   /**
-   * `acp-client::background::list`, `read`, `stop` and `on-changed`: an
-   * acp-client that follows Claude Code's background shells and monitors
-   * (acp-agents §3, §4). All four, since the tray calls the first three and
+   * `<harness>::background::list`, `read`, `stop` and `on-changed`: the
+   * harnesses that report a conversation's background shells and monitors
+   * (chat harnesses H26). All four, since the tray calls the first three and
    * observes the last. Internal, so only this catalogue (`include_internal`)
-   * sees them.
+   * sees them. A chat shows them only when its harness's row also declares
+   * `capabilities.background` (`backgroundHarness`).
    */
-  acpBackground: boolean
+  backgroundHarnesses: string[]
+  /**
+   * `<harness>::harness::options::get`, `set`, `reset` and `on-changed`: the
+   * ACP agents whose mode and other options a chat picks. All four, since
+   * the composer calls the first three and observes the last.
+   */
+  optionHarnesses: string[]
 }
 
-/** The flags named by one function; `claudeAccounts` is three of them, `acpBackground` needs `ACP_BACKGROUND_FUNCTIONS` too. */
+/** The flags named by one function; `claudeAccounts` is three of them. */
 type FunctionCapability = Exclude<
   keyof ChatCapabilities,
-  'loaded' | 'claudeAccounts'
+  | 'loaded'
+  | 'claudeAccounts'
+  | 'adoptHarnesses'
+  | 'sessionHarnesses'
+  | 'backgroundHarnesses'
+  | 'optionHarnesses'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -98,16 +125,9 @@ export const CAPABILITY_FUNCTIONS = {
   autocompact: 'harness::autocompact::models',
   harnesses: 'harness::harnesses::list',
   harnessModels: 'harness::harnesses::models',
-  acpBackground: 'acp-client::background::list',
+  sessionPreview: 'acp-client::sessions::preview',
+  agentSignIn: 'acp-client::sign_in::start',
 } as const satisfies Record<FunctionCapability, string>
-
-/** Everything the background tray calls or observes (`acpBackground`). */
-export const ACP_BACKGROUND_FUNCTIONS = [
-  'acp-client::background::list',
-  'acp-client::background::read',
-  'acp-client::background::stop',
-  'acp-client::background::on-changed',
-] as const
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
@@ -125,7 +145,37 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   autocompact: false,
   harnesses: false,
   harnessModels: false,
-  acpBackground: false,
+  sessionPreview: false,
+  agentSignIn: false,
+  adoptHarnesses: [],
+  sessionHarnesses: [],
+  backgroundHarnesses: [],
+  optionHarnesses: [],
+}
+
+const ADOPT_SUFFIX = '::harness::adopt'
+const SESSIONS_SUFFIX = '::harness::sessions'
+
+/** The harnesses with a function `<harness><suffix>` in the catalogue, sorted. */
+function harnessesWith(ids: Set<string>, suffix: string): string[] {
+  return [...ids]
+    .filter((id) => id.endsWith(suffix))
+    .map((id) => id.slice(0, -suffix.length))
+    .sort()
+}
+
+/**
+ * The harnesses with a function for each of `suffixes` in the catalogue,
+ * sorted: one missing (an older or partial worker) leaves it out.
+ */
+function harnessesWithAll(
+  ids: Set<string>,
+  suffixes: Record<string, string>,
+): string[] {
+  const [first, ...rest] = Object.values(suffixes)
+  return harnessesWith(ids, first).filter((harness) =>
+    rest.every((suffix) => ids.has(`${harness}${suffix}`)),
+  )
 }
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
@@ -145,9 +195,12 @@ function emit(): void {
 }
 
 function same(a: ChatCapabilities, b: ChatCapabilities): boolean {
-  return (Object.keys(a) as (keyof ChatCapabilities)[]).every(
-    (key) => a[key] === b[key],
-  )
+  return (Object.keys(a) as (keyof ChatCapabilities)[]).every((key) => {
+    const [x, y] = [a[key], b[key]]
+    // A fresh catalogue read builds a new list: compare its ids, not the array.
+    if (Array.isArray(x) && Array.isArray(y)) return x.join() === y.join()
+    return x === y
+  })
 }
 
 function set(next: ChatCapabilities): void {
@@ -185,7 +238,12 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     autocompact: ids.has(CAPABILITY_FUNCTIONS.autocompact),
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
-    acpBackground: ACP_BACKGROUND_FUNCTIONS.every((id) => ids.has(id)),
+    sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
+    agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
+    adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
+    sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
+    backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
+    optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
   }
 }
 
@@ -216,7 +274,7 @@ function scheduleRefresh(): void {
 
 /**
  * Start watching the engine (real backend only). Idempotent: the first call
- * reads the catalogue and arms the two observers for the life of the tab.
+ * reads the catalogue and creates the two observers for the life of the tab.
  */
 export function startChatCapabilities(): void {
   if (started || frozen) return

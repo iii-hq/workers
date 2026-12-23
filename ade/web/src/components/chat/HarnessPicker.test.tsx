@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -75,12 +78,32 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(trigger?.getAttribute('aria-label')).toBe('Harness: iii')
     expect(trigger?.textContent).toContain('iii')
     expect(onOpen).toHaveBeenCalledTimes(1)
-    expect(document.body.textContent).toContain(
-      'Runs the agent loop, its tools and its sign-in.',
-    )
+    // A short heading, no paragraph of explanation.
+    expect(document.body.textContent).not.toContain('Runs the agent loop')
     expect(document.body.textContent).not.toContain(
       'Fixed after the first message',
     )
+  })
+
+  // Prevents: the harness's name keeping its width in a narrow composer
+  // row while the model's name, the last to give way, is squeezed out.
+  it('has a name the composer row folds away, down to the mark', async () => {
+    const { trigger } = await mount()
+    expect(trigger?.querySelector('.composer-fold-label')?.textContent).toBe(
+      'iii',
+    )
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), 'conversation-design.css'),
+      'utf8',
+    )
+    // In a block of that width, whichever of the file's it is.
+    const rule =
+      /\[data-harness-trigger\]\s+:is\(\.composer-fold-label, \[data-iii-icon="chevron-down"\]\)\s*\{\s*display: none;/
+    const blocks = css
+      .split('@container (max-width: 30rem)')
+      .slice(1)
+      .map((rest) => rest.split('@container')[0])
+    expect(blocks.some((block) => rule.test(block))).toBe(true)
   })
 
   it('lists every harness with its state; only a ready one can be picked', async () => {
@@ -101,9 +124,13 @@ describe('the Harness chip (chat harnesses M2)', () => {
       ['gamma', 'install', true],
       ['delta', 'soon', true],
     ])
-    expect(row('iii')?.textContent).toContain('Default')
+    // A ready harness shows no word, only its name (and the check when it
+    // runs this chat); the state stays in the accessible name.
+    expect(row('iii')?.textContent).not.toContain('Default')
+    expect(row('iii')?.getAttribute('aria-label')).toContain('Default')
     expect(row('iii')?.getAttribute('aria-pressed')).toBe('true')
-    expect(row('alpha')?.textContent).toContain('Ready')
+    expect(row('alpha')?.textContent).not.toContain('Ready')
+    expect(row('alpha')?.getAttribute('aria-label')).toContain('Ready')
     expect(row('beta')?.textContent).toContain('Sign in')
     expect(row('beta')?.textContent).toContain(
       'Run beta login on this computer',
@@ -156,12 +183,12 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(onChange).toHaveBeenCalledWith('iii')
   })
 
-  it('opens Settings › Harnesses from Manage harnesses', async () => {
+  it('opens Settings › Harnesses from the heading’s Manage button', async () => {
     await mount()
-    const manage = Array.from(document.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Manage harnesses'),
+    const manage = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Manage harnesses"]',
     )
-    expect(manage?.textContent).toContain('Default for new chats: iii')
+    expect(manage).not.toBeNull()
     await act(async () => manage?.click())
     expect(openGeneralSettingsRow).toHaveBeenCalledWith([
       'settings-general-harnesses',

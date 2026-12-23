@@ -1,5 +1,5 @@
 import { Badge, Button, Card, EmptyState, Input } from '@iii-dev/console-ui'
-import { Pin, PinOff, Trash2, X } from 'lucide-react'
+import { Pin, PinOff, Trash2, X } from '@iii-workers/icons'
 import { useMemo, useRef, useState } from 'react'
 import { type MemoryItem, pinTitle } from './memory-data'
 

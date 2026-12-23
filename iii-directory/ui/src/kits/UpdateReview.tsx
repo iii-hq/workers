@@ -7,7 +7,7 @@
  */
 
 import { Badge, Button, Checkbox, Eyebrow, FileDiff, MarkdownPreview, SegmentedControl } from '@iii-dev/console-ui'
-import { Check, ChevronDown, ChevronRight } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { ago } from '../lib/format'
 import type { PlanRecord } from './api'
@@ -18,6 +18,7 @@ import {
   type ChangeItem,
   type Choices,
   changeCount,
+  copyFolders,
   decisionsPayload,
   effectiveDecision,
   ownerLabel,
@@ -44,6 +45,8 @@ export function UpdateReview({
   host,
   record,
   onBack,
+  onLater = onBack,
+  backLabel,
   onDiscard,
   onReplanned,
   onOpenProfile,
@@ -116,7 +119,7 @@ export function UpdateReview({
 
   return (
     <div className="dir-ui-kit-screen">
-      <PlanHeader title={title} plan={plan} onBack={onBack} badges={badges} />
+      <PlanHeader title={title} plan={plan} onBack={onBack} backLabel={backLabel} badges={badges} />
       <div className="dir-ui-kit-scroll dir-ui-kit-scroll-tight">
         {notice ? <p className="dir-ui-kit-notice">{notice}</p> : null}
         {plan.notes ? (
@@ -194,7 +197,7 @@ export function UpdateReview({
             Ignore {plan.to}
           </Button>
         ) : null}
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onLater}>
           Later
         </Button>
         <Button variant="ghost" size="sm" onClick={onDiscard}>
@@ -259,10 +262,10 @@ function stateFor(item: ChangeItem, plan: Plan, choices: Choices): { label: stri
   return { label: f.change === 'added' ? 'new' : 'changed', tone: 'quiet' }
 }
 
-function itemLabel(item: ChangeItem): string {
+function itemLabel(item: ChangeItem, plan: Plan): string {
   if (item.type === 'permissions') return 'grants'
   if (item.type === 'worker') return item.worker.name
-  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file)
+  return item.file.kind === 'agent' ? item.file.id : skillLabel(item.file, copyFolders(plan))
 }
 
 function ChangeRow({
@@ -295,7 +298,7 @@ function ChangeRow({
         <span className="dir-ui-kit-sign" data-sign={s.kind}>
           {s.glyph}
         </span>
-        <span className="dir-ui-kit-pr-row-label">{itemLabel(item)}</span>
+        <span className="dir-ui-kit-pr-row-label">{itemLabel(item, plan)}</span>
         <span className="dir-ui-kit-pr-row-state" data-tone={state.tone}>
           {state.label}
         </span>
@@ -304,7 +307,9 @@ function ChangeRow({
         type="button"
         className="dir-ui-kit-pr-tick"
         aria-pressed={reviewed}
-        aria-label={reviewed ? `Mark ${itemLabel(item)} as not reviewed` : `Mark ${itemLabel(item)} as reviewed`}
+        aria-label={
+          reviewed ? `Mark ${itemLabel(item, plan)} as not reviewed` : `Mark ${itemLabel(item, plan)} as reviewed`
+        }
         title={reviewed ? 'Reviewed' : 'Mark as reviewed'}
         onClick={onToggleReviewed}
       >

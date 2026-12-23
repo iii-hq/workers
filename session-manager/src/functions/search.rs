@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use super::Deps;
 use crate::error::SessionError;
 use crate::search::{Range16, Snippet};
-use crate::types::{JsonMap, SessionKind, SessionMeta, SessionStatus};
+use crate::types::{ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionStatus};
 
 pub const FUNCTION_ID: &str = "session::search";
 
@@ -37,6 +37,12 @@ pub struct SearchRequest {
     pub kinds: Option<Vec<SessionKind>>,
     /// When true, leave out sub-agent sessions (metadata `spawned_by`).
     pub roots: Option<bool>,
+    /// Keep hits by their session's archive state. Default `any`. A
+    /// session counts as archived when it or an ancestor
+    /// (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`,
+    /// so a hit in a sub-agent of an archived conversation is archived.
+    #[serde(default)]
+    pub archived: Option<ArchivedFilter>,
     /// Search only the messages this entry `origin` subset covers: an
     /// assistant message whose own `origin` holds every key with an equal
     /// value, and the person's messages it answers. The title is not

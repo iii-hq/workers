@@ -6,7 +6,8 @@ import { useClock } from './use-clock'
 
 /**
  * The composer's background tray and the view it, a chip or a monitor card
- * opens: one per conversation acp-client follows, nothing elsewhere. It
+ * opens: one per conversation whose harness follows its background work
+ * (H26), nothing elsewhere. It
  * reads the whole store; the conversation around it does not redraw on a
  * notice.
  */

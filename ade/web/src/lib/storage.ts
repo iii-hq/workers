@@ -152,6 +152,28 @@ export function saveLastSpeed(speed: string): void {
   }
 }
 
+const NEW_CHAT_NO_PROJECT_KEY = 'iii-chat-new-no-project'
+
+/** The person's last pick for a new chat's folder was "No project": the
+    next new chat starts unscoped too, instead of in the last project, until
+    a folder is picked again. */
+export function loadNewChatNoProject(): boolean {
+  try {
+    return localStorage.getItem(NEW_CHAT_NO_PROJECT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function saveNewChatNoProject(noProject: boolean): void {
+  try {
+    if (noProject) localStorage.setItem(NEW_CHAT_NO_PROJECT_KEY, '1')
+    else localStorage.removeItem(NEW_CHAT_NO_PROJECT_KEY)
+  } catch {
+    /* best-effort */
+  }
+}
+
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
 
 /** What was typed in the new chat: a local draft with no session yet, so

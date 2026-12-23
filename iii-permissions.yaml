@@ -34,6 +34,13 @@ rules:
   - '!router::provider::resolve'
   - '!router::provider::register'
   - '!router::provider::update_credential'
+  # With `spend: true` it pays from the person's account, and it is they who
+  # check a key.
+  - '!router::provider::check'
+  # The same from Voice's page: a check that asks the service, and a voice that
+  # says its sentence, may be paid by the person.
+  - '!voice::choices::check'
+  - '!voice::voices::sample'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -88,9 +95,24 @@ rules:
   # harness, fp and code-runner refuse these whatever a policy says.
   - '!acp-client::*'
   - '!acp-*::harness::*'
+  # provider-claude-code's Chat harness `claude-code` (the Claude Code CLI in
+  # background sessions): its harness contract (which the harness also
+  # refuses to agents whatever a policy says), its session::on-deleted
+  # observer, and the person's list of its terminals.
+  - '!claude-code::*'
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
+  - '!queue::publish'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
   # judge-typesafe's and judge-openai's own secrets::on-changed observers (drop
   # a rotated key).
   - '!judge-typesafe::on-secret-change'
@@ -103,7 +125,7 @@ rules:
   # target of its worker's observer of `configuration::on-updated`.
   - '!shell::on-config-change'
   - '!cursor::on-config-change'
-  # Operator/automation health signal, not an agent tool: it can surface a
+  # Operator/automation health signal, not a function for agents: it can surface a
   # build-error string (e.g. a host_root path). Operators/console reach it via
   # the privileged dispatch path that bypasses this agent gate.
   - '!shell::config-status'
@@ -147,6 +169,10 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
+  # Archiving takes a conversation out of the person's lists: their choice,
+  # never an agent's. session::sizes is a read and follows session::list.
+  - '!session::archive'
+  - '!session::unarchive'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
@@ -170,7 +196,7 @@ rules:
   - '!session::attachments::mention::search'
   - '!session::attachments::mention::get'
   - session::read-attachment
-  # Operator/automation health signal, not an agent tool: it can surface a
+  # Operator/automation health signal, not a function for agents: it can surface a
   # build-error string (e.g. a data_dir path). Operators/console reach it via
   # the privileged dispatch path that bypasses this agent gate.
   - '!session::config-status'
@@ -280,6 +306,23 @@ rules:
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
+  # Every harness's accounts (harness-hub D105): agents read them, their usage
+  # and what is pinned to them (allowed below). Sign-ins, the default account,
+  # pins, edits, removals and rules have no rule: they wait for the person, as
+  # tmux's own functions do. `resolve` is tmux's, for a new window; the change
+  # event and the ones it comes from are delivered by iii.
+  - '!harness::accounts::resolve'
+  - '!harness::accounts::on-changed'
+  - '!harness::accounts::on-tmux-changed'
+  - '!harness::accounts::on-owner-changed'
+  # The accounts' owners, which only workers call; `credential` returns an
+  # account's token, never an agent's to have, whoever holds the account. Also
+  # under a wider rule above ('!claude-code::*', '!provider::*'), named here on
+  # purpose.
+  - '!*::accounts::credential'
+  - '!claude-code::accounts::credential'
+  - '!provider::openai-codex::accounts::*'
+  - '!provider::antigravity::accounts::*'
   # Side chats (chat-projects phase 2): the person opens, closes, keeps and
   # summarizes them from the apps and the console; agents never do.
   - '!harness::side-chat::open'
@@ -298,9 +341,17 @@ rules:
   - '!harness::autocompact::models'
   - '!harness::autocompact::log'
   # A workflow run's shared budget ledger (MOT-6023): the workflow worker
-  # reads and deletes it; agents never do, whatever run it belongs to.
+  # reads, raises and deletes it; agents never do, whatever run it belongs to.
   - '!harness::budget::get'
+  - '!harness::budget::raise'
   - '!harness::budget::delete'
+  # `workflow::objective::raise` lifts a limit a person set on an objective's
+  # budget (MOT-6192), so an agent's call must wait for that person. These
+  # rules can only allow or deny, and a call no rule matches is held: no rule
+  # here, nor a glob such as `workflow::*`, may match it
+  # (workflow/src/functions/objective.rs pins this). `full` mode allows any
+  # call the gate's `never` and `always_ask` lists leave out; to hold it there
+  # too, list it in `always_ask`.
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is
@@ -354,8 +405,9 @@ rules:
   - '!security-scan::on-turn-completed'
   - '!security-scan::on-schedule'
   # sentinel: observer and queue targets only. The console drives grouping
-  # through the read surface; the investigation session gets the four
-  # functions below and nothing else.
+  # through the read surface. Of this worker's own functions, an investigation
+  # may call the five below; everything else it may call is in
+  # `INVESTIGATION_ALLOW` (sentinel/src/functions.rs).
   - '!sentinel::ingest'
   - '!sentinel::on-trace-activity'
   - '!sentinel::on-log'
@@ -363,16 +415,18 @@ rules:
   - '!sentinel::on-schedule'
   - '!sentinel::on-config-change'
   - '!sentinel::ui-content'
+  - '!sentinel::native-ui'
   - 'sentinel::evidence::get'
   - 'sentinel::trace::get'
   - 'sentinel::logs::list'
   - 'sentinel::diagnosis::record'
+  - 'sentinel::diagnosis::note'
   - '!context::on-config-change'
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
   # human gestures (the console drives them as user-initiated SDK calls,
-  # which bypass this gate); screencast::*/frame exist only to feed the
-  # console viewport. The agent-facing surface (sessions, navigate, snapshot,
+  # which bypass this gate); screencast::*/stream::*/frame exist only to
+  # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
   # act, evaluate, console/network reads, dom/styles, history, screenshot)
   # stays at the needs_approval default.
   - '!browser::pick::start'
@@ -382,6 +436,10 @@ rules:
   - '!browser::screencast::start'
   - '!browser::screencast::stop'
   - '!browser::frame'
+  - '!browser::stream::start'
+  - '!browser::stream::answer'
+  - '!browser::stream::renew'
+  - '!browser::stream::stop'
   - '!browser::on-config-change'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
@@ -404,7 +462,17 @@ rules:
   - '!computer::screencast::start'
   - '!computer::screencast::stop'
   - '!computer::frame'
+  - '!computer::look'
   - '!computer::on-config-change'
+  # A person's own: the wheel (an agent holding it would lock the others out),
+  # the shape the desktop takes for whoever has it, the kept pictures of a
+  # screen, and how long they are kept. journal::list only reads (counts, never
+  # text), and run::stop ends only the caller's own runs (the worker refuses the
+  # others): both stay at the default.
+  - '!computer::sessions::hold'
+  - '!computer::resize'
+  - '!computer::journal::picture'
+  - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
   # consumer on a shared Mac). The device surface stays at needs_approval.
@@ -421,6 +489,10 @@ rules:
   # the engine URL / bound port topology is itself sensitive.
   - '!rbac-proxy::on-config-change'
   - '!rbac-proxy::on-functions-changed'
+  # The same handlers of a proxy started with an instance name
+  # (`rbac-proxy::<instance>::...`).
+  - '!rbac-proxy::*::on-config-change'
+  - '!rbac-proxy::*::on-functions-changed'
   - '!telegram-bot::on-config-change'
   - '!telegram-bot::on-message-added'
   - '!telegram-bot::on-message-updated'
@@ -435,7 +507,8 @@ rules:
   # default, like the coder write paths.
   - '!worktree::on-config-change'
   - '!worktree::land-step'
-  # slack: deny operator-only ingress, internal bindings, and config reload.
+  # slack: deny operator-only ingress, internal bindings, config reload and
+  # secret change.
   - '!slack::events'
   - '!slack::interactions'
   - '!slack::on-config-change'
@@ -444,6 +517,7 @@ rules:
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
+  - '!slack::on-secret-change'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.
@@ -453,6 +527,10 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
@@ -478,8 +556,10 @@ rules:
   - '!document::on-config-change'
 
   # canvas: internal target. The hot-reload hook follows the same pattern as
-  # the other on-config-change denies.
+  # the other on-config-change denies; ui-file serves the whiteboard's fonts to
+  # the ADE.
   - '!canvas::on-config-change'
+  - '!canvas::ui-file'
   # a2ui: Console action ingress and lifecycle hooks are trusted plumbing.
   # Agents compose/apply surfaces through the public functions below; only the
   # Console may inject a user gesture into an existing Harness session.
@@ -509,11 +589,20 @@ rules:
   - configuration::schema
   - state::get
   - state::list
+  - state::entries
+  - state::scopes
+  # Who observes a key: part of what engine::observers::list tells (below).
+  - state::watchers
   - router::models::list
   - router::models::get
   - router::models::budget
   - router::models::supports
   - router::provider::list
+  # Who writes what the person says and who reads aloud, and what is missing:
+  # reads, with no key. Choosing, bringing and removing are asked.
+  - voice::choices::list
+  - voice::voices::list
+  - voice::doctor
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:
@@ -523,10 +612,18 @@ rules:
   - harness::status
   # harness::set-description writes only the calling turn's own conversation
   # (the turn loop answers it with the trusted session id; a direct call
-  # fails). harness::projects::list is a read; its description asks for
-  # `version: 2` (without it, the D26 shim answers the saved folders).
+  # fails). harness::todo likewise writes only the calling turn's own list,
+  # and a direct call fails at once. harness::projects::list is a read; its
+  # description asks for `version: 2` (without it, the D26 shim answers the
+  # saved folders).
   - harness::set-description
+  - harness::todo
   - harness::projects::list
+  # Every harness's accounts, their usage and what is pinned to them: reads,
+  # with no token, sign-in link or code (harness-hub D105).
+  - harness::accounts::list
+  - harness::accounts::usage::read
+  - harness::accounts::pins
   - eval::status
   - eval::result
   - harness::observers::list
@@ -537,7 +634,7 @@ rules:
   - engine::observers::list
   - engine::observers::get
   # Observers: harness::observe is intercepted by the harness and produces an
-  # observer that either WAKES the observing session or CALLS a plain
+  # observer that either NOTIFIES the observing session or CALLS a plain
   # function — an observer never starts an agent (`harness::spawn` is refused
   # as a target). Call targets are checked when observing against the
   # session's own policy AND the approval gate's verdict, so an observer
@@ -625,6 +722,34 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  # cron: the saved schedules and their runs as the state worker keeps them
+  # are cron's own: cron::schedules::* and cron::runs::list speak of them.
+  - '!cron::state::*'
+  # cron::on-run and cron::on-schedule-changed have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # form offers.
+  - '!cron::native-ui'
+  - '!cron::schedules::options'
+  - '!cron::schedules::agents'
+  # Reading what is scheduled, what it did, and what an expression would do,
+  # is safe.
+  - cron::schedules::list
+  - cron::schedules::get
+  - cron::schedules::fires
+  - cron::schedules::preview
+  - cron::runs::list
+  # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
+  # VMs that draw workers' native UIs on a device; on-vm-event and fence are
+  # the worker's own (private: only it calls them). None is for agents.
+  - '!ui-runtime::open'
+  - '!ui-runtime::post'
+  - '!ui-runtime::renew'
+  - '!ui-runtime::close'
+  - '!ui-runtime::gc'
+  - '!ui-runtime::on-vm-event'
+  - '!ui-runtime::fence'
   # tailscale: read-only status/configuration are safe; share publishes the
   # Console on a new listener and stop tears a route down, so both stay
   # approval-gated. Config-reload callback and Console asset are bus-internal.
@@ -649,6 +774,10 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
+  # tailscale::devices::* has no rule on purpose, reads included: with an admin
+  # API credential they read owners, hostnames and subnet routes across the
+  # credential's whole inventory, so they fall through to needs_approval
+  # unless an operator grants that inventory access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -679,6 +808,7 @@ rules:
   - fp::uniq
   - fp::uniqBy
   - fp::differenceBy
+  - fp::coverage
   - fp::size
   - fp::compact
   - fp::nth
@@ -697,6 +827,7 @@ rules:
   # rerun/cancel/workflow run/release create) and the escape hatches
   # (github::exec — arbitrary gh commands; github::api — any REST endpoint
   # including writes) stay at the needs_approval default.
+  - github::info
   - github::pr::list
   - github::pr::view
   - github::pr::diff
@@ -720,6 +851,19 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind its native UI; that UI's writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.
@@ -842,6 +986,8 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
+  - '!iii-cloud::handoff::bind'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'

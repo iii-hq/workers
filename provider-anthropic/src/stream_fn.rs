@@ -17,6 +17,7 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
@@ -44,6 +45,7 @@ pub fn make_stream(
                 .resolution_key
                 .as_ref()
                 .map(|rid| aborts.register(rid));
+            crate::wire::format::refuse_unsendable(input.response_format.as_ref())?;
             let sink = open_sink(&iii, &input.writer_ref).await?;
             run_stream_call(&iii, http, &cache, abort_reg.as_ref(), input, sink.as_ref()).await;
             sink.close();
@@ -64,13 +66,6 @@ async fn run_stream_call(
     let model = input.model.clone();
 
     let mut warnings = Vec::new();
-    if input.response_format.is_some() {
-        // Report-and-continue (spec § stream contract): no native structured
-        // output on the Messages API; the router only gates *known* models.
-        warnings.push(
-            "response_format ignored: anthropic has no native structured-output mode".to_string(),
-        );
-    }
 
     // Token + resolve are cached (ScaffoldCache): zero engine round trips
     // on the hot path within the TTL. An auth-classified resolve failure
@@ -113,6 +108,13 @@ async fn run_stream_call(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
 
     // model_meta is a hint, never source of truth (spec): absent → the
     // catalog is authoritative. Adaptive thinking needs no budget data, so
@@ -166,6 +168,7 @@ async fn run_stream_call(
             tools: input.tools.unwrap_or_default(),
             thinking: thinking_build.config,
             effort: thinking_build.effort,
+            response_format: input.response_format,
             speed: speed.clone(),
             prefix_mismatch: prefix_mismatch(),
             cache_enabled: cache_enabled(),
@@ -300,6 +303,40 @@ fn capture(
 mod tests {
     use super::*;
     use crate::request::THINKING_BINDING_BETA;
+
+    /// A `response_format` structured outputs cannot serve is refused by the
+    /// stream function itself, before its sink opens or anything is sent.
+    #[tokio::test]
+    async fn an_unsendable_response_format_is_refused_before_the_sink_opens() {
+        for format in [
+            json!({ "type": "json" }),
+            json!({ "type": "json", "schema": { "type": "object" } }),
+        ] {
+            let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+            let stream = make_stream(
+                iii,
+                reqwest::Client::new(),
+                ScaffoldCache::new(),
+                StreamAborts::new(),
+            );
+            let input: ProviderStreamInput = serde_json::from_value(json!({
+                "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+                "model": "claude-haiku-4-5",
+                "messages": [],
+                "response_format": format,
+            }))
+            .unwrap();
+            // Bounded: without the refusal the stream would go on to open its
+            // sink against an engine that is not there.
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(5), stream(input))
+                .await
+                .expect("refused before the sink opens, not left waiting");
+            match answer {
+                Err(Error::Remote { code, .. }) => assert_eq!(code, "provider/invalid_request"),
+                other => panic!("{format}: expected provider/invalid_request, got {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn capture_appends_wrapper_lines_without_credentials() {

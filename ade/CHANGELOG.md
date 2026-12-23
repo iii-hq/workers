@@ -1,0 +1,146 @@
+# Changelog
+
+## Unreleased
+
+### Changed
+
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- Opening the console no longer installs `voice` in the background. Click the
+  microphone in the composer to install it and start dictation.
+
+### Added
+
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
+- **An ACP agent's mode and its other options in the composer.** For a harness that serves
+  acp-client's options functions, a pill after the memory picker names the mode the agent is in
+  ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
+  other lists and its switches. The choice belongs to the chat; picking the mode it is already in
+  counts as a pick. A line says what happens to permission requests ("acp-client allows every
+  request in this chat. Pick a mode to be asked." or "This chat shows you each request."), and
+  while a turn runs that a change takes effect with the next message. "Use the settings' default"
+  shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
+  On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
+  icon in a narrow composer and stays usable while a turn runs.
+- **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
+  Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
+  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
+  `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
+  Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
+  applies at once; it follows `harness::chat-settings::on-changed`, so another device's change
+  shows live. A refused change puts back that one key (not the other settings) and says why until
+  the value moves on; with quick toggles only the latest change's answer counts. The project dialog
+  (new and edit) gains "Permission prompts" beside the Claude Code account: Default (Ask) or Default
+  (Skip), naming the global value, Skip or Ask, saved as `skip_permissions: {mode}` with
+  `harness::projects::create|update`; choosing Skip asks with the same confirmation scoped to the
+  project. A project stored before the field reads as Default; one whose stored mode can't be read
+  reads as Ask (fail closed, D10). Both show only where the
+  harness reports `claude_code` in its chat settings and the engine has the `claude-code` harness
+  (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
+  Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
+  in settings search.
+- **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
+  default): off makes the built-in Codex speak version 1, as every other agent does.
+- **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
+  H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
+  tray above the composer, the chip on a call that started a shell, the live card under a Monitor
+  call and the item view (output, events, Stop, "Show in transcript") return unchanged in looks and
+  words; they now read `<harness>::background::{list, read, stop, on-changed}`, the same wire
+  acp-client 0.1.9 had, with the ids built from the conversation's harness (`claude-code::background::*`
+  for Claude Code). The tray turns on only when the harness's `harness::harnesses::list` row declares
+  `capabilities.background: true` and the engine's catalogue (read with `include_internal`) has all
+  four functions; `on-changed` is observed filtered on the session (`input.transcript_session_id` in
+  a sub-agent's transcript), as before. Any other harness, an older engine, a draft or a side chat
+  shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
+
+### Fixed
+
+- **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
+  ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
+  page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
+  to that site. The picture is now the file chip with its host beside it and, once the reply is
+  written, a "Show picture" button; nothing is asked of the host before the tap, on hover neither, and
+  the tap loads that picture only.
+  A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
+  browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
+  storage link is one too.
+- **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
+  and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
+  finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
+  its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- The ADE's pages tell the browser not to look up the hosts of their links at rest
+  (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
+  its source until a reload.
+- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
+  pane the group of controls on the left shrank under its own buttons, and the harness picker
+  and the model sat on top of them. That group now keeps the width of its buttons, the harness
+  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
+  gives way.
+- The sign-in window of an ACP agent says that the agent's own command can close by itself once the
+  agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
+  such a command, a person no longer has to quit one that stays open, as pi's terminal does after
+  `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
+- The context pane names a sub-agent once when its title is its display name.
+- In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
+  while its result is not fetched yet. It showed the function id and the raw arguments until it was
+  opened. A row whose arguments are not fetched either still shows the function id.
+- A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
+  above the composer, on its card and on its task. They kept the name it was spawned with.
+- **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
+  rejects a key by answering with no models; when its `refresh_models` fails instead
+  (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
+  all the same, and sent the person to paste a key that was fine. With no HTTP answer
+  (`models fetch failed: …`: no network, a proxy, TLS) it now says "Could not reach <provider> to list
+  its models: <the provider's error>" and to check the machine's connection; when the API answered with
+  an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
+  again in a moment.
+- Chat waits for the Harness worker to connect after installation and clears a
+  previous installation error when the worker connects from outside the console.
+- **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
+  `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
+  the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
+  without a restart). The engine sockets also admit a browser upgrade only from an `http` page of the ADE on
+  such an address, or from a listed origin. Before, a page that re-pointed its own name at this
+  machine (DNS rebinding) was same-origin with the ADE and could drive the engine through `/probe`
+  and the sockets, and the sockets did not compare the scheme. The dev server's `/ws` proxy now
+  drops the page's `Origin`, as the binary's proxy does. **Upgrade note:** an ADE opened under a
+  host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
+  until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
+  includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
+  also waits for Claude Code background sessions at work on the new account's folder (the Chat's
+  conversations pinned to it), which the banner over the account cards and the limit card counted
+  as nothing ("when the windows pinned to it finish their turn"). It now reads
+  `waiting_for_sessions` and `sessions_error` from `tmux::accounts::global`'s answer and
+  `pending_global`: one conversation is named in the line ("when "Fix the login"
+  (/home/dev/acme-web) finishes its turn", "gets your answer and finishes its turn" while it waits
+  on a permission), more are counted with a line each (`"Fix the login" · /home/dev/acme-web ·
+  working`), and a listing that failed says "Claude Code couldn't tell whether its conversations
+  on Work are busy." with tmux's reason beneath it, small (and as the line's tooltip), never as
+  the sentence. A switch that waits for nothing it can name says "Switching to Work shortly."
+- **Chat lines written almost together no longer swap places.** Two entries stored a few milliseconds
+  apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
+  wrong order until a reload, because the chat listed them as their events arrived. It now follows
+  the stored order.
+- **A direct call's card shows its description again.** An `agent_call` model sometimes calls
+  the target by its own name with the wrapper's arguments (`coder::read-file` with
+  `{description, payload}`); transcripts written before the harness recorded such a call as
+  `agent_call` keep it that way, and its card named the function with `{description, payload}`
+  under ARGUMENTS. The card now shows the description in its header and the payload as the
+  input. Arguments count as that envelope only when their keys are some of `description`,
+  `payload` and `namespace`, `payload` among them, and the payload is an object or strict JSON
+  text holding one object and nothing else, with no `_partial`, `_raw` or `_invalid` mark, which
+  is what the harness dispatched; a call the harness refused (any other payload), the harness's
+  own tools (`harness::todo`, `harness::set-description`), `submit_result` and a function's own
+  arguments are left alone. The transcript does not say which exposure a turn ran in, so in
+  native exposure a function whose own arguments are exactly `{payload}` or `{description,
+  payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.

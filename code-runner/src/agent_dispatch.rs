@@ -27,15 +27,30 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
-        // Another harness's turn controls and release, the calls its worker
-        // makes back, the switch, the write behind it and the hand-off text:
-        // a guest must not drive an agent that runs with its own permissions,
+        // Another harness's turn controls (a message typed into its running
+        // turn included), release, the adoption of a session and the list of
+        // its agent's sessions, its background shells and monitors (read and
+        // stopped from the person's tray, H26), the options a person picked for
+        // its chat (a guest must not loosen them), the calls its worker makes
+        // back, the switch, the write behind it and the hand-off text: a
+        // guest must not drive an agent that runs with its own permissions,
         // or move a chat.
         || [
             "::harness::turn",
             "::harness::cancel",
             "::harness::answer",
+            "::harness::steer",
             "::harness::release",
+            "::harness::adopt",
+            "::harness::sessions",
+            "::background::list",
+            "::background::read",
+            "::background::stop",
+            "::background::on-changed",
+            "::harness::options::get",
+            "::harness::options::set",
+            "::harness::options::reset",
+            "::harness::options::on-changed",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -55,6 +70,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // provider-claude-code's Chat harness: the observer that ends a
+            // conversation's background session, the list of its terminals.
+            "claude-code::",
+            // An import with `continue_in`, and an attach, make the ADE call
+            // `<ns>::harness::adopt` one hop later.
+            "ade::conversations::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

@@ -5,7 +5,7 @@ import {
   RotateCw,
   ShieldCheck,
   Square,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
@@ -30,10 +30,10 @@ import { Notice } from './components/kit'
 import type { ComposeApi, Snapshot } from './compose-api'
 import type { Actions, Latest } from './index'
 import {
-  inPlaceVersion,
   shortPath,
   startWaves,
   toneFor,
+  updatePlan,
   waveLabel,
   withAlsoStarts,
 } from './model'
@@ -62,10 +62,11 @@ export function WorkerPill({
   onClick: () => void
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="muted"
+      size="sm"
       onClick={onClick}
-      className="wk-press inline-flex h-7 items-center gap-2 rounded-lg border border-border bg-muted px-3 font-inter text-body font-medium text-foreground transition-[background-color,color,border-color] duration-150 ease-out outline-none hover:border-input hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="wk-press gap-2"
     >
       <span
         aria-hidden
@@ -73,7 +74,7 @@ export function WorkerPill({
       />
       {name}
       <span className="sr-only">{state}</span>
-    </button>
+    </Button>
   )
 }
 
@@ -135,6 +136,7 @@ export function ProjectView({
   )
   const outdated = packages.filter((c) => latest.outdated(c.name))
   const known = packages.filter((c) => latest.of(c.name)).length
+  const current = packages.filter((c) => latest.current(c.name)).length
   const { busy, confirm } = actions
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
@@ -175,11 +177,8 @@ export function ProjectView({
   }
 
   const update = async (names: string[]) => {
-    const targets = names.map((name) => `${name}@${latest.of(name)}`)
-    const chosen = packages.filter((c) => names.includes(c.name))
-    // In place when every one carries its package's name: only they restart.
-    const inPlace =
-      chosen.length === names.length && chosen.every(inPlaceVersion)
+    const { targets, changes } = updatePlan(names, packages, latest.of)
+    const inPlace = changes !== null
     const one = names.length === 1
     const ok = await confirm({
       title: one
@@ -202,14 +201,8 @@ export function ProjectView({
         ? `Updating ${names[0]} to ${latest.of(names[0])}`
         : `Updating ${names.length} packages`,
       (operationId) =>
-        inPlace
-          ? api.setVersions(
-              chosen.map((c) => ({
-                ref: c.ref,
-                version: latest.of(c.name) ?? 'latest',
-              })),
-              operationId,
-            )
+        changes
+          ? api.setVersions(changes, operationId)
           : api.update(targets, operationId),
     )
   }
@@ -258,7 +251,7 @@ export function ProjectView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('up')}
           >
@@ -267,7 +260,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -276,7 +269,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press font-inter"
+            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
           >
@@ -285,7 +278,7 @@ export function ProjectView({
           </Button>
           <Button
             variant="outline"
-            className="wk-press font-inter"
+            className="wk-press"
             onClick={() => void validate()}
           >
             <ShieldCheck data-icon="inline-start" />
@@ -360,13 +353,15 @@ export function ProjectView({
                   ? `${outdated.length} of ${packages.length} ${outdated.length === 1 ? 'has' : 'have'} a newer release.`
                   : known === 0
                     ? 'Looking up the registry…'
-                    : `All ${packages.length} up to date.`}
+                    : current === packages.length
+                      ? `All ${packages.length} up to date.`
+                      : `${current} of ${packages.length} known up to date.`}
             </CardDescription>
             {outdated.length ? (
               <CardAction>
                 <Button
                   variant="outline"
-                  className="wk-press font-inter"
+                  className="wk-press"
                   disabled={busy}
                   onClick={() => void update(outdated.map((c) => c.name))}
                 >
@@ -424,13 +419,16 @@ export function ProjectView({
                         </TableCell>
                         <TableCell className="wk-machine text-muted-foreground">
                           {c.version ?? 'unpinned'}
+                          {c.resolved && c.resolved !== c.version
+                            ? ` · ${c.resolved}`
+                            : null}
                         </TableCell>
                         <TableCell>
                           {newer ? (
                             <Badge className="wk-machine">{newer}</Badge>
                           ) : (
                             <span className="font-inter text-xs text-muted-foreground">
-                              {latest.of(c.name) ? 'up to date' : '–'}
+                              {latest.current(c.name) ? 'up to date' : '–'}
                             </span>
                           )}
                         </TableCell>
@@ -438,7 +436,7 @@ export function ProjectView({
                           {newer ? (
                             <Button
                               variant="ghost"
-                              className="wk-press font-inter"
+                              className="wk-press"
                               disabled={busy}
                               onClick={(event) => {
                                 event.stopPropagation()
@@ -525,7 +523,7 @@ export function ProjectView({
                 </p>
                 <Button
                   variant="destructive"
-                  className="wk-press shrink-0 font-inter"
+                  className="wk-press shrink-0"
                   disabled={busy}
                   onClick={() => void stopDaemon()}
                 >

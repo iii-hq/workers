@@ -21,7 +21,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatDuration } from '@iii-dev/console-ui/format'
-import { Bot, Plus, Trash2 } from 'lucide-react'
+import { Bot, Plus, Trash2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import {
   type AgentModel,
@@ -47,12 +47,12 @@ import {
 } from './model'
 
 const NUMBER_DESCRIPTIONS: Record<NumberField, string> = {
-  poll_interval_ms: 'How often sessions, windows and agent states are re-read while a page is open.',
-  ports_interval_ms: 'How often processes and listening ports are scanned while a page is open.',
-  busy_window_ms: 'An agent without working patterns counts as working while its pane changed within this window.',
-  command_timeout_ms: 'How long one tmux command may take before it is abandoned.',
-  max_terminals: 'Console terminals (tmux clients) the worker runs at once.',
-  terminal_idle_timeout_ms: 'A console terminal not heard from for this long is detached.',
+  poll_interval_ms: 'How often sessions and agent states refresh.',
+  ports_interval_ms: 'How often processes and ports are scanned.',
+  busy_window_ms: 'An agent counts as working if its pane changed this recently.',
+  command_timeout_ms: 'How long one tmux command may run.',
+  max_terminals: 'Terminals open at once.',
+  terminal_idle_timeout_ms: 'Silent terminals detach after this long.',
 }
 
 function echo(key: NumberField, value: number | null): string {
@@ -271,7 +271,7 @@ function AgentDetail({
             field={`agents.${index}.process`}
             data-path={`agents.${index}.process`}
             label="Process names"
-            description="A pane runs this agent when a process under it has one of these names (comma separated); a Node CLI matches by its script name."
+            description="Comma-separated process names that mean this agent."
             error={agent.processes.length === 0 ? 'Add at least one process name.' : undefined}
             renderControl={(controlProps) => (
               <Input
@@ -293,7 +293,7 @@ function AgentDetail({
         agentIndex={index}
         list="waiting_patterns"
         label="Waiting for you"
-        description="Regular expressions matched against the last lines of the pane; a match means the agent asks for input (it wins over working)."
+        description="Regex for the last lines of the pane. A match means it needs you."
         patterns={agent.waiting}
         onChange={(next) => onPatch({ waiting: next })}
       />
@@ -301,7 +301,7 @@ function AgentDetail({
         agentIndex={index}
         list="working_patterns"
         label="Working"
-        description="A match means the agent is busy. With no patterns, any change of the pane within the working window counts as busy."
+        description="A match means the agent is busy. With none, any pane change counts."
         patterns={agent.working}
         onChange={(next) => onPatch({ working: next })}
       />
@@ -309,7 +309,7 @@ function AgentDetail({
         <SettingsList>
           <SettingsRow
             label="Remove this agent"
-            description="Panes running it show their command instead of an agent badge."
+            description="Its panes show their command instead."
             control={
               <Button size="sm" variant="ghost" onClick={onRemove}>
                 <Trash2 aria-hidden />
@@ -360,8 +360,8 @@ export function TmuxConfigForm(props: ConfigFormProps) {
     return (
       <StatusPanel
         variant="warn"
-        headline="This configuration is not an object"
-        detail="It is kept as stored. Replace it with the defaults to edit it here."
+        headline="This setting can't be edited here"
+        detail="It stays as is. Reset to defaults to edit it."
         action={
           <Button size="sm" variant="ghost" onClick={() => change({})}>
             Use defaults
@@ -377,13 +377,13 @@ export function TmuxConfigForm(props: ConfigFormProps) {
     <div className="tmux-config-overview">
       <SettingsSection
         title="tmux server"
-        description="Which tmux the worker drives. Changes apply to the next tmux call; open console terminals keep their server."
+        description="Open terminals keep their current server."
       >
         <SettingsList>
           <TextSetting
             field="tmux_binary"
             label="tmux binary"
-            description="A name looked up on PATH or an absolute path. The worker's own executable is never used, even though it is also called tmux."
+            description="A name on PATH or an absolute path."
             placeholder={DEFAULT_TMUX_BINARY}
             value={textValue(model, 'tmux_binary')}
             error={error('/tmux_binary')}
@@ -392,7 +392,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
           <TextSetting
             field="socket_name"
             label="Socket name"
-            description="tmux -L: a named server under tmux's socket directory. Empty uses the default server."
+            description="tmux -L. Empty uses the default server."
             placeholder="default"
             value={textValue(model, 'socket_name')}
             error={error('/socket_name')}
@@ -401,7 +401,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
           <TextSetting
             field="socket_path"
             label="Socket path"
-            description="tmux -S: an explicit socket file; wins over the socket name."
+            description="tmux -S. Overrides the socket name."
             placeholder="/tmp/tmux-1000/default"
             value={textValue(model, 'socket_path')}
             error={error('/socket_path')}
@@ -410,7 +410,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection title="Live updates" description="Polling runs only while at least one console page is open.">
+      <SettingsSection title="Live updates" description="Only runs while a tmux page is open.">
         <SettingsList>
           {(['poll_interval_ms', 'ports_interval_ms', 'busy_window_ms', 'command_timeout_ms'] as const).map((field) => (
             <NumberSetting
@@ -424,7 +424,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection title="Console terminals" description="Each open tmux page runs one tmux client in the worker.">
+      <SettingsSection title="Console terminals">
         <SettingsList>
           {(['max_terminals', 'terminal_idle_timeout_ms'] as const).map((field) => (
             <NumberSetting
@@ -440,7 +440,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
 
       <SettingsSection
         title="Agents"
-        description="How a pane is recognised as running an agent CLI, and how its state is read from the screen."
+        description="How a pane is recognised as an agent and its state read."
         action={
           model.agentsOpaque ? undefined : (
             <Button
@@ -460,7 +460,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
         {model.agentsOpaque ? (
           <StatusPanel
             variant="warn"
-            headline="The agent list is stored in a form this page cannot edit"
+            headline="This agent list can't be edited here"
             detail="It is kept as stored."
             action={
               <Button size="sm" variant="ghost" onClick={() => change(withDefaultAgents(props.value))}>
@@ -472,7 +472,7 @@ export function TmuxConfigForm(props: ConfigFormProps) {
           <SettingsList>
             <SettingsRow
               label="Built-in agents"
-              description="Claude Code, Codex, OpenCode and Gemini, as the worker defines them. Adding an agent replaces this list with your own."
+              description="Claude Code, Codex, OpenCode and Gemini. Adding an agent replaces them."
             />
           </SettingsList>
         ) : model.agents.length === 0 ? (

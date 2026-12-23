@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react'
+import { Search, X } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
   useEffect,
@@ -8,20 +8,19 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from '@/components/shadcn/input-group'
 import { Kbd } from '@/components/ui/Kbd'
-import { Wordmark } from '@/components/ui/Wordmark'
+import { Pressable } from '@/components/ui/Pressable'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { cn } from '@/lib/utils'
 import { EXT_SCREEN_PREFIX, type TabScreen } from '@/lib/workspace-tabs'
 import { filterScreenOptions } from './empty-pane-search'
 import type { ScreenOption } from './use-screen-options'
 import '@/components/chat/conversation-design.css'
-import './empty-pane.css'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 /** The workspace's own chords a field hands back (`lib/workspace-keys`). */
 export { WORKSPACE_KEYS_WHILE_SEARCHING }
@@ -71,6 +70,15 @@ function groupOptions(options: ScreenOption[], query: string): OptionGroup[] {
   ].filter((group) => group.options.length > 0)
 }
 
+/** Worker pages arrive lower-case (`browser`, `state`); a launcher row
+ *  reads as a title, so the first letter is raised. Names that already
+ *  carry capitals (`IDE`, `Agents & Skills`) stay as they are. */
+function displayLabel(label: string): string {
+  return label === label.toLowerCase()
+    ? label.charAt(0).toUpperCase() + label.slice(1)
+    : label
+}
+
 /**
  * The option one visual row above or below `from` in a wrapping grid: the
  * nearest row in that direction, then the column closest to the current
@@ -107,10 +115,9 @@ function verticalNeighbor(
 }
 
 /**
- * An empty workspace panel is a page-selection context, so it opens as a
- * launcher in the chat start screen's language: the inset mark, one
- * question, a composer-shaped search, then every page as a plain row —
- * console pages first, worker pages after. Search and the arrow keys (in
+ * An empty workspace panel is a page picker: a short title, a search field,
+ * then every page as a row in a grouped card — console pages first, worker
+ * pages after, each with its icon on a tile and its worker named at the end. Search and the arrow keys (in
  * both grid directions) keep it quick with dozens of worker pages; when
  * they outgrow the pane, the pane itself scrolls.
  */
@@ -224,40 +231,37 @@ export function EmptyPane({
       {/* Named and drawn like every other pane's ✕ (PageChrome): "close
  panel", with no tooltip. */}
       {onRemove ? (
-        <button
-          type="button"
+        <Button
+          variant="quiet"
+          size="icon-sm"
           onClick={onRemove}
           aria-label="close panel"
-          className="absolute right-2 top-2 z-10 flex size-7 items-center justify-center rounded-sm stroke-ink-ghost hover:bg-surface-hover hover:stroke-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+          className="absolute right-2 top-2 z-10"
         >
           <span
             aria-hidden
             className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
           />
           <X aria-hidden className="size-4 shrink-0" />
-        </button>
+        </Button>
       ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 @2xl:px-6">
         {/* Anchored to the top, not centred: a centred column would slide
  the search box down under the caret as a query shrinks the list. */}
-        <div className="mx-auto flex h-fit w-full max-w-[46rem] flex-col gap-7 pt-10 pb-12 @2xl:pt-16">
-          <div className="flex flex-col items-center gap-2.5 text-center">
-            <Wordmark
-              appearance="inset"
-              className="mb-1.5 size-9 fill-ink-faint/60"
-            />
-            <h2 className="text-balance text-2xl font-medium tracking-tight text-ink @2xl:text-[28px]">
-              What should this panel show?
-            </h2>
-            <p className="max-w-md text-pretty text-sm leading-relaxed text-ink-faint">
-              Open a console page, or one your workers add.
+        <div className="mx-auto flex h-fit w-full max-w-2xl flex-col gap-6 pt-10 pb-12 @2xl:pt-20">
+          <header className="flex flex-col gap-1">
+            <h2 className="text-lg font-semibold text-foreground">New tab</h2>
+            <p className="text-pretty text-sm text-muted-foreground">
+              Pick a page to open in this panel.
             </p>
-          </div>
+          </header>
 
-          <label className="empty-pane-search flex h-12 w-full items-center gap-3.5 px-3">
-            <Search aria-hidden className="size-4 shrink-0 text-ink-faint" />
-            <input
+          <InputGroup className="h-control-lg">
+            <InputGroupAddon>
+              <Search aria-hidden />
+            </InputGroupAddon>
+            <InputGroupInput
               ref={searchRef}
               type="search"
               name="page-search"
@@ -281,24 +285,19 @@ export function EmptyPane({
                   ? `${listId}-option-${activeIndex}`
                   : undefined
               }
-              className="min-w-0 flex-1 bg-transparent text-base text-ink outline-none placeholder:text-ink-ghost sm:text-sm"
             />
             {desktopPaneSearch && activeOption && showActive ? (
-              <span
-                aria-hidden
-                className="flex shrink-0 items-center gap-1.5 text-xs text-ink-ghost"
-              >
+              <InputGroupAddon align="inline-end">
                 <Kbd>↵</Kbd>
-                open
-              </span>
+              </InputGroupAddon>
             ) : null}
-          </label>
+          </InputGroup>
 
           <div
             id={listId}
             role="listbox"
             aria-label="available pages"
-            className="flex flex-col gap-5"
+            className="flex flex-col gap-6"
           >
             {groups.map((group) => (
               // biome-ignore lint/a11y/useSemanticElements: ARIA listbox groups are not form fieldsets
@@ -306,33 +305,34 @@ export function EmptyPane({
                 key={group.key}
                 role="group"
                 aria-labelledby={`${listId}-${group.key}`}
-                className="flex flex-col gap-1"
+                className="flex flex-col gap-2"
               >
                 <div
                   id={`${listId}-${group.key}`}
-                  className="flex items-baseline gap-2 px-3 text-body font-medium text-ink-faint"
+                  className="flex items-baseline gap-1.5 px-1 text-xs font-medium text-muted-foreground"
                 >
                   {group.label}
-                  <span aria-hidden className="tabular-nums text-ink-ghost">
+                  <span aria-hidden className="tabular-nums">
                     {group.options.length}
                   </span>
                 </div>
+                {/* One card per group, a hairline between rows: the shadcn
+                    item-group look, so a long worker list stays scannable. */}
                 <div
                   role="presentation"
-                  className="grid grid-cols-1 gap-x-4 gap-y-px @2xl:grid-cols-2"
+                  className="flex flex-col overflow-hidden rounded-xl bg-card p-1 shadow-xs ring-1 ring-card-edge"
                 >
                   {group.options.map((option, offset) => {
                     const index = group.start + offset
                     const Icon = option.icon
                     const active = showActive && index === activeIndex
                     return (
-                      <button
+                      <Pressable
                         key={option.value}
                         ref={(element) => {
                           optionRefs.current[index] = element
                         }}
                         id={`${listId}-option-${index}`}
-                        type="button"
                         role="option"
                         tabIndex={-1}
                         aria-selected={active}
@@ -348,26 +348,30 @@ export function EmptyPane({
                           setActiveIndex(index)
                         }}
                         onClick={() => onAttach(option.value)}
-                        className="flex min-h-12 w-full min-w-0 items-center gap-3.5 rounded-lg px-3 py-1.5 text-left transition-[background-color] duration-(--motion-duration-fast) ease-(--motion-ease-standard) active:bg-surface-active aria-selected:bg-surface-hover focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring"
+                        className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-[background-color] duration-(--motion-duration-fast) ease-(--motion-ease-standard) active:bg-surface-active aria-selected:bg-surface-hover"
                       >
-                        <Icon
+                        <span
                           aria-hidden
-                          className={cn(
-                            'size-4 shrink-0 transition-[color] duration-(--motion-duration-fast) ease-(--motion-ease-standard)',
-                            active ? 'text-ink' : 'text-ink-faint',
-                          )}
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="break-words text-sm/5 font-medium text-ink">
-                            {option.label}
+                          className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+                        >
+                          <Icon className="size-4" />
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {displayLabel(option.label)}
                           </span>
                           {option.description ? (
-                            <span className="line-clamp-2 text-body/[18px] text-ink-faint">
+                            <span className="truncate text-body text-muted-foreground">
                               {option.description}
                             </span>
                           ) : null}
                         </span>
-                      </button>
+                        {option.source ? (
+                          <span className="hidden shrink-0 font-mono text-xs text-muted-foreground @md:inline">
+                            {option.source}
+                          </span>
+                        ) : null}
+                      </Pressable>
                     )
                   })}
                 </div>
@@ -375,8 +379,8 @@ export function EmptyPane({
             ))}
 
             {filteredOptions.length === 0 ? (
-              <div className="flex flex-col items-center gap-3 py-4 text-center">
-                <p className="text-pretty text-sm text-ink-faint">
+              <div className="flex flex-col items-center gap-3 rounded-xl py-8 text-center ring-1 ring-card-edge">
+                <p className="text-pretty text-sm text-muted-foreground">
                   No pages match “{query}”.
                 </p>
                 <Button

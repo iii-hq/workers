@@ -24,6 +24,27 @@
           }
         ]
       },
+      "RanOn": {
+        "description": "The account a worker ran a turn on instead of the turn's.",
+        "properties": {
+          "id": {
+            "description": "The account id in the turn's family.",
+            "type": "string"
+          },
+          "why": {
+            "default": null,
+            "description": "Why, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "ReportKind": {
         "enum": [
           "progress",
@@ -59,9 +80,82 @@
           "used"
         ],
         "type": "object"
+      },
+      "TurnFailure": {
+        "description": "The failure a `failed` turn ended on.",
+        "properties": {
+          "code": {
+            "description": "The failure code, e.g. `router/provider_transient` or `harness.turn_internal`.",
+            "type": "string"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnFailureDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+          },
+          "retryable": {
+            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "TurnFailureDetails": {
+        "description": "[`TurnFailure::details`] (chat-projects contract D).",
+        "properties": {
+          "account": {
+            "description": "The tmux account id the turn ran on, or was pinned to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resets_at_ms": {
+            "description": "When the limit's window resets, in unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "description": "The Claude Code account reached its plan's usage limit.",
+            "type": "boolean"
+          },
+          "window": {
+            "description": "The limit's window: `five_hour` or `week`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {
+      "account": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RanOn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The account the turn runs on, when the worker put it on another than the turn's `account`: the family's built-in one, as the owner named no folder for it (harness-hub W8, D479). The record and `harness::status` then name it, as `source: \"fallback\"`."
+      },
       "context": {
         "anyOf": [
           {
@@ -83,6 +177,18 @@
             "type": "null"
           }
         ]
+      },
+      "failure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/TurnFailure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "For a `failed` end: its code and details, which `harness::status` answers as the turn's `failure` (a Claude Code usage limit is `llm.usage_limit` with `details {usage_limit, window?, resets_at_ms?, account?}`). The worker still writes the failure's message itself."
       },
       "kind": {
         "$ref": "#/definitions/ReportKind"
@@ -117,6 +223,11 @@
       },
       "turn_id": {
         "type": "string"
+      },
+      "undelivered": {
+        "default": false,
+        "description": "For a `failed` end: the worker failed before it handed the turn's message to its agent, so `harness::retry` hands that message over again instead of `retry: true` (chat-harnesses H23).",
+        "type": "boolean"
       }
     },
     "required": [

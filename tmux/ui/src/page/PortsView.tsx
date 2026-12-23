@@ -24,7 +24,7 @@ import {
   TableRow,
   TableViewport,
 } from '@iii-dev/console-ui'
-import { Boxes, ExternalLink, Network } from 'lucide-react'
+import { Boxes, ExternalLink, Network } from '@iii-workers/icons'
 import { groupPorts, locationLabel, portUrl, shortPath, stackListeners } from '../lib/model'
 import type { ComposeStack, Listener, PaneRef, PortsSnapshot } from '../lib/types'
 

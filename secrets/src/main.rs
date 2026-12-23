@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 use secrets::access::CallerDirectory;
 use secrets::detect::Detector;
 use secrets::keys::EnvKey;
+use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths, configuration};
 
 #[derive(Parser)]
@@ -31,9 +32,9 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     // SAFETY: these are the first actions in synchronous main, before this
     // binary constructs its runtime or starts any threads.
-    let env_key = unsafe {
+    let (env_key, env_token) = unsafe {
         secrets::disable_trace_payloads();
-        EnvKey::take_from_process()
+        (EnvKey::take_from_process(), ManagerToken::take_env())
     };
     let cli = Cli::parse();
     tracing_subscriber::fmt()
@@ -44,10 +45,10 @@ fn main() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(cli, env_key))
+        .block_on(run(cli, env_key, env_token))
 }
 
-async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
+async fn run(cli: Cli, env_key: EnvKey, env_token: Option<String>) -> anyhow::Result<()> {
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
@@ -68,7 +69,20 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
     let config = configuration::fetch(&iii)
         .await
         .map_err(anyhow::Error::msg)?;
-    let store = Arc::new(Store::new(StorePaths::from_config(&config), env_key));
+    let paths = StorePaths::from_config(&config);
+    // Beside the key files; without a home directory, beside the vault.
+    let manager = ManagerToken::new(
+        env_token,
+        Some(paths.key_dir.as_deref().unwrap_or(&paths.data_dir)),
+    );
+    if let Err(error) = manager.current() {
+        tracing::error!(error = %error, "no secret can be stored or shared until this is fixed");
+    }
+    let store = Arc::new(
+        Store::new(paths, env_key)
+            .with_caller(Arc::new(secrets::backend::EngineCaller(iii.clone()))),
+    );
+    store.set_backend(config.backend_target()).await;
     let vault_path = store.vault_path().await;
     match store.open().await {
         Ok(count) => tracing::info!(vault = %vault_path.display(), count, "vault open"),
@@ -80,6 +94,7 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
         iii: iii.clone(),
         store: store.clone(),
         callers: CallerDirectory::new(iii.clone()),
+        manager,
         detector: Detector::from_env(),
         env_watch: Default::default(),
     });

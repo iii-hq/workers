@@ -25,6 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -136,6 +141,26 @@ jobs:
           ./scripts/fetch_curl_impersonate_artifacts.sh "$BUILD_TARGET"
           ./scripts/fetch_chromium_artifacts.sh fetch "$BUILD_TARGET"
 
+      # The tests in browser/tests that start an iii engine (integration,
+      # native_viewer, adversarial_native_viewer, crawl_feed_live,
+      # observe_live) return early when `iii` or a Chromium is missing, and
+      # then count as passed. They run for real on the x86_64 runner, whose
+      # image ships Google Chrome: from this step on a missing one fails them.
+      # That Chrome moves with the image (the version is printed here): when
+      # they turn red with no change in browser/, look at it first. The
+      # aarch64 runner has no Chrome and still skips them.
+      - name: Install iii engine for the engine tests
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/iii" --version
+          google-chrome --version
+          echo "BROWSER_TEST_REQUIRE_ENGINE=1" >> "$GITHUB_ENV"
+
       - name: Rust formatting
         working-directory: browser
         run: cargo fmt --all -- --check
@@ -151,7 +176,9 @@ jobs:
         env:
           PYTHONHASHSEED: '0'
           SCRAPLING_CHROMIUM_EXECUTABLE: ${{ github.workspace }}/browser/${{ matrix.chrome }}
-        run: cargo test --all-targets --all-features -- --test-threads=1
+        # Every test target runs even after one fails: a failure in the
+        # first engine test file must not hide the others.
+        run: cargo test --all-targets --all-features --no-fail-fast -- --test-threads=1
 
       - name: Console UI tests and build
         if: matrix.target == 'x86_64-unknown-linux-gnu'

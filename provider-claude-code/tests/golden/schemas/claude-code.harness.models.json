@@ -1,0 +1,30 @@
+{
+  "description": "Internal: Claude Code's models and efforts for the Chat's pickers.",
+  "function_id": "claude-code::harness::models",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "No input.",
+    "title": "NoInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`harness::harnesses::models`' rows: one provider row (`claude-code`, with the person's default model and effort) and its models.",
+    "properties": {
+      "models": {
+        "items": true,
+        "type": "array"
+      },
+      "providers": {
+        "items": true,
+        "type": "array"
+      }
+    },
+    "required": [
+      "models",
+      "providers"
+    ],
+    "title": "ModelList",
+    "type": "object"
+  }
+}

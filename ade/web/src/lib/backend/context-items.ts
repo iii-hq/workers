@@ -263,11 +263,6 @@ export function contextItemCount(
   )
 }
 
-/** "16", "99+". */
-export function badgeCount(count: number): string {
-  return count > 99 ? '99+' : String(count)
-}
-
 export const MESSAGE_DEBOUNCE_MS = 2_000
 export const PR_REFRESH_MS = 120_000
 

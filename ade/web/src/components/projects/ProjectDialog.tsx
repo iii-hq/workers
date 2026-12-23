@@ -1,4 +1,4 @@
-import { Folder, X } from 'lucide-react'
+import { X } from '@iii-workers/icons'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { Button } from '@/components/shadcn/button'
@@ -9,8 +9,11 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
   type AutocompactSetting,
   fieldTokens,
@@ -36,6 +39,11 @@ import {
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  type ProjectSkipPermissions,
+  parseProjectSkipPermissions,
+  type SkipPermissionsMode,
+} from '@/lib/skip-permissions'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ProjectAccountSection } from './ProjectAccountSection'
@@ -44,6 +52,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -86,6 +95,11 @@ export async function saveProject(input: {
   account?: ProjectAccount
   /** Auto-compact (§3.3.2); left out when the engine has no phase 3. */
   autocompact?: AutocompactSetting
+  /**
+   * Permission prompts (claude-code-skip-permissions §2); left out where the
+   * section doesn't show (D8).
+   */
+  skipPermissions?: ProjectSkipPermissions
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -93,6 +107,7 @@ export async function saveProject(input: {
     folders: boolean
     account?: boolean
     autocompact?: boolean
+    skipPermissions?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -109,6 +124,9 @@ export async function saveProject(input: {
         ...(input.autocompact && input.changed?.autocompact !== false
           ? { autocompact: input.autocompact }
           : {}),
+        ...(input.skipPermissions && input.changed?.skipPermissions !== false
+          ? { skip_permissions: input.skipPermissions }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -119,6 +137,9 @@ export async function saveProject(input: {
         // `inherit` is the harness's default: a new project sends a choice.
         ...(input.autocompact && input.autocompact.mode !== 'inherit'
           ? { autocompact: input.autocompact }
+          : {}),
+        ...(input.skipPermissions
+          ? { skip_permissions: input.skipPermissions }
           : {}),
       })
   void refreshChatProjects()
@@ -138,6 +159,7 @@ interface Errors {
   folders?: string
   account?: string
   autocompact?: string
+  skipPermissions?: string
   form?: string
 }
 
@@ -180,6 +202,11 @@ export function ProjectDialog({
   const autocompactRef = useRef<HTMLInputElement>(null)
   const autocompactFieldRef = useRef<HTMLInputElement>(null)
   const autocompactSectionRef = useRef<HTMLDivElement>(null)
+  // claude-code-skip-permissions §5: Permission prompts, where the harness
+  // has the setting and the engine has the claude-code harness (D8).
+  const skip = useSkipPermissions(realBackend && open)
+  const withSkipPermissions = skip.visible
+  const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -206,6 +233,7 @@ export function ProjectDialog({
     setAutocompactMode(autocompact.mode)
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
+    setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -238,10 +266,10 @@ export function ProjectDialog({
   const added = folders.filter(
     (folder) => !project?.folders.some((f) => normalizeFolder(f) === folder),
   )
+  // Only chats in no project yet: one set to No project stays out.
   const bringable = roots.filter(
     (c) =>
-      (!c.projectId || c.projectId === 'none') &&
-      projectOf(c.workingDir, [{ folders: added }]) !== null,
+      !c.projectId && projectOf(c.workingDir, [{ folders: added }]) !== null,
   ).length
 
   const others = projects.filter((p) => p.id !== project?.id)
@@ -320,6 +348,7 @@ export function ProjectDialog({
         bringExisting: bring && bringable > 0,
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
+        ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -340,6 +369,14 @@ export function ProjectDialog({
                       autocompact,
                       parseAutocompactSetting(project.autocompact),
                     ),
+                  }
+                : {}),
+              ...(withSkipPermissions
+                ? {
+                    skipPermissions:
+                      skipMode !==
+                      parseProjectSkipPermissions(project.skip_permissions)
+                        .mode,
                   }
                 : {}),
             }
@@ -384,33 +421,42 @@ export function ProjectDialog({
               {editing ? 'Edit project' : 'New project'}
             </FormDialogTitle>
             <FormDialogDescription>
-              A project groups folders and the conversations started in them.
+              Group folders and the chats started in them.
             </FormDialogDescription>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <label
               htmlFor={`${ids}-name`}
-              className="text-body font-medium text-foreground"
+              className="text-sm font-medium text-ink"
             >
               Name
             </label>
-            <input
-              ref={nameRef}
-              id={`${ids}-name`}
-              name="project-name"
-              value={name}
-              maxLength={PROJECT_NAME_MAX}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={errors.name ? true : undefined}
-              aria-describedby={errors.name ? `${ids}-name-error` : undefined}
-              onChange={(e) => {
-                setName(e.currentTarget.value)
-                if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
-              }}
-              className="h-10 w-full rounded-lg bg-muted px-3 text-sm text-foreground ring-1 ring-transparent outline-none focus-visible:ring-ring/50 aria-invalid:ring-alert/60"
-            />
+            {/* The field leads with the project's mark, so the colour picked
+                below is seen where it will live: beside the name. */}
+            <div className="relative">
+              <ProjectDot
+                color={color}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+              />
+              <input
+                ref={nameRef}
+                id={`${ids}-name`}
+                name="project-name"
+                value={name}
+                placeholder="Acme web"
+                maxLength={PROJECT_NAME_MAX}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={errors.name ? true : undefined}
+                aria-describedby={errors.name ? `${ids}-name-error` : undefined}
+                onChange={(e) => {
+                  setName(e.currentTarget.value)
+                  if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
+                }}
+                className="h-9 w-full rounded-md border border-input bg-transparent pr-3 pl-9 shadow-xs text-sm text-ink outline-none transition duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
+              />
+            </div>
             {errors.name ? (
               <p
                 id={`${ids}-name-error`}
@@ -423,58 +469,57 @@ export function ProjectDialog({
           </div>
 
           <div className="flex flex-col gap-2">
-            <span id={`${ids}-color`} className="text-body font-medium">
+            <span id={`${ids}-color`} className="text-sm font-medium text-ink">
               Colour
             </span>
             <div
               role="radiogroup"
               aria-labelledby={`${ids}-color`}
-              className="flex items-center gap-2"
+              className="flex flex-wrap items-center gap-1"
             >
               {PROJECT_COLORS.map((option) => {
                 const selected = option.value === color
                 return (
-                  // biome-ignore lint/a11y/useSemanticElements: a swatch row, not a native radio list
-                  <button
+                  <Pressable
                     key={option.value}
-                    type="button"
                     role="radio"
                     aria-checked={selected}
                     aria-label={
                       selected ? `${option.label}, selected` : option.label
                     }
+                    title={option.label}
                     onClick={() => setColor(option.value)}
                     className={cn(
-                      'flex size-8 items-center justify-center rounded-full focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11',
+                      'flex size-8 items-center justify-center rounded-md transition duration-(--motion-duration-control) pointer-coarse:size-11',
                       selected
-                        ? 'bg-surface-selected'
+                        ? 'bg-surface-selected ring-1 ring-ink-faint/40'
                         : 'hover:bg-surface-hover',
                     )}
                   >
                     <ProjectDot color={option.value} size="swatch" />
-                  </button>
+                  </Pressable>
                 )
               })}
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span id={`${ids}-folders`} className="text-body font-medium">
+          <div className="flex flex-col gap-2">
+            <span
+              id={`${ids}-folders`}
+              className="text-sm font-medium text-ink"
+            >
               Folders
             </span>
             <ul
               aria-labelledby={`${ids}-folders`}
-              className="flex flex-col rounded-lg bg-muted/60"
+              className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border"
             >
               {folders.map((folder) => (
                 <li
                   key={folder}
-                  className="flex min-h-10 items-center gap-2 pr-1 pl-3"
+                  className="flex min-h-10 items-center gap-2.5 pr-1 pl-3"
                 >
-                  <Folder
-                    aria-hidden
-                    className="size-4 shrink-0 text-ink-faint"
-                  />
+                  <ProjectDot color={color} />
                   <span
                     data-keep-mono=""
                     className="min-w-0 flex-1 truncate font-mono text-xs text-ink"
@@ -485,19 +530,17 @@ export function ProjectDialog({
                   <span className="shrink-0 text-xs text-ink-faint tabular-nums">
                     {plural(countIn(folder))}
                   </span>
-                  <button
-                    type="button"
-                    aria-label="Remove folder"
-                    title="Remove folder"
+                  <IconButton
+                    label={`Remove ${tildePath(folder)}`}
+                    tooltip="Remove folder"
                     onClick={() =>
                       setFolders((current) =>
                         current.filter((f) => f !== folder),
                       )
                     }
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11"
                   >
                     <X aria-hidden className="size-4" />
-                  </button>
+                  </IconButton>
                 </li>
               ))}
               <li className="flex min-h-10 items-center px-1">
@@ -505,7 +548,7 @@ export function ProjectDialog({
                   value={null}
                   onChange={addFolder}
                   triggerAppearance="chip"
-                  emptyLabel="Add folder…"
+                  emptyLabel="Add folder"
                   popoverAlign="start"
                 />
               </li>
@@ -547,6 +590,20 @@ export function ProjectDialog({
             </div>
           ) : null}
 
+          {withSkipPermissions ? (
+            <ProjectSkipPermissionsSection
+              mode={skipMode}
+              onModeChange={(next) => {
+                setSkipMode(next)
+                if (errors.skipPermissions) {
+                  setErrors((c) => ({ ...c, skipPermissions: undefined }))
+                }
+              }}
+              globalSkip={skip.skipPermissions}
+              error={errors.skipPermissions}
+            />
+          ) : null}
+
           {withAutocompact ? (
             <div ref={autocompactSectionRef}>
               <ProjectAutocompactSection
@@ -581,16 +638,16 @@ export function ProjectDialog({
             </p>
           ) : null}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
             <Button
+              size="lg"
               type="button"
               variant="secondary"
-              size="lg"
               onClick={() => onOpenChange(false)}
             >
               Cancel
             </Button>
-            <Button type="submit" size="lg" disabled={saving}>
+            <Button size="lg" type="submit" disabled={saving}>
               {editing ? 'Save' : 'Create project'}
             </Button>
           </div>

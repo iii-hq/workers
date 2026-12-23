@@ -20,7 +20,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
-import { Archive, Check, ChevronsDownUp, ChevronsUpDown, CircleAlert, CloudUpload, Eye, RefreshCw, Undo2, X } from 'lucide-react'
+import { Archive, Check, ChevronsDownUp, ChevronsUpDown, CircleAlert, CloudUpload, Eye, RefreshCw, Undo2, X } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChangesTree } from './ChangesTree'
 import { CommitBox } from './CommitBox'

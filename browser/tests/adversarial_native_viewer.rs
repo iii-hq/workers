@@ -23,6 +23,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Harness {
     iii: Child,
@@ -59,13 +61,17 @@ impl Drop for Harness {
 /// The worker's own resolver decides, so a machine whose only Chromium is a
 /// Playwright or downloaded copy runs these tests too.
 fn chromium_present() -> bool {
-    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()).is_some()
+    required::required(
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()),
+        "a Chromium",
+    )
+    .is_some()
 }
 
 /// Boot an engine and the worker, the worker seeded with `seed` (YAML
 /// under `browser:`). None when `iii` or a Chromium is missing.
 async fn boot(seed: &str) -> Option<Harness> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     if !chromium_present() || !private_home::in_child() {
         return None;
     }
@@ -232,6 +238,15 @@ const STATIC_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
     <div style='background:#6d28d9'></div><div style='background:#0f766e'></div>\
     <div style='background:#be185d'></div><div style='background:#334155'></div>\
     </body></html>";
+
+/// Busy for 1.5 s right after it loads, then moves on to `/two` with
+/// `pushState`, when it was loaded the way its query names (`?navigate`,
+/// `?reload`).
+const BUSY_THEN_PUSH_PAGE: &str = "<!doctype html><title>busy</title><script>\
+    addEventListener('load',()=>setTimeout(()=>{\
+    if(location.search!='?'+performance.getEntriesByType('navigation')[0].type)return;\
+    const end=Date.now()+1500;while(Date.now()<end){}history.pushState({},'','/two')}))\
+    </script>";
 
 /// Text, a gradient and a running counter: what a phone shows most, and
 /// what a denser frame makes legible.
@@ -1037,6 +1052,132 @@ async fn history_walks_pushstate_entries_in_order_and_never_blank() {
             (Some(moved), Some(url)),
             "{action}: {out}"
         );
+    }
+    client.shutdown_async().await;
+}
+
+/// A `pushState` entry is in the tab's own stack before the next Back, even
+/// when the page goes busy right after it and answers the worker's title
+/// read seconds late: Back lands on the page before it, and a second Back
+/// has nowhere to go.
+#[tokio::test]
+async fn back_over_a_pushstate_before_a_busy_page_stays_in_order() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let id = open(&client, &a).await;
+    evaluate(
+        &client,
+        &id,
+        "history.pushState({}, '', '/one');
+         setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end) {} });
+         true",
+    )
+    .await;
+    for (moved, url) in [(true, a.as_str()), (false, a.as_str())] {
+        let out = call(
+            &client,
+            "browser::history",
+            json!({ "session_id": id, "action": "back" }),
+        )
+        .await;
+        assert_eq!(
+            (out["moved"].as_bool(), out["url"].as_str()),
+            (Some(moved), Some(url)),
+            "{out}"
+        );
+    }
+    client.shutdown_async().await;
+}
+
+/// A saved tab has the address its back/forward stack points to, so it
+/// reopens where it was: also when a busy page still owes the title of that
+/// address, when the page opened at another address than the one asked, and
+/// when the address is a `#` route.
+#[tokio::test]
+async fn a_tab_is_saved_with_the_address_of_its_stack_also_while_busy() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let moved = serve_html("<script>history.replaceState({}, '', '/moved')</script>");
+    let moved = open(&client, &moved).await;
+    let route = open(&client, &format!("{a}#/inbox")).await;
+    let busy = open(&client, &a).await;
+    evaluate(
+        &client,
+        &busy,
+        "history.pushState({}, '', '/one'); history.pushState({}, '', '/two');
+         setTimeout(() => { const end = Date.now() + 4000; while (Date.now() < end) {} });
+         true",
+    )
+    .await;
+    open(&client, &a).await; // saves every tab
+    let path = h.data_dir.join("data/browser/tabs.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (id, address) in [(moved, "/moved"), (route, "/#/inbox"), (busy, "/two")] {
+        let tabs = saved["tabs"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == json!(id)).unwrap();
+        assert!(tab["url"].as_str().unwrap().ends_with(address), "{tab}");
+        let current = tab["nav"]["index"].as_u64().unwrap() as usize;
+        assert_eq!(tab["url"], tab["nav"]["urls"][current], "{tab}");
+    }
+    client.shutdown_async().await;
+}
+
+/// A page that goes busy right after `browser::navigate` or a reload loads
+/// it, then moves on with `pushState`, answers the handler's title read only
+/// after it moved: the tab's own stack keeps the page it moved to, not the
+/// one it left, so Back walks to the page, then to A, then nowhere.
+#[tokio::test]
+async fn a_page_that_moves_on_while_busy_after_its_load_is_not_pushed_again() {
+    let Some(h) = boot("  max_sessions: 4\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let a = serve_html(STATIC_PAGE);
+    let b = serve_html(BUSY_THEN_PUSH_PAGE);
+    for how in ["navigate", "reload"] {
+        let page = format!("{b}?{how}");
+        let id = open(&client, &a).await;
+        call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": id, "url": page }),
+        )
+        .await;
+        if how == "reload" {
+            call(
+                &client,
+                "browser::history",
+                json!({ "session_id": id, "action": "reload" }),
+            )
+            .await;
+        }
+        sleep(Duration::from_millis(2_000)).await; // the page has moved on
+        for (moved, url) in [
+            (true, page.as_str()),
+            (true, a.as_str()),
+            (false, a.as_str()),
+        ] {
+            let out = call(
+                &client,
+                "browser::history",
+                json!({ "session_id": id, "action": "back" }),
+            )
+            .await;
+            assert_eq!(
+                (out["moved"].as_bool(), out["url"].as_str()),
+                (Some(moved), Some(url)),
+                "{how}: {out}"
+            );
+        }
     }
     client.shutdown_async().await;
 }

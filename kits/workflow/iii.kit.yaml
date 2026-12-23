@@ -1,8 +1,8 @@
 iii: v1
 name: iii/workflow
-version: 0.1.33
+version: 0.2.8
 iii_engine_version: ">=0.26.0"
-description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
+description: "Does a goal itself, as a developer at the keyboard does, and starts a workflow run only where one pays and you opt in (the runs setting). A goal to review or find what is wrong is read by agents it starts and, when it asks to fix, fixed by others, one file at a time, with no question unless runs=off. The review is chosen from what a wrong result would cost. Every other feature loads on demand, the 0.1 program included: it sizes a goal, runs one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork with every phase as a workflow node. Installs beside iii/deepwork."
 license: Apache-2.0
 repo: https://github.com/iii-hq/workers/tree/main/kits/workflow
 tags: [orchestration, workflows, kanban, verification, sub-agents]
@@ -19,9 +19,11 @@ workers:
   # (`max_total_tokens` on workflow::start, which an older worker refuses as an unknown key).
   # 0.3.17, the first release after 0.3.16: a fanout that follows another fanout item by item
   # (`"fanout":"<k>-work"` on a list ticket's check, which an older worker refuses at start).
+  # 0.3.18, the first release after 0.3.17: `accept` and a loop's `quiet_passes` on workflow::start
+  # (an older worker refuses the unknown keys).
   # No caret, like state and ide.
-  workflow: ">=0.3.17"
-  # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
+  workflow: ">=0.3.18"
+  # 1.9.9: a parked node keeps waiting while its observer's notification is delivered, and every exchange ends
   # with its terminal completion (a reseeded turn, a failed reseed, a crashed finalize).
   # 1.9.13: `failure.retryable` on harness::status, which the transient-failure continue reads.
   # 1.10.0: durable asks (about, recommended, expiry), harness::ask::list and
@@ -31,7 +33,13 @@ workers:
   # 1.11.6, the first release after 1.11.5: the run budget ledger a capped run spends from
   # (an older harness makes workflow::start refuse every run that carries a ceiling).
   # 1.11.8, the first release after 1.11.7: harness::agent::extend, with which the Workflow profile loads its run protocol.
-  harness: ^1.11.8
+  # 1.11.9: a spawned child's end notifies its parent, with which the Workflow profile reads its check sub-agent's reply.
+  # 1.23.1: the release 0.2.6 was measured on.
+  # 1.23.6, the first release after 1.23.5: `observing` and `observers` on harness::status and the
+  # `[notification] observer …` notices (an older harness says `expects_wake` and `wake …`).
+  # The readers and the check the core starts pass `display` and `options.functions` to harness::spawn, and the
+  # fixers `display`: every harness this floor allows accepts both.
+  harness: ^1.23.6
   # iii-directory, state, kanban and ide: their first releases on iii-sdk 0.26 (observe v2).
   # Each range overlaps iii/deepwork's, so the two kits install side by side.
   # No caret: harness pulls iii-directory@latest. 1.3.14, the first release after 1.3.13: it parses and serves `functions_policy`
@@ -51,8 +59,10 @@ workers:
   # fp::pipe + fp::get read node_errors when a workflow::status reply is too large to return.
   # 0.4.3: fp::uniqBy, which the review's findings node runs. fp::compact, fp::map, fp::flatten,
   # fp::countBy, fp::sortBy and fp::nth run in the function nodes of votes= and judges=.
+  # 0.4.10, the first release after 0.4.9: fp::coverage, and `fold` on fp::uniqBy and fp::differenceBy
+  # (an older fp ignores `fold`, so a search would count a respelled item as new).
   # No caret: harness pulls fp@latest.
-  fp: ">=0.4.3"
+  fp: ">=0.4.10"
   # 0.6.1, the first release after 0.6.0: github::pr::attention and github::pr::reply, with which
   # Land reads its pull request and answers a review bot's thread. No caret, like state and ide.
   github: ">=0.6.1"

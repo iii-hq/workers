@@ -23,7 +23,7 @@ pub const DEFAULT_CONFIG_ID: &str = "ide";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -204,7 +204,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&ShellConfig>) -> Res
     let mut payload = json!({
         "id": config_id(),
         "name": "IDE",
-        "description": "Command denylist, timeout & output caps, and the fs jail.",
+        "description": "Commands, file access and editor limits.",
         "schema": ShellConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

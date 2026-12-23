@@ -6,7 +6,40 @@ import {
   SEND_FAILED_CODE,
 } from './turn-failure'
 
+const PREPARING_REASON =
+  'OpenCode did not start the turn: This chat is still being prepared. Send the message again in a moment.'
+
 describe('categorizeTurnFailure', () => {
+  it('reads a turn refused while the chat is prepared from the code and the sentence at a line end', () => {
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: PREPARING_REASON,
+      }),
+    ).toBe('preparing')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: `${PREPARING_REASON}\nOpenCode did not start the turn`,
+      }),
+    ).toBe('preparing')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: 'OpenCode did not start the turn: spawn failed',
+      }),
+    ).toBe('unknown')
+    expect(
+      categorizeTurnFailure({
+        code: 'harness_start_failed',
+        text: `${PREPARING_REASON} (exit 1)`,
+      }),
+    ).toBe('unknown')
+    expect(
+      categorizeTurnFailure({ code: 'acp/other', text: PREPARING_REASON }),
+    ).toBe('unknown')
+  })
+
   it('reads expired credentials from the harness class or router code', () => {
     expect(
       categorizeTurnFailure({
@@ -125,6 +158,28 @@ describe('categorizeTurnFailure', () => {
 })
 
 describe('classifyTurnFailure', () => {
+  it('says the chat is still being prepared, as temporary, with no steps', () => {
+    expect(
+      classifyTurnFailure({
+        content: PREPARING_REASON,
+        failure: { summary: PREPARING_REASON, retryable: false },
+        technicalDetails: {
+          code: 'harness_start_failed',
+          detail: PREPARING_REASON,
+        },
+        nextActions: ['Retry the turn.'],
+      }),
+    ).toMatchObject({
+      category: 'preparing',
+      owner: 'environment',
+      ownerLabel: 'Temporary',
+      title: 'This chat is still being prepared',
+      ownership:
+        'It wasn’t ready for a message yet. Send your message again in a moment.',
+      actions: [],
+    })
+  })
+
   it('names the owner and the provider in plain words for a credentials failure', () => {
     const presentation = classifyTurnFailure({
       content: 'The provider authentication needs attention.',
@@ -141,10 +196,7 @@ describe('classifyTurnFailure', () => {
     expect(presentation.owner).toBe('user')
     expect(presentation.ownerLabel).toBe('Action needed')
     expect(presentation.title).toBe('openai didn’t accept your API key')
-    expect(presentation.ownership).toContain(
-      'API key is wrong, expired or missing',
-    )
-    expect(presentation.ownership).toContain('Nothing is broken in iii')
+    expect(presentation.ownership).toContain('key is wrong, expired or missing')
     // Console steps are more specific than the harness's generic advice here.
     expect(presentation.actions[0]).toContain('openai')
     expect(presentation.actions[0]).toContain('Configure provider')
@@ -168,8 +220,8 @@ describe('classifyTurnFailure', () => {
     // A DNS failure is the user's network, and the copy says so plainly.
     expect(presentation.title).toBe('Couldn’t reach OpenAI')
     expect(presentation.ownerLabel).toBe('Temporary')
-    expect(presentation.ownership).toContain('internet connection')
-    expect(presentation.actions[0]).toContain('online')
+    expect(presentation.ownership).toContain('couldn’t connect')
+    expect(presentation.actions[0]).toContain('connection')
   })
 
   it('explains a dropped stream in plain words', () => {
@@ -190,10 +242,9 @@ describe('classifyTurnFailure', () => {
     expect(presentation.owner).toBe('environment')
     expect(presentation.ownerLabel).toBe('Temporary')
     expect(presentation.title).toBe('Lost the connection to zai')
-    expect(presentation.ownership).toContain('zai')
-    expect(presentation.ownership).toContain('not caused by anything you did')
+    expect(presentation.ownership).toContain('connection dropped')
     expect(presentation.actions[0]).toBe(
-      'Try again; anything already written above is kept.',
+      'Try again; what was already written is kept.',
     )
   })
 
@@ -218,7 +269,7 @@ describe('classifyTurnFailure', () => {
     expect(presentation.category).toBe('configuration')
     expect(presentation.owner).toBe('user')
     expect(presentation.title).toBe('The reply ran past the stream time limit')
-    expect(presentation.ownership).toContain('same limit')
+    expect(presentation.ownership).toContain('LLM Router')
     expect(presentation.actions).toEqual(['Raise the stream timeout.'])
   })
 
@@ -238,7 +289,6 @@ describe('classifyTurnFailure', () => {
     expect(presentation.category).toBe('billing')
     expect(presentation.title).toBe('Your anthropic account is out of credit')
     expect(presentation.ownership).toContain('no credit left')
-    expect(presentation.ownership).toContain('not an iii or ADE failure')
     expect(presentation.actions[0]).toMatch(/Add credit/)
   })
 
@@ -279,7 +329,7 @@ describe('model-switch context overflow', () => {
       expect(presentation.title).toBe(
         'This conversation is too long for the model',
       )
-      expect(presentation.actions.join(' ')).toContain('before switching again')
+      expect(presentation.actions.join(' ')).toContain('/compact')
       expect(presentation.actions.join(' ')).toContain('new conversation')
       expect(presentation.actions).not.toContain('Inspect the failure details.')
     },
@@ -381,8 +431,7 @@ describe('Claude Code account failures (chat-projects D147)', () => {
     )
     // Still true once the turn ran again in another account.
     expect(presentation.actions).toEqual([
-      'Another account can take over from the limit card above the composer.',
-      'Or wait until the limit resets, then try again.',
+      'Switch accounts from the card above the composer, or wait for the reset.',
     ])
     const gone = classifyTurnFailure({
       content: 'unknown account',
@@ -471,11 +520,10 @@ describe('usage limits by provider (D147)', () => {
       'This Claude Code account reached its usage limit',
     )
     expect(presentation.ownership).toBe(
-      'The account’s plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.',
+      'No more messages until the limit resets.',
     )
     expect(presentation.actions).toEqual([
-      'Another account can take over from the limit card above the composer.',
-      'Or wait until the limit resets, then try again.',
+      'Switch accounts from the card above the composer, or wait for the reset.',
     ])
   })
 
@@ -487,12 +535,11 @@ describe('usage limits by provider (D147)', () => {
     expect(presentation.owner).toBe('user')
     expect(presentation.title).toBe('Antigravity reached its usage limit')
     expect(presentation.ownership).toBe(
-      'Your Antigravity plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.',
+      'No more messages until the plan’s limit resets.',
     )
     // No clock time in the step: nothing draws the card again once the reset passes.
     expect(presentation.actions).toEqual([
-      'Wait until the limit resets, then try again.',
-      'Or switch to a model from another provider.',
+      'Wait for the reset, or switch to another provider.',
     ])
     expect(presentation.actions.join(' ')).not.toMatch(/account/i)
 
@@ -506,5 +553,45 @@ describe('usage limits by provider (D147)', () => {
     expect(
       classifyTurnFailure(limitOn('antigravity', { window: 'week' })).title,
     ).toBe('antigravity reached its weekly limit')
+  })
+
+  it('says authorization, not API key, for a subscription sign-in', () => {
+    const presentation = classifyTurnFailure(
+      {
+        content: 'The provider authentication needs attention.',
+        technicalDetails: {
+          code: 'router/provider_auth_expired',
+          class: 'llm.auth_expired',
+          provider: 'openai-codex',
+        },
+      },
+      { providerName: 'Codex' },
+    )
+    expect(presentation.category).toBe('auth')
+    expect(presentation.title).toBe('Codex didn’t accept the authorization')
+    expect(presentation.actions.join(' ')).toMatch(/Sign in/)
+    expect(`${presentation.title} ${presentation.ownership}`).not.toMatch(
+      /API key/,
+    )
+  })
+})
+
+describe('provider unavailable after retries', () => {
+  it('says the chat stayed on its provider and offers another model', () => {
+    const presentation = classifyTurnFailure(
+      {
+        content: 'provider openai-codex unavailable',
+        technicalDetails: {
+          code: 'router/provider_unavailable',
+          provider: 'openai-codex',
+        },
+      },
+      { providerName: 'Codex' },
+    )
+    expect(presentation.title).toBe('Codex is down right now')
+    expect(presentation.ownership).toContain(
+      'nothing was sent to another provider',
+    )
+    expect(presentation.actions.join(' ')).toContain('pick another model')
   })
 })

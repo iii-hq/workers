@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Copy, FileMusic, Send, Trash2, Upload } from 'lucide-react'
+import { Copy, FileMusic, Send, Trash2, Upload } from '@iii-workers/icons'
 import type { ChangeEvent, DragEvent } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../lib/client'

@@ -220,10 +220,16 @@
   color: var(--color-ink-faint);
 }
 
+/* A key is one word: it never breaks across lines. */
+[data-iii-ui="kanban"] .kb-parentbar__key {
+  flex: none;
+  white-space: nowrap;
+}
+
 [data-iii-ui="kanban"] .kb-parentbar__title {
   min-width: 0;
   overflow: hidden;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -261,6 +267,13 @@
 [data-iii-ui="kanban"] .kb-progress {
   width: 72px;
   flex: none;
+}
+
+/* A narrower pane drops the bar before the title: the count still says it. */
+@container kb-ticket (max-width: 680px) {
+  [data-iii-ui="kanban"] .kb-parentbar .kb-progress {
+    display: none;
+  }
 }
 
 @container kb-ticket (max-width: 520px) {
@@ -303,7 +316,7 @@
 [data-iii-ui="kanban"] .kb-banner__title {
   margin: 0;
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-banner__detail {
@@ -334,11 +347,32 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 30px;
   letter-spacing: -0.016em;
   overflow-wrap: anywhere;
   outline: none;
+}
+
+/* Open ticket on the ticket already shown: the title it scrolled to glows once. */
+@keyframes kanban-title-reveal {
+  from {
+    background-color: var(--color-surface-active);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+[data-iii-ui="kanban"] .kb-titlebar__title[data-revealed] {
+  border-radius: var(--radius-sm);
+  animation: kanban-title-reveal calc(var(--motion-duration-panel) * 4) var(--motion-ease-standard, ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-iii-ui="kanban"] .kb-titlebar__title[data-revealed] {
+    animation: none;
+  }
 }
 
 [data-iii-ui="kanban"] .kb-titlebar__edit,
@@ -377,7 +411,7 @@
   background: var(--color-panel-raised);
   font-family: var(--font-sans);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 30px;
   letter-spacing: -0.016em;
 }
@@ -523,7 +557,7 @@
   margin: 0;
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui="kanban"] .kb-section__count,
@@ -739,7 +773,7 @@
 
 [data-iii-ui="kanban"] .kb-event__text strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-event__labels {
@@ -784,7 +818,7 @@
 [data-iii-ui="kanban"] .kb-comment__author {
   color: var(--color-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-comment .kb-prose {
@@ -817,7 +851,7 @@
 
 [data-iii-ui="kanban"] .kb-composer__reply strong {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 [data-iii-ui="kanban"] .kb-composer__input {
@@ -962,7 +996,7 @@
   min-width: 0;
   color: var(--color-ink);
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
 

@@ -9,7 +9,7 @@ import {
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight } from '@iii-workers/icons'
 import { useState } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'

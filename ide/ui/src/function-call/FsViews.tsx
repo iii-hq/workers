@@ -5,7 +5,7 @@
 
 import { Badge, Chip, EmptyState, MetaRow, Table, TableBody, TableCell, TableRow } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { File, FileText, FolderOpen, Link as LinkIcon } from 'lucide-react'
+import { File, FileText, FolderOpen, Link as LinkIcon } from '@iii-workers/icons'
 import { formatMode, truncateMiddle } from '../lib/format'
 import { formatEpochMs } from './format'
 import {

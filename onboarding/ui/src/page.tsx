@@ -10,7 +10,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { disposeSpotlight, hideSpotlight, showSpotlight } from './spotlight'
 import { StateChip, StepContent } from './step-content'

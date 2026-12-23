@@ -1,10 +1,12 @@
 //! Postgres driver: query/execute/transaction/prepare.
 
+use crate::config::DriverKind;
 use crate::driver::{
     ColumnMeta, ExecuteResult, Isolation, QueryResult, Row, TxStatement, TxStepResult,
 };
 use crate::error::DbError;
 use crate::pool::PostgresPool;
+use crate::pool::postgres::PgClient;
 use crate::value::{JsonParam, RowValue};
 use postgres_types::{ToSql, Type};
 use serde_json::Value as JsonValue;
@@ -17,21 +19,69 @@ pub async fn query(
     params: &[JsonParam],
     opts: crate::driver::ReadOptions,
 ) -> Result<QueryResult, DbError> {
+    super::read_sql::check(DriverKind::Postgres, sql)?;
     let timeout_ms = opts.timeout_ms;
-    let mut client = pool.acquire().await?;
+    let mut client = ReadClient {
+        client: Some(pool.acquire().await?),
+        pool: pool.clone(),
+    };
     let started = std::time::Instant::now();
-    let bound = bind_params(params);
-    let bound_refs: Vec<&(dyn ToSql + Sync)> =
-        bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+    let work = client.read(sql, params, opts.max_rows);
+    let result = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
+        .await
+        .map_err(|_| DbError::QueryTimeout {
+            db: "(pg)".into(),
+            timeout_ms,
+        })?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    client.give_back().await;
+    let (columns, rows, truncated) = result?;
 
-    // `database::query` is the READ surface a narrowed agent policy grants;
-    // a read-only transaction makes the server enforce it (writes fail with
-    // 25006 read_only_sql_transaction) — this also catches data-modifying
-    // CTEs (`WITH ... INSERT`) and writing functions (`nextval`) that keyword
-    // classification misses. The extended protocol also refuses a second
-    // statement (`; DELETE …`). Dropped on timeout (implicit rollback);
-    // committed after rows are collected.
-    let work = async {
+    let mut out_rows: Vec<Row> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(row.columns().len());
+        for (i, col) in row.columns().iter().enumerate() {
+            cells.push(pg_cell_to_row_value(&row, i, col.type_())?);
+        }
+        out_rows.push(Row(cells));
+    }
+    Ok(QueryResult {
+        columns,
+        rows: out_rows,
+        truncated,
+        elapsed_ms,
+    })
+}
+
+/// How long a finished read may take to end its transaction and release its
+/// locks before its connection is closed instead.
+const GIVE_BACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A pooled connection for one read. Only [`ReadClient::give_back`] returns it
+/// to the pool. Dropped in any other way (a timeout, a cancelled call) its
+/// statement is cancelled and it is closed.
+struct ReadClient {
+    client: Option<PgClient>,
+    pool: PostgresPool,
+}
+
+impl ReadClient {
+    /// `database::query` is the READ surface a narrowed agent policy grants;
+    /// a read-only transaction makes the server enforce it (writes fail with
+    /// 25006 read_only_sql_transaction) — this also catches data-modifying
+    /// CTEs (`WITH ... INSERT`) and writing functions (`nextval`) that the
+    /// keyword check misses. The extended protocol also refuses a second
+    /// statement (`; DELETE …`). The keyword check refuses what a read-only
+    /// transaction does not cover. Always rolled back.
+    async fn read(
+        &mut self,
+        sql: &str,
+        params: &[JsonParam],
+        max_rows: Option<u64>,
+    ) -> Result<(Vec<ColumnMeta>, Vec<tokio_postgres::Row>, bool), DbError> {
+        let client = self.client.as_mut().expect("held until it is given back");
+        // Dropped at the end, which sends the rollback. `give_back` waits for
+        // it.
         let tx = client
             .build_transaction()
             .read_only(true)
@@ -39,7 +89,10 @@ pub async fn query(
             .await
             .map_err(map_err)?;
         let stmt = tx.prepare(sql).await.map_err(map_err)?;
-        let (rows, truncated) = match opts.max_rows {
+        let bound = bind_params(tx.client(), &stmt, params).await?;
+        let bound_refs: Vec<&(dyn ToSql + Sync)> =
+            bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+        let (rows, truncated) = match max_rows {
             None => (
                 tx.query(&stmt, bound_refs.as_slice())
                     .await
@@ -61,35 +114,88 @@ pub async fn query(
                 (rows, truncated)
             }
         };
-        tx.commit().await.map_err(map_err)?;
-        Ok::<_, DbError>((column_meta(stmt.columns()), rows, truncated))
-    };
-    let (columns, rows, truncated) = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
-        .await
-        .map_err(|_| DbError::QueryTimeout {
-            db: "(pg)".into(),
-            timeout_ms,
-        })??;
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-
-    let mut out_rows: Vec<Row> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut cells = Vec::with_capacity(row.columns().len());
-        for (i, col) in row.columns().iter().enumerate() {
-            cells.push(pg_cell_to_row_value(&row, i, col.type_())?);
-        }
-        out_rows.push(Row(cells));
+        Ok((column_meta(stmt.columns()), rows, truncated))
     }
-    Ok(QueryResult {
-        columns,
-        rows: out_rows,
-        truncated,
-        elapsed_ms,
-    })
+
+    /// Return the connection without the session's advisory locks: they
+    /// outlive the rollback, and an idle connection would keep them.
+    async fn give_back(mut self) {
+        let client = self.client.as_ref().expect("held until it is given back");
+        let release = client.batch_execute("SELECT pg_catalog.pg_advisory_unlock_all()");
+        let released = tokio::time::timeout(GIVE_BACK_TIMEOUT, release).await;
+        if matches!(released, Ok(Ok(()))) {
+            drop(self.client.take());
+        }
+    }
 }
 
-fn bind_params(params: &[JsonParam]) -> Vec<PgBind> {
-    params.iter().map(PgBind::from_param).collect()
+impl Drop for ReadClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            self.pool.discard(client);
+        }
+    }
+}
+
+async fn bind_params(
+    client: &Client,
+    stmt: &Statement,
+    params: &[JsonParam],
+) -> Result<Vec<PgBind>, DbError> {
+    // With array_nulls off, PostgreSQL reads an unquoted NULL as the string
+    // "NULL". Check only arrays that emit that token, on this session after
+    // any SET LOCAL in earlier transaction steps. Leave the setting alone.
+    if params
+        .iter()
+        .zip(stmt.params())
+        .any(|(param, ty)| needs_array_nulls(param, ty))
+    {
+        let row = client
+            .query_one("SHOW array_nulls", &[])
+            .await
+            .map_err(map_err)?;
+        if row.try_get::<_, &str>(0).map_err(map_err)? != "on" {
+            return Err(DbError::DriverError {
+                driver: "postgres".into(),
+                code: None,
+                message: "array parameters with null elements require array_nulls=on".into(),
+                failed_index: None,
+            });
+        }
+    }
+    Ok(params.iter().map(PgBind::from_param).collect())
+}
+
+fn is_catalog_vector(ty: &Type) -> bool {
+    matches!(*base_type(ty), Type::INT2_VECTOR | Type::OID_VECTOR)
+}
+
+fn needs_array_nulls(param: &JsonParam, ty: &Type) -> bool {
+    let (JsonParam::Json(value @ JsonValue::Array(_)), postgres_types::Kind::Array(member)) =
+        (param, base_type(ty).kind())
+    else {
+        return false;
+    };
+    !is_catalog_vector(ty)
+        && !binary_money_array(member, value)
+        && any_element(value, JsonValue::is_null)
+}
+
+fn any_element(value: &JsonValue, test: fn(&JsonValue) -> bool) -> bool {
+    match value {
+        JsonValue::Array(items) => items.iter().any(|v| any_element(v, test)),
+        other => test(other),
+    }
+}
+
+// Binary money is a signed count of minor units. Its text input is in
+// major units, with a scale set by lc_monetary, so never divide by 100 here.
+fn binary_money_array(member: &Type, value: &JsonValue) -> bool {
+    // All-null arrays also use binary, independent of array_nulls. An empty
+    // dimension has no leaves and still uses the text representation "{}".
+    *base_type(member) == Type::MONEY
+        && (any_element(value, |v| v.is_i64() || v.is_u64())
+            || (any_element(value, JsonValue::is_null) && !any_element(value, |v| !v.is_null())))
 }
 
 #[derive(Debug)]
@@ -116,49 +222,61 @@ impl PgBind {
 }
 
 impl ToSql for PgBind {
+    // Bind parameter data, never SQL literals. A JSON string is the *text*
+    // representation of the prepared type. For example, eight ASCII digits
+    // are valid binary int8 bytes but represent a completely different id.
+    // Use server text input except for integer money, whose binary format
+    // preserves the existing minor units. The result format is unchanged.
+    fn encode_format(&self, ty: &Type) -> postgres_types::Format {
+        use postgres_types::{Format, Kind};
+        match (self, base_type(ty).kind()) {
+            (Self::Int(_), _) if *base_type(ty) == Type::MONEY => Format::Binary,
+            (Self::Json(v @ JsonValue::Array(_)), Kind::Array(member))
+                if binary_money_array(member, v) =>
+            {
+                Format::Binary
+            }
+            _ => Format::Text,
+        }
+    }
+
     fn to_sql(
         &self,
         ty: &Type,
         out: &mut bytes::BytesMut,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        // Postgres binary protocol requires the wire-format byte width to
-        // match the column's declared type. JsonParam carries i64/f64 but
-        // columns are commonly INT4 / FLOAT4 / etc. Without dispatching on
-        // `ty`, an `i64.to_sql(INT4, ...)` writes 8 bytes where the server
-        // expects 4, producing SQLSTATE 22P03 (invalid_binary_representation).
-        // Coerce numeric variants to the column's actual type before binding.
-        match self {
-            PgBind::Null => Ok(postgres_types::IsNull::Yes),
-            PgBind::Bool(b) => b.to_sql(ty, out),
-            PgBind::Int(i) => match *ty {
-                // Reject overflow rather than silently wrapping. Without
-                // try_from, `(*i as i16)` truncates 40000 → -25536 and writes
-                // it to the column; that's silent data corruption with no
-                // server-side error since the wire bytes are technically valid.
-                Type::INT2 => i16::try_from(*i)
-                    .map_err(|_| format!("value {i} out of range for INT2 (i16)").into())
-                    .and_then(|v: i16| v.to_sql(ty, out)),
-                Type::INT4 => i32::try_from(*i)
-                    .map_err(|_| format!("value {i} out of range for INT4 (i32)").into())
-                    .and_then(|v: i32| v.to_sql(ty, out)),
-                Type::INT8 => i.to_sql(ty, out),
-                Type::FLOAT4 => (*i as f32).to_sql(ty, out),
-                Type::FLOAT8 => (*i as f64).to_sql(ty, out),
-                _ => i.to_sql(ty, out),
-            },
-            PgBind::Float(f) => match *ty {
-                Type::FLOAT4 => (*f as f32).to_sql(ty, out),
-                _ => f.to_sql(ty, out),
-            },
-            PgBind::Text(s) => s.to_sql(ty, out),
-            // A JSON array for an array parameter (`$1::int[]`) is the array
-            // itself, not a json document.
-            PgBind::Json(v @ JsonValue::Array(_)) => match ty.kind() {
-                postgres_types::Kind::Array(member) => encode_pg_array(member, v, out),
-                _ => v.to_sql(ty, out),
-            },
-            PgBind::Json(v) => v.to_sql(ty, out),
+        if *base_type(ty) == Type::BYTEA && !matches!(self, PgBind::Text(_) | PgBind::Null) {
+            return Err("bytea parameters require a base64 string".into());
         }
+        match self {
+            PgBind::Null => return Ok(postgres_types::IsNull::Yes),
+            PgBind::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+            PgBind::Int(i) if *base_type(ty) == Type::MONEY => {
+                out.extend_from_slice(&i.to_be_bytes())
+            }
+            PgBind::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
+            PgBind::Float(f) => out.extend_from_slice(f.to_string().as_bytes()),
+            PgBind::Text(s) => put_text(ty, s, out)?,
+            PgBind::Json(JsonValue::Array(items)) if is_catalog_vector(ty) => {
+                // Catalog vectors have an array kind but take space-separated integers.
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    let n = match item {
+                        JsonValue::String(s) => s.parse::<i64>().ok(),
+                        _ => item.as_i64(),
+                    }
+                    .ok_or("expected an integer in a catalog vector")?;
+                    values.push(n.to_string());
+                }
+                out.extend_from_slice(values.join(" ").as_bytes());
+            }
+            PgBind::Json(v @ JsonValue::Array(_)) => match base_type(ty).kind() {
+                postgres_types::Kind::Array(member) => put_array(member, v, out)?,
+                _ => out.extend_from_slice(v.to_string().as_bytes()),
+            },
+            PgBind::Json(v) => out.extend_from_slice(v.to_string().as_bytes()),
+        }
+        Ok(postgres_types::IsNull::No)
     }
 
     fn accepts(_ty: &Type) -> bool {
@@ -168,88 +286,158 @@ impl ToSql for PgBind {
     postgres_types::to_sql_checked!();
 }
 
-/// Decode one cell. Never fails the query: every type has a decoding (see
-/// `pg_decode`), and a cell that cannot even be read comes back NULL with a
-/// warning rather than taking the result set down.
-/// The binary array format: `ndim, has_null, element oid, (len, lower
-/// bound)*, (len, bytes)*`, each element bound like a top-level parameter of
-/// the member type. Nested JSON arrays are dimensions and must be
-/// rectangular.
-fn encode_pg_array(
+fn base_type(mut ty: &Type) -> &Type {
+    while let postgres_types::Kind::Domain(base) = ty.kind() {
+        ty = base;
+    }
+    ty
+}
+
+fn put_text(ty: &Type, s: &str, out: &mut bytes::BytesMut) -> Result<(), base64::DecodeError> {
+    use base64::Engine;
+    use std::fmt::Write;
+    if *base_type(ty) == Type::BYTEA {
+        // The worker's wire format for bytea is base64. PostgreSQL accepts
+        // hex in text format, including embedded zero bytes.
+        let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        use base64::engine::general_purpose::{
+            STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
+        };
+        let (standard, url_safe) = if compact.ends_with('=') {
+            (STANDARD, URL_SAFE)
+        } else {
+            (STANDARD_NO_PAD, URL_SAFE_NO_PAD)
+        };
+        let bytes = standard
+            .decode(&compact)
+            .or_else(|_| url_safe.decode(&compact))?;
+        out.extend_from_slice(b"\\x");
+        for byte in bytes {
+            write!(out, "{byte:02x}").expect("writing to BytesMut");
+        }
+    } else {
+        out.extend_from_slice(s.as_bytes());
+    }
+    Ok(())
+}
+
+// PostgreSQL 16 can silently parse ragged dimensions as an empty array.
+// Check the entire shape, even when the first branch has an empty dimension.
+fn has_shape(value: &JsonValue, dims: &[usize]) -> bool {
+    match (value, dims.split_first()) {
+        (JsonValue::Array(items), Some((&len, rest))) => {
+            items.len() == len && items.iter().all(|item| has_shape(item, rest))
+        }
+        (JsonValue::Array(_), None) => false,
+        (_, rest) => rest.is_none(),
+    }
+}
+
+fn put_array(
     member: &Type,
     value: &JsonValue,
     out: &mut bytes::BytesMut,
-) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
-    use bytes::BufMut;
+) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     let mut dims = Vec::new();
-    let mut cur = value;
-    while let JsonValue::Array(items) = cur {
+    let mut first = value;
+    while let JsonValue::Array(items) = first {
         dims.push(items.len());
-        match items.first() {
-            Some(first @ JsonValue::Array(_)) => cur = first,
-            _ => break,
-        }
+        let Some(item) = items.first() else { break };
+        first = item;
     }
-    fn flatten<'a>(
-        v: &'a JsonValue,
-        depth: usize,
-        dims: &[usize],
-        out: &mut Vec<&'a JsonValue>,
-    ) -> Result<(), String> {
-        if depth == dims.len() {
-            out.push(v);
-            return Ok(());
-        }
-        match v {
-            JsonValue::Array(items) if items.len() == dims[depth] => {
-                for item in items {
-                    flatten(item, depth + 1, dims, out)?;
-                }
-                Ok(())
-            }
-            _ => Err("array parameter is not rectangular".into()),
-        }
+    if !has_shape(value, &dims) {
+        return Err("array parameter is not rectangular".into());
     }
     if dims.contains(&0) {
-        out.put_i32(0);
-        out.put_i32(0);
-        out.put_u32(member.oid());
-        return Ok(postgres_types::IsNull::No);
+        out.extend_from_slice(b"{}");
+        return Ok(());
     }
-    let mut leaves = Vec::new();
-    flatten(value, 0, &dims, &mut leaves)?;
-    let text_member = matches!(
-        *member,
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME
-    );
-    out.put_i32(dims.len() as i32);
-    out.put_i32(i32::from(leaves.iter().any(|v| v.is_null())));
-    out.put_u32(member.oid());
-    for d in &dims {
-        out.put_i32(*d as i32);
-        out.put_i32(1);
-    }
-    for leaf in leaves {
-        if leaf.is_null() {
-            out.put_i32(-1);
-            continue;
+    if binary_money_array(member, value) {
+        use bytes::BufMut;
+        // The format applies to the whole parameter. Never interpret integer
+        // elements as major units just because a sibling is a string.
+        if any_element(value, |v| v.is_u64() && !v.is_i64()) {
+            return Err("integer money element exceeds signed 64-bit range".into());
         }
-        let bind = match leaf {
-            JsonValue::Number(_) | JsonValue::Bool(_) if text_member => {
-                PgBind::Text(leaf.to_string())
-            }
-            other => PgBind::from_param(&JsonParam::from_json(other).map_err(
-                |e| -> Box<dyn std::error::Error + Sync + Send> { e.to_string().into() },
-            )?),
-        };
-        let mut buf = bytes::BytesMut::new();
-        bind.to_sql(member, &mut buf)?;
-        out.put_i32(buf.len() as i32);
-        out.extend_from_slice(&buf);
+        if any_element(value, |v| !v.is_null() && !v.is_i64()) {
+            return Err("money arrays cannot mix integer minor units with other amounts".into());
+        }
+        out.put_i32(i32::try_from(dims.len())?);
+        out.put_i32(i32::from(any_element(value, JsonValue::is_null)));
+        out.put_u32(member.oid());
+        for len in dims {
+            out.put_i32(i32::try_from(len)?);
+            out.put_i32(1); // lower bound
+        }
+        put_money_elements(value, out);
+        return Ok(());
     }
-    Ok(postgres_types::IsNull::No)
+    put_array_item(member, value, out)
 }
 
+// Row-major binary array payload after shape and element validation.
+fn put_money_elements(value: &JsonValue, out: &mut bytes::BytesMut) {
+    use bytes::BufMut;
+    match value {
+        JsonValue::Array(items) => {
+            for item in items {
+                put_money_elements(item, out);
+            }
+        }
+        JsonValue::Null => out.put_i32(-1),
+        _ => {
+            out.put_i32(8);
+            out.put_i64(value.as_i64().expect("validated money element"));
+        }
+    }
+}
+
+// Quote every non-null element, including "NULL" and empty strings.
+fn put_array_item(
+    member: &Type,
+    value: &JsonValue,
+    out: &mut bytes::BytesMut,
+) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    use bytes::BufMut;
+    match value {
+        JsonValue::Array(items) => {
+            out.put_u8(b'{');
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.put_u8(if *base_type(member) == Type::BOX {
+                        b';'
+                    } else {
+                        b','
+                    });
+                }
+                put_array_item(member, item, out)?;
+            }
+            out.put_u8(b'}');
+        }
+        JsonValue::Null => out.extend_from_slice(b"NULL"),
+        other => {
+            let mut data = bytes::BytesMut::new();
+            match other {
+                JsonValue::String(s) => put_text(member, s, &mut data)?,
+                _ if *base_type(member) == Type::BYTEA => {
+                    return Err("bytea elements require a base64 string".into());
+                }
+                _ => data.extend_from_slice(other.to_string().as_bytes()),
+            }
+            out.put_u8(b'"');
+            for byte in data {
+                if matches!(byte, b'\\' | b'"') {
+                    out.put_u8(b'\\');
+                }
+                out.put_u8(byte);
+            }
+            out.put_u8(b'"');
+        }
+    }
+    Ok(())
+}
+
+/// Decode a cell, returning NULL and a warning for unreadable data.
 fn pg_cell_to_row_value(
     row: &tokio_postgres::Row,
     idx: usize,
@@ -380,7 +568,7 @@ async fn run_write(
     sql: &str,
     params: &[JsonParam],
 ) -> Result<ExecuteResult, DbError> {
-    let bound = bind_params(params);
+    let bound = bind_params(client, stmt, params).await?;
     let bound_refs: Vec<&(dyn ToSql + Sync)> =
         bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
 
@@ -582,10 +770,10 @@ pub async fn run_prepared(
     sql: &str,
     params: &[JsonParam],
 ) -> Result<QueryResult, DbError> {
-    let bound = bind_params(params);
+    let stmt = client.prepare(sql).await.map_err(map_err)?;
+    let bound = bind_params(client, &stmt, params).await?;
     let bound_refs: Vec<&(dyn ToSql + Sync)> =
         bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-    let stmt = client.prepare(sql).await.map_err(map_err)?;
     let rows = client
         .query(&stmt, bound_refs.as_slice())
         .await
@@ -736,6 +924,336 @@ mod tests {
                 .await
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn pg_bind_uses_text_for_textual_parameters() {
+        for value in [
+            serde_json::json!(42),
+            serde_json::json!(true),
+            serde_json::json!(u64::MAX),
+        ] {
+            let bind = PgBind::from_param(&JsonParam::from_json(&value).unwrap());
+            assert!(
+                bind.to_sql(&Type::BYTEA, &mut bytes::BytesMut::new())
+                    .is_err()
+            );
+            assert!(
+                PgBind::Json(serde_json::json!([value]))
+                    .to_sql(&Type::BYTEA_ARRAY, &mut bytes::BytesMut::new())
+                    .is_err()
+            );
+        }
+        let id = PgBind::Text("12345678".into());
+        assert!(matches!(
+            id.encode_format(&Type::INT8),
+            postgres_types::Format::Text
+        ));
+        let mut buf = bytes::BytesMut::new();
+        PgBind::Text("AAH/".into())
+            .to_sql(&Type::BYTEA, &mut buf)
+            .unwrap();
+        assert_eq!(&buf[..], br"\x0001ff");
+        assert!(
+            PgBind::Text("!".into())
+                .to_sql(&Type::BYTEA, &mut buf)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn pg_bytea_checks_padding_for_scalars_and_elements() {
+        for invalid in ["=", "====", "AA===", "AA=", "A=A=", "AAAA=", "AA= = ="] {
+            for (bind, ty) in [
+                (PgBind::Text(invalid.into()), Type::BYTEA),
+                (
+                    PgBind::Json(serde_json::json!([invalid])),
+                    Type::BYTEA_ARRAY,
+                ),
+            ] {
+                assert!(
+                    bind.to_sql(&ty, &mut bytes::BytesMut::new()).is_err(),
+                    "{invalid}"
+                );
+            }
+        }
+        for valid in ["+w==", "+w", "-w==", "-w", " +w =\n="] {
+            let mut buf = bytes::BytesMut::new();
+            PgBind::Text(valid.into())
+                .to_sql(&Type::BYTEA, &mut buf)
+                .unwrap();
+            assert_eq!(&buf[..], br"\xfb");
+        }
+    }
+
+    #[test]
+    fn pg_array_checks_all_dimensions_before_writing() {
+        use serde_json::json;
+        for ragged in [
+            json!([[[1]], [2]]),
+            json!([[1], [[2]]]),
+            json!([[], [1]]),
+            json!([[1], []]),
+            json!([[1], [2, 3]]),
+            json!([null, [1]]),
+        ] {
+            let mut buf = bytes::BytesMut::new();
+            assert!(
+                PgBind::Json(ragged)
+                    .to_sql(&Type::INT4_ARRAY, &mut buf)
+                    .is_err()
+            );
+            assert!(buf.is_empty());
+        }
+        for empty in [json!([]), json!([[]]), json!([[], []]), json!([[[]], [[]]])] {
+            let mut buf = bytes::BytesMut::new();
+            PgBind::Json(empty)
+                .to_sql(&Type::TEXT_ARRAY, &mut buf)
+                .unwrap();
+            assert_eq!(&buf[..], b"{}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_parameters_use_the_prepared_type_input_function() {
+        let Some(p) = fresh_pool().await else { return };
+        let params = serde_json::json!([
+            "12345678",
+            "AAH/",
+            "2001-02-03T04:05:06Z",
+            42,
+            "12345678901234567890.123",
+            ["12345678", null, "9007199254740993"],
+            ["NULL", "", "a,b", "a\"b", "c\\d", null],
+            ["AAH/", null],
+            "2001-02-03 04:05:06"
+        ]);
+        let r = query(
+            &p,
+            "SELECT $1::int8 = 12345678, encode($2::bytea, 'hex') = '0001ff',
+             $3::timestamptz = TIMESTAMPTZ '2001-02-03 04:05:06+00', $4::numeric = 42,
+             $5::numeric = 12345678901234567890.123, $6::bigint[], $7::text[],
+             encode(($8::bytea[])[1], 'hex') = '0001ff', $9::timestamp = TIMESTAMP '2001-02-03 04:05:06'",
+            &JsonParam::from_json_slice(params.as_array().unwrap()).unwrap(),
+            crate::driver::ReadOptions { timeout_ms: 30_000, ..Default::default() },
+        ).await.unwrap();
+        let cells = &r.rows[0].0;
+        for index in [0, 1, 2, 3, 4, 7, 8] {
+            assert!(
+                matches!(cells[index], RowValue::Bool(true)),
+                "column {index}"
+            );
+        }
+        assert_eq!(cells[5].to_json(), params[5]);
+        assert_eq!(cells[6].to_json(), params[6]);
+    }
+
+    #[test]
+    fn pg_money_uses_binary_only_for_integer_minor_units() {
+        use postgres_types::Format;
+        for n in [i64::MIN, -1, 0, 123, i64::MAX] {
+            let param = PgBind::Int(n);
+            let mut out = bytes::BytesMut::new();
+            assert!(matches!(param.encode_format(&Type::MONEY), Format::Binary));
+            param.to_sql(&Type::MONEY, &mut out).unwrap();
+            assert_eq!(&out[..], n.to_be_bytes());
+            assert!(matches!(param.encode_format(&Type::INT8), Format::Text));
+        }
+        let amounts = PgBind::Json(serde_json::json!(["1.23", "4.56"]));
+        assert!(matches!(
+            amounts.encode_format(&Type::MONEY_ARRAY),
+            Format::Text
+        ));
+        for empty in [serde_json::json!([]), serde_json::json!([[], []])] {
+            let param = PgBind::Json(empty);
+            assert!(matches!(
+                param.encode_format(&Type::MONEY_ARRAY),
+                Format::Text
+            ));
+            let mut out = bytes::BytesMut::new();
+            param.to_sql(&Type::MONEY_ARRAY, &mut out).unwrap();
+            assert_eq!(&out[..], b"{}");
+        }
+        let too_large = PgBind::Json(serde_json::json!([123, u64::MAX]));
+        assert!(
+            too_large
+                .to_sql(&Type::MONEY_ARRAY, &mut bytes::BytesMut::new())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("64-bit range")
+        );
+        for mixed in [
+            serde_json::json!(["1.23", 123]),
+            serde_json::json!([[123], [1.25]]),
+        ] {
+            let mut out = bytes::BytesMut::new();
+            assert!(
+                PgBind::Json(mixed)
+                    .to_sql(&Type::MONEY_ARRAY, &mut out)
+                    .is_err()
+            );
+            assert!(out.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_integer_money_stores_minor_units() {
+        let Some(pool) = fresh_pool().await else {
+            return;
+        };
+        let mut client = pool.acquire().await.unwrap();
+        tx_begin(&mut client, None).await.unwrap();
+        client
+            .batch_execute(
+                "SET LOCAL lc_monetary = 'C';
+                 SET LOCAL array_nulls = off;
+                 CREATE DOMAIN pg_temp.price AS money;
+                 CREATE TEMP TABLE amounts (amount money, credit pg_temp.price, label money,
+                     grid money[], prices pg_temp.price[], absent money[], missing money[]);",
+            )
+            .await
+            .unwrap();
+        tx_execute(
+            &mut client,
+            "INSERT INTO amounts VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                JsonParam::Int(123),
+                JsonParam::Int(-456),
+                JsonParam::Text("123".into()),
+                JsonParam::Json(serde_json::json!([[123, null], [-456, 0]])),
+                JsonParam::Json(serde_json::json!([123, -456])),
+                JsonParam::Json(serde_json::json!([null])),
+                JsonParam::Json(serde_json::json!([[null], [null]])),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+        // Inspect the stored values independently of the driver's money decoder.
+        let row = client
+            .query_one(
+                "SELECT amount::numeric = 1.23 AND credit::numeric = -4.56
+                 AND label::numeric = 123.00
+                 AND grid::numeric[] = ARRAY[[1.23, NULL], [-4.56, 0]]
+                 AND prices::numeric[] = ARRAY[1.23, -4.56]
+                 AND absent = ARRAY[NULL]::money[]
+                 AND missing = ARRAY[[NULL], [NULL]]::money[] FROM amounts",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(row.get::<_, bool>(0));
+        tx_rollback(&mut client).await.unwrap();
+    }
+
+    #[test]
+    fn pg_array_nulls_only_applies_to_array_text() {
+        let param = JsonParam::Json(serde_json::json!([null]));
+        assert!(needs_array_nulls(&param, &Type::TEXT_ARRAY));
+        for ty in [Type::INT2_VECTOR, Type::OID_VECTOR, Type::JSONB] {
+            assert!(!needs_array_nulls(&param, &ty));
+        }
+        let literal = JsonParam::Json(serde_json::json!(["NULL"]));
+        assert!(!needs_array_nulls(&literal, &Type::TEXT_ARRAY));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_array_nulls_checks_the_binding_session() {
+        let Some(mut u) = url() else { return };
+        u.push(if u.contains('?') { '&' } else { '?' });
+        u.push_str("options=-carray_nulls%3Doff");
+        let tls = crate::config::TlsConfig {
+            mode: crate::config::TlsMode::Disable,
+            ..Default::default()
+        };
+        let pool = PostgresPool::new(&u, &PoolConfig::default(), &tls)
+            .await
+            .unwrap();
+        let sql = "SELECT $1::text[]";
+        let params = [JsonParam::Json(serde_json::json!([null, "NULL"]))];
+        let opts = crate::driver::ReadOptions {
+            timeout_ms: 30_000,
+            max_rows: Some(1),
+        };
+        let rejected = |err: DbError| {
+            assert!(
+                matches!(
+                    err, DbError::DriverError { ref message, .. } if message.contains("array_nulls")
+                ),
+                "{err}"
+            )
+        };
+        rejected(query(&pool, sql, &params, opts).await.unwrap_err());
+        rejected(execute(&pool, sql, &params, &[]).await.unwrap_err());
+
+        let mut client = pool.acquire().await.unwrap();
+        tx_begin(&mut client, None).await.unwrap();
+        client
+            .batch_execute("SET LOCAL array_nulls = on")
+            .await
+            .unwrap();
+        let result = run_prepared(&mut client, sql, &params).await.unwrap();
+        assert_eq!(
+            result.rows[0].0[0].to_json(),
+            serde_json::json!([null, "NULL"])
+        );
+        client
+            .batch_execute("SET LOCAL array_nulls = off")
+            .await
+            .unwrap();
+        let nested = [JsonParam::Json(serde_json::json!([["x"], [null]]))];
+        rejected(run_prepared(&mut client, sql, &nested).await.unwrap_err());
+        // A quoted string and a JSON null do not need the array parser's NULL token.
+        let result = run_prepared(&mut client,
+            "SELECT ($1::text[])[1] = 'NULL', $2::jsonb = '[null]'::jsonb, current_setting('array_nulls') = 'off'",
+            &[JsonParam::Json(serde_json::json!(["NULL"])), JsonParam::Json(serde_json::json!([null]))],
+        ).await.unwrap();
+        assert!(
+            result.rows[0]
+                .0
+                .iter()
+                .all(|cell| matches!(cell, RowValue::Bool(true)))
+        );
+        tx_rollback(&mut client).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_vectors_booleans_floats_and_arrays_round_trip() {
+        let Some(p) = fresh_pool().await else { return };
+        let params = serde_json::json!([
+            [1, 2],
+            ["1", 2],
+            true,
+            1.25,
+            [],
+            [[1, 2], [3, 4]],
+            true,
+            [[]],
+            [[], []],
+            [[[1]], [[2]]]
+        ]);
+        let r = query(
+            &p,
+            "SELECT $1::int2vector::text = '1 2', $2::oidvector::text = '1 2',
+             $3::text = 'true', $4::numeric = 1.25, cardinality($5::int[]) = 0,
+             $6::int[] = ARRAY[[1,2],[3,4]], $7::boolean, cardinality($8::int[]) = 0,
+             cardinality($9::text[]) = 0, $10::int[] = ARRAY[[[1]],[[2]]]",
+            &JsonParam::from_json_slice(params.as_array().unwrap()).unwrap(),
+            crate::driver::ReadOptions {
+                timeout_ms: 30_000,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.rows[0].0.len(), 10);
+        assert!(
+            r.rows[0]
+                .0
+                .iter()
+                .all(|v| matches!(v, RowValue::Bool(true)))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

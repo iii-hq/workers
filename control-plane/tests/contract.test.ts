@@ -22,7 +22,7 @@ const result = {
   ],
   now: {
     'session:dispatch-kan635': {
-      text: 'KAN-635 is waiting for its next wake.',
+      text: 'KAN-635 is waiting for its observer to fire.',
       refs: ['session:dispatch-kan635', 'KAN-635'],
     },
   },

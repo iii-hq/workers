@@ -15,7 +15,7 @@
 //! custom type ([`STORED_CUSTOM_TYPE`]); readers accept both.
 //!
 //! Best-effort: a failed append logs and returns; it never blocks the fire's
-//! real work (the notification wake or the dispatched call).
+//! real work (the notification or the dispatched call).
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ pub enum RetirementReason {
 pub struct ObserverFired<'a> {
     /// The binding's observer id (equal to the binding id).
     pub observer_id: &'a str,
-    /// The binding's target function id (`harness::send` for a wake, else the
+    /// The binding's target function id (`harness::send` for an observer that notifies, else the
     /// called function). Records written before the delivery hop carry the
     /// legacy values `"notify"` / `"spawn"`.
     pub target: &'a str,
@@ -108,7 +108,7 @@ pub struct ObserverFired<'a> {
     /// What this fire delivered: the final dispatched payload of a ƒ-call
     /// (post-conditions, post-projection, post-filesystem-stamping — the
     /// attempted payload when the dispatch failed), or the post-conditions
-    /// event a wake injected. `None` on skip/gc/expiry records — nothing was
+    /// event a notification injected. `None` on skip/gc/expiry records — nothing was
     /// delivered. Uncapped by design; see the 2026-08-05 spec.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload: Option<&'a Value>,

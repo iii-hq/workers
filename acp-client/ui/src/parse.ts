@@ -144,18 +144,28 @@ function textOf(blocks: unknown[]): string {
   return text
 }
 
-/** A settled call's result text and whether the call failed. */
+/** A settled call's result text, whether the call failed, and how many
+    pictures (`image` blocks) its result holds: the console draws those. */
 export interface CallResult {
   text: string
   failed: boolean
+  pictures: number
+}
+
+function picturesOf(content: unknown[]): number {
+  return content.filter((block) => isPlainObject(block) && block.type === 'image').length
 }
 
 /** The result, from either output shape. */
 export function resultOf(output: unknown): CallResult | null {
   if (!isPlainObject(output)) return null
-  if (Array.isArray(output.content)) return { text: textOf(output.content), failed: false }
+  if (Array.isArray(output.content)) {
+    return { text: textOf(output.content), failed: false, pictures: picturesOf(output.content) }
+  }
   const error = output.error
-  if (isPlainObject(error) && Array.isArray(error.content)) return { text: textOf(error.content), failed: true }
+  if (isPlainObject(error) && Array.isArray(error.content)) {
+    return { text: textOf(error.content), failed: true, pictures: picturesOf(error.content) }
+  }
   return null
 }
 

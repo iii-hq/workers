@@ -12,7 +12,9 @@ Default upstream: `http://127.0.0.1:8080/v1/chat/completions`, `llama-server`'s
 own default bind address and port. With no `api_url` configured, discovery
 also tries `http://127.0.0.1:9931`, the Llama desktop app's default port, and
 every later request follows whichever of the two answered. Point `api_url` at
-any running `llama-server` instance (local, LAN, or a remote box) to use it.
+any running `llama-server` instance (local, LAN, or a remote box) to use it:
+the chat endpoint, its base url (`http://host:8080/v1`) or the bare server
+(`http://host:8080`) all work.
 
 Default model: after each discovery the provider re-declares `default_models`
 as the served models ranked loaded first (router-mode servers report

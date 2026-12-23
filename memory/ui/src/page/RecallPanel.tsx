@@ -11,7 +11,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, Search } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
 import { type MemoryItem, preview, type TurnPreview } from './memory-data'
 

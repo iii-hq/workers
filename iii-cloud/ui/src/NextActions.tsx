@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { GitPullRequest } from 'lucide-react'
+import { GitPullRequest } from '@iii-workers/icons'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { between } from './commits'

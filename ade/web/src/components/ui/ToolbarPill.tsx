@@ -18,7 +18,7 @@ export function ToolbarPill({
       type={type}
       data-slot="toolbar-pill"
       className={cn(
-        'icon-host inline-flex h-8 shrink-0 items-center gap-2 rounded-field bg-card px-3 font-inter text-sm font-medium text-muted-foreground transition-colors duration-(--motion-duration-control) ease-(--motion-ease-standard) hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none data-open:bg-surface-hover data-open:text-foreground',
+        'icon-host inline-flex h-8 shrink-0 items-center gap-2 rounded-field bg-card px-3 font-inter text-sm font-medium text-muted-foreground transition-colors duration-(--motion-duration-control) ease-(--motion-ease-standard) hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none data-open:bg-surface-selected data-open:text-foreground',
         className,
       )}
       {...props}

@@ -18,6 +18,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::argv::{Part, Takes, parts};
+
 /// The function the console observes for the activity feed.
 pub const ON_CALLED_FN: &str = "github::on-called";
 
@@ -56,6 +58,10 @@ pub struct CalledEvent {
     pub repo: Option<String>,
     /// True when the function returned Ok.
     pub ok: bool,
+    /// True when it can have changed something on GitHub: what a list shows may
+    /// be old now. False for a function, or a gh command, that only reads.
+    #[serde(default)]
+    pub wrote: bool,
     /// Wall-clock duration of the wrapped handler, in ms.
     pub duration_ms: u64,
     /// Short human string derived from the result (e.g. "3 pull requests") —
@@ -123,6 +129,7 @@ pub fn register_on_called(iii: &Arc<IIIClient>) -> CalledEmitter {
                  Takes no args; observe it with filters on input.function_id or input.repo. Only the \
                  github worker calls it.",
             )
+            .metadata(crate::titles::metadata(ON_CALLED_FN))
             .private(),
     );
     CalledEmitter::new(iii.clone())
@@ -136,6 +143,7 @@ pub async fn run_and_emit<Resp, Fut>(
     function_id: &'static str,
     args_summary: String,
     repo: Option<String>,
+    wrote: bool,
     fut: Fut,
 ) -> Result<Resp, Error>
 where
@@ -170,6 +178,7 @@ where
         args_summary,
         repo,
         ok,
+        wrote,
         duration_ms,
         result_summary,
         kind,
@@ -189,8 +198,11 @@ where
 pub fn summarize(function_id: &str, result: &Value) -> String {
     let raw = match result {
         Value::Object(m) if m.contains_key("output") => {
-            let out = m.get("output").and_then(Value::as_str).unwrap_or("");
-            let line = first_line(out);
+            let said = |key| m.get(key).and_then(Value::as_str).unwrap_or("");
+            let line = first_line(match said("output") {
+                "" => said("note"),
+                out => out,
+            });
             if line.is_empty() {
                 "ok".to_string()
             } else {
@@ -515,76 +527,172 @@ fn pluralize(noun: &str, n: usize) -> String {
     }
 }
 
-/// A one-line echo of the salient gh input: the subcommand words, `-R` repo,
-/// number, and query flags. The `--json` field list is dropped (plumbing) and
-/// body/field values are redacted — gh keeps the auth token in the env, never
-/// in argv, so there is nothing secret in the words themselves.
+/// The flags whose value is a name, a number, a choice or what was looked for:
+/// it says what the call is about. The value of every other one stays out of
+/// the event, since it may be what somebody wrote, or a secret.
+const SHOWN: &[&str] = &[
+    "-R",
+    "--repo",
+    "-L",
+    "--limit",
+    "-X",
+    "--method",
+    "-B",
+    "--base",
+    "--head",
+    "--branch",
+    "--ref",
+    "--target",
+    "--state",
+    "--status",
+    "--reason",
+    "--event",
+    "--author",
+    "--assignee",
+    "--reviewer",
+    "--add-assignee",
+    "--remove-assignee",
+    "--add-reviewer",
+    "--remove-reviewer",
+    "--label",
+    "--add-label",
+    "--remove-label",
+    "--milestone",
+    "--workflow",
+    "--search",
+    "--sort",
+    "--order",
+    "--hostname",
+    "--match-head-commit",
+];
+
+/// The ones that always take a value, whatever it begins with.
+const HIDDEN: &[&str] = &[
+    "--body",
+    "-b",
+    "--title",
+    "-t",
+    "--comment",
+    "-c",
+    "--notes",
+    "-n",
+    "--subject",
+    "--description",
+    "--body-file",
+    "--notes-file",
+    "--input",
+    "-F",
+    "--field",
+    "--raw-field",
+    "-H",
+    "--header",
+    "--json",
+];
+
+/// The ones that take none.
+const SWITCHES: &[&str] = &[
+    "--squash",
+    "--merge",
+    "--rebase",
+    "--auto",
+    "--disable-auto",
+    "--delete-branch",
+    "--admin",
+    "--draft",
+    "--approve",
+    "--request-changes",
+    "--comments",
+    "--failed",
+    "--log",
+    "--log-failed",
+    "--watch",
+    "--web",
+    "--all",
+    "--paginate",
+    "--slurp",
+    "--silent",
+    "--verbose",
+    "--include",
+    "--generate-notes",
+    "--prerelease",
+    "--latest",
+    "--remove-milestone",
+    "--yes",
+    "--help",
+    "--version",
+];
+
+fn takes(argv: &[String], name: &str) -> Takes {
+    let is = |n: usize, word: &str| argv.get(n).is_some_and(|w| w == word);
+    match name {
+        // A kind of review; anywhere else, what somebody says.
+        "--comment" | "-c" if is(0, "pr") && is(1, "review") => Takes::Nothing,
+        "-f" if is(0, "api") || is(0, "workflow") => Takes::Value,
+        _ if SHOWN.contains(&name) || HIDDEN.contains(&name) => Takes::Value,
+        _ if SWITCHES.contains(&name) => Takes::Nothing,
+        _ => Takes::Perhaps,
+    }
+}
+
+/// A one-line echo of the salient gh input: the subcommand's words, the
+/// number, and the flags, with the value of the ones in `SHOWN`. The `--json`
+/// field list is dropped (plumbing), a field keeps its key, and any other
+/// value is only `…`. gh keeps the auth token in the env, never in argv.
 pub fn summarize_args(argv: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut iter = argv.iter();
-    while let Some(tok) = iter.next() {
-        match tok.as_str() {
-            // Plumbing noise: drop the flag and its (long) field list.
-            "--json" => {
-                iter.next();
+    let looks = argv.first().is_some_and(|w| w == "search");
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_[]".contains(&b))
+    };
+    for part in parts(argv, |name| takes(argv, name)) {
+        let (name, value, joint) = match part {
+            // A name or a number has no spaces in it.
+            Part::Word(w) if looks || !w.contains(char::is_whitespace) => {
+                out.push(w.to_string());
+                continue;
             }
-            // Keep the field key, redact its value (may carry user secrets).
-            "-f" | "-F" | "--field" | "--raw-field" => {
-                out.push(tok.clone());
-                if let Some(v) = iter.next() {
-                    let key = v.split('=').next().unwrap_or("");
-                    out.push(format!("{key}=…"));
-                }
+            Part::Word(_) => {
+                out.push("…".to_string());
+                continue;
             }
-            // Bodies/inputs are long free text — echo the flag, redact the value.
-            "--body" | "--body-file" | "--input" => {
-                out.push(tok.clone());
-                if iter.next().is_some() {
-                    out.push("…".to_string());
-                }
+            Part::Flag { name, .. } if name == "--json" => continue,
+            Part::Flag { name, value, joint } => (name, value, joint),
+        };
+        let name = if plain(&name) {
+            name
+        } else {
+            "…".to_string()
+        };
+        let field = ["-f", "-F", "--field", "--raw-field"].contains(&name.as_str());
+        let value = value.map(|value| match value.split_once('=') {
+            _ if SHOWN.contains(&name.as_str()) => value.to_string(),
+            _ if SWITCHES.contains(&name.as_str()) && ["true", "false"].contains(&value) => {
+                value.to_string()
             }
-            // Inline `--flag=value` forms carry the value in the same token, so
-            // the separate-arg arms above never see them — redact them here.
-            _ => {
-                if let Some(tok) = redact_inline(tok) {
-                    out.push(tok);
-                }
-            }
+            Some((key, _)) if field && plain(key) => format!("{key}=…"),
+            _ => "…".to_string(),
+        });
+        match value {
+            Some(value) => out.push(format!("{name}{joint}{value}")),
+            None => out.push(name),
         }
     }
     truncate(&out.join(" "), MAX_ARGS)
 }
 
-/// Redact the value of an inline `--flag=value` token so a body/field/input can
-/// never ride an inline arg into the event. Keeps the flag (and, for a field,
-/// its key); `--json=` is plumbing noise and dropped whole to match the
-/// separate-arg form. `None` drops the token; non-inline tokens pass through.
-fn redact_inline(tok: &str) -> Option<String> {
-    let Some((flag, value)) = tok.split_once('=') else {
-        return Some(tok.to_string());
-    };
-    match flag {
-        "--json" => None,
-        "--body" | "--body-file" | "--input" => Some(format!("{flag}=…")),
-        "--field" | "--raw-field" => {
-            let key = value.split('=').next().unwrap_or("");
-            Some(format!("{flag}={key}=…"))
-        }
-        _ => Some(tok.to_string()),
-    }
-}
-
 /// `owner/name` from a gh argv (`-R` / `--repo`, or a `gh api` endpoint
 /// `repos/<owner>/<name>/…`), if present.
 pub fn repo_from_args(argv: &[String]) -> Option<String> {
-    let mut iter = argv.iter();
-    while let Some(tok) = iter.next() {
-        if tok == "-R" || tok == "--repo" {
-            return iter.next().cloned();
-        }
-        if let Some(repo) = tok.strip_prefix("--repo=") {
-            return Some(repo.to_string());
-        }
+    let named = parts(argv, |name| takes(argv, name))
+        .into_iter()
+        .find_map(|part| match part {
+            Part::Flag { name, value, .. } if name == "-R" || name == "--repo" => value,
+            _ => None,
+        });
+    if let Some(repo) = named {
+        return Some(repo.to_string());
     }
     if argv.first().is_some_and(|t| t == "api") {
         return argv.iter().find_map(|t| api_path_repo(t));
@@ -704,6 +812,13 @@ mod tests {
                 &json!({ "output": "https://github.com/o/r/issues/42\n" })
             ),
             "https://github.com/o/r/issues/42"
+        );
+        assert_eq!(
+            summarize(
+                "github::pr::merge",
+                &json!({ "output": "", "note": "Pull request o/r#7 was already merged", "unchanged": true })
+            ),
+            "Pull request o/r#7 was already merged"
         );
         assert_eq!(
             summarize("github::pr::edit", &json!({ "output": "" })),
@@ -917,8 +1032,86 @@ mod tests {
         .collect();
         assert_eq!(
             summarize_args(&create),
-            "pr create -R o/r --title t --body …"
+            "pr create -R o/r --title … --body …"
         );
+    }
+
+    /// A comment left while closing, notes of a release, the value of a secret:
+    /// whoever observes the feed does not read them.
+    #[test]
+    fn args_summary_keeps_what_was_written_to_itself() {
+        let close: crate::functions::issue::CloseRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "comment": "words of mine"
+        }))
+        .unwrap();
+        let reopen: crate::functions::issue::ReopenRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "comment": "words of mine"
+        }))
+        .unwrap();
+        let notes: crate::functions::release::CreateRequest = serde_json::from_value(json!({
+            "repo": "o/r", "tag": "v1", "notes": "words of mine", "title": "words of mine"
+        }))
+        .unwrap();
+        let said: crate::functions::pr::ReviewRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "event": "comment", "body": "words of mine"
+        }))
+        .unwrap();
+        let argv = |line: &[&str]| line.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for args in [
+            crate::functions::issue::close_args(&close),
+            crate::functions::issue::reopen_args(&reopen),
+            crate::functions::release::create_args(&notes),
+            crate::functions::pr::review_args(&said),
+            argv(&["issue", "close", "7", "-c", "words of mine"]),
+            argv(&["issue", "close", "7", "--comment=words of mine"]),
+            argv(&["issue", "close", "7", "--comment", "--words of mine"]),
+            argv(&["secret", "set", "TOKEN", "-bwords of mine"]),
+            argv(&["secret", "set", "TOKEN", "-b=words of mine"]),
+            argv(&["issue", "create", "--title", "words of mine"]),
+            argv(&["issue", "create", "--title", "--words"]),
+            argv(&["issue", "create", "--title=words of mine"]),
+            argv(&["issue", "create", "-t", "words of mine"]),
+            argv(&["issue", "create", "-twords of mine"]),
+            argv(&["pr", "create", "-dt", "words of mine"]),
+            argv(&["pr", "create", "-dtwords"]),
+            argv(&["pr", "merge", "7", "--subject", "words of mine"]),
+            argv(&["label", "create", "x", "--description=words of mine"]),
+            argv(&["api", "repos/o/r/issues", "-ftitle=words of mine"]),
+            argv(&["api", "repos/o/r/issues", "-Ftitle=words"]),
+            argv(&["api", "repos/o/r/issues", "-f=title=words of mine"]),
+            argv(&["api", "repos/o/r/issues", "-if", "title=words"]),
+            argv(&["api", "repos/o/r/issues", "--field=title=words of mine"]),
+            argv(&["api", "repos/o/r/issues", "--raw-field", "title=words"]),
+            argv(&["api", "repos/o/r/issues", "-f", "words of mine"]),
+            argv(&["api", "user", "-H", "X-Say: words of mine"]),
+            argv(&["api", "user", "--header=X-Say: words of mine"]),
+            argv(&["alias", "set", "co", "words of mine"]),
+            // One this worker doesn't know.
+            argv(&["pr", "merge", "7", "--something-new", "words"]),
+            argv(&["pr", "merge", "7", "--something-new=words"]),
+        ] {
+            let summary = summarize_args(&args);
+            assert!(!summary.contains("words"), "{summary}");
+            assert!(summary.contains('…'), "{summary}");
+        }
+    }
+
+    /// Names, numbers, choices and what was looked for say what a call was.
+    #[test]
+    fn args_summary_keeps_what_a_call_is_about() {
+        for line in [
+            "pr merge 7 -R o/r --squash --delete-branch --auto",
+            "pr merge -d --squash 7",
+            "pr list --state=open -L 5 --label bug --author ana",
+            "pr list -Ro/r --search review:required",
+            "run rerun 9 --failed",
+            "api -X DELETE repos/o/r/labels/x --paginate",
+        ] {
+            let argv: Vec<String> = line.split(' ').map(str::to_string).collect();
+            assert_eq!(summarize_args(&argv), line);
+        }
+        let looked = ["search", "prs", "cart is empty", "-R", "o/r"].map(str::to_string);
+        assert_eq!(summarize_args(&looked), "search prs cart is empty -R o/r");
     }
 
     #[test]
@@ -948,7 +1141,7 @@ mod tests {
         assert!(summary.contains("--input=…"), "{summary}");
         // Non-secret inline args pass through; the json field list drops.
         assert!(summary.contains("--repo=o/r"), "{summary}");
-        assert!(summary.contains("--title=t"), "{summary}");
+        assert!(summary.contains("--title=…"), "{summary}");
         assert!(!summary.contains("--json"), "json list kept: {summary}");
     }
 
@@ -1007,6 +1200,7 @@ mod tests {
             "github::pr::create",
             "pr create".into(),
             None,
+            true,
             async {
                 Ok::<_, Error>(Out {
                     output: "hello".to_string(),
@@ -1021,11 +1215,15 @@ mod tests {
             }
         );
 
-        let err =
-            run_and_emit::<Out, _>(&emitter, "github::pr::create", String::new(), None, async {
-                Err(Error::Handler("boom".to_string()))
-            })
-            .await;
+        let err = run_and_emit::<Out, _>(
+            &emitter,
+            "github::pr::create",
+            String::new(),
+            None,
+            true,
+            async { Err(Error::Handler("boom".to_string())) },
+        )
+        .await;
         assert!(matches!(err, Err(Error::Handler(m)) if m == "boom"));
     }
 }

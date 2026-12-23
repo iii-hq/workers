@@ -1,0 +1,165 @@
+{
+ "LogIn": {
+  "file": "log-in",
+  "source": "iconly",
+  "style": "ios-drawn",
+  "iconlyName": "Login",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "Scan": {
+  "file": "scan",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Scan",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "UserPlus": {
+  "file": "user-plus",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Add User"
+ },
+ "VolumeX": {
+  "file": "volume-x",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Volume Off"
+ },
+ "ThumbsUp": {
+  "file": "thumbs-up",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "thumb like"
+ },
+ "ThumbsDown": {
+  "file": "thumbs-down",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "thumb dislike"
+ },
+ "Thermometer": {
+  "file": "thermometer",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Temperature"
+ },
+ "Wifi": {
+  "file": "wifi",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Wireless"
+ },
+ "ShieldOff": {
+  "file": "shield-off",
+  "source": "iconly",
+  "style": "bold",
+  "iconlyName": "Shield hide"
+ },
+ "SquareCheck": {
+  "file": "square-check",
+  "source": "iconly",
+  "style": "bold-curved",
+  "iconlyName": "Tick Square",
+  "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
+ },
+ "ListRestart": {
+  "file": "list-restart",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Minimize": {
+  "file": "minimize",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Minimize2": {
+  "file": "minimize-2",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Option": {
+  "file": "option",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Reply": {
+  "file": "reply",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Scaling": {
+  "file": "scaling",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Scissors": {
+  "file": "scissors",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "TextCursorInput": {
+  "file": "text-cursor-input",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "ToggleLeft": {
+  "file": "toggle-left",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "TrendingDown": {
+  "file": "trending-down",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "TrendingUp": {
+  "file": "trending-up",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "Type": {
+  "file": "type",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps"
+ },
+ "SquarePlus": {
+  "file": "square-plus",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "MemoryStick": {
+  "file": "memory-stick",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language"
+ },
+ "Share2": {
+  "alias": "Share"
+ },
+ "Trash": {
+  "alias": "Trash2"
+ },
+ "Undo": {
+  "alias": "Undo2"
+ },
+ "UsersRound": {
+  "alias": "Users"
+ },
+ "Redo": {
+  "alias": "RotateCw"
+ },
+ "Table": {
+  "alias": "Table2"
+ },
+ "TableProperties": {
+  "alias": "Table2"
+ },
+ "TextWrap": {
+  "alias": "WrapText"
+ },
+ "Microchip": {
+  "alias": "Cpu"
+ },
+ "MessageSquareMore": {
+  "alias": "MessageCircleMore"
+ }
+}

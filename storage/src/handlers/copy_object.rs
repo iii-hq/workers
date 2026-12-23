@@ -4,12 +4,15 @@
 //! When both buckets are reachable with one set of credentials (S3 or R2
 //! buckets on the same endpoint and access key, or two `local` buckets) the
 //! provider copies the object itself and the bytes never pass through the
-//! worker, whatever their size. Any other pair is copied through the worker,
-//! buffered, up to [`COPY_THROUGH_WORKER_CAP`].
+//! worker, whatever their size; two buckets served by the same worker copy
+//! inside it when it can. Any other pair is copied through the worker,
+//! buffered, up to [`COPY_THROUGH_WORKER_CAP`], or less when the destination
+//! takes less in one write (10 MiB for a worker bucket).
 
-use super::{AppState, err_to_str, validate_key};
+use super::{AppState, IfNoneMatch, ensure_absent, err_to_str, validate_key};
 use crate::backend::{
-    BackendError, CopyReq as BackendCopyReq, GetReq, HeadReq, PutReq as BackendPutReq,
+    Backend, BackendError, CopyReq as BackendCopyReq, GetReq, HeadReq, PutReq as BackendPutReq,
+    PutResp as BackendPutResp,
 };
 use crate::error::{StorageError, backend_error_to_storage};
 use schemars::JsonSchema;
@@ -33,6 +36,10 @@ pub struct CopyReq {
     pub content_type: Option<String>,
     pub cache_control: Option<String>,
     pub metadata: Option<HashMap<String, String>>,
+    /// `"*"`: copy only when `bucket`/`key` holds no object
+    /// (`OBJECT_EXISTS` otherwise, and nothing is written).
+    #[serde(default)]
+    pub if_none_match: Option<IfNoneMatch>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -58,12 +65,21 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         .backend(&req.source_bucket)
         .await
         .map_err(err_to_str)?;
-    let target = state.backend(&req.bucket).await.map_err(err_to_str)?;
-    // A missing object is the source; any other failure is reported against
-    // the destination, where the write happens.
-    let fail = |error: BackendError, provider: &str| {
+    let target = state.writable(&req.bucket).await.map_err(err_to_str)?;
+    if req.if_none_match.is_some() {
+        ensure_absent(target.as_ref(), &req.bucket, &req.key)
+            .await
+            .map_err(err_to_str)?;
+    }
+    // A missing or replaced object is the source; an unreachable backend is
+    // the bucket that raised it; any other failure is reported against the
+    // destination, where the write happens.
+    let fail = |error: BackendError, provider: &str, from_source: bool| {
         let (bucket, key) = match error {
-            BackendError::NotFound => (&req.source_bucket, &req.source_key),
+            BackendError::NotFound | BackendError::SourceChanged => {
+                (&req.source_bucket, &req.source_key)
+            }
+            BackendError::Unavailable(_) if from_source => (&req.source_bucket, &req.source_key),
             _ => (&req.bucket, &req.key),
         };
         err_to_str(backend_error_to_storage(error, provider, bucket, key))
@@ -74,11 +90,12 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         content_type: req.content_type.clone(),
         cache_control: req.cache_control.clone(),
         metadata: req.metadata.clone(),
+        if_none_match: req.if_none_match.is_some(),
     };
     if let Some(done) = target
         .copy_from(source.as_ref(), &copy)
         .await
-        .map_err(|error| fail(error, target.provider()))?
+        .map_err(|error| fail(error, target.provider(), false))?
     {
         return Ok(CopyResp {
             etag: done.etag,
@@ -88,42 +105,104 @@ pub async fn handle(state: &AppState, req: CopyReq) -> Result<CopyResp, String> 
         });
     }
 
-    let read = source
-        .get(GetReq {
-            key: req.source_key.clone(),
-            max_inline_bytes: Some(COPY_THROUGH_WORKER_CAP),
-            ..Default::default()
-        })
+    let (written, _) = copy_through_worker(source.as_ref(), target.as_ref(), &copy)
         .await
-        .map_err(|error| fail(error, source.provider()))?;
-    let metadata = match copy.metadata {
-        Some(metadata) => metadata,
-        None => source
-            .head(HeadReq {
-                key: req.source_key.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| fail(error, source.provider()))?
-            .metadata
-            .unwrap_or_default(),
-    };
-    let written = target
-        .put(BackendPutReq {
-            key: req.key.clone(),
-            body: read.body,
-            content_type: copy.content_type.unwrap_or(read.content_type),
-            cache_control: copy.cache_control,
-            metadata,
-        })
-        .await
-        .map_err(|error| fail(error, target.provider()))?;
+        .map_err(|failure| fail(failure.error, failure.provider, failure.from_source))?;
     Ok(CopyResp {
         etag: written.etag,
         size: written.size,
         version_id: written.version_id,
         server_side: false,
     })
+}
+
+/// Why a copy through the worker failed, and on which side.
+pub(crate) struct CopyFailure {
+    pub error: BackendError,
+    /// The provider it happened on.
+    pub provider: &'static str,
+    /// It happened reading the source, not writing the destination.
+    pub from_source: bool,
+}
+
+/// Copy through the worker: read the source (at most
+/// [`COPY_THROUGH_WORKER_CAP`] bytes, or what the target takes in one write
+/// when that is less; held in memory) and write it to the target. Returns
+/// the write and the ETag of the source version read.
+pub(crate) async fn copy_through_worker(
+    source: &dyn Backend,
+    target: &dyn Backend,
+    copy: &BackendCopyReq,
+) -> Result<(BackendPutResp, String), CopyFailure> {
+    let reading = |error| CopyFailure {
+        error,
+        provider: source.provider(),
+        from_source: true,
+    };
+    // A destination that takes less in one write caps the read, before the
+    // bytes are held.
+    let cap = target
+        .max_put_bytes()
+        .map_or(COPY_THROUGH_WORKER_CAP, |max| {
+            max.min(COPY_THROUGH_WORKER_CAP)
+        });
+    let read = source
+        .get(GetReq {
+            key: copy.source_key.clone(),
+            max_inline_bytes: Some(cap),
+            ..Default::default()
+        })
+        .await
+        .map_err(reading)?;
+    let (metadata, cache_control) = match (&copy.metadata, read.headers) {
+        (Some(metadata), _) => (metadata.clone(), copy.cache_control.clone()),
+        // As the providers' own copies: all the source's headers when the
+        // request overrides none, else only what it names.
+        (None, Some(headers)) => (
+            headers.metadata,
+            if copy.keeps_headers() {
+                headers.cache_control
+            } else {
+                copy.cache_control.clone()
+            },
+        ),
+        (None, None) => {
+            let head = source
+                .head(HeadReq {
+                    key: copy.source_key.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(reading)?;
+            // The metadata must be the bytes' own: a source replaced
+            // between the two reads is not copied half old, half new.
+            if head.etag != read.etag {
+                return Err(reading(crate::backend::source_changed()));
+            }
+            let cache_control = if copy.keeps_headers() {
+                head.cache_control
+            } else {
+                copy.cache_control.clone()
+            };
+            (head.metadata.unwrap_or_default(), cache_control)
+        }
+    };
+    let written = target
+        .put(BackendPutReq {
+            key: copy.key.clone(),
+            body: read.body,
+            content_type: copy.content_type.clone().unwrap_or(read.content_type),
+            cache_control,
+            metadata,
+            if_none_match: copy.if_none_match,
+        })
+        .await
+        .map_err(|error| CopyFailure {
+            error,
+            provider: target.provider(),
+            from_source: false,
+        })?;
+    Ok((written, read.etag))
 }
 
 #[cfg(test)]
@@ -144,6 +223,7 @@ mod tests {
             last_modified: Utc::now(),
             size: body.len() as u64,
             offset: 0,
+            headers: None,
         }
     }
 
@@ -153,6 +233,7 @@ mod tests {
             checksum_sha256: None,
             checksum_type: None,
             content_type: "application/gzip".into(),
+            cache_control: None,
             etag: "\"src\"".into(),
             last_modified: Utc::now(),
             size: 5,
@@ -212,6 +293,89 @@ mod tests {
             MockCall::Get(get) => assert_eq!(get.max_inline_bytes, Some(COPY_THROUGH_WORKER_CAP)),
             other => panic!("expected a capped get, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn headers_that_came_with_the_bytes_are_not_asked_for_again() {
+        let (st, source, target) = state();
+        let mut read = object(b"hello");
+        read.headers = Some(crate::backend::ObjectHeaders {
+            cache_control: Some("private".into()),
+            metadata: HashMap::from([("sha256".to_string(), "abc".to_string())]),
+        });
+        source.responses.lock().unwrap().get = Some(Ok(read));
+        // Written since, with the same bytes and so, on S3, the same ETag.
+        let mut later = head(None);
+        later.cache_control = Some("public".into());
+        source.responses.lock().unwrap().head = Some(Ok(later));
+        handle(
+            &st,
+            req(json!({ "source_bucket": "staging", "source_key": "a",
+                        "bucket": "cdn", "key": "a" })),
+        )
+        .await
+        .unwrap();
+        let calls = target.calls.lock().unwrap();
+        let [MockCall::Put(put)] = &calls[..] else {
+            panic!("expected one put, got {calls:?}");
+        };
+        assert_eq!(put.cache_control.as_deref(), Some("private"));
+        assert_eq!(put.metadata["sha256"], "abc");
+        let calls = source.calls.lock().unwrap();
+        assert!(matches!(&calls[..], [MockCall::Get(_)]), "{calls:?}");
+    }
+
+    /// A stub engine for a worker bucket: answers nothing, records calls.
+    #[derive(Default)]
+    struct Silent(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl crate::backend::worker::FunctionCaller for Silent {
+        async fn call(
+            &self,
+            function_id: &str,
+            _payload: serde_json::Value,
+            _timeout_ms: u64,
+        ) -> Result<serde_json::Value, iii_sdk::Error> {
+            self.0.lock().unwrap().push(function_id.to_string());
+            Ok(json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_into_a_worker_bucket_reads_no_more_than_one_call_carries() {
+        let source = Arc::new(MockBackend::default());
+        let engine = Arc::new(Silent::default());
+        let target = crate::backend::worker::WorkerBackend::new(
+            engine.clone(),
+            "drive".into(),
+            "files".into(),
+            None,
+        );
+        let st = AppState::new(HashMap::from([
+            ("staging".to_string(), source.clone() as Arc<dyn Backend>),
+            ("drive".to_string(), Arc::new(target) as Arc<dyn Backend>),
+        ]));
+        // An object one byte past what a call to the worker carries.
+        let mut big = object(b"x");
+        big.size = crate::handlers::INLINE_BODY_CAP + 1;
+        source.responses.lock().unwrap().get = Some(Ok(big));
+        let err = handle(
+            &st,
+            req(json!({ "source_bucket": "staging", "source_key": "a",
+                        "bucket": "drive", "key": "a" })),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("OBJECT_TOO_LARGE"), "{err}");
+        match &source.calls.lock().unwrap()[0] {
+            MockCall::Get(get) => {
+                assert_eq!(get.max_inline_bytes, Some(crate::handlers::INLINE_BODY_CAP))
+            }
+            other => panic!("expected a capped get, got {other:?}"),
+        }
+        // Refused before anything reached the worker.
+        assert!(engine.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

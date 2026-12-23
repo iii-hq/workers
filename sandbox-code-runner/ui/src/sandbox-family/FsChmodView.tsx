@@ -1,6 +1,6 @@
 /** `sandbox::fs::chmod` — mode change with the decoded rwx string. */
 
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight } from '@iii-workers/icons'
 import { formatMode } from './format'
 import { fsChmodRequestSchema, fsChmodResponseSchema, safeParseResponse } from './parsers'
 import { Chip, SandboxIdChip } from './shared'

@@ -17,16 +17,6 @@
   min-height: 360px;
 }
 
-[data-iii-ui="ios-simulator"] .ios-ui-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-ink-ghost);
-  white-space: nowrap;
-}
-
 [data-iii-ui="ios-simulator"] .ios-ui-body {
   min-height: 0;
 }
@@ -94,7 +84,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--color-ink);
 }
 
@@ -437,7 +427,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--color-panel);
   box-shadow: 0 0 0 1px var(--color-edge), var(--shadow-floating);
@@ -507,7 +497,7 @@
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-panel-raised) 90%, transparent);
   box-shadow: var(--shadow-floating);
   opacity: 0;

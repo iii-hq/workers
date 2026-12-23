@@ -1,5 +1,5 @@
+import { Files, RefreshCw } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { Files, RefreshCw } from 'lucide-react'
 import { fn } from 'storybook/test'
 import { Button } from './Button'
 import { IconButton } from './IconButton'
@@ -78,6 +78,42 @@ export const Narrow: Story = {
   decorators: [
     (Story) => (
       <div className="w-[420px]">
+        <Story />
+      </div>
+    ),
+  ],
+}
+
+/** A 280px pane (the narrowest a workspace pane gets) with more header than
+    fits: the ✕ stays at the end and inside the pane; the description, the
+    middle and then the actions give way first. */
+export const Crowded: Story = {
+  args: {
+    ...Header.args,
+    title: 'Storage manager',
+    description: 'Buckets, folders, and objects',
+    children: (
+      <Button variant="pill" size="sm">
+        main
+      </Button>
+    ),
+    actions: (
+      <>
+        <Button variant="pill" size="sm">
+          Upload file
+        </Button>
+        <Button variant="pill" size="sm">
+          New folder
+        </Button>
+        <IconButton label="refresh">
+          <RefreshCw aria-hidden className="size-4" />
+        </IconButton>
+      </>
+    ),
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-[280px]">
         <Story />
       </div>
     ),

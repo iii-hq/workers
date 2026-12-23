@@ -35,7 +35,7 @@ import {
   Star,
   Target,
   Zap,
-} from 'lucide-react'
+} from '@iii-workers/icons'
 import type { CSSProperties } from 'react'
 
 const ICONS: Readonly<Record<string, LucideIcon>> = {

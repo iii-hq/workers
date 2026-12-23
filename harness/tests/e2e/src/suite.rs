@@ -380,6 +380,7 @@ async fn execute(
                 message: MessageInput::Text(spec.prompt.clone()),
                 model: Some(subject.model.clone()),
                 provider: Some(subject.provider.clone()),
+                harness: None,
                 idempotency_key: Some(format!("e2e:{run_id}:{}:send", spec.id)),
                 session: Some(SessionInit {
                     title: Some(format!("Harness E2E: {}", spec.id)),

@@ -286,7 +286,7 @@ test.describe('Claude Code accounts in the Chat (§4.3)', () => {
       ).toBeVisible()
       // Its steps still hold once another account has taken over.
       await expect(failure).toContainText(
-        'Another account can take over from the limit card above the composer.',
+        'Switch accounts from the card above the composer, or wait for the reset.',
       )
       // The chip in the header says where the conversation runs.
       const chip = page.locator('[data-account-chip]')

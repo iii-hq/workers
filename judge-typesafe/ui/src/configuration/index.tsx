@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw } from '@iii-workers/icons'
 import {
   Button,
   Chip,
@@ -23,19 +23,19 @@ const limitFields = [
     field: 'max_request_bytes',
     label: 'Maximum request bytes',
     fallback: 8388608,
-    description: 'Maximum encoded JSON bytes per upstream evaluation. Clear to use 8388608 (8 MiB).',
+    description: 'Largest request in bytes. Empty means 8 MiB.',
   },
   {
     field: 'max_response_bytes',
     label: 'Maximum response bytes',
     fallback: 8388608,
-    description: 'Maximum response bytes per evaluation or model listing. Clear to use 8388608 (8 MiB).',
+    description: 'Largest response in bytes. Empty means 8 MiB.',
   },
   {
     field: 'max_timeout_ms',
     label: 'Maximum timeout (ms)',
     fallback: 300000,
-    description: 'Maximum caller timeout, including queue waits and response reading. Clear to use 300000 (5 minutes).',
+    description: 'Longest a call may wait. Empty means 5 minutes.',
   },
 ]
 const knownFields = ['api_key', 'model', ...limitFields.map(({ field }) => field)]
@@ -159,8 +159,8 @@ export function JevConfigForm({
     return (
       <StatusPanel
         variant="info"
-        headline="Judge TypeSafe configuration is supplied as a single value"
-        detail="Edit this value in the configuration source. It is preserved until you replace it with an object."
+        headline="This setting is stored as a single value"
+        detail="Edit it in the configuration source."
       />
     )
   }
@@ -204,7 +204,7 @@ export function JevConfigForm({
   }
   const keyStatus =
     catalog === null ? (
-      <Chip tone="neutral">Checking the worker…</Chip>
+      <Chip tone="neutral">Checking the worker</Chip>
     ) : catalogError === 'missing_key' ? (
       <Chip tone="warning">No key reaches the worker</Chip>
     ) : catalogError ? (
@@ -216,7 +216,7 @@ export function JevConfigForm({
   return (
     <div className="jev-ui-form" ref={rootRef}>
       {SecretField ? (
-        <SettingsSection title="Credentials" description="The key judge-typesafe sends to TypeSafe. Save to apply it.">
+        <SettingsSection title="Credentials" description="Applies to new calls once saved.">
           <div className="jev-ui-secret" id="jev-cfg-api_key" data-field="api_key">
             <SecretField
               name="TYPESAFE_API_KEY"
@@ -242,14 +242,14 @@ export function JevConfigForm({
       ) : (
         <SettingsSection
           title="Credentials"
-          description="The key judge-typesafe sends to TypeSafe for evaluations and model listing. Saved changes apply to new calls without restarting."
+          description="Applies to new calls once saved."
         >
           <SettingsList>
             <SettingsField
               id="jev-cfg-api_key"
               field="api_key"
               label="API key"
-              description="Overrides TYPESAFE_API_KEY in the worker's environment. The stored key is never shown; type a new one to replace it, or clear it to fall back to the variable (restart judge-typesafe after changing the environment)."
+              description="Overrides TYPESAFE_API_KEY. If you change that variable, restart judge-typesafe."
               error={props.errors?.get('/api_key')}
               meta={
                 <>
@@ -279,7 +279,7 @@ export function JevConfigForm({
       )}
       <SettingsSection
         title="Model"
-        description="Catalog as answered by judge-typesafe::models::list with the saved credentials. Callers may still name a model per call."
+        description="Models your saved key can use."
         action={
           <Button type="button" variant="ghost" size="sm" onClick={refresh} disabled={catalog === null}>
             <RefreshCw size={16} aria-hidden />
@@ -292,7 +292,7 @@ export function JevConfigForm({
             id="jev-cfg-model"
             field="model"
             label="Default model"
-            description={`Used when an evaluation omits its model. Versioned ids stay accepted even when the catalog lists only aliases. Clear to use ${BUILT_IN_MODEL}.`}
+            description="Used when a call names no model."
             error={props.errors?.get('/model')}
             renderControl={(controlProps) => (
               <Select
@@ -313,7 +313,7 @@ export function JevConfigForm({
       </SettingsSection>
       <SettingsSection
         title="Execution limits"
-        description="Positive integers only. Byte limits are local transport safeguards; provider token limits still apply. Callers can supply a shorter timeout."
+        description="Safety caps for each call."
       >
         <SettingsList>
           {limitFields.map(({ field, label, fallback, description }) => (
@@ -344,13 +344,13 @@ export function JevConfigForm({
         <StatusPanel
           variant="warn"
           headline="No API key reaches the worker"
-          detail="Save a key above, or export TYPESAFE_API_KEY in the judge-typesafe process and restart it. Evaluations and model listing answer missing_key until then."
+          detail="Save a key above, or set TYPESAFE_API_KEY and restart judge-typesafe."
         />
       ) : catalogError ? (
         <StatusPanel
           variant="warn"
           headline="Could not list models"
-          detail={`${catalogError}. The stored model stays selectable; retry once the provider answers.`}
+          detail={`${catalogError}. Your saved model is kept.`}
           action={
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               Retry

@@ -1,0 +1,40 @@
+{
+  "function_id": "browser::stream::answer",
+  "description": "Internal: hand a viewer's SDP answer to its live-view stream. Not an agent function.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "StreamAnswerInput",
+    "type": "object",
+    "required": [
+      "sdp",
+      "session_id",
+      "viewer_id"
+    ],
+    "properties": {
+      "sdp": {
+        "description": "The viewer's SDP answer, with its candidates.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "viewer_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AckOutput",
+    "description": "Neutral acknowledgement returned by the fire-and-forget internal functions (pick start/stop/resolve, screencast start/stop): they emit their result as an event function call, so the direct return is just `{ ok }`.",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    }
+  }
+}

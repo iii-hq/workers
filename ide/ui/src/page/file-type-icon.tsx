@@ -11,7 +11,7 @@
    glyphs replaced by a plain picture of the file. */
 
 import { createFileTreeIconResolver, type FileTreeIconConfig, getBuiltInSpriteSheet } from '@pierre/trees'
-import { File, FileCog, FileLock2, FileText, type LucideIcon } from 'lucide-react'
+import { File, FileCog, FileLock2, FileText, type LucideIcon } from '@iii-workers/icons'
 import { useEffect } from 'react'
 import { FILE_ICON_BY_EXT, FILE_ICON_BY_NAME, FILE_ICON_SPRITE } from './file-icons.generated'
 

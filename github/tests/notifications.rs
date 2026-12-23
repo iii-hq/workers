@@ -57,7 +57,7 @@ fn payload(data: &Data) -> &CompactEvent {
 }
 
 #[test]
-fn progress_snapshots_edits_and_individual_success_never_wake_review_consumer() {
+fn progress_snapshots_edits_and_individual_success_never_notify_review_consumer() {
     for event in [
         ci("check_run", "queued", None, "lint"),
         ci("check_run", "in_progress", None, "lint"),
@@ -408,7 +408,7 @@ fn actionable_coalesces_failures_comments_and_reviews_into_one_debounced_digest(
     review.detail.actor = Some("reviewer".into());
     review.detail.state = Some("changes_requested".into());
     route(&mut data, &review, &sub, &p, 10_000);
-    assert_eq!(data.jobs.len(), 1, "one wake per watch");
+    assert_eq!(data.jobs.len(), 1, "one notification per watch");
     let (payload, due) = digest(&data);
     assert_eq!(due, 25_000, "quiet window restarts on each item");
     assert_eq!(payload.kind, "digest");

@@ -762,7 +762,14 @@ pub fn dependency_hint(libraries: &[String], deb_deps: Option<&str>) -> Option<S
 /// drops the lock when its holder exits or crashes, so there is no stale
 /// lock to reclaim, and the file itself is never removed (removing it would
 /// let two workers lock two different files of the same name).
-pub(crate) struct InstallLock(#[allow(dead_code)] std::fs::File);
+pub(crate) struct InstallLock(std::fs::File);
+
+impl Drop for InstallLock {
+    // Closing alone keeps the lock while a copy of the file is open (a child between fork and exec).
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 impl InstallLock {
     /// The lock, or an error naming the worker that holds it.
@@ -1031,8 +1038,11 @@ mod tests {
                 .unwrap()
                 .contains("another browser worker")
         );
+        // A child process between fork and exec holds such a copy of the file.
+        let copy = first.0.try_clone().unwrap();
         drop(first);
         drop(InstallLock::acquire(&dir).unwrap());
+        drop(copy);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1,6 +1,7 @@
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown } from '@iii-workers/icons'
 import { type Ref, useId } from 'react'
 import { AccountDot } from '@/components/chat/AccountCard'
+import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -110,12 +111,7 @@ export function ProjectAccountSection({
               aria-label={`${PIN_TO}: ${shown ? accountWeek(shown) : 'choose an account'}`}
               disabled={!claude || claude.accounts.length === 0}
               data-project-account-pin=""
-              render={
-                <button
-                  type="button"
-                  className="flex h-8 max-w-full items-center gap-2 rounded-lg border border-input bg-card px-2.5 text-body text-ink-faint hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 disabled:opacity-50"
-                />
-              }
+              render={<Button variant="secondary" className="max-w-full" />}
             >
               {shown ? <AccountDot color={shown.color} /> : null}
               <span className="truncate">

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   MentionGlyph,
@@ -31,7 +31,7 @@ export function MentionRow({ icon, name, detail, quiet }: MentionRowProps) {
     <>
       <span
         aria-hidden="true"
-        className="flex w-4 shrink-0 items-center justify-center text-accent"
+        className="flex w-4 shrink-0 items-center justify-center text-accent-ink"
       >
         {icon}
       </span>
@@ -45,6 +45,31 @@ export function MentionRow({ icon, name, detail, quiet }: MentionRowProps) {
       </span>
       {detail ? (
         <span className="min-w-0 flex-1 truncate font-mono text-meta text-ink-faint">
+          {detail}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * A `/` menu row: the slug in 14px ink, its description trailing in muted
+ * ink and giving way to the ellipsis first.
+ */
+export function SlashRow({ name, detail }: { name: string; detail?: string }) {
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="flex w-3 shrink-0 justify-center font-mono text-sm text-muted-foreground"
+      >
+        /
+      </span>
+      <span className="min-w-0 max-w-[45%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
+        {name}
+      </span>
+      {detail ? (
+        <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
           {detail}
         </span>
       ) : null}

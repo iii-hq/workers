@@ -51,7 +51,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&Config>) -> Result<(
     let mut payload = json!({
         "id": config_id(),
         "name": "Grok",
-        "description": "xAI Grok CLI worker: per-turn defaults (model, working directory, auto-approve), the grok CLI path, and whether to inject the iii runtime context into the prompt.",
+        "description": "Defaults for Grok CLI chats.",
         "schema": Config::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

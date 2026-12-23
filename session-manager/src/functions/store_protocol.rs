@@ -24,8 +24,8 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::events::{Emitter, EventEnvelope};
 use crate::runtime::AdapterMode;
-use crate::store::{CommitAppendResult, SessionStore};
-use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
+use crate::store::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
+use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 pub const GET_META: &str = "session::store::get-meta";
 pub const PUT_META: &str = "session::store::put-meta";
@@ -35,6 +35,10 @@ pub const GET_ENTRY: &str = "session::store::get-entry";
 pub const PUT_ENTRY: &str = "session::store::put-entry";
 pub const COMMIT_APPEND: &str = "session::store::commit-append";
 pub const LIST_ENTRIES: &str = "session::store::list-entries";
+/// Added after `list-entries`: a bridge falls back to that one when the
+/// main does not serve these (`function_not_found`).
+pub const LIST_ENTRY_SUMMARIES: &str = "session::store::list-entry-summaries";
+pub const GET_ENTRIES: &str = "session::store::get-entries";
 pub const DELETE_ENTRIES: &str = "session::store::delete-entries";
 pub const GET_ACTIVE_LEAF: &str = "session::store::get-active-leaf";
 pub const SET_ACTIVE_LEAF: &str = "session::store::set-active-leaf";
@@ -44,6 +48,10 @@ pub const GET_ATTACHMENT: &str = "session::store::get-attachment";
 pub const LIST_ATTACHMENTS: &str = "session::store::list-attachments";
 pub const DELETE_ATTACHMENT: &str = "session::store::delete-attachment";
 pub const DELETE_ATTACHMENTS: &str = "session::store::delete-attachments";
+pub const STORED_SIZES: &str = "session::store::stored-sizes";
+/// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
+/// bridge asks for a larger set page by page.
+pub const STORED_SIZES_MAX_IDS: usize = 500;
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -105,6 +113,81 @@ pub struct ListEntriesResponse {
     pub entries: Vec<SessionEntry>,
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct EntryIdsRequest {
+    pub session_id: String,
+    /// The entries to read; the reply keeps this order and leaves an
+    /// unknown id out.
+    pub entry_ids: Vec<String>,
+}
+
+/// What the transcript readers need of an entry without its body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StoredEntrySummary {
+    pub id: String,
+    pub parent_id: Option<String>,
+    /// The message's role; `null` for a `kind: "custom"` entry.
+    pub role: Option<Role>,
+    /// A `kind: "custom"` entry's type; `null` for a message.
+    pub custom_type: Option<String>,
+    /// Part of an activity run (a function call or its result).
+    pub run_member: bool,
+    /// Bytes of the entry as stored; 0 when unknown.
+    pub size: u64,
+}
+
+impl From<&EntrySummary> for StoredEntrySummary {
+    fn from(summary: &EntrySummary) -> Self {
+        Self {
+            id: summary.id.to_string(),
+            parent_id: summary.parent_id.as_deref().map(str::to_string),
+            role: summary.role,
+            custom_type: summary.custom_type.clone(),
+            run_member: summary.run_member,
+            size: summary.size,
+        }
+    }
+}
+
+impl From<StoredEntrySummary> for EntrySummary {
+    fn from(summary: StoredEntrySummary) -> Self {
+        Self {
+            id: Arc::from(summary.id),
+            parent_id: summary.parent_id.map(Arc::from),
+            role: summary.role,
+            custom_type: summary.custom_type,
+            run_member: summary.run_member,
+            size: summary.size,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ListEntrySummariesResponse {
+    /// Every entry of the session, unordered.
+    pub summaries: Vec<StoredEntrySummary>,
+}
+
+/// [`LIST_ENTRY_SUMMARIES`]'s reply, from `store`.
+pub(crate) async fn entry_summaries(
+    store: &dyn SessionStore,
+    session_id: &str,
+) -> Result<ListEntrySummariesResponse, StoreError> {
+    let summaries = store.list_entry_summaries(session_id).await?;
+    Ok(ListEntrySummariesResponse {
+        summaries: summaries.iter().map(StoredEntrySummary::from).collect(),
+    })
+}
+
+/// [`GET_ENTRIES`]'s reply, from `store`.
+pub(crate) async fn entries_by_id(
+    store: &dyn SessionStore,
+    req: &EntryIdsRequest,
+) -> Result<ListEntriesResponse, StoreError> {
+    let entries = store.get_entries(&req.session_id, &req.entry_ids).await?;
+    Ok(ListEntriesResponse { entries })
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ActiveLeafResponse {
     /// `null` when the session has no active leaf.
@@ -145,6 +228,18 @@ pub struct ListAttachmentsResponse {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DeletedResponse {
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StoredSizesRequest {
+    /// At most 500 ids (`session/invalid_request` otherwise).
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StoredSizesResponse {
+    /// Every asked id; one the store holds nothing for answers zeros.
+    pub sizes: std::collections::BTreeMap<String, StoredSize>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -341,6 +436,40 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
 
     let st = state.clone();
     iii.register_function(
+        LIST_ENTRY_SUMMARIES,
+        RegisterFunction::new_async(move |req: SessionIdRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                entry_summaries(store.as_ref(), &req.session_id)
+                    .await
+                    .map_err(storage_err)
+            }
+        })
+        .description(
+            "Internal store protocol: every entry of a session without its body (id, parent, role, custom type, run membership, stored size).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        GET_ENTRIES,
+        RegisterFunction::new_async(move |req: EntryIdsRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                entries_by_id(store.as_ref(), &req)
+                    .await
+                    .map_err(storage_err)
+            }
+        })
+        .description("Internal store protocol: the named entries of a session, in the order asked.")
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
         DELETE_ENTRIES,
         RegisterFunction::new_async(move |req: SessionIdRequest| {
             let st = st.clone();
@@ -511,6 +640,36 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
 
     let st = state.clone();
     iii.register_function(
+        STORED_SIZES,
+        RegisterFunction::new_async(move |req: StoredSizesRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                if req.session_ids.len() > STORED_SIZES_MAX_IDS {
+                    return Err(Error::from(crate::error::SessionError::InvalidRequest(
+                        format!(
+                            "{STORED_SIZES} takes at most {STORED_SIZES_MAX_IDS} session ids, got {}",
+                            req.session_ids.len()
+                        ),
+                    )));
+                }
+                let sizes = store
+                    .stored_sizes(&req.session_ids)
+                    .await
+                    .map_err(storage_err)?;
+                Ok::<_, Error>(StoredSizesResponse {
+                    sizes: sizes.into_iter().collect(),
+                })
+            }
+        })
+        .description(
+            "Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
         PUBLISH_EVENTS,
         RegisterFunction::new_async(move |req: PublishEventsRequest| {
             let st = st.clone();
@@ -527,7 +686,7 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
-    tracing::info!("session::store::* protocol registered (17 functions)");
+    tracing::info!("session::store::* protocol registered (20 functions)");
 }
 
 #[cfg(test)]

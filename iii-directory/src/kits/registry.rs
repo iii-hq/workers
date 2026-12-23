@@ -379,8 +379,7 @@ impl HttpKitRegistry {
         err
     }
 
-    #[cfg(test)]
-    pub fn iii_version(&self) -> Option<&str> {
+    pub(crate) fn iii_version(&self) -> Option<&str> {
         self.iii_version.as_deref()
     }
 
@@ -408,6 +407,16 @@ impl HttpKitRegistry {
             return Err(self.failure(response).await);
         }
         Ok(Some(response))
+    }
+
+    /// Public catalog metadata only; no artifact or download requests.
+    pub(crate) async fn catalog<T: serde::de::DeserializeOwned>(
+        &self,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
+        self.get_json("/k", query)
+            .await?
+            .ok_or_else(|| registry_status(404))
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(

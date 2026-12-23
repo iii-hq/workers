@@ -18,7 +18,7 @@
  * that push the timeline down.
  */
 
-import { EyeOff } from 'lucide-react'
+import { EyeOff } from '@iii-workers/icons'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
   borderOnFill,
@@ -195,10 +195,10 @@ export function WorkerLegend({
               {onToggle ? (
                 <button
                   type="button"
+                  // Pressed = shown, so the name is just what the chip is;
+                  // the pressed state carries shown/hidden.
                   aria-pressed={!isHidden}
-                  aria-label={
-                    isHidden ? `show ${label} (hidden)` : `hide ${label} spans`
-                  }
+                  aria-label={label}
                   title={
                     isHidden
                       ? `hidden — click to show ${worker.key}`

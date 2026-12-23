@@ -133,6 +133,8 @@ export type SessionMeta = {
  */
 export type TranscriptItem = {
   entry_id: string
+  /** Known for a live entry; a read is already in chain order. */
+  parent_id?: string | null
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>

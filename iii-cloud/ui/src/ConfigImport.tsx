@@ -126,7 +126,7 @@ export function ConfigImportDialog({
                     void load()
                   }}
                 >
-                  Retry
+                  Try again
                 </Button>
               ) : null
             }

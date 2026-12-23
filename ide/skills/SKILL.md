@@ -96,7 +96,11 @@ agents, pair with the `skills` worker.
 ## Functions
 
 - `shell::exec`: run a command in the foreground and return its
-  stdout, stderr, exit code, and timing; blocks until exit or timeout. Sandbox
+  stdout, stderr, exit code, and timing; blocks until exit or timeout. On the
+  host target a process the command leaves in the background is not waited for
+  (`output_open: true`): each stream is read until a second of silence after
+  the command exits, or until the timeout if that process keeps writing. Start
+  one that must stay up with `shell::exec_bg`. Sandbox
   execution is fully valid (`target: { kind: "sandbox", sandbox_id }`); only the
   host-only override fields — `stdin` (string piped to the program's stdin, then
   EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
@@ -112,7 +116,9 @@ agents, pair with the `skills` worker.
 - `shell::status`: fetch one job's full record: state, exit code, and captured
   stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged
   truncated when there is more, and the kept output once it ends. A missing id
-  (never existed or aged out) returns an `S211` ("no such job") error.
+  (never existed, aged out past `job_retention_secs`, or lost when the worker
+  restarted; job records live only in its memory) returns an `S211` ("no such
+  job") error.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
@@ -167,7 +173,7 @@ them. An agent observes through `harness::observe`
   `.git` internals are filtered, and delivery is fire-and-forget. Ignored
   paths (git-ignored, or `data/`, `config/`, `.iii/`, `node_modules/`
   outside a repository) are not delivered unless the observer sets
-  `include_ignored: true`: a wake on a project root would otherwise fire on
+  `include_ignored: true`: an observer on a project root would otherwise fire on
   the engine's own data writes. Read content on demand via
   `coder::read-file`; the event carries none.
 - `shell::on-git-changed`, args `{ path }`: one call per ~200 ms batch when

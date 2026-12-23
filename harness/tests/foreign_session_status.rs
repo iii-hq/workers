@@ -10,6 +10,10 @@
 //! A session another harness runs (a stored `harness` other than iii) is
 //! repaired from its foreign turn record instead: a running record is left
 //! alone, a terminal one is projected, and no record at all ends it as lost.
+//! `metadata.agent` outranks the stored harness: provider-claude-code's
+//! sub-agent children store `harness: "claude-code"` and have no foreign
+//! record of their own, so the lost-turn repair would end every live
+//! sub-agent as `error`.
 //!
 //! Executes the production handlers through an isolated mock SDK transport.
 
@@ -351,4 +355,132 @@ async fn a_working_foreign_session_with_a_terminal_record_is_projected() {
         assert!(wrote, "{status}");
         assert_eq!(stack.status_payloads(FOREIGN_CHAT), vec![expected]);
     }
+}
+
+const SUB_AGENT: &str = "sub-agent-child";
+const APP_CHAT: &str = "app-chat";
+
+impl Stack {
+    /// A claude-code sub-agent child as provider-claude-code creates it
+    /// (`scan_children`): its agent's harness, and `metadata.agent`.
+    fn sub_agent_session(&self, id: &str, status: &str) {
+        self.store.lock().unwrap().sessions.insert(
+            id.into(),
+            json!({
+                "session_id": id, "status": status, "harness": "claude-code",
+                "metadata": {
+                    "agent": "claude-code", "parent_session_id": APP_CHAT,
+                    "spawned_by": "agent", "read_only": true,
+                    "subagent_display": { "name": "Explore", "icon": "search", "color": "teal" },
+                    "fs_scope": { "root": "/work" },
+                    "claude_agent_id": "a1", "claude_agent_type": "Explore",
+                },
+            }),
+        );
+    }
+
+    /// A main conversation the apps start on the claude-code harness: no
+    /// `metadata.agent`.
+    fn app_conversation(&self, id: &str, status: &str) {
+        self.store.lock().unwrap().sessions.insert(
+            id.into(),
+            json!({
+                "session_id": id, "status": status, "harness": "claude-code",
+                "metadata": {
+                    "fs_scope": { "root": "/work" }, "model": "claude-opus-4-7",
+                    "project_id": "p1", "surface": "chat", "thinking_level": "high",
+                    "title_by": "model",
+                },
+            }),
+        );
+    }
+
+    fn stored_status(&self, id: &str) -> Value {
+        self.store.lock().unwrap().sessions[id]["status"].clone()
+    }
+}
+
+// Prevents: every live claude-code sub-agent shown as failed ("This
+// conversation's turn was lost") on the first read of its `working` status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconcile_leaves_a_working_sub_agent_child_of_a_foreign_harness_untouched() {
+    let stack = Stack::new().await;
+    stack.sub_agent_session(SUB_AGENT, "working");
+
+    for _ in 0..3 {
+        let wrote = harness::session_status::reconcile(&stack.deps, SUB_AGENT)
+            .await
+            .expect("reconcile succeeds");
+        assert!(!wrote, "no status write for a sub-agent its agent runs");
+    }
+
+    assert_eq!(stack.status_payloads(SUB_AGENT), Vec::new());
+    assert_eq!(stack.stored_status(SUB_AGENT), "working");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_status_on_a_running_sub_agent_child_never_ends_it_as_lost() {
+    // The parent chat's sub-agent chip asks `harness::status` about the
+    // child while it streams: no foreign record, no iii record, no write.
+    let stack = Stack::new().await;
+    stack.sub_agent_session(SUB_AGENT, "working");
+
+    for _ in 0..3 {
+        let report = status::handle(
+            &stack.deps,
+            StatusRequest {
+                session_id: SUB_AGENT.into(),
+                verbose: false,
+            },
+        )
+        .await
+        .expect("status succeeds");
+        assert!(report.is_none(), "the harness has no turn for it");
+    }
+    stack.settle().await;
+
+    assert_eq!(stack.status_payloads(SUB_AGENT), Vec::new());
+    assert_eq!(stack.stored_status(SUB_AGENT), "working");
+}
+
+// Prevents: the fix for sub-agents leaving the apps' own claude-code
+// conversations `working` forever once their record is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_app_conversation_on_a_foreign_harness_without_a_record_still_ends_as_lost() {
+    let stack = Stack::new().await;
+    stack.app_conversation(APP_CHAT, "working");
+
+    let wrote = harness::session_status::reconcile(&stack.deps, APP_CHAT)
+        .await
+        .expect("reconcile succeeds");
+
+    assert!(wrote);
+    assert_eq!(
+        stack.status_payloads(APP_CHAT),
+        vec![(
+            json!("error"),
+            json!(harness::functions::ext_turn::LOST_TURN_REASON)
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_sweep_leaves_sub_agent_children_alone_and_repairs_the_rest() {
+    let stack = Stack::new().await;
+    stack.sub_agent_session(SUB_AGENT, "working");
+    stack.app_conversation(APP_CHAT, "working");
+    stack.session(HARNESS_CHAT, "working", json!({ "surface": "console" }));
+
+    harness::session_status::sweep(&stack.deps).await;
+
+    assert_eq!(stack.status_payloads(SUB_AGENT), Vec::new());
+    assert_eq!(stack.stored_status(SUB_AGENT), "working");
+    assert_eq!(
+        stack.status_payloads(APP_CHAT),
+        vec![(
+            json!("error"),
+            json!(harness::functions::ext_turn::LOST_TURN_REASON)
+        )]
+    );
+    assert_eq!(stack.status_writes(HARNESS_CHAT), vec![json!("idle")]);
 }

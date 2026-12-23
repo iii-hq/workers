@@ -1,7 +1,7 @@
 import { selectorCatalog } from './sp-selector-data'
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
-import { TooltipProvider } from '../../../ade/web/src/components/ui/Tooltip'
+import { TooltipProvider } from '../../../ade/web/src/components/shadcn/tooltip'
 import { PageShell, PageHeader, PageMain } from '@iii-dev/console-ui'
 import { GroupsListView } from '../src/page/list'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'

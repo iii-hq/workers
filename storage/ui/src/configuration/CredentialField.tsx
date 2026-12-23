@@ -15,7 +15,7 @@
  */
 
 import { Button, Chip, type Host, Input, type JsonValue } from '@iii-dev/console-ui'
-import { Upload } from 'lucide-react'
+import { Upload } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { errorText } from '../lib/errors'
 import {
@@ -245,13 +245,12 @@ function CredentialControl({
         ) : null}
         {legacyWorker ? (
           <div className="storage-cfg-notice" role="note">
-            This storage worker reads credentials only as plain values or <code>{TEMPLATE_SYNTAX}</code> templates.
-            Update it (<code>iii call compose::update worker=storage</code>) to keep them in the secrets store.
+            This worker version only reads plain values and <code>{TEMPLATE_SYNTAX}</code> templates. Update it with{' '}
+            <code>iii call compose::update worker=storage</code>.
           </div>
         ) : secretsUp === false ? (
           <div className="storage-cfg-notice" role="alert">
-            The secrets worker is not running, so this value cannot be kept out of configuration. Start it, or keep the
-            value as plain text in the configuration.
+            The secrets worker isn’t running. Start it, or keep this as plain text.
           </div>
         ) : null}
         <div className="storage-cfg-secret-actions">
@@ -263,7 +262,7 @@ function CredentialControl({
                 : `Stored as secret://${target}`}
           </span>
           {rotating && !inlineOnly && !textFirst ? (
-            <span className="storage-cfg-secret-status">Buckets reading it use the new value once it is saved.</span>
+            <span className="storage-cfg-secret-status">Buckets use the new value once you save.</span>
           ) : null}
           {mode === 'json' ? (
             <>
@@ -340,9 +339,7 @@ function CredentialControl({
       <>
         <span className="storage-cfg-secret-ref">{text}</span>
         <span className={meta === null && secretsUp !== false ? 'storage-cfg-warn' : 'storage-cfg-secret-status'}>
-          {legacyWorker
-            ? 'This storage worker cannot resolve references — update it'
-            : secretStatusText(meta, secretsUp)}
+          {legacyWorker ? 'This worker version can’t read references. Update it.' : secretStatusText(meta, secretsUp)}
         </span>
       </>,
       <>
@@ -355,7 +352,7 @@ function CredentialControl({
       <>
         <span className="storage-cfg-secret-ref">{text}</span>
         <span className="storage-cfg-secret-status">
-          {legacyWorker ? 'This storage worker cannot resolve references — update it' : envStatusText(meta, secretsUp)}
+          {legacyWorker ? 'This worker version can’t read references. Update it.' : envStatusText(meta, secretsUp)}
         </span>
       </>,
       <>
@@ -364,12 +361,12 @@ function CredentialControl({
       </>,
     )
   } else if (kind === 'redacted') {
-    body = row(<span className="storage-cfg-secret-status">A stored value the worker keeps hidden</span>, replace)
+    body = row(<span className="storage-cfg-secret-status">Hidden stored value</span>, replace)
   } else if (kind === 'template') {
     body = row(
       <>
         <span className="storage-cfg-secret-ref">{text}</span>
-        <span className="storage-cfg-secret-status">Expanded from the engine’s environment</span>
+        <span className="storage-cfg-secret-status">From the engine’s environment</span>
       </>,
       <>
         {replace}
@@ -409,7 +406,7 @@ function CredentialControl({
           <Chip tone="warning">Plain text</Chip>
           <span className="storage-cfg-secret-status">
             {account?.ok ? `Service account ${account.email} · ` : ''}
-            Saved in configuration, which is meant to be shared.
+            Anyone with the configuration can read it.
           </span>
         </>,
         <>

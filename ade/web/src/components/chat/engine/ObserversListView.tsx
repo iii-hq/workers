@@ -30,14 +30,14 @@ export function ObserversListView({
 
   if (running) {
     return (
-      <div className="border-t border-border bg-bg">
+      <div className="border-t border-border">
         <ListHeader
           count={0}
           noun="observers"
           tone="default"
           filters={<RequestFilters req={req ?? undefined} />}
         />
-        <div className="px-3 py-3 font-mono text-[12.5px] text-ink-ghost animate-pulse">
+        <div className="px-3 py-3 font-mono text-body text-ink-ghost animate-pulse">
           · listing observers…
         </div>
       </div>
@@ -48,14 +48,14 @@ export function ObserversListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border bg-bg">
+    <div className="border-t border-border">
       <ListHeader
         count={resp.observers.length}
         noun="observers"
         filters={<RequestFilters req={req ?? undefined} />}
       />
       {resp.observers.length === 0 ? (
-        <div className="px-3 py-4 font-mono text-[12.5px] text-ink-ghost">
+        <div className="px-3 py-4 font-mono text-body text-ink-ghost">
           · no observers returned
         </div>
       ) : (
@@ -81,11 +81,11 @@ export function ObserverRow({ observer }: { observer: ObserverInfo }) {
         >
           {shortenId(observer.id)}
         </span>
-        <span className="iii-ui-eyebrow border border-border bg-paper-2 px-1.5 py-0.5">
+        <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
           {observer.state}
         </span>
         {observer.worker?.worker_name ? (
-          <span className="iii-ui-eyebrow border border-border bg-paper-2 px-1.5 py-0.5">
+          <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
             {observer.worker.worker_name}
           </span>
         ) : null}
@@ -96,11 +96,11 @@ export function ObserverRow({ observer }: { observer: ObserverInfo }) {
         ) : null}
       </div>
       <div className="flex items-baseline gap-2 flex-wrap">
-        <span className="font-mono text-[12.5px] text-ink break-all">
+        <span className="font-mono text-body text-ink break-all">
           {observer.function_id}
         </span>
         <span className="font-mono text-meta text-ink-faint">→</span>
-        <span className="font-mono text-[12.5px] text-accent break-all">
+        <span className="font-mono text-body text-accent-ink break-all">
           {observer.target.function_id}
         </span>
       </div>
@@ -115,7 +115,7 @@ export function ObserverRow({ observer }: { observer: ObserverInfo }) {
         </div>
       ) : null}
       {observer.reason ? (
-        <div className="font-mono text-[11.5px] text-warn leading-[1.5]">
+        <div className="font-mono text-xs text-warn leading-[1.5]">
           {observer.reason.code}: {observer.reason.message}
         </div>
       ) : null}

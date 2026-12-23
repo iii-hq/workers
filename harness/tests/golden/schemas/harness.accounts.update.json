@@ -1,0 +1,384 @@
+{
+  "function_id": "harness::accounts::update",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "color": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "type": "string"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "shared": {
+        "description": "claude-code: what its folder shares with `~/.claude` from now on.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "account",
+      "harness"
+    ],
+    "title": "UpdateRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccountState": {
+        "description": "An account's state, the first that applies.",
+        "oneOf": [
+          {
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It holds no sign-in.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider refused its renewal: sign in again.",
+            "enum": [
+              "needs_sign_in"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A five-hour or week window is full and its reset is ahead.",
+            "enum": [
+              "at_limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "AccountUsage": {
+        "description": "One usage shape for every harness.",
+        "properties": {
+          "as_of_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Credits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "codex: credits, the balance as Codex writes it."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest reading failed; the windows are the last good ones."
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ExtraUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "claude-code: usage beyond the plan."
+          },
+          "plan": {
+            "description": "codex: the ChatGPT plan.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/definitions/UsageWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "as_of_ms",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "Credits": {
+        "properties": {
+          "balance": {
+            "type": "string"
+          },
+          "unlimited": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "balance",
+          "unlimited"
+        ],
+        "type": "object"
+      },
+      "ExtraUsage": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "used_percent": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "UsageError": {
+        "properties": {
+          "code": {
+            "$ref": "#/definitions/UsageErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "UsageErrorCode": {
+        "enum": [
+          "rate_limited",
+          "unauthorized",
+          "network",
+          "token_expired",
+          "not_signed_in",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "UsageWindow": {
+        "description": "One window. The headline bars are `five_hour` and `week` with no `model`; clients word the labels.",
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WindowGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/WindowKind"
+          },
+          "model": {
+            "description": "A per-model week, e.g. `Opus`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reset_since_read": {
+            "description": "The reset time passed since this reading.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resets_at_ms": {
+            "description": "`null`: no window running.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "used_percent": {
+            "description": "0-100.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "used_percent"
+        ],
+        "type": "object"
+      },
+      "UsedBy": {
+        "description": "What runs on an account.",
+        "properties": {
+          "conversations": {
+            "description": "Conversations whose last turn ran on it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "windows": {
+            "description": "Windows (panes) on it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversations",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "WindowGroup": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WindowKind": {
+        "enum": [
+          "five_hour",
+          "week"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "builtin": {
+        "description": "claude-code: the account with id `default`, which cannot be removed.",
+        "type": "boolean"
+      },
+      "color": {
+        "description": "`blue`, `green`, `violet`, `orange` or `pink`.",
+        "type": "string"
+      },
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "folder": {
+        "description": "Its folder, `~` for the home folder.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "organization": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plan": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "shared": {
+        "description": "claude-code: what its folder shares with `~/.claude`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "state": {
+        "$ref": "#/definitions/AccountState"
+      },
+      "tier": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "token_expired": {
+        "description": "Its access token expired; renewed on next use, nothing to act on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AccountUsage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "used_by": {
+        "$ref": "#/definitions/UsedBy"
+      }
+    },
+    "required": [
+      "builtin",
+      "color",
+      "id",
+      "name",
+      "state",
+      "used_by"
+    ],
+    "title": "Account",
+    "type": "object"
+  }
+}

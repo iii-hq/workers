@@ -268,6 +268,39 @@
               "auto"
             ],
             "type": "string"
+          },
+          {
+            "description": "The person asks about the environment (`intent` ask or investigate): the agent explains and changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Intent": {
+        "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
+        "oneOf": [
+          {
+            "description": "Explain from what is known: read nothing new, change nothing.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Read the code, the logs and the evidence; change nothing, run nothing with side effects.",
+            "enum": [
+              "investigate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.",
+            "enum": [
+              "fix"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -296,7 +329,7 @@
             "type": "string"
           },
           "log_tail": {
-            "description": "The run's last lines, oldest first, redacted.",
+            "description": "Up to 40 diagnostic lines, oldest first and redacted.",
             "items": {
               "type": "string"
             },
@@ -398,6 +431,14 @@
           "null"
         ]
       },
+      "context": {
+        "default": null,
+        "description": "Where the person was on the page, in the worker's words (ids, titles, names; never a value).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "deploy": {
         "anyOf": [
           {
@@ -414,6 +455,15 @@
       },
       "handoff_id": {
         "type": "string"
+      },
+      "intent": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Intent"
+          }
+        ],
+        "default": "fix",
+        "description": "What the person authorized now: only `fix` lets you change, check or deploy anything."
       },
       "kind": {
         "$ref": "#/definitions/HandoffKind"

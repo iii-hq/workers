@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { Host } from '@iii-dev/console-ui'
-import type { HTMLAttributes, ReactNode } from 'react'
+import type { HTMLAttributes, ReactElement, ReactNode } from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,16 +9,24 @@ import { registerWorkflowInputBlock, WorkflowInputBlock } from './index'
 
 // The Console supplies these through its import map; the package throws when
 // loaded directly, so only that boundary is substituted. The tooltip stand-in
-// shows its label on the trigger.
-vi.mock('@iii-dev/console-ui', () => {
+// shows its content on a wrapper around the trigger.
+vi.mock('@iii-dev/console-ui', async () => {
+  const { Children, isValidElement } = await import('react')
   const Div = ({ children, ...props }: HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>
+  const TooltipContent = (_props: { children?: ReactNode }) => null
   return {
     Card: Div,
     CardHeader: Div,
     CardBody: Div,
-    Tooltip: ({ label, children }: { label?: ReactNode; children?: ReactNode }) => (
-      <span data-tooltip={String(label)}>{children}</span>
-    ),
+    Tooltip: ({ children }: { children?: ReactNode }) => {
+      const content = Children.toArray(children).find(
+        (child): child is ReactElement<{ children?: ReactNode }> =>
+          isValidElement(child) && child.type === TooltipContent,
+      )
+      return <span data-tooltip={String(content?.props.children)}>{children}</span>
+    },
+    TooltipTrigger: ({ render }: { render?: ReactElement }) => render ?? null,
+    TooltipContent,
     JsonHighlight: ({ code }: { code: string }) => <pre data-json="">{code}</pre>,
   }
 })

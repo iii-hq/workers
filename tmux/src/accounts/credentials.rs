@@ -96,9 +96,36 @@ pub fn parse_credentials(text: &str) -> Result<Credentials, String> {
 
 /// [`parse_credentials`] of a store already read.
 pub fn credentials_of(raw: &Raw) -> Credentials {
+    parsed(raw).unwrap_or_default()
+}
+
+/// [`credentials_of`], `None` when the store may hold a sign-in this worker
+/// can't read: the Claude sign-in has another shape or names neither token,
+/// or it isn't there and something else is.
+pub fn known_credentials_of(raw: &Raw) -> Option<Credentials> {
+    let known = match raw.get(OAUTH_KEY) {
+        Some(serde_json::Value::Object(entry)) if !entry.is_empty() => {
+            entry.contains_key("accessToken") || entry.contains_key("refreshToken")
+        }
+        _ => raw.values().all(says_nothing),
+    };
+    parsed(raw).filter(|_| known)
+}
+
+/// Nothing in `value` could be a sign-in: no text anywhere in it.
+fn says_nothing(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().all(says_nothing),
+        serde_json::Value::Object(fields) => fields.values().all(says_nothing),
+        _ => true,
+    }
+}
+
+fn parsed(raw: &Raw) -> Option<Credentials> {
     serde_json::from_value::<CredentialsFile>(serde_json::Value::Object(raw.clone()))
         .map(from_file)
-        .unwrap_or_default()
+        .ok()
 }
 
 fn from_file(file: CredentialsFile) -> Credentials {
@@ -762,6 +789,9 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A fork elsewhere in the test process may hold the new file open
+        // for a moment ("text file busy").
+        crate::accounts::background::tests::settle(&program);
         let started = std::time::Instant::now();
         let (code, out) = run_security(&program, &["find-generic-password"], None).unwrap();
         assert_eq!(code, Some(0));
@@ -899,5 +929,58 @@ pub(crate) mod tests {
         let credentials = parse_credentials(FILE).unwrap();
         assert_eq!(plan(Some(&credentials), None).as_deref(), Some("team"));
         assert_eq!(parse_profile("{}").unwrap(), Profile::default());
+    }
+
+    /// A swap writes the slot's sign-in file while Claude Code sessions on
+    /// the slot read it: a reader sees the old file or the new one, never a
+    /// half-written or empty one, and never a moment without it.
+    #[test]
+    fn a_sign_in_file_is_replaced_whole_under_a_reader() {
+        let dir = std::env::temp_dir().join(format!(
+            "tmux-credentials-atomic-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = dir.join(CREDENTIALS_FILE);
+        let raw = |token: &str| -> Raw {
+            let mut value = serde_json::Map::new();
+            value.insert(
+                "claudeAiOauth".into(),
+                serde_json::json!({"accessToken": token, "refreshToken": "r".repeat(4096)}),
+            );
+            value
+        };
+        write_file_raw(&path, &raw("demo-work")).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (path, stop) = (path.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let text = std::fs::read_to_string(&path).expect("always there");
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).expect("always whole");
+                    let token = value["claudeAiOauth"]["accessToken"].as_str().unwrap();
+                    assert!(token == "demo-work" || token == "demo-personal", "{token}");
+                    reads += 1;
+                }
+                reads
+            })
+        };
+        for round in 0..300 {
+            let token = if round % 2 == 0 {
+                "demo-personal"
+            } else {
+                "demo-work"
+            };
+            write_file_raw(&path, &raw(token)).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
