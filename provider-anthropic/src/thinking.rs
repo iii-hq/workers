@@ -168,7 +168,12 @@ fn effort_for(
             ranked()
                 .filter(|e| effort_rank(e) < rank)
                 .max_by_key(|e| effort_rank(e))
-                .or_else(|| ranked().min_by_key(|e| effort_rank(e)))
+                // `max` is only ever what somebody asked for.
+                .or_else(|| {
+                    ranked()
+                        .filter(|e| *e != "max")
+                        .min_by_key(|e| effort_rank(e))
+                })
         }
         None if model.and_then(|m| m.supports_thinking) == Some(false) => None,
         None if want == "xhigh" && model.and_then(|m| m.supports_xhigh) == Some(false) => {
@@ -369,6 +374,54 @@ mod tests {
         let m = with_efforts("claude-fixed", &[]);
         let built = build_thinking_config(level(ThinkingLevel::High), Some(&m));
         assert_eq!(built.config, Some(ADAPTIVE));
+        assert_eq!(built.effort, None);
+        assert_eq!(built.warnings.len(), 1);
+    }
+
+    /// Over every model of the router's file, listed by a gateway that reports
+    /// nothing and by one that reports thinking.
+    #[test]
+    fn max_is_sent_only_when_somebody_chose_it() {
+        use llm_router::catalog::model_manifest::ModelManifest;
+        let file: Value =
+            serde_json::from_str(include_str!("../../llm-router/model-manifest.json")).unwrap();
+        let ids = file["providers"]["anthropic"]["models"].as_array().unwrap();
+        let max = serde_json::json!({ "reasoning_effort": "max" });
+        for id in ids.iter().map(|m| m["id"].as_str().unwrap()) {
+            for thinks in [None, Some(true)] {
+                let mut m = model(thinks, None);
+                m.id = id.into();
+                ModelManifest::bundled().fill(&mut m);
+                let unset = build_thinking_config(None, Some(&m));
+                assert_eq!(unset.effort, None, "{id}");
+                assert_eq!(
+                    unset.config.is_some(),
+                    m.supports_thinking == Some(true),
+                    "{id}"
+                );
+                for asked in [
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Minimal,
+                    ThinkingLevel::Low,
+                    ThinkingLevel::Medium,
+                    ThinkingLevel::High,
+                    ThinkingLevel::Xhigh,
+                ] {
+                    let built = build_thinking_config(level(asked), Some(&m));
+                    assert_ne!(built.effort.as_deref(), Some("max"), "{id} {asked:?}");
+                }
+                let has_max = m
+                    .reasoning_efforts
+                    .iter()
+                    .flatten()
+                    .any(|e| e.effort == "max");
+                let built = build_thinking_config(requested(None, Some(&max)), Some(&m));
+                assert_eq!(built.effort.as_deref() == Some("max"), has_max, "{id}");
+            }
+        }
+        // Not even when it is the only level there is.
+        let m = with_efforts("claude-deep", &["max"]);
+        let built = build_thinking_config(level(ThinkingLevel::Low), Some(&m));
         assert_eq!(built.effort, None);
         assert_eq!(built.warnings.len(), 1);
     }
