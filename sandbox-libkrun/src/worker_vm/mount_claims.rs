@@ -12,7 +12,7 @@ use iii_filesystem::GrantMode;
 use std::os::fd::AsFd;
 
 pub(super) mod ended;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(super) mod fixture;
 mod index;
 mod ledger;
@@ -128,7 +128,6 @@ pub(super) fn gone(path: &Path) -> bool {
 /// the run's writable exact files, as a part of `path` that is now a file.
 /// A chain that cannot be read counts as a folder when `closed` (fail
 /// closed), else as none.
-#[cfg(target_os = "linux")]
 fn under_a_grant(
     mine: &index::RootSet,
     files: &index::Held,
@@ -163,35 +162,18 @@ fn under_a_grant(
         .then_some(IN_A_FOLDER)
 }
 
-#[cfg(target_os = "linux")]
 const IN_A_FOLDER: &str = "in a writable folder";
-
-#[cfg(not(target_os = "linux"))]
-fn under_a_grant(
-    _mine: &index::RootSet,
-    _files: &index::Held,
-    _path: &Path,
-    _closed: bool,
-) -> Option<&'static str> {
-    Some("in a writable folder")
-}
 
 /// Review C14 round 2: the folder an unproven record names, by its identity
 /// chain only: no owner, mode or mount rule, as it is a hint and no proof.
 /// Links above the name are followed, not one at the name. `None` when no
 /// folder is at the name (a link, a FIFO, a file: ENOTDIR, ELOOP), or its
 /// chain cannot be read.
-#[cfg(target_os = "linux")]
 fn hinted_folder(path: &Path) -> Option<FolderRoot> {
     use nix::fcntl::{OFlag, open};
-    let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let flags = index::SEARCH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let dir = open(path, flags, nix::sys::stat::Mode::empty()).ok()?;
     FolderRoot::of(&File::from(dir)).ok()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn hinted_folder(_path: &Path) -> Option<FolderRoot> {
-    None
 }
 
 /// Review C14: a recorded build directory that does not exist, named in a
@@ -288,7 +270,6 @@ impl Exclusions {
     /// Rev 3.6 when only folder runs are live: a proved containment is the
     /// one refusal. No proof runs; a path whose chain cannot be read is no
     /// overlap.
-    #[cfg(target_os = "linux")]
     fn check_roots_only(&self, path: &Path, may_create: bool) -> Result<(), SandboxError> {
         let mut existing = path;
         while may_create && std::fs::symlink_metadata(existing).is_err() {
@@ -338,9 +319,7 @@ impl Exclusions {
         may_create: bool,
     ) -> Result<(), SandboxError> {
         if self.held.is_empty() {
-            // Live folder runs only: their roots by lineage, no proof. A
-            // root chain is read on Linux only.
-            #[cfg(target_os = "linux")]
+            // Live folder runs only: their roots by lineage, no proof.
             if !self.roots.is_empty() {
                 return self.check_roots_only(path, may_create);
             }
@@ -768,7 +747,6 @@ impl WorkerVms {
         // Rev 3.6: another VM's recorded build directory in, at or above
         // this run's folders, by its chain; one that cannot be read is no
         // overlap. The run's own build directory may be in them.
-        #[cfg(target_os = "linux")]
         if !roots.is_empty() {
             let dirs = recorded_build_dirs(&lock, auth).unwrap_or_default();
             for (id, dir) in dirs.into_iter().filter(|(id, _)| *id != vm) {

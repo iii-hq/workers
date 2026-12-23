@@ -372,6 +372,18 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **macOS: a deleted project no longer stops other sealed workers.** On a Mac,
+  once the build folder of any recorded worker was gone (its project or its
+  `.iii` deleted), each sealed start with a writable grant was refused with
+  S501 "the build directory ... does not exist and is in a writable folder of
+  this run", in every project, until that record was deleted. The check of a
+  missing build folder now compares identities on macOS as on Linux: only one
+  inside a writable folder of the run, or at or below a writable exact file,
+  refuses. Three rules that were on Linux only now hold on macOS too: a build
+  into a writable folder of another live sealed run is refused, a writable
+  folder that touches the recorded build folder of another VM is refused
+  (except under a `.iii`), and so is an exact file in a recorded folder that is
+  not proved.
 - **A first pull on a slow disk.** The adapter extracted an image on the thread
   that also sends its keepalive, so an extraction of over 60 s made the engine
   drop the adapter, and `sandbox::create` failed with S301 (`adapter
@@ -497,8 +509,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   of Compose during a worker's first sealed build left the build's writer
   record (`~/.iii/sandbox/workers/.active-build-writer-<generation>`): only
   the build's own end removed it, so every later sealed start of the key got
-  S501 "state key already has a write generation", which named no file. On
-  Linux the adapter (machine, boot, pid namespace, pid and start time) is
+  S501 "state key already has a write generation", which named no file. The
+  adapter (machine, boot, pid namespace, pid and start time) is
   now recorded beside it (`.active-build-owner-<generation>`) before it
   appears, and the process the build spawns (its build VM or jail) too
   (`.active-build-child-<generation>`: empty before the spawn, its identity
@@ -507,14 +519,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   run's write claim too) and the adapter's record are written and synced as
   unnamed files, then linked at their names, so a kill never leaves one
   empty or half written; where the file system has no unnamed files, or
-  `/proc` is missing, they are made, then written, as before. A later sealed
+  `/proc` is missing, they are made, then written, as before (one whose write
+  fails, as on a full disk, is removed again). A later sealed
   start releases a writer's record, and the records beside it, when the
   adapter and that process are gone, or this machine booted again; the
   image writer is a thread of the adapter. A record of a live adapter or
   build process stays, and the refusal names that process and the record. A
   record whose end cannot be proved stays, and the refusal names the file to
   delete once no build of the worker runs: one with no adapter recorded (of
-  an earlier release, or made on macOS), an adapter in another pid namespace
+  an earlier release), an adapter in another pid namespace
   or on another machine, a build process whose identity was not recorded
   (its adapter killed around the spawn). A sealed start with writes next to
   a record of another key with no proved footprint now names that record

@@ -7,7 +7,7 @@
 //! removed it, so every later sealed start of its key was S501.
 
 use super::*;
-use crate::worker_vm::mount_claims::ended::Identity;
+use crate::worker_vm::mount_claims::ended::{Identity, Life};
 use std::os::unix::process::ExitStatusExt;
 
 /// The other adapter's part, in a child process of the same test.
@@ -94,11 +94,9 @@ impl Drop for Stray {
         // SAFETY: a signal to a process of this test.
         unsafe { libc::kill(self.0, libc::SIGKILL) };
         let deadline = std::time::Instant::now() + HANG;
-        while let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", self.0)) {
-            let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
-            if state.starts_with('Z') || std::time::Instant::now() > deadline {
-                break;
-            }
+        while Identity::of(self.0 as u32).is_ok_and(|who| who.life() != Life::Gone)
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -482,5 +480,47 @@ async fn a_build_writer_has_its_adapter_and_its_process_recorded() {
     assert_eq!(named(&vms.base, PROCESS), Vec::<PathBuf>::new());
     drop(marker);
     assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+    assert_eq!(named(&vms.base, OWNER), Vec::<PathBuf>::new());
+}
+
+/// A record whose write fails part way (a full disk; here a limit on the
+/// size of a file) leaves no file, also where there are no unnamed files. A
+/// file that was at the name stays. The next sealed start works.
+#[test]
+fn a_record_whose_write_fails_is_removed() {
+    if !forked("writers::a_record_whose_write_fails_is_removed") {
+        return;
+    }
+    let (_t, root) = root();
+    for dir in ["out", "free"] {
+        fixture::directory(root.join(dir));
+    }
+    let vms = manager(&root);
+    let there = root.join("there");
+    std::fs::write(&there, b"another").unwrap();
+    let who = serde_json::to_vec(&Identity::of(std::process::id()).unwrap()).unwrap();
+    // SAFETY: an owned rlimit; both calls change this test process only.
+    let limit = |size: Option<usize>| unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        let mut now = std::mem::zeroed::<libc::rlimit>();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut now), 0);
+        now.rlim_cur = size.map_or(now.rlim_max, |size| size as libc::rlim_t);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &now), 0);
+    };
+    // The adapter's record fits; the writer's, which is longer, does not.
+    limit(Some(who.len()));
+    let data = vec![b'x'; who.len() + 1];
+    let record = root.join("record");
+    let error = ledger::publish_named(&record, &data).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EFBIG));
+    assert!(!record.exists());
+    let error = ledger::publish_named(&there, &data).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&there).unwrap(), b"another");
+    assert!(build(&vms, "project", "k", &root.join("out")).is_err());
+    limit(None);
+    assert_eq!(writer_records(&vms.base), Vec::<PathBuf>::new());
+    assert_eq!(named(&vms.base, OWNER).len(), 1);
+    drop(reserve(&vms, &root, "k", &root.join("free")).unwrap());
     assert_eq!(named(&vms.base, OWNER), Vec::<PathBuf>::new());
 }
