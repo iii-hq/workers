@@ -198,7 +198,15 @@ export function AddProviderPanel({
   // A worker added from here stays listed through its lifecycle so the
   // operator sees it finish and can jump straight to its configuration.
   const rows = useMemo(() => {
-    const workers = registry.workers ?? []
+    // A one-time search expires on close. Keep only the install names from
+    // this session so progress, Retry and Configure survive the next opening.
+    const workers = registry.manualReason
+      ? Array.from(adds.keys(), (name) => ({
+          name,
+          version: null,
+          description: null,
+        }))
+      : (registry.workers ?? [])
     return workers
       .map((worker) => {
         const present = presentProviders.find((provider) =>
@@ -222,7 +230,13 @@ export function AddProviderPanel({
         }
       })
       .filter((row) => !row.installed || row.add !== undefined)
-  }, [adds, installed, presentProviders, registry.workers])
+  }, [
+    adds,
+    installed,
+    presentProviders,
+    registry.manualReason,
+    registry.workers,
+  ])
   const everythingInstalled =
     (registry.workers?.length ?? 0) > 0 && rows.length === 0
   const searchMode = query !== undefined
@@ -450,15 +464,22 @@ export function AddProviderPanel({
 
   if (registry.manualReason) {
     return (
-      <div className={cn('min-w-0', searchMode && 'col-span-full', className)}>
+      <div
+        className={cn(
+          'min-w-0',
+          searchMode ? 'col-span-full' : 'min-h-0 overflow-y-auto',
+          className,
+        )}
+      >
         <RegistrySearch
           reason={registry.manualReason}
           trigger={registry.trigger}
           searching={registry.searching}
           searchOnce={registry.searchOnce}
           failed={registry.error}
-          disabled={disabled}
+          disabled={disabled || busy}
         />
+        {shownRows.length > 0 && providerList}
       </div>
     )
   }
