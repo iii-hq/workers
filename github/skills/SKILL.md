@@ -148,11 +148,6 @@ an address: another host is refused unless a person listed it in
   Artifacts tab, one report, and the bytes of what it shows.
 - `github::pending` and `github::item` — what waits for the person; one pull
   request or issue, whole.
-- `github::branch::create` / `github::commit::create` — a branch and a commit
-  without a checkout. Give each file whole, and the branch's newest commit as
-  `head_sha`: with another one there it is refused with `head_moved` and nothing
-  is written. Read what came, then ask again. The default branch is refused with
-  `default_branch`.
 - `github::pr::attention` — one verdict on what a pull request still needs.
 - `github::pr::reply` — reply inside a review thread, given its first
   comment's id; returns the new comment's URL.
