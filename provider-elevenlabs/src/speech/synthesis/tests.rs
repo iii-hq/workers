@@ -200,6 +200,43 @@ async fn a_missing_alignment_leaves_words_out_and_errors_keep_their_codes() {
 }
 
 #[tokio::test]
+async fn timestamped_replies_are_bounded_before_decoding() {
+    let limit = timestamps::MAX_REPLY_BYTES;
+    for size in [limit - 1, limit + 1] {
+        let (host, _) = server(move |_| {
+            let mut reply = Reply::from((200, r#"{"audio_base64":"YWJj"}"#.to_string()));
+            // Pad with valid JSON whitespace so only the wire size changes.
+            reply.body.resize(size, b' ');
+            reply
+        })
+        .await;
+        let plan = SpeakPlan::new(request(serde_json::json!({"text":"Hi", "words":true}))).unwrap();
+        let result = run(&host, plan).await;
+        if size < limit {
+            assert_eq!(result.unwrap().audio_base64, "YWJj");
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("provider/bad_response")
+                    && error.contains(&format!("larger than {limit} bytes")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unsupported_timestamp_endpoint_does_not_trigger_a_second_synthesis() {
+    let (host, log) = server(|_| (404, "{}".to_string())).await;
+    let plan = SpeakPlan::new(request(serde_json::json!({"text":"Hi", "words":true}))).unwrap();
+    let error = run(&host, plan).await.unwrap_err().to_string();
+    assert!(error.contains("HTTP 404"), "{error}");
+    let requests = log.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].path.contains("/with-timestamps?"));
+}
+
+#[tokio::test]
 async fn bad_timestamped_audio_is_rejected() {
     for value in ["", "%%%", "test-key"] {
         let (host, _) =

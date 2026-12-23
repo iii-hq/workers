@@ -96,6 +96,11 @@ the live list.
   On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
   `<phoneme>` without the tags. Timings are proportional estimates if
   normalization changes the character count.
+- For a compatible server that only supports ordinary speech, omit `words`.
+  If the timestamped endpoint refuses the request, the provider returns
+  the error without trying the ordinary endpoint. A second request can
+  incur another charge, even if the first response contained no audio or
+  billing information.
 - Both endpoints allow 47 MiB of audio before WAV wrapping. The timestamped
   JSON reply can be up to 72 MiB including base64 audio and both alignments.
   If the encoded audio and word list together exceed 63 MiB, the provider

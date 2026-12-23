@@ -127,7 +127,7 @@ pub fn words_from_alignment(
     let total = words.last().map_or(0, |(_, r)| r.end);
     let (n, m) = (total as f64, timed.len() as f64);
     let last = timed.len() - 1;
-    let mut floor = 0.0f64;
+    let (mut previous_start, mut previous_end) = (0.0, 0.0);
     let out = words
         .into_iter()
         .map(|(text, range)| {
@@ -140,10 +140,10 @@ pub fn words_from_alignment(
                     .clamp(first, last);
                 (first, final_)
             };
-            // Times never run backwards from one word to the next.
-            let start = timed[first].0.max(floor);
-            let end = timed[final_].1.max(start);
-            floor = start;
+            // Keep both boundaries monotone without removing valid overlaps.
+            let start = timed[first].0.max(previous_start);
+            let end = timed[final_].1.max(start).max(previous_end);
+            (previous_start, previous_end) = (start, end);
             SpokenWord { text, start, end }
         })
         .collect();
@@ -279,6 +279,19 @@ mod tests {
         }
         assert!(words.iter().all(|w| w.end >= w.start));
         assert!((words[2].end - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn word_ends_never_retreat_but_words_can_overlap() {
+        let mut alignment = uniform("a b");
+        alignment.character_end_times_seconds = vec![1.0, 0.2, 0.3];
+        let words = words_from_alignment("a b", &alignment, "eleven_v3").unwrap();
+        assert_eq!((words[0].start, words[0].end), (0.0, 1.0));
+        assert_eq!((words[1].start, words[1].end), (0.2, 1.0));
+
+        alignment.character_end_times_seconds = vec![0.25, 0.26, 0.3];
+        let words = words_from_alignment("a b", &alignment, "eleven_v3").unwrap();
+        assert_eq!((words[1].start, words[1].end), (0.2, 0.3));
     }
 
     #[test]
