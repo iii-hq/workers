@@ -16,15 +16,17 @@ import {
 } from '@iii-dev/native-ui'
 import { push } from '../actions'
 import { controls, fits } from '../device'
-import { ChordRow, ControlsButton, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
+import { ChordRow, Driven, KeyRow, KeysButton, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
-import { isWide, More, useBusy, useMeant, useView, Waiting } from '../ui'
+import { isLying, isWide, More, useBusy, useMeant, useView, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Gone } from './gone'
+import { Sideways } from './sideways'
 
 export function WheelPage(props: { params: JsonObject }) {
   const of = () => session(String(props.params.session ?? ''))
+  const over = () => Number(props.params.over ?? 0)
   return (
     <Show
       when={sessions()}
@@ -36,8 +38,15 @@ export function WheelPage(props: { params: JsonObject }) {
     >
       <Show when={of()} fallback={<Gone />}>
         {(s: () => Session) => (
-          <Show when={isWide()} fallback={<AtTheWheel of={s()} over={Number(props.params.over ?? 0)} />}>
-            <DeskPage open={s().session} drive over={Number(props.params.over ?? 0)} />
+          <Show
+            when={isWide()}
+            fallback={
+              <Show when={isLying()} fallback={<AtTheWheel of={s()} over={over()} />}>
+                <Sideways of={s()} over={over()} inPage />
+              </Show>
+            }
+          >
+            <DeskPage open={s().session} drive over={over()} />
           </Show>
         )}
       </Show>
@@ -92,7 +101,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
             <TypeField of={props.of} enabled={wheel.mine()} />
           </Show>
           <Row gap={8} align="center">
-            <ControlsButton />
+            <KeysButton />
             <Button
               testTag="give-back"
               kind="primary"

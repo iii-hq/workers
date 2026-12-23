@@ -33,7 +33,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { menu } from './actions'
-import { readDevice } from './device'
+import { box, isLow, readDevice } from './device'
 import { type Group, NEAR_IT, triedText } from './model/acts'
 import { type Act, fileOf, type Picture, type Session, WATCH } from './model/api'
 import { actTitle, ago, asks, outcome, outcomeOn, spotOf, verb, wentNowhere, works } from './model/words'
@@ -69,7 +69,9 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
   )
 }
 
-export const isWide = (): boolean => iii.env.windowClass === 'wide'
+export const isWide = (): boolean => iii.env.windowClass === 'wide' && !isLow()
+/** A phone on its side. */
+export const isLying = (): boolean => isLow() && box().width > box().height
 /** Room for a third column beside the screen. */
 export const isRoomy = (): boolean => isWide() && iii.env.width >= 1080
 /** A page to fill in: on a wide window a column in the middle, not lines from side to side. */

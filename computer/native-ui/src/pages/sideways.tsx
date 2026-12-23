@@ -21,7 +21,8 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import { controls, keys } from '../device'
+import { push } from '../actions'
+import { box, controls, keys } from '../device'
 import { ChordRow, ControlsButton, chooseKeys, Driven, Key, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { type Chord, iconOf, isCap } from '../model/keys'
@@ -42,7 +43,7 @@ export function SidewaysPage(props: { params: JsonObject }) {
     >
       <Show when={of()} fallback={<Gone />}>
         {(s: () => Session) => (
-          <Show when={props.params.watch === true} fallback={<Wheel of={s()} />}>
+          <Show when={props.params.watch === true} fallback={<Sideways of={s()} />}>
             <Watch of={s()} />
           </Show>
         )}
@@ -51,9 +52,16 @@ export function SidewaysPage(props: { params: JsonObject }) {
   )
 }
 
-const Leave = (props: { label: string }) => {
+const Leave = (props: { label: string; back?: boolean }) => {
   const page: PageRef = usePage()
-  return <IconButton testTag="leave" icon="minimize-2" label={props.label} onPress={() => iii.nav.pop(page)} />
+  return (
+    <IconButton
+      testTag="leave"
+      icon={props.back ? 'arrow-left' : 'minimize-2'}
+      label={props.label}
+      onPress={() => iii.nav.pop(page)}
+    />
+  )
 }
 
 function Watch(props: { of: Session }) {
@@ -74,15 +82,19 @@ function Watch(props: { of: Session }) {
   )
 }
 
-function Wheel(props: { of: Session }) {
-  const _page: PageRef = usePage()
-  const wheel = useWheel(() => props.of)
+/** `inPage`: in the place of the page of a phone that was turned, and not over everything. */
+export function Sideways(props: { of: Session; over?: number; inPage?: boolean }) {
+  const wheel = useWheel(
+    () => props.of,
+    () => true,
+    props.over,
+  )
   const view = useView(() => props.of, false)
   const [typing, setTyping] = createSignal(false)
   const [busy, once] = useBusy()
   const on = () => wheel.mine()
   /** Held upright there is no room at the sides: the keys go under it. */
-  const upright = () => iii.env.height > iii.env.width
+  const upright = () => box().height > box().width
   const cap = (chord: Chord) => <Key of={props.of} chord={chord} enabled={on()} weight={1} />
   /** The ones at the start side: the arrows are at the end, where the other thumb is. */
   const caps = createMemo(() => keys().filter((chord) => isCap(chord) && !iconOf(chord)))
@@ -110,6 +122,19 @@ function Wheel(props: { of: Session }) {
       onPress={() => setTyping(!typing())}
     />
   )
+  const ways = () => (
+    <>
+      <Leave label={props.inPage ? 'Back' : 'Show the whole page'} back={props.inPage} />
+      <Show when={props.inPage}>
+        <IconButton
+          testTag="sideways"
+          icon="maximize-2"
+          label="Only the screen"
+          onPress={() => push('sideways', { session: props.of.session })}
+        />
+      </Show>
+    </>
+  )
   const back = () => (
     <Button
       testTag="give-back"
@@ -133,7 +158,7 @@ function Wheel(props: { of: Session }) {
         fallback={
           <Column weight={1}>
             <Row gap={8} padding={[4, 12]} align="center">
-              <Leave label="Show the whole page" />
+              {ways()}
               <Text role="smallStrong" weight={1} maxLines={1}>
                 {nameOf(props.of)}
               </Text>
@@ -160,7 +185,7 @@ function Wheel(props: { of: Session }) {
           <Show when={controls()}>
             <Column width={132} gap={8} padding={10}>
               <Row justify="spaceBetween">
-                <Leave label="Show the whole page" />
+                {ways()}
                 <IconButton
                   testTag="keys-edit"
                   icon="pencil"
@@ -198,7 +223,7 @@ function Wheel(props: { of: Session }) {
             when={controls()}
             fallback={
               <Column width={64} gap={4} padding={10} align="center">
-                <Leave label="Show the whole page" />
+                {ways()}
                 {zoomButton()}
                 {keyboardButton()}
                 <Spacer weight={1} />

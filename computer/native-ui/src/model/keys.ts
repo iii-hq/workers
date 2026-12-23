@@ -11,12 +11,14 @@ interface Face {
   /** What a screen reader says, when that is more. */
   name?: string
   icon?: KnownIcon
+  /** Drawn on it in place of a word that has no room there. */
+  mark?: KnownIcon
 }
 
 const FACES = new Map<Chord, Face>([
   ['esc', { id: 'key-esc', face: 'esc', name: 'Escape' }],
   ['tab', { id: 'key-tab', face: 'tab', name: 'Tab' }],
-  ['enter', { id: 'key-enter', face: 'enter', name: 'Enter' }],
+  ['enter', { id: 'key-enter', face: 'Enter', mark: 'corner-down-left' }],
   ['backspace', { id: 'key-del', face: 'del', name: 'Delete' }],
   ['left', { id: 'key-left', face: 'Left', icon: 'arrow-left' }],
   ['up', { id: 'key-up', face: 'Up', icon: 'arrow-up' }],
@@ -56,6 +58,7 @@ const known = (chord: Chord): Face | undefined => FACES.get(chord) ?? MORE.get(c
 export const tagOf = (chord: Chord): string => known(chord)?.id ?? `chord-${chord}`
 export const faceOf = (chord: Chord): string => known(chord)?.face ?? chord
 export const saidOf = (chord: Chord): string => known(chord)?.name ?? faceOf(chord)
+export const markOf = (chord: Chord): KnownIcon | undefined => known(chord)?.mark
 export const iconOf = (chord: Chord): KnownIcon | undefined => known(chord)?.icon
 
 /** One key, small enough for a line of them; the others are words. */

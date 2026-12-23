@@ -27,9 +27,9 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { askWheel, giveBack, push } from './actions'
-import { controls, fits, keys, known } from './device'
+import { controls, fits, keys, known, showControls } from './device'
 import { driveWire, FN, type Session, why } from './model/api'
-import { type Chord, faceOf, iconOf, isCap, keysOf, saidOf, tagOf } from './model/keys'
+import { type Chord, faceOf, iconOf, isCap, keysOf, markOf, saidOf, tagOf } from './model/keys'
 import { isSandbox, readable, running } from './model/words'
 import { call, holder, holds, iHold, lastPlaced, loadSessions, nameOf, now, OnScreen, session } from './store'
 import { pointOf, REACTION_MS, type View } from './ui'
@@ -60,6 +60,31 @@ export interface Wheel {
 
 /** How many pages have the wheel of a session on them: only the screen lies over the page it was opened from. */
 const wheels = new Map<string, number>()
+
+/**
+ * One more page has the wheel of `id`, until it calls what this answers: the
+ * last one gives it back. `asked`: it may have asked and not know the answer.
+ */
+function atTheWheel(id: string, asked = () => false): () => void {
+  wheels.set(id, (wheels.get(id) ?? 0) + 1)
+  return () =>
+    // A phone that is turned has another page in the place of this one, right after it.
+    void Promise.resolve().then(() => {
+      const left = (wheels.get(id) ?? 1) - 1
+      wheels.set(id, left)
+      // By its id: what the page looks at may be another one by now.
+      const now = untrack(() => session(id))
+      if (!left && now && (iHold(now) || (asked() && !holds(now)))) void giveBack(now)
+    })
+}
+
+/** A page that takes a moment to open (ms). */
+const OPENS_MS = 2_000
+/** Goes on with the wheel on a page of its own. */
+export function moveWheel(id: string): void {
+  setTimeout(atTheWheel(id), OPENS_MS)
+  push('wheel', { session: id })
+}
 
 /**
  * Takes the wheel once, when `wanted` says so, and goes on with it while the
@@ -123,14 +148,7 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
   createEffect(() => {
     const s = untrack(of)
     if (!id() || !want() || !s) return
-    wheels.set(s.session, (wheels.get(s.session) ?? 0) + 1)
-    onCleanup(() => {
-      const left = (wheels.get(s.session) ?? 1) - 1
-      wheels.set(s.session, left)
-      // By its id: what the page looks at may be another one by now.
-      const now = untrack(() => session(s.session))
-      if (!left && now && (iHold(now) || (asked === s.session && !holds(now)))) void giveBack(now)
-    })
+    onCleanup(atTheWheel(s.session, () => asked === s.session))
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
   return {
@@ -242,12 +260,13 @@ export const Key = (props: { of: Session; chord: Chord; enabled: boolean; width?
         a11yLabel={saidOf(props.chord)}
         kind="outline"
         small
+        icon={markOf(props.chord)}
         width={props.width}
         weight={props.weight}
         enabled={props.enabled}
         onPress={() => void press(props.of, props.chord)}
       >
-        {faceOf(props.chord)}
+        {markOf(props.chord) ? undefined : faceOf(props.chord)}
       </Button>
     }
   >
@@ -297,31 +316,45 @@ export const chooseKeys = (s: Session): void => push('keys', { session: s.sessio
 
 /** The ones that are words, and the way to choose others. */
 export const ChordRow = (props: { of: Session; enabled: boolean }) => (
-  <Scroll axis="horizontal">
-    <Row gap={8} align="center">
-      <For each={keys().filter((chord) => !isCap(chord))}>
-        {(chord) => (
-          <Chip testTag={tagOf(chord)} enabled={props.enabled} onPress={() => void press(props.of, chord)}>
-            {faceOf(chord)}
-          </Chip>
-        )}
-      </For>
-      <Chip testTag="keys-edit" icon="pencil" a11yLabel="Choose your keys" onPress={() => chooseKeys(props.of)}>
-        Keys
-      </Chip>
-    </Row>
-  </Scroll>
+  <Row gap={8} align="center">
+    <Scroll axis="horizontal" weight={1}>
+      <Row gap={8} align="center">
+        <For each={keys().filter((chord) => !isCap(chord))}>
+          {(chord) => (
+            <Chip testTag={tagOf(chord)} enabled={props.enabled} onPress={() => void press(props.of, chord)}>
+              {faceOf(chord)}
+            </Chip>
+          )}
+        </For>
+      </Row>
+    </Scroll>
+    <IconButton testTag="keys-edit" icon="pencil" label="Choose your keys" onPress={() => chooseKeys(props.of)} />
+  </Row>
 )
 
+const toggleControls = () => showControls(!controls())
+const controlsSaid = () => (controls() ? 'Hide the keys' : 'Show the keys')
 /** Puts the keys away, or shows them again: the picture has their room meanwhile, also the next time. */
 export const ControlsButton = () => (
   <IconButton
     testTag="controls"
     icon={controls() ? 'panel-bottom' : 'command'}
-    label={controls() ? 'Hide the keys' : 'Show the keys'}
+    label={controlsSaid()}
     active={controls()}
-    onPress={() => controls.set(!controls())}
+    onPress={toggleControls}
   />
+)
+/** The same with its word, where there is room for it. */
+export const KeysButton = () => (
+  <Button
+    testTag="controls"
+    kind="outline"
+    icon={controls() ? 'chevron-down' : 'chevron-up'}
+    a11yLabel={controlsSaid()}
+    onPress={toggleControls}
+  >
+    Keys
+  </Button>
 )
 
 /** Of an address without encryption. */
@@ -349,7 +382,7 @@ export function TypeField(props: {
   const focused = (here: boolean) => {
     clearTimeout(away)
     // A computer's own keyboard takes no room.
-    if (here) setWriting(iii.env.platform !== 'macos' && iii.env.platform !== 'web')
+    if (here) setWriting(iii.env.platform !== 'macos')
     else away = setTimeout(() => setWriting(false), KEYBOARD_MS)
   }
   onCleanup(() => focused(false))

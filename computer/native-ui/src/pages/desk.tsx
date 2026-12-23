@@ -14,6 +14,7 @@ import {
   createSignal,
   For,
   iii,
+  onCleanup,
   Page,
   Row,
   Scroll,
@@ -22,10 +23,12 @@ import {
   Timeline,
   type TimelineHighlight,
   Timestamp,
+  untrack,
+  useContext,
 } from '@iii-dev/native-ui'
 import { mayTake, push, stop } from '../actions'
 import { controls } from '../device'
-import { ChordRow, ControlsButton, Driven, fitting, KeyRow, NotYours, TypeField, useWheel } from '../drive'
+import { ChordRow, ControlsButton, Driven, fitting, KeyRow, moveWheel, NotYours, TypeField, useWheel } from '../drive'
 import { groups } from '../model/acts'
 import type { Act, Session, Task } from '../model/api'
 import { actions, asks, MINUTE, wentNowhere } from '../model/words'
@@ -35,6 +38,7 @@ import {
   more,
   nameOf,
   none,
+  OnScreen,
   sessions,
   setChosen,
   stuck,
@@ -49,6 +53,7 @@ import {
   Each,
   groupTitle,
   isRoomy,
+  isWide,
   More,
   Notice,
   Quiet,
@@ -80,6 +85,8 @@ const NARROW = 620
 const AROUND = 330
 /** The same while the keys are away. */
 const BARE = 180
+/** The buttons on a line of their own. */
+const BUTTONS = 44
 
 /** `open`: the computer to look at first; `drive`: with the wheel; `over`: taken from whoever has had it since then. */
 export function DeskPage(props: { open?: string; drive?: boolean; over?: number }) {
@@ -93,6 +100,13 @@ export function DeskPage(props: { open?: string; drive?: boolean; over?: number 
   /** Which computer the person drives: never the next one, when this one closes or another is looked at. */
   const [driven, setDriven] = createSignal(props.drive ? (props.open ?? null) : null)
   const driving = () => driven() !== null && driven() === main()?.session
+  const place = useContext(OnScreen)
+  const own = props.drive
+  // A foldable that closes: whoever drives here goes on at the page for a phone.
+  onCleanup(() => {
+    const id = untrack(driven)
+    if (id && !own && untrack(place) && !untrack(isWide)) moveWheel(id)
+  })
   const look = (s: Session) => {
     setDriven(null)
     setChosen(s.session)
@@ -220,7 +234,8 @@ function Middle(props: {
   const height = () => {
     const { width: w, height: h } = props.of
     const whole = width() / (w && h ? w / h : 1.6)
-    const room = Math.max(260, iii.env.height - (props.driving && !controls() ? BARE : AROUND))
+    const around = (props.driving && !controls() ? BARE : AROUND) + (narrow() ? BUTTONS : 0)
+    const room = Math.max(260, iii.env.height - around)
     // It takes the shape of the room there is, and not the room its shape needs.
     return Math.round(props.driving && fitting(props.of) ? room : Math.min(whole, room))
   }

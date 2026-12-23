@@ -1,6 +1,23 @@
-/** What a person set for driving, kept on this device. */
-import { type Accessor, createRoot, createSignal, iii, type JsonValue } from '@iii-dev/native-ui'
+/** The box this device gives a page, and what a person set for driving, kept here. */
+import { type Accessor, createMemo, createRoot, createSignal, iii, type JsonValue } from '@iii-dev/native-ui'
 import { type Chord, FIRST, MOST, readKeys } from './model/keys'
+
+/** The box of a page. A keyboard that comes up takes some of its height, and is no other box: the width stays. */
+export const box = createRoot(() =>
+  createMemo(
+    (was: { width: number; height: number }) => {
+      const { width, height, platform } = iii.env
+      return { width, height: width === was.width && platform !== 'macos' ? Math.max(was.height, height) : height }
+    },
+    { width: 0, height: 0 },
+    { equals: (a, b) => a.width === b.width && a.height === b.height },
+  ),
+)
+/** A phone on its side is as wide as a window, and lower than any. */
+const LOW = 480
+export const isLow = (): boolean => box().height > 0 && box().height < LOW
+/** The keys, the field and the bars would leave a strip of the picture: a small foldable, closed. */
+const SHORT = 640
 
 interface Kept<T> {
   (): T
@@ -36,8 +53,10 @@ const yesOrNo = (raw: unknown): boolean | null => (typeof raw === 'boolean' ? ra
 
 /** The computer takes the shape of this screen while it is driven from here. */
 export const fits = kept('fits', true, yesOrNo)
-/** The keys and the field are on screen; without them the picture has their room. */
-export const controls = kept('controls', true, yesOrNo)
+const shown = kept<boolean | null>('controls', null, yesOrNo)
+/** The keys and the field are on screen; without them the picture has their room, as it needs on a short screen. */
+export const controls = (): boolean => shown() ?? (isLow() || box().height >= SHORT)
+export const showControls = (on: boolean): void => shown.set(on)
 const chords = kept<Chord[]>('keys', [...FIRST], readKeys)
 export const keys: Accessor<Chord[]> = chords
 export const setKeys = (next: readonly Chord[]): void => chords.set([...new Set(next)].slice(0, MOST))

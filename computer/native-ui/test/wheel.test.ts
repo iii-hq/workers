@@ -426,6 +426,67 @@ describe('a computer that takes the shape of the phone', () => {
   })
 })
 
+describe('a phone that is turned, and one that folds', () => {
+  // As the host says it: 720 points across are a wide window, however low.
+  const LYING = { width: 874, height: 382, windowClass: 'wide' as const }
+  const UPRIGHT = { width: 402, height: 780, windowClass: 'compact' as const }
+  const OPENED = { width: 879, height: 617, windowClass: 'wide' as const }
+  const gaveBack = () => holds().some((h) => h.seconds === 0)
+
+  it('has the keys at the sides at once, and stays in control', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.env(LYING)
+    await host.tick(500)
+    expect(host.deck).toHaveLength(1)
+    expect(host.prop('leave', 'label')).toBe('Back')
+    expect(host.prop('wheel-screen', 'mode')).toBe('interact')
+    expect(shaping(host, 'wheel-screen', 610, 382)).not.toBeNull()
+    await host.env(UPRIGHT)
+    await host.tick(40_000)
+    expect(read(host)[0]).toBe('You are in control')
+    expect(gaveBack()).toBe(false)
+  })
+
+  it('lying, it is no wide window', async () => {
+    await open('root', {}, acme(), { env: LYING })
+    expect(visible(host, 'screens')).toBe(false)
+  })
+
+  it('a keyboard on it changes no layout', async () => {
+    await open('wheel', { session: 'c2' }, acme(), { env: OPENED })
+    await host.press('controls')
+    const field = host.find('text').id
+    await host.env({ height: 300 })
+    await host.tick(500)
+    expect(host.find('text').id).toBe(field)
+    expect(visible(host, 'main-name')).toBe(true)
+  })
+
+  it('opened while it drives, it goes on wide; closed, on the page for a phone', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.env(OPENED)
+    await host.tick(500)
+    expect(host.prop('main-state', 'text')).toMatch(/^You are in control/)
+    await host.env(UPRIGHT)
+    await host.tick(500)
+    expect(read(host)[0]).toBe('You are in control')
+    host.dispose()
+
+    await open('root', {}, acme(), { env: OPENED })
+    await host.press('wheel')
+    await host.tick(500)
+    await host.env(UPRIGHT)
+    await host.tick(5_000)
+    expect(host.deck.at(-1)?.name).toBe('wheel')
+    expect(read(host)[0]).toBe('You are in control')
+    expect(gaveBack()).toBe(false)
+    // And whoever goes back from there gives it back, as always.
+    await host.back()
+    await host.tick(200)
+    expect(gaveBack()).toBe(true)
+  })
+})
+
 describe('the keys', () => {
   const shown = () => host.findAll('keys').length > 0 && visible(host, 'key-esc')
 
@@ -447,6 +508,18 @@ describe('the keys', () => {
     }
     await open('wheel', { session: 'c2' }, acme(), { storage })
     expect(shown()).toBe(false)
+  })
+
+  it('start away on a short screen, until the person wants them', async () => {
+    const env = { width: 466, height: 556 }
+    await open('wheel', { session: 'c2' }, acme(), { env })
+    expect(shown()).toBe(false)
+    await host.press('controls')
+    expect(shown()).toBe(true)
+    const storage = Object.fromEntries(host.storage)
+    host.dispose()
+    await open('wheel', { session: 'c2' }, acme(), { env, storage })
+    expect(shown()).toBe(true)
   })
 
   it('who has it now is said also while they are away', async () => {
