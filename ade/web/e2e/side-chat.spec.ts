@@ -1,11 +1,17 @@
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  expect,
+  expectPassingResult,
+  newSideChat,
+  openSession,
+  test,
+} from './harness-stack'
 
 /*
  * chat-projects §2.4 / §2.8 (1–4), on the scripted stack of harness
  * integration UI-007 (`console-side-chat`, D96).
  *
  * The conversation runs one turn. The CONSOLE then opens a side chat with
- * "Side chat" on the reply (`harness::side-chat::open`) and sends in it
+ * New in the context pane (`harness::side-chat::open`) and sends in it
  * through `harness::send` with no model, provider or effort: the harness
  * runs it on the conversation's lock. The run's own check (its `verify`,
  * read here as the playground result) holds the cache claim: both router
@@ -92,11 +98,8 @@ test.describe('side chats from the engine', () => {
     const transcript = page.locator(`[data-chat-session-id="${session}"]`)
     await expect(transcript).toContainText(REPLY)
 
-    // "Side chat" on the reply, no quote.
-    await transcript
-      .locator('[data-message-action="side-chat"]')
-      .first()
-      .click()
+    // New, in the context pane: it forks at the last reply, no quote.
+    await newSideChat(page)
     const view = page.locator('[data-side-chat-view]')
     const strip = view.locator('[data-side-chat-strip]')
     await expect(strip).toContainText(

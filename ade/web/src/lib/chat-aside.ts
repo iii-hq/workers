@@ -42,8 +42,6 @@ export interface SideChatQuote {
 export const AskInSideChatContext = createContext<{
   ask: (quote: SideChatQuote) => void
   quotedIds: ReadonlySet<string>
-  /** "Side chat" on a reply: fork at its entry (engine side chats). */
-  fork?: (entryId: string) => void
   /** The side chats forked at each message, by message id: the marks. */
   marks?: ReadonlyMap<string, readonly SideChatMark[]>
   /** Open a side chat from its mark. */

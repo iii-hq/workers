@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AskInSideChatContext } from '@/lib/chat-aside'
+import { AskInSideChatContext, SideChatRepliesContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
@@ -175,10 +175,36 @@ describe('Message in a chat with a side panel', () => {
       </AskInSideChatContext.Provider>,
     )
 
-  it('offers the reply menu, where "Ask in side chat" lives, on an agent reply', () => {
-    const html = render([])
-    expect(html).toContain('aria-label="More reply actions"')
-    expect(html).toContain('data-reply-footer=""')
+  it('offers copy and the time under a reply, and nothing else', () => {
+    const host = document.createElement('div')
+    host.innerHTML = render([])
+    const footer = host.querySelector('[data-reply-footer]')
+    expect(
+      [...(footer?.querySelectorAll('button') ?? [])].map((button) =>
+        button.getAttribute('aria-label'),
+      ),
+    ).toEqual(['Copy reply'])
+    expect(footer?.querySelector('[data-reply-meta]')?.textContent).toMatch(
+      /\d:\d\d [AP]M$/,
+    )
+  })
+
+  it('keeps "Bring back" out of the part that hides, in a side chat', () => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <SideChatRepliesContext.Provider
+        value={{
+          summaries: new Set(),
+          bringBack: () => {},
+          bringBackLabel: 'Bring back',
+        }}
+      >
+        <Message message={reply} />
+      </SideChatRepliesContext.Provider>,
+    )
+    const bringBack = host.querySelector('[data-bring-back]')
+    expect(bringBack).not.toBeNull()
+    expect(bringBack?.closest('[data-reply-actions]')).toBeNull()
   })
 
   it('marks a reply the side chat holds a quote of', () => {

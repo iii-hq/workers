@@ -363,12 +363,12 @@ describe('MessageList paged history', () => {
     expect(html).toContain('loading earlier messages…')
   })
 
-  it('marks the beginning of the conversation when nothing is above', () => {
+  it('says nothing at the beginning of the conversation, and keeps the row', () => {
     const html = renderToStaticMarkup(
       <MessageList messages={transcript()} history={{ hasMore: false }} />,
     )
     expect(html).toContain('data-history-edge="beginning"')
-    expect(html).toContain('beginning of conversation')
+    expect(html).not.toContain('beginning of conversation')
   })
 
   it('offers a retry when the last page failed', () => {

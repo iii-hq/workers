@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import {
   assistantHeaderIds,
-  changedFilesFromCalls,
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
   turnDurationMs,
+  turnWorkedMs,
 } from './turn-summary'
 
 function call(
@@ -16,82 +16,6 @@ function call(
 ): FunctionCallMessage {
   return { id, role: 'function-call', functionId, input, createdAt: 0 }
 }
-
-describe('changedFilesFromCalls', () => {
-  it('counts lines written by the coder and merges by path', () => {
-    const files = changedFilesFromCalls([
-      call('coder::create-file', {
-        files: [{ path: '/repo/src/App.tsx', content: 'a\nb\nc' }],
-      }),
-      call(
-        'coder::update-file',
-        {
-          files: [
-            {
-              path: '/repo/src/App.tsx',
-              ops: [
-                { op: 'insert', at_line: 1, content: 'x\ny' },
-                { op: 'remove', from_line: 2, to_line: 4 },
-                { op: 'replace', pattern: 'a', replacement: 'b' },
-              ],
-            },
-          ],
-        },
-        'u1',
-      ),
-      call('coder::delete-file', { paths: ['/repo/old.txt'] }),
-    ])
-    expect(files).toEqual([
-      {
-        path: '/repo/src/App.tsx',
-        name: 'App.tsx',
-        additions: 6,
-        deletions: 4,
-        kind: 'write',
-      },
-      {
-        path: '/repo/old.txt',
-        name: 'old.txt',
-        additions: 0,
-        deletions: 0,
-        kind: 'delete',
-      },
-    ])
-  })
-
-  it('reads shell writes and peels the iii envelope', () => {
-    const files = changedFilesFromCalls([
-      call('shell::fs::write', {
-        content: [{ type: 'text', text: '' }],
-        details: { path: '/w/notes.md', content: 'one\ntwo' },
-      }),
-      call('shell::fs::sed', { path: '/w/notes.md' }, 's1'),
-      call('shell::exec', { command: 'ls' }),
-    ])
-    expect(files).toEqual([
-      {
-        path: '/w/notes.md',
-        name: 'notes.md',
-        additions: 3,
-        deletions: 1,
-        kind: 'write',
-      },
-    ])
-  })
-
-  it('ignores calls still waiting for approval', () => {
-    expect(
-      changedFilesFromCalls([
-        {
-          ...call('coder::create-file', {
-            files: [{ path: '/a', content: 'x' }],
-          }),
-          pendingApproval: true,
-        },
-      ]),
-    ).toEqual([])
-  })
-})
 
 describe('turnDurationMs', () => {
   const messages: Message[] = [
@@ -240,7 +164,7 @@ describe('assistantHeaderIds', () => {
     createdAt: 0,
   })
 
-  it('names the author once in the chat, again only when it changes', () => {
+  it('names the author only where it changes, never on the first reply', () => {
     const ids = assistantHeaderIds([
       { id: 'u1', role: 'user', content: 'go', createdAt: 0 },
       reply('a1'),
@@ -252,7 +176,59 @@ describe('assistantHeaderIds', () => {
       reply('a5', 'claude-opus-5-5'),
       reply('a6', 'claude-opus-5-5', 'pi'),
     ])
-    // a5 is a new turn on the same model: no header repeated.
-    expect([...ids]).toEqual(['a1', 'a3', 'a6'])
+    expect([...ids]).toEqual(['a3', 'a6'])
+  })
+
+  it('takes a reply without a model for no change', () => {
+    const ids = assistantHeaderIds([
+      reply('a1', ''),
+      reply('a2'),
+      reply('a3', ''),
+      reply('a4'),
+      reply('a5', 'claude-opus-5-5'),
+    ])
+    expect([...ids]).toEqual(['a5'])
+  })
+})
+
+describe('turnWorkedMs', () => {
+  const at = <T extends Message>(message: T, createdAt: number): T => ({
+    ...message,
+    createdAt,
+  })
+  const user = (id: string, createdAt: number): Message => ({
+    id,
+    role: 'user',
+    content: id,
+    createdAt,
+  })
+  const reply = (id: string, createdAt: number): Message => ({
+    id,
+    role: 'assistant',
+    content: id,
+    createdAt,
+  })
+  const turn = [
+    user('u1', 1_000),
+    at(call('shell::exec', {}, 'c1'), 2_000),
+    reply('a1', 3_000),
+    at(call('shell::exec', {}, 'c2'), 4_000),
+    reply('a2', 49_000),
+  ]
+
+  it("is the whole turn's time, on its first batch only", () => {
+    expect(turnWorkedMs(turn, 'c1', true)).toBe(48_000)
+    expect(turnWorkedMs(turn, 'c2', true)).toBeNull()
+  })
+  it('waits for the turn to be over', () => {
+    expect(turnWorkedMs(turn, 'c1', false)).toBeNull()
+    expect(turnWorkedMs([...turn, user('u2', 60_000)], 'c1', false)).toBe(
+      48_000,
+    )
+  })
+  it('has none for a turn without a reply, or whose start is not loaded', () => {
+    expect(turnWorkedMs(turn.slice(0, 2), 'c1', true)).toBeNull()
+    expect(turnWorkedMs(turn.slice(1), 'c1', true)).toBeNull()
+    expect(turnWorkedMs(turn, undefined, true)).toBeNull()
   })
 })

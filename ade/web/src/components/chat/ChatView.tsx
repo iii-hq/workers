@@ -850,17 +850,7 @@ export function ChatView({
     () => (pendingQuote ? [...sentQuotes, pendingQuote] : sentQuotes),
     [sentQuotes, pendingQuote],
   )
-  // Engine side chats (chat-projects §2.3.1): "Side chat" on a reply forks
-  // at it, and the mark under each forked message opens its side chat.
-  const forkSideChat = useCallback(
-    (entryId: string) =>
-      setAsideRequest((current) => ({
-        seq: (current?.seq ?? 0) + 1,
-        tab: 'side-chat',
-        fork: { entryId },
-      })),
-    [],
-  )
+  // The mark under each message a side chat was forked at opens it.
   const openSideChat = useCallback(
     (id: string) =>
       setAsideRequest((current) => ({
@@ -908,7 +898,6 @@ export function ChatView({
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
             ...(engineSideChats
               ? {
-                  fork: forkSideChat,
                   marks: sideChatMarks,
                   open: openSideChat,
                 }
@@ -920,7 +909,6 @@ export function ChatView({
       askInSideChat,
       heldQuotes,
       engineSideChats,
-      forkSideChat,
       sideChatMarks,
       openSideChat,
     ],

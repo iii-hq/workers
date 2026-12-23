@@ -39,8 +39,8 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the agent's name, then the model's logo and its name
-   as a quiet chip, so one line says who answered and with what. */
+/* Where the agent or the model changes, the reply opens with the agent's
+   name, then the model's logo and its name as a quiet chip. */
 .chat-agent-header {
   display: flex;
   min-width: 0;
@@ -531,10 +531,6 @@
   color: var(--color-ink-faint);
 }
 
-/* A reply closes with its facts and its tools on one always-visible line:
-   how long the turn took and when it landed, then copy and the more menu,
-   then a chip per file the turn wrote. */
-
 /* Under a reply the list watched being written, the line arrives once the
    last word has landed: its room opens and it rises into it, instead of
    the line and its height appearing in one frame. */
@@ -588,78 +584,39 @@
   margin-top: 2px;
 }
 
-.chat-reply-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-right: 2px;
-  font-family: var(--font-inter);
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink-faint);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.chat-reply-meta__dot {
-  color: var(--color-ink-ghost);
-}
-
-.chat-reply-chip {
-  display: inline-flex;
-  max-width: 100%;
-  height: 28px;
+.chat-reply-actions {
+  display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 9px 0 8px;
-  border-radius: var(--radius-md);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-  font-family: var(--font-inter);
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--color-ink);
-  cursor: pointer;
-  transition:
-    background-color 160ms ease-out,
-    box-shadow 160ms ease-out;
 }
 
-@media (hover: hover) {
-  .chat-reply-chip:hover {
-    background: var(--color-surface-hover);
+/* The first glyph, not its button's edge, lines up with the prose. */
+.chat-reply-actions:first-child > .chat-message-action:first-child {
+  margin-left: -6px;
+}
+
+/* A mouse finds the line on the reply it points at, a keyboard by reaching
+   it. Its room is always kept, so nothing moves. A finger has no hover: there
+   it stays on show. */
+@media (hover: hover) and (pointer: fine) {
+  .chat-reply-actions {
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+
+  .chat-message:hover .chat-reply-actions,
+  .chat-reply-actions:has(:focus-visible, [data-popup-open]) {
+    opacity: 1;
   }
 }
 
-.chat-reply-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
-.chat-reply-chip[data-kind="delete"] {
+.chat-reply-meta {
+  font-family: var(--font-inter);
+  font-size: 13px;
+  line-height: 20px;
   color: var(--color-ink-faint);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--color-ink) 40%, transparent);
-}
-
-.chat-reply-chip__name {
-  max-width: 14ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-reply-chip__stat {
-  font-family: var(--font-geist-mono);
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
-}
-
-.chat-reply-chip__stat[data-sign="plus"] {
-  color: var(--color-ok);
-}
-
-.chat-reply-chip__stat[data-sign="minus"] {
-  color: var(--color-alert);
+  white-space: nowrap;
 }
 
 .chat-message .chat-message-action {
@@ -706,14 +663,6 @@
   font-family: var(--font-inter);
   font-size: 11px;
   color: var(--color-ink-ghost);
-}
-
-.conversation-transcript [data-history-edge="beginning"]::before,
-.conversation-transcript [data-history-edge="beginning"]::after {
-  content: "";
-  height: 1px;
-  width: 32px;
-  background: var(--color-edge);
 }
 
 .conversation-transcript .function-call-surface {
@@ -979,6 +928,7 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-message-action,
   .chat-message-actions,
+  .chat-reply-actions,
   .chat-user-copy,
   .composer-shell .composer-card {
     transition: none;

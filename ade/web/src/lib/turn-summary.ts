@@ -1,153 +1,11 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { turnStartedAt } from '@/lib/turn-starts'
-import type { FunctionCallMessage, Message } from '@/types/chat'
+import type { Message } from '@/types/chat'
 
 /**
- * What a reply's footer says about the turn behind it: how long it took,
- * when it landed, and which files the agent's calls wrote on the way.
+ * What the transcript says about a turn: how long it took, when its reply
+ * landed, and who answered when that changes.
  */
-
-export interface ChangedFile {
-  path: string
-  name: string
-  additions: number
-  deletions: number
-  kind: 'write' | 'delete'
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
-}
-
-/** A call's arguments, with the iii envelope peeled when one wraps them. */
-function callInput(call: FunctionCallMessage): Record<string, unknown> | null {
-  const raw = record(call.input)
-  if (!raw) return null
-  const details = record(raw.details)
-  if (details && Array.isArray(raw.content)) return details
-  return raw
-}
-
-function lineCount(text: unknown): number {
-  if (typeof text !== 'string' || text.length === 0) return 0
-  return text.split('\n').length
-}
-
-export function fileName(path: string): string {
-  return path.split('/').filter(Boolean).pop() ?? path
-}
-
-interface Tally {
-  additions: number
-  deletions: number
-  kind: ChangedFile['kind']
-}
-
-/**
- * Files touched by a reply's calls, merged by path, newest-first in order
- * of first appearance. Line counts come from the arguments the agent sent
- * (content inserted, ranges removed), so they are exact for the coder and
- * shell writers and conservative (1/1) for pattern replacements.
- */
-export function changedFilesFromCalls(
-  calls: readonly FunctionCallMessage[],
-): ChangedFile[] {
-  const byPath = new Map<string, Tally>()
-  const bump = (
-    path: unknown,
-    additions: number,
-    deletions: number,
-    kind: ChangedFile['kind'] = 'write',
-  ) => {
-    if (typeof path !== 'string' || !path.trim()) return
-    const current = byPath.get(path) ?? { additions: 0, deletions: 0, kind }
-    current.additions += additions
-    current.deletions += deletions
-    if (kind === 'delete') current.kind = 'delete'
-    byPath.set(path, current)
-  }
-
-  for (const call of calls) {
-    if (call.pendingApproval) continue
-    const input = callInput(call)
-    if (!input) continue
-    switch (call.functionId) {
-      case 'coder::create-file': {
-        const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
-          const spec = record(file)
-          if (spec) bump(spec.path, lineCount(spec.content), 0)
-        }
-        break
-      }
-      case 'coder::update-file': {
-        const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
-          const spec = record(file)
-          if (!spec) continue
-          let additions = 0
-          let deletions = 0
-          const ops = Array.isArray(spec.ops) ? spec.ops : []
-          for (const raw of ops) {
-            const op = record(raw)
-            if (!op) continue
-            const span =
-              typeof op.from_line === 'number' && typeof op.to_line === 'number'
-                ? Math.max(0, op.to_line - op.from_line + 1)
-                : 0
-            switch (op.op) {
-              case 'insert':
-                additions += lineCount(op.content)
-                break
-              case 'remove':
-                deletions += span
-                break
-              case 'update_lines':
-                additions += lineCount(op.content)
-                deletions += span
-                break
-              default:
-                additions += 1
-                deletions += 1
-            }
-          }
-          bump(spec.path, additions, deletions)
-        }
-        break
-      }
-      case 'coder::delete-file': {
-        const paths = Array.isArray(input.paths) ? input.paths : []
-        for (const path of paths) bump(path, 0, 0, 'delete')
-        break
-      }
-      case 'shell::fs::write':
-        bump(input.path, lineCount(input.content), 0)
-        break
-      case 'shell::fs::sed':
-        bump(input.path, 1, 1)
-        break
-      case 'shell::fs::rm': {
-        const paths = Array.isArray(input.paths)
-          ? input.paths
-          : typeof input.path === 'string'
-            ? [input.path]
-            : []
-        for (const path of paths) bump(path, 0, 0, 'delete')
-        break
-      }
-      default:
-        break
-    }
-  }
-
-  return [...byPath.entries()].map(([path, tally]) => ({
-    path,
-    name: fileName(path),
-    ...tally,
-  }))
-}
 
 /**
  * The harness turn a transcript reply belongs to: its entry is
@@ -204,6 +62,37 @@ export function turnDurationMs(
   return null
 }
 
+/** Where one turn's rows end and the next one's begin. */
+function turnEdge(m: Message): boolean {
+  return m.role === 'user'
+    ? !m.command
+    : m.role === 'system' && m.kind === 'turn-failure'
+}
+
+/**
+ * How long the turn behind a batch of calls took, up to its last reply. Only
+ * for the turn's first batch, so the time is said once, and only once the
+ * turn is over: something follows it, or the chat is `idle`.
+ */
+export function turnWorkedMs(
+  messages: readonly Message[],
+  firstCallId: string | undefined,
+  idle: boolean,
+): number | null {
+  const index = messages.findIndex((m) => m.id === firstCallId)
+  if (index < 0) return null
+  for (let i = index - 1; i >= 0 && !turnEdge(messages[i]); i--) {
+    if (messages[i].role === 'function-call') return null
+  }
+  let reply: string | null = null
+  let end = index + 1
+  for (; end < messages.length && !turnEdge(messages[end]); end++) {
+    if (messages[end].role === 'assistant') reply = messages[end].id
+  }
+  if (!reply || (end === messages.length && !idle)) return null
+  return turnDurationMs(messages, reply)
+}
+
 /** `1.2s`, `48s`, `23m 37s`, `1h 05m`. */
 export function formatTurnDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(1, Math.round(ms / 100)) / 10}s`
@@ -250,25 +139,28 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
 }
 
 /**
- * The assistant replies that open with the agent / model header: the chat's
- * first reply, and any later reply whose agent or model differs from the
- * reply before it. A model switched mid-chat names itself on its first
- * reply; otherwise the header is not repeated on every turn.
+ * The assistant replies that open with the agent / model header: those whose
+ * agent or model differs from the reply before them. The first reply has
+ * none (the composer already says who answers), and a reply that names no
+ * model is no change of model.
  */
 export function assistantHeaderIds(
   messages: readonly Message[],
   agentName?: string,
 ): Set<string> {
   const ids = new Set<string>()
-  // The header (mark, agent, model) names who answers once: on the chat's
-  // first reply, and again only when the agent or the model changes. A turn
-  // the person starts no longer repeats it on every reply.
-  let author: string | null = null
+  let last = null as { agent: string; model?: string } | null
   for (const message of messages) {
     if (message.role !== 'assistant') continue
-    const next = `${message.agent || agentName || ''}\u0000${message.model ?? ''}`
-    if (next !== author) ids.add(message.id)
-    author = next
+    const agent = message.agent || agentName || ''
+    const model = message.model || last?.model
+    if (
+      last &&
+      (agent !== last.agent || (last.model && model !== last.model))
+    ) {
+      ids.add(message.id)
+    }
+    last = { agent, model }
   }
   return ids
 }

@@ -125,8 +125,6 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
-  /** Engine side chats: open a new one forked at this entry ("Side chat"). */
-  fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
   openId?: string
 }
@@ -754,9 +752,7 @@ export function ChatAside({
       if (phone) onSheetOpenChange(false)
       else setExpandSeq((seq) => seq + 1)
       if (request.openId) openExistingSideChat(request.openId)
-      else if (request.fork) {
-        void openNewSideChat({ entryId: request.fork.entryId })
-      } else if (request.quote) {
+      else if (request.quote) {
         // Into the side chat on screen, else a new one that opens about it.
         if (openIdRef.current) setComposerKey((key) => key + 1)
         else void openNewSideChat({ quote: request.quote })
