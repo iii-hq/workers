@@ -21,6 +21,7 @@ import { isBusy, start, startKey } from '../actions'
 import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
 import { failedText, type Need, needsOfAll } from '../model/needs'
+import { reuse } from '../model/same'
 import { lineOf } from '../model/thread'
 import type { Crossing } from '../model/up'
 import { inOrder, isGoing, marksIn } from '../model/versions'
@@ -55,10 +56,13 @@ export function Today(props: {
   const [order, setOrder] = useKept('today order', 0)
   const [hours, setHours] = useKept<number>('today hours', 6)
   const [at, setAt] = useKept<number | null>('today at', null)
-  const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
+  const needs = createMemo<readonly Need[]>(
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    [],
+  )
   const head = createMemo(() => headOf(w(), needs()))
   const needOf = (e: Env) => needs().find((n) => n.env.id === e.id) ?? null
-  const groups = createMemo<Group[]>(() => {
+  const grouped = (): Group[] => {
     if (order() === 1)
       return w()
         .projects()
@@ -81,7 +85,9 @@ export function Today(props: {
       return i < 0 ? needs().length : i
     }
     return [{ key: 'all', title: null, envs: [...worstFirst(w().envs(), w())].sort((a, b) => wanted(a) - wanted(b)) }]
-  })
+  }
+  // The same lines in the same order are the same list: a new one goes through every line there is.
+  const groups = createMemo<Group[]>((old) => reuse(old, grouped()), [])
   const barsOf = (e: Env) => lastHours(w().bars(e), hours())
   const frame = createMemo(() => {
     const first = w().envs().map(barsOf).find(isCounted)

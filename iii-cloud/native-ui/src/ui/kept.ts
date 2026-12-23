@@ -6,14 +6,19 @@
 
 import { createContext, createSignal, onCleanup, type Signal, useContext } from '@iii-dev/native-ui'
 
-type Kept = Map<string, Signal<unknown>>
+/** Each with what it was at first. */
+type Kept = Map<string, { signal: Signal<unknown>; first: unknown }>
 export const Keeps = createContext<Kept>()
 
-/** One page's own, let go of with it: a value typed on a page is nowhere once the page is left. */
+/**
+ * One page's own, let go of with it: a value typed on a page is nowhere once
+ * the page is left. Each goes back to what it was at first: what still reads
+ * it as the page goes never meets another kind of thing.
+ */
 export function useKeeps(): Kept {
   const kept: Kept = new Map()
   onCleanup(() => {
-    for (const [, set] of kept.values()) set(() => undefined)
+    for (const { signal, first } of kept.values()) signal[1](() => first)
     kept.clear()
   })
   return kept
@@ -22,9 +27,9 @@ export function useKeeps(): Kept {
 /** A signal of the page the caller is in, by its name there. */
 export function useKept<T>(name: string, first: T): Signal<T> {
   const kept = useContext(Keeps)
-  const had = kept?.get(name) as Signal<T> | undefined
-  if (had) return had
+  const had = kept?.get(name)
+  if (had) return had.signal as Signal<T>
   const made = createSignal<T>(first)
-  kept?.set(name, made as Signal<unknown>)
+  kept?.set(name, { signal: made as Signal<unknown>, first })
   return made
 }

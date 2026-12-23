@@ -673,7 +673,7 @@ function Send(props: {
                         enabled={iii.env.online && !review().blocks.length}
                         what={[props.way, props.sha, review()]}
                         send={sendUp}
-                        onSent={(id) => id && iii.nav.push('deploy', { env: to().id, id })}
+                        onSent={(id, way) => id && iii.nav.push('deploy', { env: way.to.id, id })}
                       >
                         {phone() ? `Hold to send to ${shortName(to())}` : `Hold to send ${number()} to ${to().name}`}
                       </HoldButton>

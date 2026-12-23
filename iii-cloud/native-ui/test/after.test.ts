@@ -158,10 +158,6 @@ describe('a way back', () => {
     await hold(host, String(button?.props?.testTag))
     await host.tick(300)
     expect(w.cloud.writes.map((x) => x.path.split('/').slice(-2))).toEqual([[old.id, 'rollback']])
-    // One that is really gone is said to be.
-    host.dispose()
-    w.cloud.writes = []
-    Object.assign(old, { status: 'failed' })
   })
 })
 

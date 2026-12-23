@@ -424,12 +424,13 @@ export const HOLD_MS = 700
 export interface Sends<A extends readonly unknown[], R> {
   what: readonly [...A]
   send: (...what: A) => R | Promise<R>
-  /** What came of it. */
-  onSent?: (came: R) => void
+  /** What came of it, and what was sent: the page may be another one by then, or none. */
+  onSent?: (came: R, ...what: A) => void
 }
 export const sendNow = async <A extends readonly unknown[], R>(of: Sends<A, R>, what = of.what): Promise<void> => {
-  const came = await of.send(...(what as unknown as A))
-  of.onSent?.(came)
+  const sent = what as unknown as A
+  const came = await of.send(...sent)
+  of.onSent?.(came, ...sent)
 }
 const CHANGED = 'It changed meanwhile. Nothing was sent.'
 

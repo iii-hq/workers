@@ -149,6 +149,20 @@ describe('a lot of it', () => {
     expect(host.failed).toBeNull()
     expect(read(host, 'line:shop-stg')).toContain('It doesn’t answer')
   })
+  it('draws what comes together one after the other, each in a step of its own', async () => {
+    const w = thirty()
+    await open(w, { env: DESK })
+    await host.tick(1000)
+    w.cloud.projects[2].envs[1].health = 'down'
+    const { toVm, transcript } = host as unknown as { toVm: string[]; transcript: { dir: string; message: string }[] }
+    const [from, asked] = [transcript.length, toVm.length]
+    await host.tick(30_500)
+    // Its health, its versions and its day come in one message.
+    const together = toVm.slice(asked).find((m) => m.includes('checked_at') && m.includes('"deployments"')) ?? ''
+    const after = transcript.slice(from).map((x) => (x.message === together ? 'asked' : x.dir))
+    // One of the three changes nothing that is drawn.
+    expect(after.slice(after.indexOf('asked') + 1).filter((x) => x === 'fromVm')).toHaveLength(2)
+  })
   it('asks little while it stays open', async () => {
     await open(thirty())
     await host.tick(MINUTE)

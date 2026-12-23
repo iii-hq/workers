@@ -406,7 +406,7 @@ export function GiveIt(props: {
               loading={isBusy(sendKey(w().env))}
               what={[w().env, d()]}
               send={sendAgain}
-              onSent={(as) => as?.id && openDeploy(w().env, as.id)}
+              onSent={(as, env) => as?.id && openDeploy(env, as.id)}
             >
               {`Hold to send #${d().number} again`}
             </HoldButton>

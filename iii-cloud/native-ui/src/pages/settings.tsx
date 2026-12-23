@@ -434,7 +434,7 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 loading={isBusy(settingsKey(env()))}
                 what={[env(), d()]}
                 send={deployAgain}
-                onSent={(as) => as?.id && openDeploy(env(), as.id)}
+                onSent={(as, env) => as?.id && openDeploy(env, as.id)}
               />
             </Row>
           )}

@@ -250,11 +250,17 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
   const [note, setNote] = createSignal<string | null>(null)
   const [going, setGoing] = createSignal<Reach | null>(null)
   const busy = () => isBusy(reachKey(h()))
+  let here = true
+  onCleanup(() => {
+    here = false
+  })
   const go = async (reach: Reach, of: Hand) => {
     setGoing(reach)
     const came = await setReach(of, reach)
     if (!came) return
     const says = came.is === 'done' ? str(came.gave?.note) : came.says
+    // Nobody reads the sheet any more: it is said in passing.
+    if (!here) return void toast(says || came.says, came.is === 'done' ? 'success' : 'error')
     setNote(says)
     if (came.is === 'not_known')
       void came.later.then((x) => x && note() === says && (x.is === 'done' ? close() : setNote(x.says)))

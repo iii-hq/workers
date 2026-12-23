@@ -174,8 +174,9 @@ const CASES: Record<string, Case> = {
     ask: () => hold(host, 'send-up'),
   },
 }
-const open = async (c: Case, code: string, took: boolean) => {
+const open = async (c: Case, code: string, took: boolean, edit?: (w: Worker) => void) => {
   const w = c.make ? c.make() : plain()()
+  edit?.(w)
   const did = lossy(w, code, took)
   host = await app(w, {})
   await host.mount(...c.page)
@@ -209,6 +210,22 @@ describe.each(Object.entries(CASES))('%s, whose answer got lost', (_, c) => {
     expect(said().at(-1)).toBe(`${c.not}: it didn’t go through`)
     const [, key] = called(host, WRITE).map((p) => p.idempotency_key)
     expect(key).toBeUndefined()
+  })
+})
+
+describe('a reading that can’t be made out', () => {
+  it.each(Object.entries(CASES))('is no sign that it wasn’t done: %s', async (_name, c) => {
+    const { w } = await open(c, 'timeout', true, (w) => {
+      const api = w.more['iii-cloud::api']
+      // What is still on its way when the change is sent is answered as ever.
+      w.more['iii-cloud::api'] = (p, h) =>
+        called(h, WRITE).length ? { status: 200, body: { changed: 'its shape' } } : api(p, h)
+    })
+    await host.tick(6 * 60_000)
+    expect(called(host, WRITE)).toHaveLength(1)
+    expect(w.cloud.writes.length).toBeLessThanOrEqual(1)
+    expect(said().join(' ')).not.toContain('didn’t go through')
+    expect(said().join(' ')).not.toContain('It went through')
   })
 })
 

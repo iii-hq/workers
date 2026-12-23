@@ -3,7 +3,8 @@
 import { Button, Column, createMemo, type Hue, iii, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Project } from '../model/api'
 import { isCounted, lastHours, sum } from '../model/day'
-import { goingOf, needsOfAll } from '../model/needs'
+import { goingOf, type Need, needsOfAll } from '../model/needs'
+import { reuse } from '../model/same'
 import type { Crossing } from '../model/up'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
@@ -25,7 +26,10 @@ interface Of {
 /** How it all is in words, then a card for each thing that waits for the person, and for each on its way. */
 function Asks(props: Of) {
   const w = () => props.world
-  const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
+  const needs = createMemo<readonly Need[]>(
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    [],
+  )
   const going = createMemo(() => goingOf(w().projects()))
   const head = createMemo(() => headOf(w(), needs()))
   return (
