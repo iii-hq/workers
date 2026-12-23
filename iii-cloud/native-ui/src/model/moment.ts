@@ -91,6 +91,22 @@ export const restartsIn = (vitals: Vitals | null, from: number, to: number): num
     .sort((a, b) => a - b)
     .slice(-40)
 
+/** The readings a restart ended: a reading that has both the end and the start again says little, the fuller one near it says it. */
+export function killedAt(
+  points: readonly (number | null)[],
+  restarts: readonly number[],
+  from: number,
+  every: number,
+): ReadonlySet<number> {
+  const out = new Set<number>()
+  for (const at of restarts) {
+    const i = Math.min(points.length - 1, Math.floor((at - from) / every))
+    const near = [i - 1, i].filter((k) => k >= 0 && points[k] !== null)
+    if (near.length) out.add(near.reduce((a, b) => ((points[b] as number) >= (points[a] as number) ? b : a)))
+  }
+  return out
+}
+
 const LOUD = { error: 0, warn: 1, info: 2, debug: 3 } as const
 
 /** What is new and what went wrong first, then what was said most; what is gone isn't said. */

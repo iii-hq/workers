@@ -5,9 +5,9 @@
  */
 
 import { createSignal, iii, type JsonObject, type NodeRef, untrack } from '@iii-dev/native-ui'
-import { type Agent, type Env, iso, obj, readDeployments, str } from './model/api'
+import { type Agent, type Deployment, type Env, iso, obj, readDeployments, str } from './model/api'
 import { type Back, movedOn, type Ready } from './model/versions'
-import { called, isMissing, why } from './model/words'
+import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
 
 // ── One at a time ───────────────────────────────────────────────────────────
@@ -122,6 +122,77 @@ export const start = (env: Env): Promise<boolean | null> =>
     }
   })
 
+// ── A version that waits ────────────────────────────────────────────────────
+
+/** The names that got their value here, by the version that waited for them: names only. */
+const [had, setHad] = createSignal<ReadonlyMap<string, ReadonlySet<string>>>(new Map())
+const NONE: ReadonlySet<string> = new Set()
+export const given = (d: Deployment): ReadonlySet<string> => had().get(d.id) ?? NONE
+
+export const giveKey = (d: Deployment, name: string): string => `give ${d.id} ${name}`
+
+/** Gives a secret its value, as the person typed it. Nothing said about it, not even a refusal, repeats the value. */
+export const giveValue = (env: Env, d: Deployment, name: string, value: string): Promise<boolean | null> =>
+  once(giveKey(d, name), async () => {
+    const failed = (reason: string) =>
+      toast(`${name} didn’t get its value: ${reason.includes(value) ? 'iii cloud didn’t take it' : reason}`, 'error')
+    try {
+      const said = obj(await iii.call(FN.provide, { environment_id: env.id, name, value }, { timeoutMs: 30_000 }))
+      if (said?.state === 'failed' || said?.cloud === 'failed') {
+        failed(
+          why(new Refusal(str(obj(said.error)?.code) ?? '', str(obj(said.error)?.message) ?? 'no reason was given')),
+        )
+        return false
+      }
+      setHad((all) => new Map(all).set(d.id, new Set([...(all.get(d.id) ?? []), name])))
+      toast(
+        said?.local === 'no_folder'
+          ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
+          : `${called(env)} has ${name} now`,
+        'success',
+      )
+      return true
+    } catch (e) {
+      failed((e as { code?: unknown } | null)?.code === 'timeout' ? 'nobody answered in time. Give it again' : why(e))
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+export const sendKey = (e: Env): string => `send ${e.id}`
+/** The same commit again, now that it has what it waited for: iii cloud never takes up a version that waits by itself. */
+export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =>
+  once(sendKey(env), async () => {
+    let sent = false
+    try {
+      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      if (newest?.id !== seen.id || newest.status !== 'needs_action') {
+        toast(
+          newest?.id === seen.id
+            ? `#${seen.number} doesn’t wait any more. Nothing was sent.`
+            : `#${newest?.number} is newer than #${seen.number}. Nothing was sent.`,
+          'error',
+        )
+        return false
+      }
+      sent = true
+      await write(`send ${seen.id}`, `${envPath(env)}/deployments`, { commit: seen.sha })
+      toast(`${called(env)} gets #${seen.number}’s commit again`, 'success')
+      return true
+    } catch (e) {
+      toast(
+        sent && isLost(e)
+          ? `No answer about #${seen.number}. Look at the newest version before you try again.`
+          : `Couldn’t send #${seen.number} again: ${why(e)}`,
+        'error',
+      )
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
 // ── The way up ──────────────────────────────────────────────────────────────
 
 /**
@@ -219,16 +290,6 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<boolean 
 
 // ── The code of a project ───────────────────────────────────────────────────
 
-/** Whether the worker can bring code here. Asked with nothing in it: it refuses that before it does anything. */
-export async function canClone(): Promise<boolean> {
-  try {
-    await iii.call(FN.clone, {})
-    return true
-  } catch (e) {
-    return !isMissing(e)
-  }
-}
-
 /** Beside the folders of the other projects, else in the home folder. */
 export function suggestedPath(folders: readonly string[], repository: string): string {
   const name = repository.split('/').pop() ?? repository
@@ -265,7 +326,5 @@ export const signIn = (): Promise<boolean | null> =>
     }
   })
 
-export const page = (url: string | null | undefined, env: Env, place = ''): string | null =>
-  url && env.page ? `${url}/${env.page}${place ? `/${place}` : ''}` : null
-/** Opens an address; the host asks nothing back. */
+/** Opens an address: GitHub's, or the page where a sign-in's code is typed. Never another one of iii cloud's. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)

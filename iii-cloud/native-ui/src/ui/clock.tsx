@@ -11,11 +11,13 @@ import {
   Button,
   Chart,
   Column,
+  createMemo,
   Divider,
   For,
   type Hue,
   iii,
   type JSX,
+  Meter,
   Row,
   Show,
   Spacer,
@@ -25,8 +27,9 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import type { Bars, Deployment } from '../model/api'
-import { indexAt, startOf } from '../model/day'
+import { badStretches, indexAt, startOf } from '../model/day'
 import { fraction } from '../model/versions'
+import { grouped, many } from '../model/words'
 import { Release } from './release'
 
 /** The stretch of time a page's charts share. */
@@ -61,7 +64,46 @@ export function Clocked(props: { at: number | null; span: Span; height: number; 
   )
 }
 
-/** Requests as bars, the ones that failed hanging under them in red; a tap chooses the moment. */
+/** A red line over each stretch that failed: a few errors among thousands of requests are too low to see as a bar. */
+function BadLine(props: { bars: Bars }) {
+  const bad = createMemo(() => badStretches(props.bars))
+  const end = () => props.bars.from + props.bars.requests.length * props.bars.every
+  return (
+    <Row width={-1} height={LINE} testTag="bad">
+      <For each={bad()}>
+        {(b, i) => (
+          <>
+            <Show when={b.from > (i() ? bad()[i() - 1].to : props.bars.from)}>
+              <Spacer weight={(b.from - (i() ? bad()[i() - 1].to : props.bars.from)) / props.bars.every} />
+            </Show>
+            <Meter
+              weight={(b.to - b.from) / props.bars.every}
+              thickness={LINE}
+              values={[1]}
+              max={1}
+              tones={['danger']}
+            />
+          </>
+        )}
+      </For>
+      <Show when={bad().length === 0 || bad()[bad().length - 1].to < end()}>
+        <Spacer weight={(end() - (bad()[bad().length - 1]?.to ?? props.bars.from)) / props.bars.every} />
+      </Show>
+    </Row>
+  )
+}
+const LINE = 2
+
+/** `67 of 667 failed`, `512 requests`: what a bar says when it is touched. */
+const barText = (b: Bars, i: number): string =>
+  b.errors[i] ? `${grouped(b.errors[i])} of ${grouped(b.requests[i])} failed` : many(b.requests[i], 'request')
+
+/**
+ * Requests as bars, with the ones that failed in red at their foot; a tap
+ * chooses the moment. The catalogue stacks bars only away from a line in the
+ * middle: here two charts of one scale lie on each other, the failures over
+ * the requests, and the one on top takes the taps and says both numbers.
+ */
 export function DayBars(props: {
   bars: Bars
   hue: Hue
@@ -72,36 +114,53 @@ export function DayBars(props: {
   max?: number
   testTag?: string
 }) {
-  const selected = () => (props.at === null ? null : indexAt(props.bars, props.at))
-  const failed = () => props.bars.errors.some((n) => n > 0)
-  return (
+  const selected = () => (props.at === null || !props.onMoment ? null : indexAt(props.bars, props.at))
+  const failed = createMemo(() => props.bars.errors.some((n) => n > 0))
+  const max = createMemo(() => props.max ?? Math.max(1, ...props.bars.requests))
+  const pick = () =>
+    props.onMoment
+      ? (i: number) => {
+          // A stretch the host counted on since: the newest one there is.
+          const at = startOf(props.bars, Math.min(i, props.bars.requests.length - 1))
+          props.onMoment?.(at + props.bars.every / 2)
+        }
+      : undefined
+  const requests = (alone: boolean) => (
     <Chart
       testTag={props.testTag}
-      a11yLabel={props.label}
+      a11yLabel={alone ? props.label : `${props.label}, all of them`}
       kind="bar"
       width={-1}
-      height={props.height}
-      series={
-        failed()
-          ? [props.bars.requests.map((n, i) => Math.max(0, n - props.bars.errors[i])), [...props.bars.errors]]
-          : [...props.bars.requests]
-      }
-      stack={failed() ? 'opposed' : 'beside'}
+      height={alone ? props.height : props.height - LINE - 2}
+      series={[...props.bars.requests]}
       hues={[props.hue]}
-      tones={failed() ? [null, 'danger'] : null}
-      max={props.max ?? null}
+      max={max()}
       zeros={props.bars.asOf !== null}
-      selected={props.onMoment ? selected() : null}
-      onSelect={
-        props.onMoment
-          ? (i: number) => {
-              // A stretch the host counted on since: the newest one there is.
-              const at = startOf(props.bars, Math.min(i, props.bars.requests.length - 1))
-              props.onMoment?.(at + props.bars.every / 2)
-            }
-          : undefined
-      }
+      selected={selected()}
+      onSelect={alone ? pick() : undefined}
     />
+  )
+  return (
+    <Show when={failed()} fallback={requests(true)}>
+      <Column width={-1} gap={2}>
+        <BadLine bars={props.bars} />
+        <Box width={-1} height={props.height - LINE - 2}>
+          {requests(false)}
+          <Chart
+            testTag={props.testTag && `${props.testTag}:failed`}
+            a11yLabel={`${props.label}, the ones that failed`}
+            kind="bar"
+            width={-1}
+            height={props.height - LINE - 2}
+            series={props.bars.errors.map((n) => n || null)}
+            labels={props.bars.requests.map((_, i) => barText(props.bars, i))}
+            tones={props.bars.errors.map(() => 'danger')}
+            max={max()}
+            onSelect={pick()}
+          />
+        </Box>
+      </Column>
+    </Show>
   )
 }
 
@@ -129,14 +188,13 @@ export function Axis(props: { span: Span; at: number | null; every: number; test
 export function Marks(props: {
   versions: readonly Deployment[]
   span: Span
-  hue: Hue
   serving: string | null
   onMoment?: (at: number) => void
   /** Side by side with its number, where a row has no room over it. */
   small?: boolean
 }) {
   return (
-    <Box width={-1} height={props.small ? 16 : 36} testTag="marks">
+    <Box width={-1} height={props.small ? 32 : 46} testTag="marks">
       <For each={props.versions}>
         {(d) => (
           <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>
@@ -151,8 +209,6 @@ export function Marks(props: {
                 {`#${d.number}`}
               </Text>
               <Release
-                size={props.small ? 14 : 16}
-                hue={props.hue}
                 state={
                   d.status === 'failed'
                     ? 'failed'

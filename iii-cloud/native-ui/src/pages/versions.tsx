@@ -340,7 +340,6 @@ function Board(props: {
                             <Block
                               testTag={`at:${row.commit.sha}:${e?.id}`}
                               part={part()}
-                              hue={props.hue}
                               label={`${e?.name} ${SAYS[place()]}`}
                             />
                           )}
@@ -411,11 +410,9 @@ function OneName(props: { name: string; world: World; hue: (id: string) => Hue }
               </Text>
             </Column>
             <Show when={isGoing(e().latest) && e().latest}>
-              {(d) => <ReleaseTag number={d().number} state="coming" hue={props.hue(e().projectId)} />}
+              {(d) => <ReleaseTag number={d().number} state="coming" />}
             </Show>
-            <Show when={e().current}>
-              {(d) => <ReleaseTag number={d().number} state="live" hue={props.hue(e().projectId)} />}
-            </Show>
+            <Show when={e().current}>{(d) => <ReleaseTag number={d().number} state="live" />}</Show>
           </Row>
         )}
       </Each>

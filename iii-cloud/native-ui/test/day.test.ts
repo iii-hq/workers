@@ -69,7 +69,7 @@ describe('everyone’s day', () => {
 
   it('opens an environment at the moment chosen', async () => {
     await open()
-    await host.select('bars:shop-prod', 80)
+    await host.select('bars:shop-prod:failed', 80)
     await host.press('then-open')
     const [name, params] = [host.deck[host.deck.length - 1]?.name, host.deck[host.deck.length - 1]?.params]
     expect(name).toBe('env')

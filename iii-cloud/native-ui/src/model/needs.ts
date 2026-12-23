@@ -27,6 +27,11 @@ export interface Known {
   deployments?: readonly Deployment[] | null
 }
 
+/** The secrets a version waits for, each once. */
+export const missingOf = (d: Deployment): string[] => [
+  ...new Set(d.asks.flatMap((a) => (a.code === 'SECRET_MISSING' && a.name ? [a.name] : []))),
+]
+
 /** Production broken, production waiting, a question, another one broken, a version that didn't go up, one ready to. */
 const RANK = (n: Need): number => {
   const prod = n.env.production

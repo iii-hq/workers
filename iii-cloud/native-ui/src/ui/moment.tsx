@@ -14,7 +14,6 @@ import {
   Row,
   Show,
   Spinner,
-  StatusDot,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
@@ -27,6 +26,7 @@ import {
   fullest,
   type Happened,
   happenedIn,
+  killedAt,
   type Moment,
   memoryOf,
   momentAt,
@@ -35,10 +35,11 @@ import {
 } from '../model/moment'
 import { troubleOf } from '../model/needs'
 import { changeBefore, marksIn, servedAt, wayBack } from '../model/versions'
-import { bytes, grouped, HOUR, LEVEL, lasting, MINUTE, percent, short, titleOf, why } from '../model/words'
+import { bytes, grouped, HOUR, LEVEL, lasting, MINUTE, needsOf, percent, short, titleOf, why } from '../model/words'
 import {
   activityAsk,
   deploymentsAsk,
+  FN,
   groupsAsk,
   type Kept,
   type LogThen,
@@ -53,8 +54,10 @@ import {
   type World,
 } from '../store'
 import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
+import { Held } from './held'
+import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, StateMark, toneOf } from './parts'
+import { Figure, Heading, HoldButton, room, StateMark, toneOf, Whose } from './parts'
 import { Release } from './release'
 
 /** Everything a page of an environment reads, and the moment it stands at. */
@@ -117,7 +120,7 @@ export function usePlaceOf(
     momentAt(at() ?? newest(bars()), bars(), deployments().value, usage().value, groups().value),
   )
   const problems = useRead<Problems>(() => (whole() ? problemsAsk(env(), span().from, span().to) : null))
-  const log = useRead<LogThen>(() => logAsk(env(), moment().from, moment().to))
+  const log = useRead<LogThen>(() => logAsk(env(), moment().from, moment().to, world.can(FN.said)))
   const people = createMemo(() => {
     const names = new Map<string, string>()
     for (const a of activity().value ?? []) if (a.person) names.set(a.person, a.who)
@@ -156,7 +159,7 @@ function newest(b: Bars): number {
 // ── How it is ───────────────────────────────────────────────────────────────
 
 /** `Failing since 14:10, for 1 h 2 min`, and what fails. */
-export function StateLine(props: { place: Place; large?: boolean }) {
+export function StateLine(props: { place: Place }) {
   const p = () => props.place
   const failing = () => p().state() === 'failing'
   const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
@@ -187,7 +190,8 @@ export function StateLine(props: { place: Place; large?: boolean }) {
     }
   }
   return (
-    <Column gap={6} testTag="state">
+    <Column gap={8} testTag="state">
+      <Whose env={p().env()} hue={p().hue()} strong />
       <Row gap={6} align="center" wrap>
         <StateMark state={p().state()} />
         <Text role="smallStrong" tone={toneOf(p().state())}>
@@ -204,7 +208,7 @@ export function StateLine(props: { place: Place; large?: boolean }) {
           )}
         </Show>
       </Row>
-      <Text role={props.large ? 'display' : 'title'} maxLines={3} testTag="trouble">
+      <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">
         {title()}
       </Text>
     </Column>
@@ -243,7 +247,6 @@ export const MemoryChart = (props: { place: Place; group: Group; height: number 
     vitals={props.place.vitals().value}
     span={props.place.span()}
     at={props.place.at()}
-    hue={props.place.hue()}
     group={props.group}
     height={props.height}
   />
@@ -253,20 +256,22 @@ export const MemoryChart = (props: { place: Place; group: Group; height: number 
 export const memoryTitle = (g: Group): string =>
   `Memory of ${g.workers.length === 1 ? g.workers[0] : g.name}${g.limit ? `, of ${bytes(g.limit)}` : ''}`
 
-/** A group's memory against what its machine has, with a mark at each restart. */
+/**
+ * A group's memory against what its machine has: grey, and red only at the
+ * readings it was killed at, with a square over each. A line or an area takes
+ * the color of a project only, so it is drawn as bars.
+ */
 export function Memory(props: {
   usage: Usage | null
   vitals: Vitals | null
   span: Span
   at: number | null
-  hue: Hue
   group: Group
   height: number
 }) {
   const points = createMemo(() =>
     props.usage ? memoryOf(props.usage, props.group.name, props.span.from, props.span.to) : [],
   )
-  const troubled = () => props.vitals?.workers.some((w) => w.group === props.group.name && w.looping) ?? false
   const restarts = createMemo(() => {
     const v = props.vitals
     if (!v) return []
@@ -276,31 +281,35 @@ export function Memory(props: {
       props.span.to,
     )
   })
+  const tones = createMemo(() => {
+    const killed = killedAt(points(), restarts(), props.span.from, props.usage?.every ?? 1)
+    return points().map((_, i) => (killed.has(i) ? 'danger' : 'dim'))
+  })
   return (
     <Clocked at={props.at} span={props.span} height={props.height}>
       <Chart
         testTag={`memory:${props.group.name}`}
         a11yLabel={`Memory of ${props.group.name}${props.group.limit ? `, of ${bytes(props.group.limit)}` : ''}`}
-        kind="area"
-        curve="straight"
+        kind="bar"
         width={-1}
         height={props.height}
         series={points()}
-        hues={[troubled() ? 'rose' : props.hue]}
+        tones={tones()}
         min={0}
         max={props.group.limit ? props.group.limit * 1.08 : null}
-        thresholds={props.group.limit ? [{ value: props.group.limit, tone: 'danger' }] : null}
+        thresholds={props.group.limit ? [{ value: props.group.limit, tone: 'muted' }] : null}
       />
       <For each={restarts()}>
         {(at) => (
           <AtMoment at={at} span={props.span}>
-            <StatusDot tone="alert" size={5} a11yLabel="restarted" />
+            <Boxes color="red" width={KILL} height={KILL} of={[{ x: 0, y: 0, w: KILL, h: KILL }]} label="killed" />
           </AtMoment>
         )}
       </For>
     </Clocked>
   )
 }
+const KILL = 6
 
 /** The warnings and the errors of the log, one bar a stretch: red where one was an error. */
 export function ProblemsChart(props: { place: Place; height: number }) {
@@ -346,7 +355,6 @@ export function DayMarks(props: { place: Place }) {
       <Marks
         versions={versions()}
         span={p().span()}
-        hue={p().hue()}
         serving={p().env().current?.id ?? null}
         onMoment={(at) => p().setAt(Math.max(p().span().from, at))}
       />
@@ -427,6 +435,20 @@ export function Figures(props: {
   )
 }
 
+/** What a version that waits asks for, under the sentence that says so. */
+export const Waits = (props: { place: Place; small?: boolean }) => (
+  <Show when={props.place.state() === 'waits' && props.place.env().latest}>
+    {(d) => (
+      <Column gap={10} testTag="waits">
+        <Text tone="secondary" maxLines={3}>
+          {`#${d().number} ${needsOf(d())}.${props.place.env().current ? ` #${props.place.env().current?.number} serves until then.` : ''}`}
+        </Text>
+        <Held env={props.place.env()} deployment={d()} world={props.place.world} small={props.small} />
+      </Column>
+    )}
+  </Show>
+)
+
 /** The version that changed before the trouble, or the one that serves at the moment. */
 export function ChangeCard(props: { place: Place }) {
   const p = () => props.place
@@ -450,7 +472,7 @@ export function ChangeCard(props: { place: Place }) {
       {(c) => (
         <Card testTag="change">
           <Row gap={12} align="center">
-            <Release state={c().d.current ? 'live' : 'past'} hue={p().hue()} />
+            <Release state={c().d.current ? 'live' : 'past'} size="large" />
             <Column weight={1} gap={2}>
               <Text role="strong" maxLines={2}>{`#${c().d.number} ${c().text}`}</Text>
               <Text role="small" tone="muted" maxLines={2}>
@@ -611,7 +633,6 @@ export function Steps(props: { place: Place; small?: boolean }) {
           <Button
             testTag="hand"
             kind="outline"
-            icon="bot"
             small={props.small}
             weight={1}
             loading={isBusy(handKey(env()))}

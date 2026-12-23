@@ -66,6 +66,7 @@ export const FN = {
   write: 'iii-cloud::api::write',
   connect: 'iii-cloud::connect',
   promote: 'iii-cloud::promote',
+  provide: 'iii-cloud::secret::provide',
   handoff: 'iii-cloud::handoff',
   handoffs: 'iii-cloud::handoffs',
   clone: 'iii-cloud::clone',
@@ -357,20 +358,14 @@ export const problemsAsk = (e: Place, from: number, to: number): Ask<Problems> =
 
 /** What the log said between two moments: once each where the worker folds them, else line by line. */
 export type LogThen = { kind: 'said'; page: SaidPage } | { kind: 'lines'; lines: readonly Line[] }
-let folds = true
-export const logAsk = (e: Place, from: number, to: number): Ask<LogThen> => ({
+export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<LogThen> => ({
   key: `log ${e.id} ${from} ${to}`,
   every: MINUTE,
   run: async () => {
     const span = { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
     if (folds) {
-      try {
-        const page = readSaid(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
-        if (page) return { kind: 'said', page }
-      } catch (error) {
-        if (!isMissing(error)) throw error
-        folds = false
-      }
+      const page = readSaid(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
+      if (page) return { kind: 'said', page }
     }
     return { kind: 'lines', lines: readLines(await cloud(`${envPath(e)}/logs`, { since: span.from, until: span.to })) }
   },
@@ -389,6 +384,8 @@ export interface World {
   agents: Accessor<readonly Agent[]>
   /** The teams that couldn't be read, or whose reading is old. */
   silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
+  /** Whether the worker says that it has a function (`status.can`): what it doesn't name has no button. */
+  can: (fn: string) => boolean
   /** Whether a problem of an environment can be handed over: the worker has it since it lists the hand-offs. */
   canHand: Accessor<boolean>
   known: (envId: string) => Known
@@ -402,6 +399,7 @@ const DETAILED = 24
 export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   const look = useRead<Look>(() => lookAsk)
   const signedIn = () => look().value?.sign === 'in' && !look().value?.key
+  const can = (fn: string) => look().value?.can.has(fn) ?? false
   const summaries = useReads<Summary>(() => (signedIn() ? (look().value?.teams ?? []).map(summaryAsk) : []))
   const projects = createMemo<readonly Project[]>(
     () =>
@@ -414,7 +412,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   )
   const envs = createMemo<readonly Env[]>(() => projects().flatMap((p) => p.envs), [], { equals: sameList })
   const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
-  const handoffs = useRead<readonly Agent[]>(() => (signedIn() ? handoffsAsk : null))
+  const handoffs = useRead<readonly Agent[]>(() => (signedIn() && can(FN.handoffs) ? handoffsAsk : null))
 
   // The troubled first, then production, the busiest before the others. The troubled are read again every minute, the others every five.
   const troubled = createMemo(
@@ -468,7 +466,8 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
         const s = summaries().get(`summary ${team.id}`)
         return s?.error ? [{ team, at: s.value?.at ?? s.at, error: s.error }] : []
       }),
-    canHand: () => handoffs().value !== null,
+    can,
+    canHand: () => can(FN.handoff) && can(FN.handoffs),
     known: (id) => ({
       bars: days().get(`traffic ${id}`)?.value,
       vitals: vitals().get(`vitals ${id}`)?.value,
