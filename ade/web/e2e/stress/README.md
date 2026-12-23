@@ -65,16 +65,18 @@ wire, and adds 20 ms to every file, as a console on another machine would. So
 the times are not those of a real server: they are for comparing two builds.
 `COLD_START_LATENCY_MS=0` leaves the delay out; the limits are set with it.
 
-The limits are `LIMITS` in the spec, each compared with the median of the rounds. They fail the `ade` row of `ci.yml` on
-pull requests. The times are printed as median (min–max) and never fail: a busy
-machine changes them. It moves the count of files that waited by one or two,
-which its limit leaves room for, and no other count. `cold-start.json` in the report folder
-names every file sent, largest first.
+The limits are `LIMITS` in the spec, each compared with the median of the
+rounds. They fail the `ade` row of `ci.yml` on pull requests. The times are
+printed as median (min–max) and never fail: a busy machine changes them. It
+also moves the two counts that depend on the order of the worker files, how
+many waited for the one before and how many went ahead of `/vendor/`, by a few;
+their limits leave room for that. `cold-start.json` in the report folder names
+every file sent, largest first.
 
 To compare two builds, make both with `cargo build --release`: a debug `ade`
 reads `web/dist` from the checkout when it runs, so two debug builds of one
-checkout serve the same app. Name the older one as well. They are opened in turns on
-the same machine, so whatever else it does lands on both:
+checkout serve the same app. Name the older one as well. They are opened in
+turns on the same machine, so whatever else it does lands on both:
 
 ```sh
 COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \

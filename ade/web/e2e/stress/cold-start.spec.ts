@@ -7,9 +7,10 @@
  *   again   the same browser, nothing changed on the server
  *
  * The limits are on what the server had to send: files, bytes, worker page
- * files, and how many of those waited for the one before. The machine does
- * not change them (the last one by a file or two), so they fail a pull
- * request. The times are reported with their spread and never fail one.
+ * files, and how many of those waited for the one before. A busy machine only
+ * moves the order of the worker files a little, which those limits leave room
+ * for, so they fail a pull request. The times are reported with their spread
+ * and never fail one.
  *
  * `COLD_START_BASE_ADE_BIN` adds a second build: the two are opened in turns
  * on this machine (old new, new old, …), so drift lands on both.
@@ -49,6 +50,7 @@ type Figure =
   | 'workerFiles'
   | 'workerKilobytes'
   | 'workerFilesInARow'
+  | 'workerFilesAhead'
 
 /**
  * The startup limit. The made-up workers never change, so the worker figures
@@ -64,20 +66,24 @@ const LIMITS: Record<Visit, Record<Figure, number>> = {
     appKilobytes: 6_700,
     workerFiles: 129,
     workerKilobytes: 16_500,
-    workerFilesInARow: 110,
+    workerFilesInARow: 50,
+    workerFilesAhead: 60,
   },
   again: {
     files: 139,
     appKilobytes: 25,
     workerFiles: 129,
     workerKilobytes: 50,
-    workerFilesInARow: 110,
+    workerFilesInARow: 50,
+    workerFilesAhead: 60,
   },
 }
 
 type Sample = Record<Figure, number> & {
   /** First text or image on screen. */
   paintMs: number
+  /** The first made-up worker page's setup has run. */
+  firstPageMs: number
   /** The last worker page's setup has run. */
   readyMs: number
   served: ServedFile[]
@@ -96,6 +102,19 @@ function inARow(files: ServedFile[]): number {
     free = file.end
   }
   return count
+}
+
+/**
+ * Worker files sent before the last `/vendor/` one, the shared code worker
+ * pages import: what stands in front of a page that needs it, and of anything
+ * else the console asks for meanwhile. The sheets are always among them.
+ */
+function aheadOfVendor(files: ServedFile[]): number {
+  const vendor = files.filter((file) => file.path.startsWith('/vendor/'))
+  expect(vendor, 'the shared code of worker pages is asked for').not.toEqual([])
+  const last = Math.max(...vendor.map((file) => file.end))
+  return files.filter((file) => file.path.startsWith('/ui/') && file.end < last)
+    .length
 }
 
 const kilobytes = (files: ServedFile[]) =>
@@ -136,6 +155,7 @@ async function visit(
     return {
       paintMs: performance.getEntriesByName('first-contentful-paint')[0]
         .startTime,
+      firstPageMs: Math.min(...(window.__coldStart ?? []).map(({ at }) => at)),
       readyMs: Math.max(...(window.__coldStart ?? []).map(({ at }) => at)),
     }
   })
@@ -153,7 +173,9 @@ async function visit(
     workerFiles: workerFiles.length,
     workerKilobytes: kilobytes(workerFiles),
     workerFilesInARow: inARow(workerFiles),
+    workerFilesAhead: aheadOfVendor(files),
     paintMs: Math.round(times.paintMs),
+    firstPageMs: Math.round(times.firstPageMs),
     readyMs: Math.round(times.readyMs),
     served: files,
   }
@@ -236,7 +258,9 @@ test('opening the console stays within the startup limit', async ({
         workerFiles: of('workerFiles'),
         workerKilobytes: of('workerKilobytes'),
         workerFilesInARow: of('workerFilesInARow'),
+        workerFilesAhead: of('workerFilesAhead'),
         paintMs: of('paintMs'),
+        firstPageMs: of('firstPageMs'),
         readyMs: of('readyMs'),
         // What the last round was sent, largest first: where a limit went.
         served: samples[i][kind][ROUNDS - 1].served
@@ -272,7 +296,9 @@ test('opening the console stays within the startup limit', async ({
       'worker files': show(row.workerFiles),
       'worker kB': show(row.workerKilobytes),
       'in a row': show(row.workerFilesInARow),
+      'ahead of vendor': show(row.workerFilesAhead),
       'paint ms': show(row.paintMs),
+      'first page ms': show(row.firstPageMs),
       'ready ms': show(row.readyMs),
     })),
   )
