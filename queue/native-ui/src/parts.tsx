@@ -133,7 +133,7 @@ export function momentText(q: Queue, moment: number): string | null {
   if (!r) return null
   const i = r.done.length - 1 - Math.round((r.until - r.every - moment) / r.every)
   if (i < 0 || i >= r.done.length) return null
-  return `${clockTime(clock(), moment, true)}, ${r.arrived[i] ?? 0} arrived, ${r.done[i]} done`
+  return `${clockTime(clock(), moment, true)}, ${grouped(r.arrived[i] ?? 0)} arrived, ${grouped(r.done[i])} done`
 }
 
 /** The last minutes with what one sent now has to wait. */

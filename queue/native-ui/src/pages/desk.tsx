@@ -304,7 +304,7 @@ function DeskRow(props: {
     const r = q().recent
     if (props.moment !== null && r) {
       const i = r.done.length - 1 - Math.round((r.until - r.every - props.moment) / r.every)
-      return [`${r.arrived[i] ?? 0} arrived`, `${r.done[i] ?? 0} done`]
+      return [`${grouped(r.arrived[i] ?? 0)} arrived`, `${grouped(r.done[i] ?? 0)} done`]
     }
     return p && [`${rate(p.arrive)} arrive`, `${rate((p.done * 60_000) / p.span)} done`]
   }

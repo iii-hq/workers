@@ -214,9 +214,9 @@ export function lineText(q: Queue, now: number): string {
   const net = pace ? Math.round(pace.leave) - Math.round(pace.arrive) : 0
   switch (moveOf(q, now)) {
     case 'shorter':
-      return net >= 1 ? `${wait}, ${net} fewer each minute` : `${wait}, slowly fewer`
+      return net >= 1 ? `${wait}, ${grouped(net)} fewer each minute` : `${wait}, slowly fewer`
     case 'longer':
-      return net <= -1 ? `${wait}, ${-net} more each minute` : `${wait}, slowly more`
+      return net <= -1 ? `${wait}, ${grouped(-net)} more each minute` : `${wait}, slowly more`
     case 'level':
       return `${wait}, as many come as go`
     case 'stopped':

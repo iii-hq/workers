@@ -444,6 +444,19 @@ describe('all of them', () => {
     expect(read(host, 'top')).toContain('1,204 wait')
   })
 
+  it('more than a thousand in one stretch of the chart are one number too', async () => {
+    const w = world()
+    const r = w.queues[0].recent as { arrived: number[]; done: number[] }
+    Object.assign(r, { arrived: r.arrived.map(() => 1204), done: r.done.map(() => 1310) })
+    await open('queue', { queue: 'emails' }, w)
+    await host.select('pace-emails', 7)
+    expect(host.prop('last-minutes-aside', 'text')).toBe('14:22:56, 1,204 arrived, 1,310 done')
+    host.dispose()
+    host = await app(w, { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    await host.select('pace-emails', 7)
+    expect(read(host, 'desk-emails')).toContain('1,204 arrived\n1,310 done')
+  })
+
   it('a burst is cut short and said, and a young worker counts from its first moment', async () => {
     const w = world()
     for (const q of w.queues) {

@@ -74,6 +74,12 @@ describe('a line', () => {
     expect(clearAt(q, NOW)).toBeNull()
   })
 
+  it('that changes by more than a thousand a minute says so as one number', () => {
+    expect(lineText(over(flow(300, 100)), NOW)).toBe('312 wait, 1,200 more each minute')
+    const long = over({ ...flow(100, 300), depth: 24_000 })
+    expect(lineText(long, NOW)).toBe('24,000 wait, 1,200 fewer each minute')
+  })
+
   it('that a transport does not tell of says so, not zero', () => {
     const q = over({ depth: null, delivered: null, recent: undefined })
     expect(moveOf(q, NOW)).toBe('unknown')
