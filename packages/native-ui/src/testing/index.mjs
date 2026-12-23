@@ -959,9 +959,9 @@ class TestHost {
     const onScreen = this.envState.visible !== false && (this.deck.length > 0 || this.widgetMounts.size > 0)
     if (!onScreen) return this._error(reqId, 'forbidden', 'nothing of this app is on screen')
     if (!this._lately(this.touch)) return this._error(reqId, 'forbidden', NOTHING_TO_RECORD_FROM)
-    // One touch starts one recording at most, whatever comes of it.
-    this._forgetTouch()
     if (this.askingForMic || this.microphone.running) return this._error(reqId, 'busy', 'a recording runs already')
+    // One touch starts one recording at most, and a no uses it up as well: only `busy` leaves it.
+    this._forgetTouch()
     this.askingForMic = true
     this._answer(reqId, async () => {
       try {

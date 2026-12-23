@@ -584,6 +584,7 @@ fn forbidden_unprefixed_step(
         || matches!(
             function_id,
             "stories::ui-file"
+                | "canvas::ui-file"
                 | "browser::pick::start"
                 | "browser::pick::resolve"
                 | "browser::pick::stop"
@@ -1746,6 +1747,7 @@ mod tests {
             ("ui-runtime::post", "console UI"),
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
+            ("canvas::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),

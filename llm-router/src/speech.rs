@@ -747,6 +747,7 @@ mod tests {
             thinking_budgets: None,
             pricing: None,
             speeds: None,
+            inputs: None,
             speech: Some(SpeechModel {
                 modality,
                 languages: vec!["en".into()],
@@ -757,6 +758,7 @@ mod tests {
 
     fn chat(id: &str, provider: &str) -> Model {
         Model {
+            inputs: None,
             speech: None,
             context_window: 128_000,
             max_output_tokens: 8_192,

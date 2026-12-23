@@ -268,18 +268,26 @@
   will-change: transform;
 }
 
-[data-iii-ui='canvas'] .cv-svg-host {
-  width: 100%;
-  height: 100%;
-}
-
-[data-iii-ui='canvas'] .cv-svg-host svg {
+/* The transform canvas is sized to the diagram; the picture fills it. */
+[data-iii-ui='canvas'] .cv-picture {
   display: block;
   width: 100%;
   height: 100%;
-  /* mermaid inlines a max-width style on the root svg; the transform canvas
-     is already sized to the viewBox, so the clamp only fights the zoom. */
-  max-width: none !important;
+  max-width: none;
+  user-select: none;
+}
+
+/* Where Mermaid draws. Laid out, not `display: none`: it measures its text, and
+   makes a Gantt as wide as this. */
+[data-iii-ui='canvas'].cv-mermaid-frame {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(1200px, 100vw);
+  height: 800px;
+  border: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 [data-iii-ui='canvas'] .cv-preview-empty {
@@ -380,6 +388,42 @@
 [data-iii-ui='canvas'] .canvas-freeform-board {
   flex: 1;
   min-height: 0;
+}
+
+/* A frame or an embed the board does not load by itself. */
+[data-iii-ui='canvas'] .cv-held {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: 0.75rem;
+  border: 1px dashed var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+  color: var(--color-ink-faint);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+[data-iii-ui='canvas'] .cv-held__host {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Excalidraw turns pointer events off over an embed until it is active. */
+[data-iii-ui='canvas'] .cv-held button {
+  pointer-events: auto;
+}
+
+/* A drawing in the library, as excalidraw has it: the dark board's colours,
+   and the item is dragged, not the picture. */
+[data-iii-ui='canvas'] .library-unit__dragger > img {
+  filter: var(--theme-filter);
+  pointer-events: none;
 }
 
 /* Export cluster option chips (bg / light-dark). */
@@ -511,7 +555,7 @@
   cursor: pointer;
 }
 
-[data-iii-ui='canvas'] .canvas-call__diagram svg {
+[data-iii-ui='canvas'] .canvas-call__diagram img {
   max-width: 100%;
   height: auto;
 }

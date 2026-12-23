@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::config::{SttBackend, TtsBackend};
+use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
 use crate::tts;
@@ -81,6 +81,38 @@ pub struct CleanupReport {
     pub problem: Option<String>,
 }
 
+/// What the engine's traces keep of a dictation, as the worker is configured
+/// now. A worker without this field is older, and its traces keep both.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct KeepsReport {
+    /// The sound of the microphone. Only the `router` backend keeps it: it goes
+    /// through llm-router, which records what it gets.
+    pub sound: bool,
+    /// The words. The clean-up and the `router` backend send them through
+    /// llm-router. A worker that observes `voice::on-transcript` answers for
+    /// what it records itself.
+    pub words: bool,
+}
+
+impl KeepsReport {
+    fn now(cfg: &WorkerConfig) -> Self {
+        // As the process runs, not as it was meant to: iii-sdk asks the same
+        // variable on every call.
+        let off = std::env::var_os("III_DISABLE_TRACE_PAYLOADS").is_some_and(|off| off == "1");
+        Self::of(cfg, !off)
+    }
+
+    /// `recorded`: this worker's own spans hold what its functions get and
+    /// answer.
+    fn of(cfg: &WorkerConfig, recorded: bool) -> Self {
+        let router = cfg.stt.backend == SttBackend::Router;
+        Self {
+            sound: recorded || router,
+            words: recorded || router || cfg.stt.cleanup.enabled,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Response {
     pub stt: SttReport,
@@ -95,6 +127,8 @@ pub struct Response {
     pub fn_key: crate::hotkey::HotkeyStatus,
     pub sessions: usize,
     pub version: String,
+    /// What the engine's traces keep of a dictation.
+    pub keeps: KeepsReport,
 }
 
 pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String> {
@@ -257,6 +291,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         fn_key: crate::hotkey::status(),
         sessions: state.sessions.count().await,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        keeps: KeepsReport::now(&cfg),
     })
 }
 
@@ -310,5 +345,27 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
             model: String::new(),
             problem: Some(format!("llm-router is not reachable: {error}")),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_says_where_a_dictation_goes() {
+        let keeps = |backend, cleanup, recorded| {
+            let mut cfg = WorkerConfig::default();
+            cfg.stt.backend = backend;
+            cfg.stt.cleanup.enabled = cleanup;
+            let KeepsReport { sound, words } = KeepsReport::of(&cfg, recorded);
+            (sound, words)
+        };
+        assert_eq!(keeps(SttBackend::Local, false, false), (false, false));
+        // The clean-up, on by default, sends the words through llm-router.
+        assert!(WorkerConfig::default().stt.cleanup.enabled);
+        assert_eq!(keeps(SttBackend::Local, true, false), (false, true));
+        assert_eq!(keeps(SttBackend::Router, false, false), (true, true));
+        assert_eq!(keeps(SttBackend::Local, false, true), (true, true));
     }
 }

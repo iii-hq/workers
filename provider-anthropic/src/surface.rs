@@ -75,3 +75,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
     ]
 }
+
+/// The inputs this build maps onto the vendor's wire, published in the
+/// stream function's registration metadata (`llm_router::provider_scaffold::inputs`).
+/// Matches the Messages wire mapping (`wire/messages.rs`); the tests there hold it to that mapping.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("messages", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("messages", InputKind::Image, InputTransport::Inline),
+    ]
+};

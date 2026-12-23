@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StopRequest {
@@ -30,6 +31,8 @@ pub struct StopResponse {
 }
 
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
+    // What a person sends from here on is not what they stopped.
+    let asked_at = deps.cancels.tick(None);
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
@@ -43,12 +46,16 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     {
         return Ok(StopResponse { stopping: false });
     }
-    let tree = super::session_tree::collect(deps, &req.session_id).await?;
-    if !tree.complete && !tree.sessions.is_empty() {
-        return Err(HarnessError::InvalidRequest(
-            "incomplete cancellation tree".into(),
-        ));
-    }
+    deps.cancels.note_stop(&req.session_id, asked_at);
+    let tree = match super::session_tree::collect(deps, &req.session_id).await {
+        Ok(tree) if tree.complete || tree.sessions.is_empty() => tree,
+        refused => {
+            // The turn goes on, and so does what waits for its end.
+            deps.cancels.forget_stop(&req.session_id, asked_at);
+            let incomplete = || HarnessError::InvalidRequest("incomplete cancellation tree".into());
+            return Err(refused.err().unwrap_or_else(incomplete));
+        }
+    };
     // A stopped tree waits on no child report. Drop them before any child is signalled:
     // a child that completes during the stop must find none, and a parked node must not
     // wait on a child that is itself parked. Lock-free, as a running turn holds its lock.
@@ -60,18 +67,33 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     // Signal all descendants before waiting for a single busy session lock. A failed read
     // must not return early: the dropped reports' parents still need `close_parked`.
     let mut errors = Vec::new();
+    let mut stopping = false;
+    let mut asked = Vec::with_capacity(tree.sessions.len());
     for node in &tree.sessions {
-        match crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
-            .await
-        {
-            Ok(Some(record)) if !record.status.is_terminal() => deps.cancels.fire(&record.turn_id),
-            Ok(_) => {}
+        let mut asked_at = asked_at;
+        deps.cancels.note_stop(&node.session_id, asked_at);
+        let read =
+            crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
+                .await;
+        let found = read.is_ok();
+        match read {
+            Ok(Some(record)) => {
+                asked_at = deps.cancels.later_than(asked_at, record.written_at);
+                if !record.status.is_terminal() && !record.began_after(asked_at) {
+                    deps.cancels.stop(&record.turn_id, asked_at);
+                    // Said here: it may end, and the next one begin, before it
+                    // is looked at again below.
+                    stopping = true;
+                }
+            }
+            Ok(None) => {}
             Err(error) => errors.push(error.to_string()),
         }
+        asked.push((asked_at, found));
     }
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
-    let mut stopping = false;
-    for node in tree.sessions {
+    let noted_at = asked_at;
+    for (node, (asked_at, found)) in tree.sessions.into_iter().zip(asked) {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
         // cancels the agent, and the Stop deadline ends the turn.
         if node.session_id != req.session_id {
@@ -92,13 +114,27 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 }
             }
         }
-        match stop_one(
+        if !found
+            && let Err(error) = crate::state::get_turn_unhydrated(
+                &deps.iii,
+                &node.session_id,
+                cfg.session_timeout_ms,
+            )
+            .await
+        {
+            // Its turn can't be read now either: nothing of it is stopped.
+            deps.cancels.forget_stop(&node.session_id, noted_at);
+            errors.push(error.to_string());
+            continue;
+        }
+        match stop_one_at(
             deps,
             StopRequest {
                 session_id: node.session_id.clone(),
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
             },
+            asked_at,
         )
         .await
         {
@@ -189,6 +225,14 @@ pub(crate) struct StopOutcome {
 }
 
 pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcome, HarnessError> {
+    stop_one_at(deps, req, deps.cancels.tick(None)).await
+}
+
+pub(crate) async fn stop_one_at(
+    deps: &Deps,
+    req: StopRequest,
+    asked_at: i64,
+) -> Result<StopOutcome, HarnessError> {
     let cfg = deps.cfg().await;
 
     // Lock-free pre-read: discover the in-flight stream + spawned children and
@@ -215,13 +259,18 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     {
         return Ok(StopOutcome::default());
     }
+    let asked_at = deps.cancels.later_than(asked_at, record.written_at);
+    if !record.status.is_terminal() && record.began_after(asked_at) {
+        return Ok(StopOutcome::default());
+    }
     if record.status.is_terminal() {
         let turn_id = record.turn_id.clone();
         let continues = record.continues;
         // A Stop already abandoned this turn's end-of-turn compaction (D158):
         // that stopped the compaction only, and the messages queued during
         // it keep their continuation (the turn it seeds runs).
-        if continues && record.compaction_stopped {
+        // Neither does this stop reach a message a person sent after it.
+        if continues && (record.compaction_stopped || record.written_since(asked_at)) {
             crate::session_status::spawn_project(deps, record);
             return Ok(StopOutcome {
                 stopping: true,
@@ -258,7 +307,7 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return Box::pin(stop_one(deps, req)).await;
+                    return Box::pin(stop_one_at(deps, req, asked_at)).await;
                 }
                 _ => {}
             }
@@ -276,7 +325,7 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     // it cuts the in-flight `router.chat` await (backstop when router::abort
     // is a no-op) and is observed between function executions, where the durable
     // flag write below is blocked on the session lock.
-    deps.cancels.fire(&target_turn);
+    deps.cancels.stop(&target_turn, asked_at);
 
     // Prompt stream interruption (lock-free): aborting a stale or already
     // finished request_id is a harmless no-op, so the pre-read id is safe to
@@ -333,9 +382,9 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
         // finalize whose reseed and settle both failed left its promised turn
         // stored: take it back, or the orphan redrive seeds it after this stop.
         if record.continues {
-            // Unless the stop abandoned the turn's compaction: the queued
-            // messages keep their continuation.
-            if !record.compaction_stopped {
+            // Unless the stop abandoned the turn's compaction, or a person
+            // wrote after it: their messages keep their continuation.
+            if !record.compaction_stopped && !record.written_since(asked_at) {
                 cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
             }
         } else if req.quiet_deadlines {
@@ -344,7 +393,8 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
         return Ok(outcome);
     }
     record.abort = true;
-    record.updated_at = crate::types::message::AgentMessage::now_ms();
+    record.stopped_at = record.stopped_at.max(Some(asked_at));
+    record.updated_at = AgentMessage::now_ms();
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
     // A parked approval has no queued step to observe abort. Finalize it
@@ -420,7 +470,7 @@ async fn flag_parked_turn(
 /// before the reseed, so the drained message waits in the transcript for the next
 /// send. The exchange ends as cancelled, now or when its last observer goes. The caller
 /// holds the session lock and read `record` under it.
-async fn cancel_continuation(
+pub(crate) async fn cancel_continuation(
     deps: &Deps,
     record: &mut crate::types::turn::TurnRecord,
     timeout_ms: u64,

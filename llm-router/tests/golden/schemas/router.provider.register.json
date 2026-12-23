@@ -4,6 +4,105 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EvidenceKind": {
+        "description": "Where an answer comes from.",
+        "oneOf": [
+          {
+            "description": "A vendor's published page.",
+            "enum": [
+              "vendor_doc"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A vendor's own machine-readable model listing.",
+            "enum": [
+              "vendor_api"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Source code at a named commit.",
+            "enum": [
+              "source"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "InputEvidence": {
+        "properties": {
+          "kind": {
+            "$ref": "#/definitions/EvidenceKind"
+          },
+          "read_at": {
+            "description": "When it was read, `YYYY-MM-DD`.",
+            "type": "string"
+          },
+          "reference": {
+            "description": "The page URL, or `path:line` at a commit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "read_at",
+          "reference"
+        ],
+        "type": "object"
+      },
+      "InputLimits": {
+        "description": "Limits as a vendor documents them. Each field is present only where a page states it; an absent field is unknown, never unlimited.",
+        "properties": {
+          "conditions": {
+            "description": "Limits that hold only in some case, worded as the page words them (\"8,000 px a side; stricter above 20 images\").",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "formats": {
+            "description": "MIME types, as the page lists them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_pages": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_seconds": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Model": {
         "description": "The capability record (README § Model descriptor).",
         "properties": {
@@ -26,6 +125,16 @@
             "minimum": 0.0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "inputs": {
+            "additionalProperties": {
+              "$ref": "#/definitions/RouteInputs"
+            },
+            "description": "What the vendor documents this model takes, per route (README § Input kinds). Absent, unreadable, or a route, kind or transport not listed, is unknown: never read as support. What iii passes also depends on the provider build's declared mappings.",
+            "type": [
+              "object",
               "null"
             ]
           },
@@ -247,6 +356,32 @@
         },
         "type": "object"
       },
+      "ProviderLocality": {
+        "description": "Where a provider runs the requests it gets, as far as the router can tell.",
+        "oneOf": [
+          {
+            "description": "On this machine: a loopback endpoint or an in-process model.",
+            "enum": [
+              "local"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somewhere else, a server on the local network included.",
+            "enum": [
+              "remote"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider says nothing. Treat it as remote.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ReasoningEffort": {
         "description": "One provider-native reasoning effort advertised for a specific model.\n\nValues intentionally remain strings: provider catalogs can add efforts without requiring a router-wide enum release first.",
         "properties": {
@@ -263,6 +398,32 @@
         "required": [
           "effort"
         ],
+        "type": "object"
+      },
+      "RouteInputs": {
+        "description": "What one vendor endpoint (a route: `chat_completions`, `responses`, `messages`, …) documents for a model. A kind or transport not listed is unknown.",
+        "properties": {
+          "kinds": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/definitions/TransportSupport"
+              },
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "request_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InputLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Limits across a whole request, such as a total payload size."
+          }
+        },
         "type": "object"
       },
       "SpeechModality": {
@@ -339,6 +500,15 @@
         ],
         "type": "object"
       },
+      "Support": {
+        "description": "A documented answer. `unknown` is what every caller treats as \"cannot\".",
+        "enum": [
+          "yes",
+          "no",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "ThinkingLevel": {
         "description": "\"off\" asks the provider not to reason at all and is honoured only where the model advertises `Model::supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns). \"minimal\" requests the lowest reasoning effort and needs only `thinking` support; levels map to provider-native knobs via `Model::thinking_budgets`.",
         "enum": [
@@ -350,6 +520,34 @@
           "xhigh"
         ],
         "type": "string"
+      },
+      "TransportSupport": {
+        "description": "One input kind over one transport, as the vendor documents it.",
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/definitions/InputEvidence"
+            },
+            "type": "array"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/InputLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "supported": {
+            "$ref": "#/definitions/Support"
+          }
+        },
+        "required": [
+          "supported"
+        ],
+        "type": "object"
       }
     },
     "description": "Input of `router::provider::register` — a provider worker's declaration plus the optional re-registration token.",
@@ -421,6 +619,17 @@
       },
       "id": {
         "type": "string"
+      },
+      "locality": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ProviderLocality"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where requests run when `api_url` cannot tell. `local`: on this machine while no `api_url` is set. `remote`: always off this machine, whatever `api_url` says (a CLI or an account service). Absent, a loopback `api_url` is local, any other is remote, and none is unknown."
       },
       "models": {
         "items": {

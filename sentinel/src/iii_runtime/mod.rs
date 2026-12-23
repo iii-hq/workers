@@ -151,10 +151,8 @@ impl IiiDb {
         }
     }
 
-    /// The statement as this connection's driver reads it.
-    async fn dialect<'a>(&self, sql: &'a str) -> Result<Cow<'a, str>, SentinelError> {
-        let postgres = self
-            .postgres
+    async fn is_postgres(&self) -> Result<bool, SentinelError> {
+        self.postgres
             .get_or_try_init(|| async {
                 let reply = self
                     .runtime
@@ -180,8 +178,13 @@ impl IiiDb {
                     ))),
                 }
             })
-            .await?;
-        Ok(if *postgres {
+            .await
+            .copied()
+    }
+
+    /// The statement as this connection's driver reads it.
+    async fn dialect<'a>(&self, sql: &'a str) -> Result<Cow<'a, str>, SentinelError> {
+        Ok(if self.is_postgres().await? {
             Cow::Owned(store::numbered_placeholders(sql))
         } else {
             Cow::Borrowed(sql)
@@ -191,6 +194,10 @@ impl IiiDb {
 
 #[async_trait]
 impl Db for IiiDb {
+    async fn is_sqlite(&self) -> Result<bool, SentinelError> {
+        Ok(!self.is_postgres().await?)
+    }
+
     async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<NamedRow>, SentinelError> {
         let sql = self.dialect(sql).await?;
         let response = self
@@ -748,9 +755,72 @@ mod tests {
 }
 
 #[cfg(test)]
-mod nest_tests {
+pub(crate) mod nest_tests {
     use super::nest;
-    use serde_json::json;
+    use crate::adapters::trace::{SpanNode, flatten, leaf_errors, propagated_through};
+    use serde_json::{Value, json};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    /// What `walk` answers. One that never ends fails its test and leaves the
+    /// others to run.
+    pub(crate) fn ended<T: Send + 'static>(walk: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, answer) = mpsc::channel();
+        thread::spawn(move || done.send(walk()));
+        answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the walk ends")
+    }
+
+    /// `failed` under two spans that name each other, `own` under one that
+    /// names itself, and one of a pair whose other half did not fail.
+    fn looped() -> Vec<Value> {
+        [
+            ("failed", "a", "error"),
+            ("a", "b", "error"),
+            ("b", "a", "error"),
+            ("own", "self", "error"),
+            ("self", "self", "error"),
+            ("half", "well", "error"),
+            ("well", "half", "ok"),
+        ]
+        .map(|(id, parent, status)| {
+            json!({ "span_id": id, "parent_span_id": parent, "name": id, "status": status })
+        })
+        .into()
+    }
+
+    fn ids<'a>(spans: impl IntoIterator<Item = &'a SpanNode>) -> Vec<String> {
+        spans.into_iter().map(|span| span.span_id.clone()).collect()
+    }
+
+    #[test]
+    fn the_way_down_a_loop_meets_each_span_once() {
+        let mut met = ended(|| ids(&flatten(&nest(looped()))));
+        met.sort();
+        assert_eq!(met, ["a", "b", "failed", "half", "own", "self", "well"]);
+    }
+
+    #[test]
+    fn the_way_up_a_loop_meets_each_span_once() {
+        let ways = ended(|| {
+            let spans = flatten(&nest(looped()));
+            let mut ways: Vec<_> = leaf_errors(&spans)
+                .into_iter()
+                .map(|leaf| (leaf.span_id.clone(), ids(propagated_through(&spans, leaf))))
+                .collect();
+            ways.sort();
+            ways
+        });
+        let way = |id: &str, up: &[&str]| (id.into(), up.iter().map(|id| id.to_string()).collect());
+        assert_eq!(
+            ways,
+            [
+                way("failed", &["a", "b"]),
+                way("half", &[]),
+                way("own", &["self"])
+            ]
+        );
+    }
 
     #[test]
     fn error_spans_nest_under_the_parents_among_them_and_loops_are_kept() {

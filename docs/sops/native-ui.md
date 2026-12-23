@@ -462,6 +462,12 @@ namespace; register them `internal`, as nobody else should be offered them.
   - Never ask for typing in it, on any device. Buttons, sliders and filters
     by taps work; a field goes in the worker's own page, a `TextField`.
   - Don't put in it what whoever wrote the page shouldn't have.
+  - Out of sight it is silent, and what sounded goes on when it is back. No
+    page has `speechSynthesis`, and on an iPhone or an iPad a frame inside it
+    has no Web Audio.
+  - A report with tabs may use its own history (`pushState`, back). On an
+    iPhone or an iPad `location` stays `about:blank`: it reads where it is
+    from `history.state`.
 - **Sound** (`iii.mic`) arrives at the function in `to`, with `args` filled
   in: 16-bit little endian mono PCM at 16,000 samples a second, in base64.
   - One call at a time, in order, `$seq` from 0 numbering the calls; what
@@ -475,6 +481,24 @@ Test the first with the harness's `host.readFile(target)`, which asks as the
 app does and throws at an answer it could not use, and the second with
 `host.speak(ms)` and `host.recordings`. `packages/native-ui/examples/catalog6/fixtures.mjs`
 has both sides without an engine.
+
+The functions of a `RemoteScreen`'s `input` (in any catalogue) get what the
+person did in the order it was done, and the app waits for their answers:
+keys and text for the answer of everything before them, a press or a scroll
+for that of the keys and text before it.
+
+- Answer as soon as the act is done, not when the page it opened has loaded:
+  until then what is typed after a press stays on the device.
+- Answer with an error only when the act didn't happen (the press was
+  refused, the tab is gone), never for what came of it: an error throws away
+  everything that already waits behind it, or what was typed after a press on
+  a field would land in another one.
+- The same goes for an act that never left: nothing is sent more than 15 s
+  after the person did it. The app says so once, and what the person does
+  from then on comes as ever.
+- A call that got no answer in 15 s may have happened: it counts as answered,
+  and drops nothing. What had already left on a connection that died may
+  still come later.
 
 ## Checklist
 

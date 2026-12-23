@@ -30,9 +30,12 @@
 //! turn runs on (only the person answers its cards, on the card): the
 //! message waits until Claude Code ends that turn.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
+use regex::Regex;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::chat::user_text;
 use crate::cli::pane;
@@ -123,7 +126,7 @@ impl Worker {
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
     async fn type_steer(self: &Arc<Self>, id: &str, entry_id: &str, message: &Value) {
-        let text = self.prompt_for(id, message).await;
+        let text = pane::typed_text(&self.prompt_for(id, message).await);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -370,8 +373,11 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     None
 }
 
-/// Why `message` is not typed into a running turn, or None. A slash
-/// command runs as a turn of its own.
+/// Why `message` is not typed into a running turn, or None. One that starts
+/// with a `/` runs as a turn of its own, a command or not: Claude Code trims
+/// what it queues, and reads a command in it whatever comes before the `/`.
+/// So does one that starts with a `!`: the shell runs it, and what Claude
+/// Code writes for it (`<bash-input>`) doesn't say which message it was.
 fn message_refusal(message: &Value) -> Option<&'static str> {
     let blocks: Vec<Value> = match message {
         Value::String(text) => vec![json!({ "type": "text", "text": text })],
@@ -387,6 +393,7 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let words = pane::seen(&words);
     let words = words.trim();
     let attached = blocks
         .iter()
@@ -394,20 +401,42 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
     if words.is_empty() && !attached {
         return Some("the message is empty");
     }
-    if words.starts_with('/')
-        && words
-            .chars()
-            .nth(1)
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    {
+    if words.starts_with('/') {
         return Some("a slash command runs as a turn of its own");
+    }
+    if words.starts_with('!') {
+        return Some("a shell command runs as a turn of its own");
     }
     None
 }
 
-/// A prompt's text as it is compared: Claude Code may break or trim lines.
+/// A message's text as it is compared, typed or in the transcript, where
+/// Claude Code may write it in another form: it breaks and trims lines, keeps
+/// a joiner or not, writes a letter and its accent as one character (NFC) and
+/// a `<pasted_content>` of the person's own as `<\pasted_content>`.
 fn normalize(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    static OWN_TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<\\(\s*/?\s*pasted_content\b)").unwrap());
+    let text: String = text.chars().filter(|c| pane::draws(*c)).nfc().collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    OWN_TAG.replace_all(&words.join(" "), "<$1").into_owned()
+}
+
+/// `steer` as the state file has it: an earlier version of the worker saved
+/// its text in another form than the one compared now.
+pub(crate) fn restored(mut steer: Steer) -> Steer {
+    steer.text = steer.text.map(|text| normalize(&text));
+    steer
+}
+
+/// `text`, a prompt in the transcript, without the tags Claude Code puts
+/// around what it takes for pasted (2.1.355: four lines or more, or some 800
+/// characters): each in a line of its own, with four hexadecimal digits.
+fn unwrapped(text: &str) -> Cow<'_, str> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^</?pasted_content id="[0-9a-f]{4}">(?:\n|$)"#).unwrap()
+    });
+    TAG.replace_all(text, "")
 }
 
 /// Takes the messages on their way that `text` is, or has: one, or several
@@ -417,21 +446,60 @@ fn normalize(text: &str) -> String {
 /// `text` was all theirs). None matches a prompt typed in the terminal,
 /// which is left whole.
 pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>, String) {
-    let whole = normalize(text);
-    if whole.is_empty() || steers.is_empty() {
+    if steers.is_empty() {
         return (Vec::new(), text.to_string());
     }
+    // As it is too: a version that wraps nothing (2.1.300) leaves tags of the
+    // person's own as they were typed.
+    let without_tags = unwrapped(text);
+    let mut readings = vec![text, &*without_tags];
+    readings.dedup();
+    if let Some(taken) = readings.iter().find_map(|said| take_whole(steers, said)) {
+        return (taken, String::new());
+    }
+    // Some of its lines theirs: as it is read with more of them, and without
+    // the tags (the last) when that is the same, for a tag of Claude Code's is
+    // no line typed in the terminal.
+    let (mut found, rest) = readings
+        .iter()
+        .map(|said| find_lines(steers, said))
+        .max_by_key(|(found, _)| found.len())
+        .unwrap_or_default();
+    if found.is_empty() {
+        return (Vec::new(), text.to_string());
+    }
+    found.sort_unstable();
+    let taken = found
+        .iter()
+        .rev()
+        .map(|&index| steers.remove(index))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (taken, rest)
+}
+
+/// What was typed for `steer`, as it is compared. None before it is, and for
+/// one with nothing to read: a prompt without words is no message.
+fn typed_for(steer: &Steer) -> Option<&str> {
+    steer.text.as_deref().filter(|text| !text.is_empty())
+}
+
+/// The messages that `said` is, all of it: one, or a run of them from the
+/// oldest, however Claude Code joined them.
+fn take_whole(steers: &mut Vec<Steer>, said: &str) -> Option<Vec<Steer>> {
+    let whole = normalize(said);
     if let Some(at) = steers
         .iter()
-        .position(|p| p.text.as_deref() == Some(whole.as_str()))
+        .position(|p| typed_for(p) == Some(whole.as_str()))
     {
-        return (vec![steers.remove(at)], String::new());
+        return Some(vec![steers.remove(at)]);
     }
-    // All of it a run of them, from the oldest, however Claude Code joined them.
     let mut left = whole.as_str();
     let mut count = 0;
     for steer in steers.iter() {
-        let Some(after) = steer.text.as_deref().and_then(|t| left.strip_prefix(t)) else {
+        let Some(after) = typed_for(steer).and_then(|t| left.strip_prefix(t)) else {
             break;
         };
         left = after.trim_start();
@@ -440,28 +508,32 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
             break;
         }
     }
-    if count > 1 && left.is_empty() {
-        return (steers.drain(..count).collect(), String::new());
-    }
-    // Some of its lines theirs, the others typed in the terminal.
-    let lines: Vec<&str> = text.lines().collect();
+    (count > 1 && left.is_empty()).then(|| steers.drain(..count).collect())
+}
+
+/// Which of `steers` some lines of `said` are, and the other lines, typed in
+/// the terminal.
+fn find_lines(steers: &[Steer], said: &str) -> (Vec<usize>, String) {
+    let lines: Vec<&str> = said.lines().collect();
     let mut found = Vec::new();
     let mut rest = Vec::new();
     let mut at = 0;
     'line: while at < lines.len() {
         for (index, steer) in steers.iter().enumerate() {
-            let Some(typed) = steer.text.as_deref() else {
+            let Some(typed) = typed_for(steer) else {
                 continue;
             };
             if found.contains(&index) {
                 continue;
             }
             // The lines from `at` on that are this message, if any are.
-            let mut joined = String::new();
+            let mut so_far = String::new();
             for (end, line) in lines.iter().enumerate().skip(at) {
-                joined.push(' ');
-                joined.push_str(line);
-                let so_far = normalize(&joined);
+                let line = normalize(line);
+                if !so_far.is_empty() && !line.is_empty() {
+                    so_far.push(' ');
+                }
+                so_far.push_str(&line);
                 if so_far == typed {
                     found.push(index);
                     at = end + 1;
@@ -475,19 +547,7 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
         rest.push(lines[at]);
         at += 1;
     }
-    if found.is_empty() {
-        return (Vec::new(), text.to_string());
-    }
-    found.sort_unstable();
-    let taken = found
-        .iter()
-        .rev()
-        .map(|&index| steers.remove(index))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    (taken, rest.join("\n").trim().to_string())
+    (found, rest.join("\n").trim().to_string())
 }
 
 /// What a `turn_duration` (Claude Code's turn ended) means for the Chat.
@@ -627,15 +687,39 @@ mod tests {
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"/compact"}]})),
             Some("a slash command runs as a turn of its own")
         );
+        // Prevents: one Claude Code answers itself, which the model never
+        // reads and the Chat says is lost.
+        for text in ["/ x and more", "/", "/9x", "/日报", " \n/_x", "//"] {
+            assert_eq!(
+                message_refusal(&json!(text)),
+                Some("a slash command runs as a turn of its own"),
+                "{text:?}"
+            );
+        }
+        // Prevents: a command the shell ran, said lost and sent again: it
+        // runs twice.
+        for text in ["!ls", " \n! ls", "\u{200b}!ls", "!"] {
+            assert_eq!(
+                message_refusal(&json!(text)),
+                Some("a shell command runs as a turn of its own"),
+                "{text:?}"
+            );
+        }
+        assert_eq!(message_refusal(&json!("Ship it!\n!ls")), None);
         assert_eq!(
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"  "}]})),
             Some("the message is empty")
         );
-        assert_eq!(message_refusal(&json!("end with BANANA")), None);
         assert_eq!(
-            message_refusal(&json!({"role":"user","content":"/ alone is text"})),
-            None
+            message_refusal(&json!("\u{200b}/compact")),
+            Some("a slash command runs as a turn of its own")
         );
+        assert_eq!(
+            message_refusal(&json!("\u{200b}")),
+            Some("the message is empty")
+        );
+        assert_eq!(message_refusal(&json!("end with BANANA")), None);
+        assert_eq!(message_refusal(&json!("see /tmp or a/b")), None);
         assert_eq!(
             message_refusal(
                 &json!({"role":"user","content":[{"type":"image","attachment_id":"a1"}]})
@@ -708,6 +792,135 @@ mod tests {
         let (taken, rest) = take_matching(&mut steers, "fix the build\nend with BANANA");
         assert_eq!(entries(&taken), ["e1"]);
         assert_eq!(rest, "fix the build");
+    }
+
+    fn typed(entry: &str, text: &str) -> Steer {
+        steer(entry, Some(&normalize(&pane::typed_text(text))))
+    }
+
+    // Prevents: a message Claude Code writes in another form than it was
+    // typed taken for one typed in the terminal: a second row and a second
+    // turn, or the Chat saying that it did not reach Claude Code. Each pair
+    // is what 2.1.355 wrote for it, at a step or as its next prompt.
+    #[test]
+    fn a_message_is_matched_in_the_form_claude_code_writes_it() {
+        let long = "The backup ran last night and nobody looked at it. ".repeat(17);
+        for (sent, written) in [
+            (
+                "Also check:\n- one\n- two\n- three",
+                "<pasted_content id=\"d1ac\">\nAlso check:\n- one\n- two\n- three\n</pasted_content id=\"d1ac\">",
+            ),
+            (
+                "\n\n  one\n\n  two\n\nthree\n\n",
+                "<pasted_content id=\"484f\">\n\n\n  one\n\n  two\n\nthree\n\n\n</pasted_content id=\"484f\">",
+            ),
+            (
+                &long,
+                &format!("<pasted_content id=\"04a8\">\n{long}\n</pasted_content id=\"04a8\">"),
+            ),
+            // One character for a letter and its accent, two for a letter
+            // and its nukta.
+            ("cafe\u{301} e aca\u{303}o", "caf\u{e9} e ac\u{e3}o"),
+            ("\u{95c}\u{93e}", "\u{921}\u{93c}\u{93e}"),
+            // A version that keeps fewer joiners.
+            ("👩\u{200d}🚀 می\u{200c}خواهم", "👩🚀 میخواهم"),
+            // The person's own tags.
+            (
+                "What does <pasted_content id=\"x\">this</pasted_content> do?",
+                "What does <\\pasted_content id=\"x\">this<\\/pasted_content> do?",
+            ),
+            ("Is it < Pasted_Content>?", "Is it <\\ Pasted_Content>?"),
+            ("Is it <\\pasted_content>?", "Is it <\\pasted_content>?"),
+            (
+                "<pasted_content id=\"d1ac\">\na\nb\n</pasted_content id=\"d1ac\">",
+                "<pasted_content id=\"484f\">\n<\\pasted_content id=\"d1ac\">\na\nb\n<\\/pasted_content id=\"d1ac\">\n</pasted_content id=\"484f\">",
+            ),
+        ] {
+            let mut steers = vec![typed("e1", sent)];
+            let (taken, rest) = take_matching(&mut steers, written);
+            assert_eq!(entries(&taken), ["e1"], "{sent:?}");
+            assert_eq!(rest, "", "{sent:?}");
+        }
+    }
+
+    // Prevents: a message with the tags of a paste in it, copied from a
+    // transcript, not known in 2.1.300, which wraps none and writes them as
+    // they were typed: a second turn, or the Chat saying that it was lost.
+    #[test]
+    fn a_message_with_the_tags_in_it_is_matched_where_nothing_is_wrapped() {
+        let own = "<pasted_content id=\"d1ac\">\na\nb\n</pasted_content id=\"d1ac\">";
+        for (written, left) in [
+            (own.to_string(), ""),
+            (format!("{own}\nand one more"), ""),
+            (
+                format!("typed in the terminal\n{own}"),
+                "typed in the terminal",
+            ),
+        ] {
+            let mut steers = vec![typed("e1", own), typed("e2", "and one more")];
+            let (taken, rest) = take_matching(&mut steers, &written);
+            assert_eq!(taken[0].entry_id, "e1", "{written:?}");
+            assert_eq!(rest, left, "{written:?}");
+        }
+        // Another message after the line typed in the terminal.
+        let mut steers = vec![typed("e1", own), typed("e2", "ok then")];
+        let (taken, rest) = take_matching(&mut steers, &format!("{own}\ntyped here\nok then"));
+        assert_eq!(entries(&taken), ["e1", "e2"]);
+        assert_eq!(rest, "typed here");
+        // One that is only a tag.
+        let mut steers = vec![typed("e1", "<pasted_content id=\"d1ac\">")];
+        let (taken, _) = take_matching(&mut steers, "<pasted_content id=\"d1ac\">");
+        assert_eq!(entries(&taken), ["e1"]);
+    }
+
+    // Prevents: one of two messages taken for the other: Claude Code puts no
+    // `\` in a word that only begins like its tag, so this one is the
+    // person's.
+    #[test]
+    fn a_backslash_before_another_word_is_the_persons() {
+        let mut steers = vec![
+            typed("e1", "Is it <\\pasted_contents>?"),
+            typed("e2", "Is it <pasted_contents>?"),
+        ];
+        let (taken, _) = take_matching(&mut steers, "Is it <pasted_contents>?");
+        assert_eq!(entries(&taken), ["e2"]);
+    }
+
+    // Prevents: a prompt with no words (a picture pasted in the terminal, an
+    // empty paste) taken for a message.
+    #[test]
+    fn a_prompt_with_nothing_to_read_is_no_message() {
+        for text in [
+            "",
+            " \n\u{200b}",
+            "<pasted_content id=\"d1ac\">\n\n</pasted_content id=\"d1ac\">",
+        ] {
+            let mut steers = vec![steer("e1", Some("")), steer("e2", Some("two"))];
+            let (taken, rest) = take_matching(&mut steers, text);
+            assert_eq!((taken.len(), rest.as_str()), (0, text));
+        }
+    }
+
+    // Prevents: what the person typed in the terminal beside a message
+    // Claude Code wrapped losing a tag of their own, or keeping Claude
+    // Code's.
+    #[test]
+    fn only_claude_codes_own_tags_are_left_out_of_what_was_typed_in_the_terminal() {
+        let mut steers = vec![typed("e1", "one\n\ntwo\nthree"), typed("e2", "five")];
+        let own = "<pasted_content id=\"484f\"> and <pasted_content id=\"484f\">\n<pasted_content id=\"x\">";
+        let (taken, rest) = take_matching(
+            &mut steers,
+            &format!(
+                "explain <\\pasted_content> \n\n<pasted_content id=\"484f\">\none\n\ntwo\nthree\n</pasted_content id=\"484f\">\n\n{own}"
+            ),
+        );
+        assert_eq!(entries(&taken), ["e1"]);
+        assert_eq!(rest, format!("explain <\\pasted_content> \n\n{own}"));
+        // A paste in the terminal that has none of them is left whole.
+        let pasted = "<pasted_content id=\"484f\">\none\ntwo\nthree\n</pasted_content id=\"484f\">";
+        let (taken, rest) = take_matching(&mut steers, pasted);
+        assert_eq!((taken.len(), rest.as_str()), (0, pasted));
+        assert_eq!(entries(&steers), ["e2"]);
     }
 
     // Prevents: a turn that ends while a message sent into it is on its way
@@ -881,6 +1094,33 @@ esac
         let pane = crate::cli::pane::Pane::attach(&w.config, "bg1").unwrap();
         w.set_pane("s1", Some(pane));
         (w, typed)
+    }
+
+    // Prevents: a message with a character nobody sees, which is not typed,
+    // told from Claude Code's copy of it: shown twice, in a turn of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_message_is_known_by_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, typed) = typing_into_a_file(dir.path());
+        let answer = w
+            .on_steer(json!({ "session_id": "s1", "turn_id": "t1",
+                "harness": "claude-code", "user_entry_id": "e1",
+                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today" }))
+            .await;
+        assert_eq!(answer["accepted"], true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(&typed).unwrap_or_default();
+            if text.ends_with('\r') {
+                assert_eq!(text, "\u{1b}[200~Call +55 11 5555-0100 today\u{1b}[201~\r");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "typed: {text:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let copy = "Call +55 11 5555-0100 today";
+        assert_eq!(w.on_steered_prompt("s1", copy).await, None);
+        assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
     }
 
     // Prevents: two messages sent one right after the other typed into

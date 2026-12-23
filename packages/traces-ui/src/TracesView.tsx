@@ -25,6 +25,8 @@
 
 import {
   AlertCircle,
+  EyeOff,
+  Filter,
   GitBranch,
   MessageSquare,
   RefreshCw,
@@ -42,6 +44,12 @@ import {
 } from 'react'
 import type { StoredSpan } from './api/traces'
 import { GroupedTraceList } from './components/GroupedTraceList'
+import { ListLoadingPill } from './components/ListLoadingPill'
+import {
+  LiveFeedProvider,
+  liveFeedState,
+  useBrowserOnline,
+} from './components/LiveBadge'
 import { SpanPanel } from './components/SpanPanel'
 import { TraceDetailSkeleton } from './components/TraceDetailSkeleton'
 import { TraceFilters } from './components/TraceFilters'
@@ -55,6 +63,7 @@ import { ViewsDropdown } from './components/ViewsDropdown'
 import { WaterfallChart } from './components/WaterfallChart'
 import { WorkerBreakdown } from './components/WorkerBreakdown'
 import { useAllSpans } from './hooks/useAllSpans'
+import { useEngineConnected } from './hooks/useEngineConnected'
 import { useFollowLiveTurn } from './hooks/useFollowLiveTurn'
 import { useFollowTurns } from './hooks/useFollowTurns'
 import {
@@ -64,16 +73,33 @@ import {
 import { useSpanFilterSelection } from './hooks/useSpanFilterSelection'
 import { useSpanPanelResize } from './hooks/useSpanPanelResize'
 import { useTraceActivity } from './hooks/useTraceActivity'
-import { useTraceData } from './hooks/useTraceData'
+import {
+  buildTraceListRequestParams,
+  heldArrivalCount,
+  useTraceData,
+} from './hooks/useTraceData'
 import { useTraceFilters } from './hooks/useTraceFilters'
+import { GROUP_SAMPLE_LIMIT, useTraceGroups } from './hooks/useTraceGroups'
 import { useTraceViews } from './hooks/useTraceViews'
 import { type TracesHost, TracesProvider, useTraceSource } from './host'
 import { turnTracesFor } from './lib/followTurn'
+import {
+  defaultLabelAttribute,
+  FUNCTION_GROUP_BY,
+  groupsFromList,
+} from './lib/groupTraces'
 import { seedSessions, seedTrace } from './lib/sessionSeed'
+import { internalFamilyOf } from './lib/spanLabel'
 import { isTraceLive } from './lib/timelineSpans'
 import { type TraceChatLink, traceChatLink } from './lib/traceChatLink'
 import { collectTraceDetailSpans } from './lib/traceDetailPages'
-import { withSessionScope } from './lib/traceFilters'
+import {
+  rowPatternFilter,
+  type SnapshotPin,
+  snapshotPinFor,
+  withSessionScope,
+  withSnapshotPin,
+} from './lib/traceFilters'
 import type { RowLabelConfig } from './lib/traceListItem'
 import { buildTracePageStats, tracePageCount } from './lib/tracePagination'
 import {
@@ -99,6 +125,27 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/shadcn/tooltip'
 import { cn } from './ui/utils'
 
 const PAGE_SIZES = [25, 50, 100]
+
+/** Focus that arrived by keyboard (`:focus-visible`), not by a click. */
+function isKeyboardFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  try {
+    return target.matches(':focus-visible')
+  } catch {
+    // An engine without the selector: treat any focus as reading.
+    return true
+  }
+}
+
+/** The flat-list row a focus target belongs to (its row button). */
+function rowIdOf(target: EventTarget | null): string | null {
+  if (!(target instanceof HTMLElement)) return null
+  if (!target.hasAttribute('data-trace-row-button')) return null
+  return (
+    target.closest<HTMLElement>('[data-trace-row-id]')?.dataset.traceRowId ??
+    null
+  )
+}
 
 // Sentinel a superseded trace seed throws to abandon its own page sweep.
 const superseded = new Error('trace seed superseded')
@@ -189,11 +236,20 @@ function TracesPage({
   commands,
 }: Omit<TracesViewProps, keyof TracesHost>) {
   const source = useTraceSource()
-  // The strip's system/pause/refresh controls were removed; both stay at
-  // their defaults (streams live, internal spans hidden) until some other
-  // surface grows a toggle.
+  // Internal spans stay hidden until some surface grows a toggle. Pause is
+  // the Activity strip's Live badge (see `LiveFeedProvider` below).
   const [showSystem] = useState(false)
-  const [isPaused] = useState(false)
+  const [isPaused, setIsPaused] = useState(false)
+  const browserOnline = useBrowserOnline()
+  const engineConnected = useEngineConnected()
+  const online = browserOnline && engineConnected
+  const liveFeed = useMemo(
+    () => ({
+      state: liveFeedState(isPaused, online),
+      onToggle: () => setIsPaused((paused) => !paused),
+    }),
+    [isPaused, online],
+  )
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -266,6 +322,19 @@ function TracesPage({
     [getApiParams, sessionScope],
   )
 
+  // Pages 2+ read a pinned snapshot. Page 1 is live, so under load every
+  // offset slid: page 2 opened on traces newer than page 1 and repeated its
+  // rows (QA). Leaving page 1 pins the list below what page 1 showed (see
+  // `snapshotPinFor`); paging on reads that snapshot, paused or live, and
+  // page 1 itself is never pinned. Leaving page 1 again re-pins, so the
+  // snapshot is always the page 1 the user just saw.
+  const [snapshotPin, setSnapshotPin] = useState<SnapshotPin | null>(null)
+  const activePin = filterState.page === 1 ? null : snapshotPin
+  const listParams = useMemo(
+    () => withSnapshotPin(filterParams, activePin),
+    [filterParams, activePin],
+  )
+
   const {
     traceGroups,
     totalTraceCount,
@@ -273,11 +342,13 @@ function TracesPage({
     setNewTraceIds,
     hasOtelConfigured,
     isQueryLoading,
+    isShowingPrevious,
+    landedTotal,
     holdRef,
     heldTraces,
     flushPendingTraces,
   } = useTraceData({
-    filterParams,
+    filterParams: listParams,
     showSystem,
     debouncedSearch,
     isPaused,
@@ -383,6 +454,84 @@ function TracesPage({
       ? filterState.groupBy
       : null
 
+  const hasActiveFilters =
+    !!filterState.status ||
+    !!filterState.workerName ||
+    !!filterState.operationName ||
+    !!filterState.minDurationMs ||
+    !!filterState.maxDurationMs ||
+    (!!filterState.startTime && !!filterState.endTime) ||
+    (filterState.attributes?.length ?? 0) > 0 ||
+    (filterState.hiddenFunctions?.length ?? 0) > 0
+  const narrowed = debouncedSearch.trim() !== '' || hasActiveFilters
+
+  // The grouped view takes the page's search and filters by grouping the
+  // newest matching LIST rows whenever the engine aggregate can't (see
+  // `groupsFromList`): the Function preset always, any attribute while the
+  // list is narrowed. Newest first regardless of the list's sort, so the
+  // sample is the traces that ran last.
+  const groupListParams = useMemo(() => {
+    if (!groupByAttribute || !groupsFromList(groupByAttribute, narrowed)) {
+      return null
+    }
+    return buildTraceListRequestParams({
+      filterParams: {
+        ...filterParams,
+        offset: 0,
+        limit: GROUP_SAMPLE_LIMIT,
+        sort_by: 'start_time',
+        sort_order: 'desc',
+      },
+      showSystem,
+      debouncedSearch,
+      hiddenFunctions: filterState.hiddenFunctions,
+      // Trace tags (session, message, `iii.tag.*`) ride every row; any
+      // other key has to be asked for.
+      attributeProjection:
+        groupByAttribute === FUNCTION_GROUP_BY ? undefined : [groupByAttribute],
+    })
+  }, [
+    groupByAttribute,
+    narrowed,
+    filterParams,
+    showSystem,
+    debouncedSearch,
+    filterState.hiddenFunctions,
+  ])
+  const groupsState = useTraceGroups({
+    groupBy: groupByAttribute ?? 'none',
+    includeInternal: showSystem,
+    labelAttribute: groupByAttribute
+      ? defaultLabelAttribute(groupByAttribute)
+      : undefined,
+    listParams: groupListParams,
+    rowPatterns: {
+      operation: filterState.operationName,
+      worker: filterState.workerName,
+    },
+  })
+  // Turning Group by on used to blank the list to "Loading groups" for the
+  // seconds a scan takes (QA). Until this attribute's groups first land, the
+  // flat rows stay up, dimmed and inert under the loading pill. Groups of
+  // another attribute kept as placeholder don't count: they answer a
+  // different question.
+  const [groupsLandedFor, setGroupsLandedFor] = useState<string | null>(null)
+  const groupsLanded =
+    !groupsState.isLoading &&
+    !groupsState.isStale &&
+    groupsState.groups.length > 0
+  useEffect(() => {
+    if (groupByAttribute && groupsLanded) setGroupsLandedFor(groupByAttribute)
+  }, [groupByAttribute, groupsLanded])
+  const groupsPending =
+    groupByAttribute !== null &&
+    !groupsState.unavailable &&
+    !groupsLanded &&
+    groupsLandedFor !== groupByAttribute &&
+    (groupsState.isLoading || groupsState.isStale)
+  const showGroups = groupByAttribute !== null && !groupsPending
+  const listDimmed = isShowingPrevious || groupsPending
+
   // Span activity per trace (start + close with engine live_spans on): keeps
   // the strip's bars live/growing while a trace is still doing work (the rows
   // above only carry the root span, which for queue-driven traces ends
@@ -394,7 +543,11 @@ function TracesPage({
   // part of a real trace (built-in calls inside a turn) are included —
   // hiding them is the funnel/trace_hidden layer's job; `showSystem` only
   // governs the trace LIST's internal ROOT rows.
-  const allSpans = useAllSpans(isPaused)
+  const {
+    spans: allSpans,
+    seeded: stripSeeded,
+    lastActivityRef,
+  } = useAllSpans(isPaused)
 
   // Follow toggle (strip header): auto-open the trace of the ACTIVE chat's
   // live turn, so sending a message lands the canvas on the work as it runs.
@@ -408,13 +561,63 @@ function TracesPage({
   // all-spans feed — see the hook). Everything list-shaped below (paging,
   // stats, empty state) works off the filtered rows; the raw `traceGroups`
   // keep feeding the group-by key suggestions above.
-  const visibleTraceGroups = useSpanFilteredTraceRows(
-    traceGroups,
-    allSpans,
-    spanFilter,
+  // A Worker or Operation pattern with `*` between words ("shop::*checkout")
+  // reaches the engine as its longest literal part, a substring match, so
+  // the engine answers a superset; the full pattern is checked here.
+  const patternFilter = useMemo(
+    () => rowPatternFilter(filterState.operationName, filterState.workerName),
+    [filterState.operationName, filterState.workerName],
   )
+  // A pinned page 2 starts at page 1's last millisecond: rows page 1
+  // already showed come back from the engine and are dropped here. Not
+  // while page 1's rows are still up, dimmed, waiting for page 2: that
+  // emptied the list to a skeleton instead.
+  const pinnedAbove = activePin?.above ?? null
+  const pageRows = useMemo(
+    () =>
+      pinnedAbove && !isShowingPrevious
+        ? traceGroups.filter((t) => !pinnedAbove.has(t.traceId))
+        : traceGroups,
+    [traceGroups, pinnedAbove, isShowingPrevious],
+  )
+  // The engine counts below the pin; the pager counts page 1 too.
+  const listTotal =
+    pinnedAbove && !isShowingPrevious
+      ? totalTraceCount + pinnedAbove.size
+      : totalTraceCount
+  const patternRows = useMemo(
+    () => (patternFilter ? pageRows.filter(patternFilter) : pageRows),
+    [pageRows, patternFilter],
+  )
+  const patternHiddenOnPage = pageRows.length - patternRows.length
+  const {
+    rows: visibleTraceGroups,
+    userHidden: spanHiddenOnPage,
+    waiting: rowsWaitingOnVerdict,
+  } = useSpanFilteredTraceRows(patternRows, allSpans, spanFilter)
 
-  const totalPages = tracePageCount(totalTraceCount, filterState.pageSize)
+  // Rows of this server page the span filters hide. The pager and total
+  // count the engine's page; hiding a family in the strip used to leave 7
+  // rows under "1–50 of 22,791", or "no traces recorded" over a header
+  // reading 23k, with nothing saying why. The list says how many are
+  // hidden and offers them back instead. Only rows the USER's hides drop
+  // count: bookkeeping families hidden by default and rows still waiting
+  // on their composition probe are not "hidden by span filters".
+  // Filling the page from further engine pages instead was ruled out: one
+  // read takes seconds on a busy store, and a page that silently spans
+  // several engine pages breaks the pager's arithmetic.
+  const showAllSpans = useCallback(() => {
+    // Same "show all" as the strip's span menu: every hide cleared and the
+    // internal families in the feed revealed.
+    const families = new Set<string>()
+    for (const span of allSpans) {
+      const family = internalFamilyOf(Object.fromEntries(span.attributes))
+      if (family) families.add(family)
+    }
+    spanFilter.clear([...families])
+  }, [allSpans, spanFilter])
+
+  const totalPages = tracePageCount(listTotal, filterState.pageSize)
   // `traceGroups` is already one server page. The local span-visibility pass
   // may hide rows from that page, but it must never slice/paginate again.
   const paged = visibleTraceGroups
@@ -446,13 +649,41 @@ function TracesPage({
     }
   }, [filterState.page, totalPages, updateFilter, isQueryLoading])
 
+  // The pager's page change. Leaving page 1 pins pages 2+ to the page 1
+  // on screen (see `snapshotPin`), set in the same batch as the page so the
+  // first page-2 read is already pinned.
+  const goToPage = useCallback(
+    (page: number) => {
+      if (filterState.page === 1 && page !== 1) {
+        setSnapshotPin(
+          snapshotPinFor(
+            traceGroups,
+            filterState.sortBy,
+            filterState.sortOrder,
+            Date.now(),
+          ),
+        )
+      }
+      updateFilter('page', page)
+    },
+    [
+      filterState.page,
+      filterState.sortBy,
+      filterState.sortOrder,
+      traceGroups,
+      updateFilter,
+    ],
+  )
+
   const stats = useMemo(
-    () => buildTracePageStats(visibleTraceGroups, totalTraceCount),
-    [visibleTraceGroups, totalTraceCount],
+    () => buildTracePageStats(visibleTraceGroups, listTotal),
+    [visibleTraceGroups, listTotal],
   )
 
   const containerRef = useRef<HTMLDivElement>(null)
   const spanPanel = useSpanPanelResize(containerRef)
+  const listCovered =
+    spanPanel.covers && selectedSpan != null && waterfallData != null
 
   // Live detail: the selected trace's spans are seeded on explicit open,
   // paged so a very large trace never becomes one oversized RPC response;
@@ -607,11 +838,21 @@ function TracesPage({
         }
       })
     }
-    const stop = source.watch?.((traceIds) => {
-      if (!active || isPausedRef.current) return
-      if (!traceIds.includes(selectedTraceId)) return
-      refresh()
-    })
+    const stop = source.watch?.(
+      (traceIds) => {
+        if (!active || isPausedRef.current) return
+        if (!traceIds.includes(selectedTraceId)) return
+        refresh()
+      },
+      // Reconnected: a read sent on the dropped socket only settles at its
+      // timeout, so read again now instead of queueing behind it.
+      () => {
+        if (!active || isPausedRef.current) return
+        inFlight = false
+        rerun = false
+        refresh()
+      },
+    )
     return () => {
       active = false
       stop?.()
@@ -694,45 +935,156 @@ function TracesPage({
   // A live newest-first list that inserts rows the moment they arrive is
   // unreadable under load: everything below the insertion point moves. So
   // structural changes (rows entering or leaving, order) are HELD while the
-  // user is evidently reading — pointer over the rows, scrolled away from
-  // the top, on a later page, or a detail expanded — and the stats block
-  // in the filter bar shows a quiet "N new" that lands them on click. Rows
-  // on screen keep updating in place. The hold releases (and the held
-  // answer lands) when every reason clears: pointer out, back at the top,
-  // back on page 1, detail closed.
+  // user is evidently reading — pointer over the rows, keyboard focus on a
+  // row, scrolled away from the top, on a later page, or a detail expanded
+  // — and the stats block in the filter bar shows a quiet "N new" that
+  // lands them on click. Rows on screen keep updating in place. The hold
+  // releases (and the held answer lands) when every reason clears: pointer
+  // out, focus out, back at the top, back on page 1, detail closed.
   const listHoverRef = useRef(false)
+  // Keyboard focus inside the list is reading too: without it a row focused
+  // with Tab left page 1 about 3s later, focus fell back to the page and
+  // Enter opened nothing (QA). Only KEYBOARD focus (`:focus-visible`) holds:
+  // a mouse click also focuses its row, and that focus outlives the
+  // pointer, which would leave a list the user walked away from frozen.
+  const listFocusRef = useRef(false)
   const [listScrolledAway, setListScrolledAway] = useState(false)
   const listHeldByState =
     listScrolledAway || filterState.page !== 1 || selectedTraceId !== null
   const listHeldByStateRef = useRef(listHeldByState)
   listHeldByStateRef.current = listHeldByState
   const syncListHold = useCallback(() => {
-    const held = listHoverRef.current || listHeldByStateRef.current
+    const held =
+      listHoverRef.current || listFocusRef.current || listHeldByStateRef.current
     holdRef.current = held
     if (!held) flushPendingTraces()
   }, [holdRef, flushPendingTraces])
   useEffect(() => {
-    holdRef.current = listHoverRef.current || listHeldByState
+    holdRef.current =
+      listHoverRef.current || listFocusRef.current || listHeldByState
     if (!holdRef.current) flushPendingTraces()
   }, [holdRef, listHeldByState, flushPendingTraces])
-  const handleListScroll = useCallback((event: React.UIEvent<HTMLElement>) => {
-    const away = event.currentTarget.scrollTop > 0
-    setListScrolledAway((prev) => (prev === away ? prev : away))
-  }, [])
+  const handleListScroll = useCallback(
+    (event: React.UIEvent<HTMLElement>) => {
+      // A pixel of slack: fractional device pixels can park a list scrolled
+      // "to the top" at 0.5px, which read as still scrolled away.
+      const away = event.currentTarget.scrollTop > 1
+      // Scrolling back to the top is asking for the newest. The pointer that
+      // did the scrolling is still over the list, and its hover hold kept
+      // the list frozen at the top ("50 new" under a "Live" badge) until the
+      // pointer happened to leave. Arriving at the top releases the hover
+      // hold; it re-arms the next time the pointer really moves over the
+      // rows (`handleListPointerMove`).
+      if (!away && listHoverRef.current) {
+        listHoverRef.current = false
+        syncListHold()
+      }
+      setListScrolledAway((prev) => (prev === away ? prev : away))
+    },
+    [syncListHold],
+  )
+  // The hover hold arms on real pointer MOVEMENT over the rows, not on
+  // mouseenter: Chrome fires synthetic mouseover/mouseenter (and a pointer
+  // move with no movement) at a still pointer whenever the rows under it
+  // change — a scroll, or the held answer landing — which re-armed the hold
+  // a moment after it released (measured: back at the top, "41 new" four
+  // seconds later). Touch has no hover to read with; a tap's compatibility
+  // events used to arm a hold that no mouseleave would ever release.
+  const handleListPointerMove = useCallback(
+    (event: React.PointerEvent<HTMLElement>) => {
+      if (listHoverRef.current || event.pointerType === 'touch') return
+      if (event.movementX === 0 && event.movementY === 0) return
+      listHoverRef.current = true
+      syncListHold()
+    },
+    [syncListHold],
+  )
+  const handleListFocus = useCallback(
+    (event: React.FocusEvent<HTMLElement>) => {
+      listFocusRef.current = isKeyboardFocus(event.target)
+      syncListHold()
+      const rowId = rowIdOf(event.target)
+      if (rowId) setRovingRowId(rowId)
+    },
+    [syncListHold],
+  )
+  // The list is one tab stop: 50 rows used to be 50 stops between the
+  // filters and the pager (QA). The stop roves to the focused row; arrows
+  // and j/k move it, Home/End jump to the ends.
+  const [rovingRowId, setRovingRowId] = useState<string | null>(null)
+  const handleListKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      const target = event.target
+      if (!(target instanceof HTMLElement)) return
+      if (!target.hasAttribute('data-trace-row-button')) return
+      const rows = Array.from(
+        event.currentTarget.querySelectorAll<HTMLElement>(
+          '[data-trace-row-button]',
+        ),
+      )
+      const at = rows.indexOf(target)
+      if (at === -1) return
+      const next =
+        event.key === 'ArrowDown' || event.key === 'j'
+          ? Math.min(at + 1, rows.length - 1)
+          : event.key === 'ArrowUp' || event.key === 'k'
+            ? Math.max(at - 1, 0)
+            : event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? rows.length - 1
+                : null
+      if (next === null) return
+      event.preventDefault()
+      rows[next]?.focus()
+      rows[next]?.scrollIntoView({ block: 'nearest' })
+    },
+    [],
+  )
+  // A row removed while it held keyboard focus (the held answer landed, a
+  // filter dropped it) leaves focus on <body> with no blur to the list's
+  // handler, and the hold stuck on: the list stopped updating for good.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-check whenever the rows change
+  useEffect(() => {
+    if (!listFocusRef.current) return
+    if (listScrollRef.current?.contains(document.activeElement)) return
+    listFocusRef.current = false
+    syncListHold()
+  }, [paged, syncListHold])
+  const handleListBlur = useCallback(
+    (event: React.FocusEvent<HTMLElement>) => {
+      const next = event.relatedTarget
+      if (next instanceof Node && event.currentTarget.contains(next)) return
+      listFocusRef.current = false
+      syncListHold()
+    },
+    [syncListHold],
+  )
   // What "N new" promises: held rows not on screen that will actually
   // show once landed — a hidden-rooted bookkeeping trace that the span
-  // filter would drop must not be counted as "new".
-  const heldNewCount = useMemo(() => {
-    if (heldTraces.length === 0) return 0
+  // filter would drop must not be counted as "new". The held answer is one
+  // page, so past a page's worth the total's growth tells the real count
+  // (or "50+" when it can't — see `heldArrivalCount`).
+  const heldNew = useMemo(() => {
+    if (heldTraces.length === 0) return { count: 0, more: false }
     const shown = new Set(traceGroups.map((t) => t.traceId))
-    let count = 0
+    let newOnPage = 0
+    let newVisible = 0
     for (const trace of heldTraces) {
-      if (!shown.has(trace.traceId) && showsWithoutProbe(trace, spanFilter)) {
-        count++
-      }
+      if (shown.has(trace.traceId)) continue
+      newOnPage++
+      if (showsWithoutProbe(trace, spanFilter)) newVisible++
     }
-    return count
-  }, [heldTraces, traceGroups, spanFilter])
+    return heldArrivalCount({
+      newVisible,
+      newOnPage,
+      heldPageSize: heldTraces.length,
+      totalNow: totalTraceCount,
+      totalLanded: landedTotal,
+    })
+  }, [heldTraces, traceGroups, spanFilter, totalTraceCount, landedTotal])
+  const heldNewCount = heldNew.count
   // The selected trace's own row is never held back: following opens a
   // turn from the strip feed before its list row has landed, and holding
   // that row left the detail pinned above a list reading "1 new" for as
@@ -876,7 +1228,9 @@ function TracesPage({
   useEffect(() => {
     if (commands || !selectedTraceId) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      // An Escape a popover or menu already handled (it closed itself and
+      // prevented the default) is not also a request to close the detail.
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       back()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1002,16 +1356,15 @@ function TracesPage({
               />
             )}
             {activeView === 'waterfall' && (
-              <div className="h-[440px]">
-                <WaterfallChart
-                  data={waterfallData}
-                  onSpanClick={setSelectedSpan}
-                  selectedSpanId={selectedSpan?.span_id}
-                  spanGroupKey={traceSpanGroupKey}
-                  spanFilter={spanFilter}
-                  toolbarStart={viewSwitcher}
-                />
-              </div>
+              <WaterfallChart
+                data={waterfallData}
+                onSpanClick={setSelectedSpan}
+                selectedSpanId={selectedSpan?.span_id}
+                spanGroupKey={traceSpanGroupKey}
+                spanFilter={spanFilter}
+                toolbarStart={viewSwitcher}
+                fitContent
+              />
             )}
             <div className="border-t border-border">
               <WorkerBreakdown data={waterfallData} />
@@ -1023,6 +1376,14 @@ function TracesPage({
 
   const selectedInPage =
     selectedTraceId !== null && paged.some((t) => t.traceId === selectedTraceId)
+  // The list's one tab stop: the row last focused, else the open trace's
+  // row, else the first row.
+  const tabStopRowId =
+    rovingRowId !== null && paged.some((t) => t.traceId === rovingRowId)
+      ? rovingRowId
+      : selectedInPage
+        ? selectedTraceId
+        : (paged[0]?.traceId ?? null)
 
   // The scope chip: names the followed conversation; ✕ shows every session
   // again (until another conversation is selected).
@@ -1057,16 +1418,6 @@ function TracesPage({
     </span>
   ) : null
 
-  const hasActiveFilters =
-    !!filterState.status ||
-    !!filterState.workerName ||
-    !!filterState.operationName ||
-    !!filterState.minDurationMs ||
-    !!filterState.maxDurationMs ||
-    (!!filterState.startTime && !!filterState.endTime) ||
-    (filterState.attributes?.length ?? 0) > 0 ||
-    (filterState.hiddenFunctions?.length ?? 0) > 0
-  const narrowed = debouncedSearch.trim() !== '' || hasActiveFilters
   const clearNarrowing = () => {
     handleSearchChange('')
     resetFilters()
@@ -1083,14 +1434,20 @@ function TracesPage({
       )}
     >
       {header}
-      <TimelineStrip
-        spans={allSpans}
-        spanFilter={spanFilter}
-        isPaused={isPaused}
-        onTraceClick={toggleTrace}
-        followTurns={followTurns}
-        onToggleFollowTurns={sessions ? toggleFollowTurns : undefined}
-      />
+      {/* The strip's Live badge becomes the page's pause control and says
+          when the feed is offline (see `LiveFeedProvider`). */}
+      <LiveFeedProvider value={liveFeed}>
+        <TimelineStrip
+          spans={allSpans}
+          loading={!stripSeeded}
+          lastActivityRef={lastActivityRef}
+          spanFilter={spanFilter}
+          isPaused={isPaused}
+          onTraceClick={toggleTrace}
+          followTurns={followTurns}
+          onToggleFollowTurns={sessions ? toggleFollowTurns : undefined}
+        />
+      </LiveFeedProvider>
 
       <div className="border-b border-border px-3 py-2">
         <ErrorBoundary>
@@ -1104,10 +1461,12 @@ function TracesPage({
             searchQuery={searchQuery}
             onSearchChange={handleSearchChange}
             stats={hasOtelConfigured ? stats : undefined}
+            statsStale={isShowingPrevious}
             heldNew={
               heldNewCount > 0
                 ? {
                     count: heldNewCount,
+                    more: heldNew.more,
                     onPage1: filterState.page === 1,
                     onShow: showHeldTraces,
                   }
@@ -1165,10 +1524,17 @@ function TracesPage({
           </div>
         ) : (
           <div className="flex-1 flex overflow-hidden" ref={containerRef}>
-            {groupByAttribute ? (
-              <div className="flex-1 overflow-y-auto" ref={listScrollRef}>
+            {showGroups && groupByAttribute ? (
+              <div
+                className="@container flex-1 overflow-y-auto"
+                ref={listScrollRef}
+                // A covering span panel leaves the list zero-width: keep it
+                // out of the tab order and away from screen readers.
+                inert={listCovered || undefined}
+              >
                 <GroupedTraceList
                   attribute={groupByAttribute}
+                  groupsState={groupsState}
                   showSystem={showSystem}
                   hiddenFunctions={filterState.hiddenFunctions}
                   label={rowLabel}
@@ -1179,8 +1545,12 @@ function TracesPage({
                 />
               </div>
             ) : (
-              <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
-                {isQueryLoading && visibleTraceGroups.length === 0 ? (
+              <div
+                className="flex flex-col flex-1 min-w-0 overflow-hidden"
+                inert={listCovered || undefined}
+              >
+                {(isQueryLoading || rowsWaitingOnVerdict > 0) &&
+                visibleTraceGroups.length === 0 ? (
                   <div
                     role="status"
                     aria-busy="true"
@@ -1214,7 +1584,9 @@ function TracesPage({
                       </div>
                     ))}
                   </div>
-                ) : visibleTraceGroups.length === 0 ? (
+                ) : visibleTraceGroups.length === 0 &&
+                  spanHiddenOnPage === 0 &&
+                  patternHiddenOnPage === 0 ? (
                   <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
                     {narrowed ? (
                       <EmptyState
@@ -1258,16 +1630,71 @@ function TracesPage({
                     )}
                   </div>
                 ) : (
-                  <div className="flex-1 flex flex-col overflow-hidden">
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: hover detection for pause/resume of live updates */}
+                  <div className="relative flex-1 flex flex-col overflow-hidden">
+                    {listDimmed ? (
+                      // The rows below answer the previous page/sort/search
+                      // (or wait for the first groups) while the new answer
+                      // loads: say so over them.
+                      <ListLoadingPill
+                        label={
+                          groupsPending ? 'Loading groups' : 'Loading traces'
+                        }
+                      />
+                    ) : null}
+                    {patternHiddenOnPage > 0 ? (
+                      <div
+                        className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-1.5 font-inter text-xs text-muted-foreground"
+                        data-trace-pattern-hidden={patternHiddenOnPage}
+                      >
+                        <Filter className="size-4 shrink-0" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate">
+                          {patternHiddenOnPage === pageRows.length
+                            ? 'No trace on this page matches the whole pattern. The total still counts them.'
+                            : `${patternHiddenOnPage.toLocaleString('en-US')} of the ${pageRows.length.toLocaleString('en-US')} traces on this page don't match the whole pattern. The total still counts them.`}
+                        </span>
+                      </div>
+                    ) : null}
+                    {spanHiddenOnPage > 0 ? (
+                      <div
+                        className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-1.5 font-inter text-xs text-muted-foreground"
+                        data-trace-span-hidden={spanHiddenOnPage}
+                      >
+                        <EyeOff className="size-4 shrink-0" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate">
+                          {visibleTraceGroups.length === 0 &&
+                          patternHiddenOnPage === 0
+                            ? 'Span filters hide every trace on this page. Pages and the total still count them.'
+                            : `Span filters hide ${spanHiddenOnPage.toLocaleString('en-US')} of the ${pageRows.length.toLocaleString('en-US')} traces on this page. Pages and the total still count them.`}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={showAllSpans}
+                          className="shrink-0 rounded-md"
+                        >
+                          Show all spans
+                        </Button>
+                      </div>
+                    ) : null}
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: hover and focus detection hold live updates while the user reads */}
                     <div
-                      className="flex-1 overflow-y-auto px-2 py-1"
+                      className={cn(
+                        // `@container`: the rows' columns (trace id, worker
+                        // chips, the `execute` verb) answer the list's width,
+                        // not the viewport's — the page lives in panes.
+                        '@container flex-1 overflow-y-auto px-2 py-1 transition-opacity duration-[var(--motion-duration-fast)]',
+                        listDimmed && 'opacity-50',
+                      )}
                       ref={listScrollRef}
+                      aria-busy={listDimmed || undefined}
+                      inert={listDimmed || undefined}
+                      data-trace-list-stale={listDimmed || undefined}
                       onScroll={handleListScroll}
-                      onMouseEnter={() => {
-                        listHoverRef.current = true
-                        syncListHold()
-                      }}
+                      onPointerMove={handleListPointerMove}
+                      onFocus={handleListFocus}
+                      onBlur={handleListBlur}
+                      onKeyDown={handleListKeyDown}
                       onMouseLeave={() => {
                         listHoverRef.current = false
                         syncListHold()
@@ -1280,6 +1707,7 @@ function TracesPage({
                         traceDetail}
                       {paged.map((trace) => {
                         const isExpanded = selectedTraceId === trace.traceId
+                        const isTabStop = trace.traceId === tabStopRowId
                         return (
                           <div
                             key={trace.traceId}
@@ -1290,6 +1718,7 @@ function TracesPage({
                               isSelected={isExpanded}
                               isNew={newTraceIds.has(trace.traceId)}
                               isLive={liveTraceIds.has(trace.traceId)}
+                              tabIndex={isTabStop ? 0 : -1}
                               label={rowLabel}
                               onHideFunction={hideFunction}
                               onSelect={() => toggleTrace(trace.traceId)}
@@ -1311,9 +1740,9 @@ function TracesPage({
                       <TracesPagination
                         currentPage={filterState.page}
                         totalPages={totalPages}
-                        totalItems={totalTraceCount}
+                        totalItems={listTotal}
                         pageSize={filterState.pageSize}
-                        onPageChange={(p) => updateFilter('page', p)}
+                        onPageChange={goToPage}
                         onPageSizeChange={(s) => {
                           updateFilter('pageSize', s)
                           updateFilter('page', 1)
@@ -1330,6 +1759,7 @@ function TracesPage({
               <>
                 {/* biome-ignore lint/a11y/useSemanticElements: <hr> is not draggable; this is a separator drag handle */}
                 <div
+                  hidden={spanPanel.covers}
                   role="separator"
                   aria-orientation="vertical"
                   aria-valuenow={spanPanel.width}
@@ -1344,7 +1774,8 @@ function TracesPage({
                 <div
                   style={{ width: spanPanel.width }}
                   className={cn(
-                    'h-full shrink-0 overflow-hidden border-l border-border bg-card',
+                    'h-full shrink-0 overflow-hidden bg-card',
+                    !spanPanel.covers && 'border-l border-border',
                     spanPanel.isResizing && 'pointer-events-none select-none',
                   )}
                 >

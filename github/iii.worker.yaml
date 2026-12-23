@@ -34,6 +34,7 @@ config:
       max_items: 30
       max_comment_chars: 2000
   gh_executable: ""
+  allowed_hosts: []
   default_timeout_ms: 30000
   max_timeout_ms: 120000
   max_output_bytes: 1048576

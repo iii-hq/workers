@@ -393,6 +393,19 @@ export function ignoreNote(group) {
 }
 
 /**
+ * Where the patch of a proposed fix is made. It doesn't say what the session
+ * may do: a chat isn't held to reading, and an older harness holds nothing.
+ * @param {string | undefined} mode how the investigation was opened
+ * @param {boolean} running whether its first pass still runs
+ */
+export function patchHint(mode, running) {
+  // Until then Open in chat opens the investigation that runs.
+  if (running) return 'Want the patch? Wait for the first pass to end. Then Open in chat starts a session where the agent can change things.'
+  if (mode === 'chat') return 'Want the patch? Ask for it in the session.'
+  return 'Want the patch? Open in chat starts a new session with the same evidence, where the agent can change things.'
+}
+
+/**
  * One row of the history: the state it moved to, in a word, and why.
  * @param {{ from_status?: GroupStatus, to_status: GroupStatus, reason?: string, actor: string }} row
  */
