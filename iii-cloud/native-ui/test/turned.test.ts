@@ -143,12 +143,19 @@ describe('a phone on its side', () => {
   it('is a phone, with its tabs in the bar', async () => {
     await open('env')
     // A desk has the side, a fold a wide bar over two columns: neither is here.
-    expect(there('tabs-scroll')).toBe(false)
     expect(host.prop('tabs', 'compact')).toBe(true)
+    // They take all they need: they slide in a width that leaves the project its name, in large text too.
+    expect(host.prop('tabs-scroll', 'width')).toBe(844 - 360)
+    expect(host.prop('tabs', 'width')).toBeUndefined()
     expect(tagged(host, 'tree')).toEqual([])
     host.dispose()
-    await open('env', {}, PHONE)
-    expect(there('tabs-scroll')).toBe(true)
+    for (const env of [PHONE, FOLD]) {
+      await open('env', {}, env)
+      expect([there('tabs-scroll'), host.prop('tabs', 'compact') ?? false], JSON.stringify(env)).toEqual([true, false])
+      if (env !== FOLD) host.dispose()
+    }
+    await host.env(DESK)
+    expect([there('tabs-scroll'), host.prop('tabs', 'compact')]).toEqual([false, true])
   })
   it('is told from a fold and a desk by its height, where the app says one', async () => {
     for (const [env, size] of [
