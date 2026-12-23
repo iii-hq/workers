@@ -405,6 +405,8 @@ async fn a_bare_gateway_row_offers_its_efforts_and_the_chosen_one_is_sent() {
             "disabled",
             Value::Null,
         ),
+        // No level named: what this gateway was sent before it had levels.
+        ("claude-opus-5-6", json!({}), None, "", Value::Null),
     ] {
         let (writer_ref, _frames, pump) = consumer_channel(&consumer).await;
         let mut payload = json!({
@@ -429,8 +431,36 @@ async fn a_bare_gateway_row_offers_its_efforts_and_the_chosen_one_is_sent() {
         let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
         let body = bodies.lock().unwrap().pop().expect("a request upstream");
         assert_eq!(body["output_config"]["effort"], effort, "{body}");
-        assert_eq!(body["thinking"]["type"], thinking, "{body}");
+        let sent = body["thinking"]["type"].as_str().unwrap_or_default();
+        assert_eq!(sent, thinking, "{body}");
     }
+
+    // A misspelt level is refused with the ones to choose from, before the gateway.
+    let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
+    let res = consumer
+        .call(CallRequest {
+            function_id: "router::chat".into(),
+            payload: json!({
+                "writer_ref": writer_ref,
+                "model": "claude-opus-5-6",
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+                "provider_options": { "anthropic": { "reasoning_effort": "hihg" } },
+            }),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await
+        .expect("the chat answers");
+    assert_eq!(res["ok"], false, "chat response: {res}");
+    let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+    let last = frames
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("an error frame");
+    assert!(last.contains("low, medium, high, xhigh, max"), "{last}");
+    assert!(bodies.lock().unwrap().is_empty(), "nothing went upstream");
 
     consumer.shutdown();
     router_iii.shutdown();

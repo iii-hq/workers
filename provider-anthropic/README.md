@@ -55,10 +55,10 @@ levels with `provider_options: {"anthropic": {"reasoning_effort": "max"}}`,
 which wins when both are set. Either goes out as `output_config.effort` with
 adaptive thinking. A level the model does not take becomes the nearest one it
 does (below first), with a warning; `minimal` is sent as `low`. The effort is
-dropped, with a warning, on models that take none and when nobody knows its
-name. `off` uses the switch the model has (`disabled`, or `between_tools` on
-Sonnet 5.5) and becomes `low` on models that always think, such as Opus 5.6 and
-Sonnet 5.6.
+dropped, with a warning, on models that take none. A name neither the model nor
+this worker knows is refused, with the levels to choose from. `off` uses the
+switch the model has (`disabled`, or `between_tools` on Sonnet 5.5) and becomes
+`low` on models that always think, such as Opus 5.6 and Sonnet 5.6.
 
 ## Configuration
 
@@ -120,13 +120,10 @@ think with a token budget instead (Opus 4.5, Sonnet 4.5, Haiku 4.5 and older)
 are listed with thinking gated off; Opus 4.5 still takes its effort levels.
 
 A gateway may list ids and limits without `capabilities`. The router then fills
-the effort levels and the thinking flags from its [model
-file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels),
-so these models get what this provider gives every model it knows can think:
-adaptive thinking also when a request names no level (the API itself leaves it
-off then on Opus 4.6 to 4.8 and Sonnet 4.6). For a gateway that refuses the
-`thinking.block_binding` field that goes with it, set
-`PROVIDER_ANTHROPIC_PREFIX_MISMATCH=off`.
+the effort levels and whether thinking can be turned off from its [model
+file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels).
+A request that names no level goes out as before, without a `thinking` field;
+only a row that reports adaptive thinking makes it the default.
 
 The API does not publish pricing, so that is the one hand-maintained table:
 [`src/curated.rs`](src/curated.rs), USD per MTok keyed by base model id

@@ -123,10 +123,19 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let thinking_build = build_thinking_config(
+    let thinking_build = match build_thinking_config(
         requested(input.thinking_level, input.provider_options.as_ref()),
         model_meta.as_ref(),
-    );
+    ) {
+        Ok(build) => build,
+        Err(refused) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
     warnings.extend(thinking_build.warnings);
     // Fast mode: only where the catalog row (or, without one, the curated
     // list) offers it; anything else runs at standard speed with a warning.

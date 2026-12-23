@@ -133,9 +133,13 @@ pub fn requested(level: Option<ThinkingLevel>, options: Option<&Value>) -> Optio
 
 /// `want` when the model takes it, else the nearest level it does take: below
 /// first, then above. A model whose levels are unknown gets what was asked for.
-/// Nothing is sent to one that takes none, nor for a name neither the model nor
-/// this worker knows: a typo must not become the costliest level.
-fn effort_for(want: String, model: Option<&Model>, warnings: &mut Vec<String>) -> Option<String> {
+/// Nothing is sent to one that takes none. A name neither the model nor this
+/// worker knows is refused: a typo must not run, and bill, at another level.
+fn effort_for(
+    want: String,
+    model: Option<&Model>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<String>, String> {
     // Anthropic has no `minimal`; low is the closest depth.
     let want = if want == "minimal" {
         "low".to_string()
@@ -143,8 +147,21 @@ fn effort_for(want: String, model: Option<&Model>, warnings: &mut Vec<String>) -
         want
     };
     let nearest = match model.and_then(|m| m.reasoning_efforts.as_ref()) {
-        Some(listed) if listed.iter().any(|e| e.effort == want) => return Some(want),
-        _ if !EFFORT_ORDER.contains(&want.as_str()) => None,
+        Some(listed) if listed.iter().any(|e| e.effort == want) => return Ok(Some(want)),
+        listed if !EFFORT_ORDER.contains(&want.as_str()) => {
+            let mut allowed: Vec<&str> = listed
+                .into_iter()
+                .flatten()
+                .map(|e| e.effort.as_str())
+                .collect();
+            if allowed.is_empty() {
+                allowed = EFFORT_ORDER.to_vec();
+            }
+            return Err(format!(
+                "reasoning effort {want:?} is not supported by this model; choose one of: {}",
+                allowed.join(", ")
+            ));
+        }
         Some(listed) => {
             let rank = effort_rank(&want);
             let ranked = || listed.iter().map(|e| e.effort.as_str());
@@ -157,7 +174,7 @@ fn effort_for(want: String, model: Option<&Model>, warnings: &mut Vec<String>) -
         None if want == "xhigh" && model.and_then(|m| m.supports_xhigh) == Some(false) => {
             Some("high")
         }
-        None => return Some(want),
+        None => return Ok(Some(want)),
     };
     warnings.push(match nearest {
         Some(effort) => {
@@ -165,7 +182,7 @@ fn effort_for(want: String, model: Option<&Model>, warnings: &mut Vec<String>) -
         }
         None => format!("reasoning effort {want} dropped: this model does not take it"),
     });
-    nearest.map(str::to_string)
+    Ok(nearest.map(str::to_string))
 }
 
 pub struct ThinkingBuild {
@@ -175,7 +192,11 @@ pub struct ThinkingBuild {
     pub warnings: Vec<String>,
 }
 
-pub fn build_thinking_config(requested: Option<Requested>, model: Option<&Model>) -> ThinkingBuild {
+/// `Err` when the request names an effort nobody knows.
+pub fn build_thinking_config(
+    requested: Option<Requested>,
+    model: Option<&Model>,
+) -> Result<ThinkingBuild, String> {
     let mut warnings = Vec::new();
     let thinks = model.and_then(|m| m.supports_thinking);
     let (config, effort) = match requested {
@@ -199,27 +220,32 @@ pub fn build_thinking_config(requested: Option<Requested>, model: Option<&Model>
                 );
                 (
                     Some(ADAPTIVE),
-                    effort_for("low".to_string(), model, &mut warnings),
+                    effort_for("low".to_string(), model, &mut warnings)?,
                 )
             }
         },
         // Opus 4.5 takes an effort without adaptive thinking.
         Some(Requested::Effort(want)) => (
             (thinks != Some(false)).then_some(ADAPTIVE),
-            effort_for(want, model, &mut warnings),
+            effort_for(want, model, &mut warnings)?,
         ),
     };
-    ThinkingBuild {
+    Ok(ThinkingBuild {
         config,
         effort,
         warnings,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use llm_router::types::model::ReasoningEffort;
+
+    /// Every request but a misspelt one is built.
+    fn build_thinking_config(asked: Option<Requested>, model: Option<&Model>) -> ThinkingBuild {
+        super::build_thinking_config(asked, model).expect("a known effort")
+    }
 
     fn level(level: ThinkingLevel) -> Option<Requested> {
         requested(Some(level), None)
@@ -317,16 +343,24 @@ mod tests {
     }
 
     #[test]
-    fn a_name_nobody_knows_is_dropped_not_raised_to_the_top() {
+    fn a_name_nobody_knows_is_refused_with_the_models_levels() {
         let options = serde_json::json!({ "reasoning_effort": "hihg" });
-        for m in [
-            with_efforts("claude-opus-5-6", &["low", "max"]),
-            model(Some(true), None),
-        ] {
-            let built = build_thinking_config(requested(None, Some(&options)), Some(&m));
-            assert_eq!(built.config, Some(ADAPTIVE));
-            assert_eq!(built.effort, None);
-            assert_eq!(built.warnings.len(), 1);
+        let asked = || requested(None, Some(&options));
+        let m = with_efforts("claude-opus-5-6", &["low", "max"]);
+        let refused = super::build_thinking_config(asked(), Some(&m)).err();
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "reasoning effort \"hihg\" is not supported by this model; choose one of: low, max"
+            )
+        );
+        // With no list to go by, the names this worker knows.
+        for m in [None, Some(&with_efforts("claude-fixed", &[]))] {
+            let refused = super::build_thinking_config(asked(), m).err().unwrap();
+            assert!(
+                refused.ends_with("minimal, low, medium, high, xhigh, max"),
+                "{refused}"
+            );
         }
     }
 

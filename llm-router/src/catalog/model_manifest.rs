@@ -109,7 +109,12 @@ impl ModelManifest {
         if model.supports_thinking_off.is_none() && model.supports_thinking != Some(false) {
             model.supports_thinking_off = known.thinking_off;
         }
-        model.supports_thinking.get_or_insert(known.thinking);
+        // Only a "no" is filled in. A "yes" would make the provider ask for
+        // thinking on requests that name no level, which a gateway's callers
+        // never had; the levels alone are enough to offer and send one.
+        if !known.thinking {
+            model.supports_thinking.get_or_insert(false);
+        }
     }
 }
 
@@ -176,7 +181,7 @@ mod tests {
             let mut model = bare("anthropic", id);
             ModelManifest::bundled().fill(&mut model);
             assert_eq!(efforts(&model), want, "{id}");
-            assert_eq!(model.supports_thinking, Some(true), "{id}");
+            assert_eq!(model.supports_thinking, None, "{id}: not the file's to say");
             assert_eq!(model.supports_xhigh, Some(want.contains(&"xhigh")), "{id}");
         }
     }
