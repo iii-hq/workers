@@ -4394,8 +4394,16 @@ async fn what_went_live_says_so_and_what_it_fixed() {
     let before = shown(&w).await;
     assert!(!before.check.unwrap().went_up && !before.agent.unwrap().went_up);
 
+    let heard = || {
+        let events = w.h.fake.events.lock().unwrap();
+        let checks = events.iter().filter(|e| e.kind == EventKind::Check);
+        checks.map(|e| e.record["went_up"] == true).next_back()
+    };
+    assert_ne!(heard(), Some(true));
     let up = w.puts_up(&second).await.unwrap();
     assert_eq!(up.fixes, [FAILED, OTHER_FAILED]);
+    // D-167: a page that is open goes by what it hears, and offered to deploy it again.
+    assert_eq!(heard(), Some(true));
     let after = shown(&w).await;
     assert!(after.check.unwrap().went_up && after.agent.unwrap().went_up);
     let listed = after.deploys.iter().find(|d| d.id == up.id).unwrap();

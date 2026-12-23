@@ -1276,7 +1276,8 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const s = boards['deploy-review'].status
     const p = s.project as NonNullable<Status['project']>
     const prod = { ...p, environment: { ...p.environment!, production: true } }
-    const h = await mount({ ...s, project: prod, deploys: [held, serving5] }, ctx({ ...route, deploy: 'dep-6' }), {
+    let status: Status = { ...s, project: prod, deploys: [held, serving5] }
+    const h = await mount((() => status) as unknown as Status, ctx({ ...route, deploy: 'dep-6' }), {
       'iii-cloud::deploy': {},
     })
     await click(btn('Confirm deploy'))
@@ -1285,13 +1286,15 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const go = () => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Confirm deploy')
     expect(go()?.hasAttribute('disabled')).toBe(false)
     // Another deployment of dev starts while the dialog is open.
+    const other = { ...running6, id: 'dep-9', number: 9 }
+    status = { ...status, deploys: [other, ...status.deploys] }
     await act(async () =>
       h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
         kind: 'deploy',
         id: 'dep-9',
         terminal: false,
         summary: '',
-        record: { ...running6, id: 'dep-9', number: 9 },
+        record: other,
       }),
     )
     expect(go()?.hasAttribute('disabled')).toBe(true)

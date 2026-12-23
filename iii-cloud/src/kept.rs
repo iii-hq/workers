@@ -197,24 +197,32 @@ pub(crate) async fn went_live(ctx: &Ctx, env: &str, check_id: &str) {
         .into_iter()
         .map(|h| h.id)
         .collect();
-    let agent = ctx.store.update(|s| {
+    let (agent, shown) = ctx.store.update(|s| {
+        let its = |c: &Check| c.commit == checked.commit && c.environment_id == env;
         // Only merged, with no deployment yet, the same press goes on from there.
-        if s.deploys
-            .iter()
-            .any(|d| d.check_id.as_deref() == Some(check_id))
-        {
+        let sent = |d: &Deploy| d.check_id.as_deref() == Some(check_id);
+        let deployed = s.deploys.iter().any(sent);
+        if deployed {
             for c in s.check.iter_mut().chain(&mut s.checks) {
-                c.went_up |= c.commit == checked.commit && c.environment_id == env;
+                c.went_up |= its(c);
             }
         }
         went_with(s, &up, with.as_deref());
         is_up(s, &checked, now_ms());
-        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env)?;
-        if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
-            fix.landed = Some(landed);
-        }
-        Some(top.agent.clone())
+        let shown = s.check.clone().filter(|c| deployed && its(c));
+        let top = s.handoffs.iter_mut().find(|h| h.environment_id == env);
+        let agent = top.map(|top| {
+            if let Some(fix) = top.fix.as_mut().filter(|f| of_kept && f.over.is_some()) {
+                fix.landed = Some(landed);
+            }
+            top.agent.clone()
+        });
+        (agent, shown)
     });
+    // The page offers a check to the person until it hears that it is up.
+    if let Some(check) = shown {
+        crate::check::emit_check(ctx, &check);
+    }
     if let Some(agent) = agent {
         crate::handoff::emit(ctx, &agent);
     }
