@@ -420,6 +420,7 @@ test('both refuse bad input', () =>
 /** The functions that both workers have. */
 const FUNCTIONS = [
   'on-changed', 'claim-namespace', 'set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set', 'on-config-change',
+  'ui-content',
 ]
 
 test('same registrations', () =>
@@ -470,8 +471,9 @@ const FIELDS = {
   barrier: ['event', 'condition_config'],
   'claim-namespace': ['functions_prefix', 'scopes'],
   'on-config-change': [],
+  'ui-content': ['path'],
 }
-const GOOD = { functions_prefix: 'state-blood-tests', scopes: ['private'], scope: 's', key: 'k', value: 1, ops: [], expected: 1, event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
+const GOOD = { functions_prefix: 'state-blood-tests', scopes: ['private'], scope: 's', key: 'k', value: 1, ops: [], expected: 1, path: 'state/page.js', event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
 
 /** Inputs of state::update with one op, right after the value 2 is stored. */
 const OPS = [
@@ -534,7 +536,7 @@ function badInputs() {
       const { [field]: _, ...rest } = whole
       calls.push([name, rest])
     }
-    for (const field of ['scope', 'key'].filter((f) => fields.includes(f))) {
+    for (const field of ['scope', 'key', 'path'].filter((f) => fields.includes(f))) {
       for (const value of [1, [], {}, null]) calls.push([name, { ...whole, [field]: value }])
     }
   }
@@ -558,6 +560,7 @@ function badInputs() {
     ...[null, 1, 'x', {}, [1], ['a', null], ['a', '']].map((scopes) => ['claim-namespace', { ...GOOD, scopes }]),
     ...[null, 1, '', 'a b', 'é', 'a::b'].map((functions_prefix) => ['claim-namespace', { ...GOOD, functions_prefix }]),
     ...[null, 1, 'w1'].map((_caller_worker_id) => ['claim-namespace', { ...GOOD, _caller_worker_id }]),
+    ...['', 'state/other.js', 'é "\n\u0007'].map((path) => ['ui-content', { path }]),
     ['claim-namespace', ['state-blood-tests', ['private'], null]],
     ['claim-namespace', ['state-blood-tests', ['private'], null, 1]],
   )

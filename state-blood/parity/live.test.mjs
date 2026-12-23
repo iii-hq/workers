@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
-  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync,
+  symlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -156,7 +157,7 @@ test('sends what did not go out between its functions and its announcement', () 
     const offers = (sent) => sent.filter(({ type }) => type === 'registerfunction').map(({ id }) => id)
     const ids = offers(first.messages)
     assert.ok(ids.length > 0)
-    const types = [...ids.map(() => 'registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction', 'observe']
+    const types = [...ids.map(() => 'registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction', ...Array(3).fill('observe')]
     assert.deepEqual(messages.slice(1).map(({ type }) => type), types)
     assert.deepEqual(offers(messages), ids)
     assert.deepEqual(replies().map((reply) => reply.invocation_id), ['i1', 'i2', 'i3'])
@@ -1113,6 +1114,251 @@ test('a reload waits for the engine and nobody waits for the reload', () => {
   }, { answers })
 })
 
+/** The observers by which the worker in this namespace offers its page, by path. They wait for a console: the engine also
+ * lists those of workers that left. */
+const offers = async (namespace) => {
+  const { observers } = await c.call('engine::observers::list', {})
+  return observers
+    .filter(({ function_id, target, state }) => function_id === 'ade::ui::asset' && target.namespace === namespace && state === 'pending')
+    .sort((a, b) => (a.args.path < b.args.path ? -1 : 1))
+}
+const asset = (namespace, path = 'state/page.js') => c.call('state::ui-content', { path }, namespace)
+
+/** Runs body for each worker, at the same time, and shows the worker's log when it fails. */
+const forBoth = async (body) => {
+  const runs = await Promise.allSettled([[startRust, 'default'], [startBlood, 'blood']].map(async ([start, namespace]) => {
+    const workers = []
+    const run = (options) => {
+      workers.push(start({ url: engine.url, dataDir: join(tempDir(), 'data'), configName: 'page-' + namespace, ...options }))
+      return workers.at(-1)
+    }
+    try {
+      await body(run, namespace)
+    } catch (error) {
+      error.message += '\n--- worker log\n' + workers.at(-1)?.logs
+      throw error
+    } finally {
+      for (const worker of workers) await worker.stop()
+    }
+  }))
+  // Not before both have stopped.
+  for (const { reason } of runs) if (reason) throw reason
+}
+
+test('serves the console page', async () => {
+  const seen = {}
+  await forBoth(async (run, namespace) => {
+    run()
+    await ready(c, namespace)
+    const files = [await asset(namespace), await asset(namespace, 'state/styles.css')]
+    const errors = []
+    for (const input of [{ path: 'state/other.js' }, { path: 'page.js' }, { path: 1 }, {}, null, []]) {
+      errors.push(await c.call('state::ui-content', input, namespace).then(() => 'none', ({ code, message }) => ({ code, message })))
+    }
+    const observers = await waitFor(async () => {
+      const all = await offers(namespace)
+      // The rest says which one it is.
+      return all.length === 2 && all.map(({ id, created_at_ms, worker, ...rest }) => ({ ...rest, worker: worker.worker_name }))
+    }, 5000)
+    seen[namespace] = { files, errors, observers: JSON.parse(JSON.stringify(observers).replace(/\bblood\b/g, 'default')) }
+  })
+  // The Rust worker has the built files in its binary.
+  const { files, errors, observers } = seen.default
+  assert.deepEqual(files.map((file) => file.content_type), ['text/javascript; charset=utf-8', 'text/css; charset=utf-8'])
+  for (const { content } of files) assert.ok(content.length > 1024)
+  assert.match(errors[0].message, /UNKNOWN_UI_ASSET/)
+  assert.ok(errors.every(({ code }) => code === 'invocation_failed'))
+  assert.deepEqual(observers.map(({ args }) => args), [{ kind: 'script', path: 'state/page.js' }, { kind: 'style', path: 'state/styles.css' }])
+  assert.deepEqual(seen.blood, seen.default)
+})
+
+test('reloads the page while developing', () =>
+  forBoth(async (run, namespace) => {
+    const dir = tempDir()
+    const file = join(dir, 'page.js')
+    const worker = run({ env: { III_STATE_UI_WATCH: dir } })
+    const ids = async () => {
+      const all = await offers(namespace)
+      return all.length === 2 && Object.fromEntries(all.map(({ id, args }) => [args.kind, id]))
+    }
+    /** Writes the file and waits until the worker serves it, with a new observer. The other file keeps its own. */
+    const change = async (content) => {
+      const before = await ids()
+      const from = Date.now()
+      writeFileSync(file, content)
+      await waitFor(async () => (await asset(namespace)).content === content, 3000)
+      const now = await waitFor(async () => {
+        const now = await ids()
+        return now && now.script !== before.script && now
+      }, 3000)
+      assert.ok(Date.now() - from < 3000)
+      assert.equal(now.style, before.style)
+    }
+    await ready(c, namespace)
+    const built = await asset(namespace)
+    const first = await waitFor(ids, 5000)
+    await sleep(1300)
+    // No file is no change.
+    assert.deepEqual([await asset(namespace), await ids()], [built, first])
+    await change('export const v = "é"')
+    const second = await ids()
+    // A build that is not done: the text ends inside a character.
+    writeFileSync(file, Buffer.from('export const v = "é"').subarray(0, -2))
+    await sleep(1300)
+    rmSync(file)
+    await sleep(1300)
+    assert.deepEqual([(await asset(namespace)).content, await ids()], ['export const v = "é"', second])
+    await change('')
+    assert.match(worker.logs, /ui watch enabled — hot reload on rebuild/)
+    assert.equal(worker.logs.match(/ui asset observed afresh \(hot reload\)/g).length, 2)
+    await worker.stop()
+
+    // Without the variable nobody looks at the folder that "1" names.
+    for (const [env, watched] of [[{}, false], [{ III_STATE_UI_WATCH: '1' }, true]]) {
+      const worker = run({ env })
+      await ready(c, namespace)
+      const dist = join(readlinkSync('/proc/' + worker.proc.pid + '/cwd'), 'ui/dist')
+      mkdirSync(dist, { recursive: true })
+      writeFileSync(join(dist, 'page.js'), 'changed')
+      await sleep(2000)
+      assert.equal((await asset(namespace)).content === 'changed', watched)
+      assert.equal(/ui watch enabled/.test(worker.logs), watched)
+      await worker.stop()
+    }
+  }))
+
+test('the page comes back after a reconnection', async () => {
+  const relay = await startRelay(engine.url)
+  const namespaces = ['default', 'blood']
+  const workers = [startRust, startBlood].map((start, i) => start({ url: relay.url, dataDir: join(tempDir(), 'data'), configName: 'back-' + i }))
+  const all = (fn) => Promise.all(namespaces.map((namespace) => fn(namespace)))
+  const ids = async () => {
+    const found = (await all(offers)).flat()
+    return found.length === 4 && found.map(({ id }) => id)
+  }
+  try {
+    await all((namespace) => ready(c, namespace))
+    const before = [await waitFor(ids, 5000), await all((namespace) => asset(namespace))]
+    const back = async () => {
+      await all((namespace) => ready(c, namespace))
+      assert.deepEqual([await waitFor(ids, 5000), await all((namespace) => asset(namespace))], before)
+    }
+    relay.cut()
+    await waitFor(async () => !(await ids()), 5000)
+    await back()
+    // That engine kept the observers for the workers. A new one knows them only from the workers.
+    await engine.restart()
+    await back()
+  } catch (error) {
+    error.message += workers.map(({ logs }) => '\n--- worker log\n' + logs).join('')
+    throw error
+  } finally {
+    for (const worker of workers) await worker.stop()
+    relay.close()
+  }
+})
+
+test('replaces the observers of the page like the Rust worker', async () => {
+  const run = async (start) => {
+    const dir = tempDir()
+    const fake = await startFakeEngine()
+    const worker = start({ url: fake.url, dataDir: join(tempDir(), 'data'), env: { III_NAMESPACE: 'blood', III_STATE_UI_WATCH: dir } })
+    const asked = (link, type = 'observe') => link.messages.filter((message) => message.type === type)
+    // Each id by the order in which it came first.
+    const ids = []
+    const seen = []
+    const note = (link, from) => seen.push(link.messages.slice(from).filter(({ type }) => type.endsWith('observe')).map(({ type, id, source }) => {
+      if (!ids.includes(id)) ids.push(id)
+      return [type, ids.indexOf(id), source?.args?.path ?? source?.function_id ?? ''].join(' ')
+    }))
+    const take = (link, id) => link.send({ type: 'observeresult', id, state: 'pending' })
+    const fail = (link, id, code, message) => link.send({ type: 'observerstatechanged', id, state: 'error', reason: { code, message }, fires: 0 })
+    /** Changes a file, waits until its old observer is gone, and returns the id of the new one. */
+    const change = async (link, name, text) => {
+      const from = link.messages.length
+      const old = asked(link, 'unobserve').length
+      writeFileSync(join(dir, name), text)
+      const gone = await waitFor(() => asked(link, 'unobserve')[old], 3000)
+      const { id } = asked(link).at(-1)
+      take(link, id)
+      link.send({ type: 'observerstatechanged', id: gone.id, state: 'disposed', reason: { code: 'UNOBSERVED', message: 'disposed' }, fires: 0 })
+      note(link, from)
+      return id
+    }
+    try {
+      const first = await fake.link(0)
+      asked(first).forEach(({ id }) => take(first, id))
+      note(first, 0)
+      fail(first, await change(first, 'page.js', 'one'), 'UI_ASSET_FETCH_FAILED', 'no "content"')
+      await change(first, 'page.js', 'two')
+      const style = await change(first, 'styles.css', 'a {}')
+      fail(first, style, 'UI_ASSET_SUPERSEDED', 'later')
+      await sleep(300)
+      first.ws.terminate()
+
+      const second = await fake.link(1)
+      await waitFor(() => asked(second).length === 3, 5000)
+      note(second, 0)
+      // An observer that the engine refuses is not sent again.
+      for (const { id } of asked(second)) {
+        if (id !== style) take(second, id)
+        else second.send({ type: 'observeresult', id, state: 'error', error: { code: 'FORBIDDEN', message: 'not you' } })
+      }
+      await sleep(300)
+      second.ws.terminate()
+
+      const third = await fake.link(2)
+      await waitFor(() => asked(third).length >= 2, 5000)
+      await sleep(300)
+      note(third, 0)
+      const said = ['observing console ui asset', 'ui asset observed afresh', 'console ui asset', 'console ui asset rejected.*UI_ASSET_FETCH_FAILED.*no .*content', 'FORBIDDEN.*not you', 'SUPERSEDED']
+      return { seen, lines: said.map((text) => [text, worker.logs.match(new RegExp(text, 'g'))?.length ?? 0]) }
+    } catch (error) {
+      error.message += '\n--- worker log\n' + worker.logs
+      throw error
+    } finally {
+      await worker.stop('SIGKILL')
+      fake.close()
+    }
+  }
+  const [rust, blood] = await Promise.all([startRust, startBlood].map(run))
+  assert.deepEqual(rust.seen, [
+    ['observe 0 state/styles.css', 'observe 1 state/page.js', 'observe 2 configuration::on-updated'],
+    ['observe 3 state/page.js', 'unobserve 1 '],
+    ['observe 4 state/page.js', 'unobserve 3 '],
+    ['observe 5 state/styles.css', 'unobserve 0 '],
+    ['observe 2 configuration::on-updated', 'observe 4 state/page.js', 'observe 5 state/styles.css'],
+    ['observe 2 configuration::on-updated', 'observe 4 state/page.js'],
+  ])
+  assert.deepEqual(rust.lines.map(([, count]) => count), [2, 3, 4, 1, 1, 0])
+  assert.deepEqual(blood, rust)
+})
+
+test('nobody waits for the folder of the page', async () => {
+  const dir = tempDir()
+  const file = join(dir, 'page.js')
+  await withWorker({ env: { III_STATE_UI_WATCH: dir } }, async (worker) => {
+    try {
+      // To read this file is to wait until somebody writes.
+      assert.equal(spawnSync('mkfifo', [file]).status, 0)
+      await sleep(1500)
+      const from = Date.now()
+      for (let i = 0; i < 100; i++) await call('set', { scope: 's', key: 'k', value: i })
+      assert.ok(Date.now() - from < 1000, Date.now() - from + ' ms')
+      // This fails when nobody reads.
+      const pipe = openSync(file, constants.O_WRONLY | constants.O_NONBLOCK)
+      writeSync(pipe, 'late')
+      closeSync(pipe)
+      rmSync(file)
+      await waitFor(async () => (await asset('blood')).content === 'late', 3000)
+    } catch (error) {
+      // It may wait for the file.
+      worker.proc.kill('SIGKILL')
+      throw error
+    }
+  })
+})
+
 test('refuses the redis adapter', async () => {
   const seed = { adapter: { name: 'redis', config: { redis_url: 'redis://127.0.0.1:1' } } }
   const worker = startBlood({ url: engine.url, configName: 'redis', seed })
@@ -1145,8 +1391,8 @@ test('uses the connection variables', async () => {
         const { data } = messages.find(({ function_id }) => function_id === 'engine::workers::register')
         assert.equal(data.pid, worker.proc.pid)
         for (const name of ['host', 'sec-websocket-key']) delete headers[name]
-        const { id, ...observer } = messages.at(-1)
-        return { headers, data: { ...data, pid: 0 }, observer }
+        const observers = messages.filter(({ type }) => type === 'observe').map(({ id, ...observer }) => observer)
+        return { headers, data: { ...data, pid: 0 }, observers }
       } finally {
         await worker.stop('SIGKILL')
         fake.close()
@@ -1160,8 +1406,8 @@ test('uses the connection variables', async () => {
     const { telemetry, ...data } = rust.data
     const features = data.features.filter((feature) => feature !== 'local-dispatch.v1')
     assert.deepEqual(blood.data, { ...data, runtime: 'blood', features })
-    assert.equal(rust.observer.target.namespace, env.III_NAMESPACE?.trim() || undefined)
-    assert.deepEqual(blood.observer, rust.observer)
+    assert.deepEqual(rust.observers.map(({ target }) => target.namespace), Array(3).fill(env.III_NAMESPACE?.trim() || undefined))
+    assert.deepEqual(blood.observers, rust.observers)
   }
 })
 

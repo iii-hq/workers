@@ -20,6 +20,8 @@ pub enum Event {
     Observed { function_id: str, ids: Vec<str> }
     ObserverAdded { function_id: str, id: str }
     ObserverRemoved { function_id: str, id: str }
+    /// An observer that we want is in error.
+    ObserverFailed { id: str, code: str, message: str }
     /// The wait ended with nothing to do.
     Idle
     /// The connection is gone; connect again.
@@ -43,6 +45,8 @@ pub linear struct Session {
     /// What came while call_and_wait waited for its answer.
     priv early: std.VecDeque<Event>
     priv observers: Vec<state_blood.wire.Wanted>
+    /// The observers that ended and that the engine does not know to have ended.
+    priv ended: Vec<str>
     /// What the engine of this connection can do. false until it has said so.
     priv v1: bool
     priv v2: bool
@@ -76,6 +80,7 @@ pub fn Session.new(move cfg: Config) -> Session {
         held: std.VecDeque.new(),
         early: std.VecDeque.new(),
         observers: [],
+        ended: [],
         v1: false,
         v2: false,
         refused: false,
@@ -100,6 +105,15 @@ pub fn Session.observe(mut s: Session, move wanted: state_blood.wire.Wanted)
     // If it does not go out, the connection is lost, and the next one gets it.
     if s.v1 { let _ = s.send(wanted.message) }
     s.observers.push(move wanted)
+}
+
+/// Ends this observer. If the engine does not hear of it now, it does on the next connection: it keeps the
+/// observers of a worker that comes back.
+pub fn Session.unobserve(mut s: Session, id: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let before = s.observers.len()
+    s.observers.retain({ wanted => wanted.id != id })
+    if s.observers.len() == before { return }
+    if !s.v1 || !s.send(state_blood.wire.unobserve(id)) { s.ended.push(id.clone()) }
 }
 
 /// Tries once. Not to be called before retry_at. The engine takes the worker over from the lost
@@ -279,7 +293,9 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
             s.reattach_token = move reattach_token
             s.v1 = v1
             s.v2 = v2
+            let ended = std.mem.take(mut s.ended)
             if v1 {
+                for id in ended { if !s.send(state_blood.wire.unobserve(id)) { s.ended.push(id.clone()) } }
                 let texts = [wanted.message.clone() for wanted in s.observers]
                 for text in texts { let _ = s.send(text) }
             }
@@ -303,6 +319,11 @@ priv fn Session.act_on(mut s: Session, text: str) -> Option<Event>
         },
         .ObserverRemoved { function_id, id } => {
             return .Some(Event.ObserverRemoved { function_id: move function_id, id: move id })
+        },
+        .ObserverFailed { id, code, message, refused } => {
+            // As in the Rust SDK, what the engine refused is not sent again.
+            if refused { s.observers.retain({ wanted => wanted.id != id }) }
+            return .Some(Event.ObserverFailed { id: move id, code: move code, message: move message })
         },
         .Ignored => {},
     }

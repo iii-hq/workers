@@ -25,7 +25,8 @@ pub struct Granted { pub reply: state_blood.canon.Json, pub claimed: bool, pub n
 
 /// Runs one function. What it writes stays written even when its reply is too long to send, as in
 /// the Rust worker. Two functions wait for the engine and are not here: state::claim-namespace, see
-/// claim_request and claim, and state::on-config-change, see reload_request.
+/// claim_request and claim, and state::on-config-change, see reload_request. Nor is state::ui-content, which
+/// has nothing to do with the store: see ui_content.
 pub fn dispatch(
     mut s: state_blood.store.Store,
     function_id: str,
@@ -117,6 +118,22 @@ pub fn claim(
 pub fn reload_request(mut invoke: state_blood.wire.Invoke) fails { HandlerError } {
     let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
     try { let _ = state_blood.input.read(move data, "ConfigChangeRequest", [])? } catch { e => fail malformed(e.why) }
+}
+
+/// The file of the page that state::ui-content is asked for.
+pub fn ui_content(mut invoke: state_blood.wire.Invoke, assets: [state_blood.ui.Asset]) -> state_blood.canon.Json
+    fails { HandlerError }
+{
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    let path = try {
+        let slots = state_blood.input.read(move data, "UiContentInput", [state_blood.input.required("path", .Text)])?
+        state_blood.input.text(taken(mut slots, 0))?
+    } catch { e => fail malformed(e.why) }
+    let at = assets.find_index({ a => a.path() == path }) ?? fail refused(state_blood.ui.unknown_path(path))
+    let out: str = "{"
+    put(mut out, "content", text(assets[at].text))
+    put(mut out, "content_type", text(assets[at].content_type))
+    closed(move out)
 }
 
 /// The error of a durable call whose save failed. What the call wrote stays in memory.

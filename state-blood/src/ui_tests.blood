@@ -1,32 +1,55 @@
-/// The page of the iii console, as the Rust worker serves it (state/src/ui.rs).
+/// The page of the iii console, as the Rust worker serves it (state/src/ui.rs, crates/console-ui).
 namespace state_blood
 
-test "serves the page script" {
-    let .Some((content, content_type)) = ui.content("state/page.js") else { assert false }
-    assert content_type == "text/javascript; charset=utf-8"
-    assert content.contains("export")
-}
-
-test "serves the stylesheet, scoped to the worker" {
-    let .Some((content, content_type)) = ui.content("state/styles.css") else { assert false }
-    assert content_type == "text/css; charset=utf-8"
+test "has the stylesheet and then the page script" {
+    let assets = ui.assets()
+    assert [a.path() for a in assets] == ["state/styles.css", "state/page.js"]
+    assert [a.kind.clone() for a in assets] == ["style", "script"]
+    assert [a.content_type.clone() for a in assets] == ["text/css; charset=utf-8", "text/javascript; charset=utf-8"]
     // esbuild prints the attribute selector without quotes when it minifies.
-    assert content.contains(r#"[data-iii-ui="state"]"#) || content.contains("[data-iii-ui=state]")
+    assert assets[0].text.contains(r#"[data-iii-ui="state"]"#) || assets[0].text.contains("[data-iii-ui=state]")
+    assert assets[1].text.contains("export")
 }
 
-test "serves nothing for another path" {
-    for path in ["state/nope.js", "page.js", "/state/page.js", ""] { assert ui.content(path) is .None }
+test "serves a file of the page, or says which ones there are" {
+    let assets = ui.assets()
+    assets[1].text = "a \"b\""
+    assert content(assets, r#"{"path":"state/page.js","_caller_worker_id":"w"}"#)? == r##"{"content":"a \"b\"","content_type":"text/javascript; charset=utf-8"}"##
+    assert content(assets, r#"{"path":"state/styles.css"}"#)?.ends_with(r#","content_type":"text/css; charset=utf-8"}"#)
+    for path in ["state/nope.js", "page.js", ""] {
+        assert content(assets, "{\"path\":\"$path\"}")? == "invocation_failed handler error: UNKNOWN_UI_ASSET: '$path' is not one of this worker's ui assets (expected one of: state/page.js, state/styles.css)"
+    }
+    assert content(assets, "{}")? == "invocation_failed serialization error: missing field `path`"
+    assert content(assets, "null")? == "invocation_failed serialization error: invalid type: null, expected struct UiContentInput"
+    assert content(assets, r#"{"path":1}"#)? == "invocation_failed serialization error: invalid type: integer `1`, expected a string"
 }
 
-test "names the known paths for an unknown one" {
-    assert ui.unknown_path("state/nope.js") == "UNKNOWN_UI_ASSET: 'state/nope.js' is not one of this worker's ui assets (expected one of: state/page.js, state/styles.css)"
+/// The reply of state::ui-content to this input, or its error.
+priv fn content(assets: [ui.Asset], data: str) -> str fails { canon.BadJson, std.NotFound } {
+    let invoke = received("{\"type\":\"invokefunction\",\"function_id\":\"state::ui-content\",\"data\":$data}")?
+    try { handlers.ui_content(mut invoke, assets)?.text } catch { e => "${e.code} ${e.message}" }
 }
 
-test "describes the content function as internal" {
-    let f = specs.ui_content()
-    assert f.id == "state::ui-content"
-    assert canon.parse(std.bytes.of_str(f.request_format))?.is_object()
-    assert canon.parse(std.bytes.of_str(f.response_format))?.is_object()
-    assert f.metadata is .Some(m) && m == r#"{"internal":true}"#
-    assert !f.r#private
+test "the variable names the folder, a file in it, or nothing" {
+    for off in ["", "0", "false", "FALSE"] { assert ui.watch_dir(off) is .None }
+    for on in ["1", "true", "True"] { assert ui.watch_dir(on) == .Some("ui/dist") }
+    assert ui.watch_dir("build/out") == .Some("build/out")
+    assert ui.watch_dir("/build/out/page.js") == .Some("/build/out")
+    assert ui.watch_dir("page.js") == .Some("")
+    assert ui.watch_dir("build.js/out") == .Some("build.js/out")
+}
+
+test "finds the files that are whole" {
+    provide { std.sys.MemFs } {
+        assert ui.look("/d").is_empty()
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/page.js", b"one")?
+        std.sys.Fs.write("/d/other.js", b"other")?
+        assert ui.look("/d") == [("page.js", "one")]
+        // Half of a character.
+        std.sys.Fs.write("/d/styles.css", b"a \xc3")?
+        assert ui.look("/d") == [("page.js", "one")]
+        std.sys.Fs.write("/d/styles.css", b"")?
+        assert ui.look("/d") == [("styles.css", ""), ("page.js", "one")]
+    }
 }

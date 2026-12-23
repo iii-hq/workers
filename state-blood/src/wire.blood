@@ -51,6 +51,8 @@ pub enum Inbound {
     /// One observer more, with this id.
     ObserverAdded { function_id: str, ns: Option<str>, revision: u64, id: str }
     ObserverRemoved { function_id: str, id: str }
+    /// An observer that this worker wants is in error. refused: the engine does not have it.
+    ObserverFailed { id: str, code: str, message: str, refused: bool }
     Ignored
 }
 
@@ -120,6 +122,8 @@ pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } 
             let id = text_of(m, "id") ?? return Inbound.Ignored
             Inbound.ObserverRemoved { function_id: move function_id, id: move id }
         },
+        "observeresult" => failed_observer(m, "error", true),
+        "observerstatechanged" => failed_observer(m, "reason", false),
         _ => Inbound.Ignored,
     }
 }
@@ -205,6 +209,9 @@ pub fn observe(
     out.push("}}")
     out
 }
+
+/// Ends an observer that observe made.
+pub fn unobserve(id: str) -> str { "{\"type\":\"unobserve\",\"id\":${std.json.encode(id)}}" }
 
 /// Accepts an observer of one of our functions. The engine sends it nothing before this.
 pub fn observer_ack(function_id: str, ns: Option<str>, id: str, revision: u64) -> str {
@@ -335,6 +342,19 @@ priv fn texts_of(m: std.json.Value, name: str) -> Vec<str> {
 priv fn caller_of(m: std.json.Value) -> Option<Caller> {
     let raw = value_of(m, "caller") ?? return .None
     .Some(Caller { worker_id: text_of(raw, "worker_id"), function_id: text_of(raw, "function_id"), raw: move raw })
+}
+
+/// What the engine says about an observer of ours, if that is an error. why is the member that explains it.
+priv fn failed_observer(m: std.json.Value, why: str, refused: bool) -> Inbound {
+    let id = text_of(m, "id") ?? return Inbound.Ignored
+    if text_of(m, "state") != .Some("error") { return Inbound.Ignored }
+    let reason = value_of(m, why) ?? std.json.Value.Null
+    Inbound.ObserverFailed {
+        id: move id,
+        code: text_of(reason, "code") ?? "OBSERVER_ERROR",
+        message: text_of(reason, "message") ?? "",
+        refused,
+    }
 }
 
 priv fn reply_of(m: std.json.Value) -> Reply {

@@ -129,6 +129,34 @@ test "says on each connection what it observes" {
     }
 }
 
+test "an observer that ended or that the engine refused does not come back" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let engine = fork { answer_calls(listener, 2, "observe.v1") }
+            defer engine.join_ok()
+            let s = new_session(port)
+            defer session.Session.close(move s)
+            for id in ["o1", "o2", "o3", "o4"] { s.observe(wanted(id)) }
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            s.unobserve("o1")
+            s.unobserve("other")
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"o1 o2 o3 o4 -o1\""
+            assert said(s.call_and_wait("t::deny", kept("\"o2\"")?, 5_000)) == "ok 1"
+            assert happened(s.next(0)) == "failed o2 FORBIDDEN: no"
+            provide { std.sys.Stdio.Capture } {
+                assert said(s.call_and_wait("t::leave", kept("1")?, 500)) == "timed out"
+            }
+            // Without a connection it waits, and goes before the others.
+            s.unobserve("o3")
+            assert said(s.call_and_wait("t::echo", kept("1")?, 5_000)) == "ok 1"
+            assert said(s.call_and_wait("t::observed", kept("1")?, 5_000)) == "ok \"-o3 o4\""
+        }
+    }
+}
+
 test "says nothing of observers to an engine without them" {
     provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
         let listener = listen()?
@@ -202,6 +230,7 @@ priv fn happened(event: session.Event) -> str {
         .Observed { function_id, ids } => "observed $function_id ${std.text.join(ids, " ")}",
         .ObserverAdded { function_id, id } => "added $function_id $id",
         .ObserverRemoved { function_id, id } => "removed $function_id $id",
+        .ObserverFailed { id, code, message } => "failed $id $code: $message",
         .Idle => "idle",
         .Lost { why } => "lost: $why",
         .Fatal { code } => "fatal: $code",
@@ -241,7 +270,8 @@ priv fn answer_calls(listener: std.os.Fd, connections: u64, feature: str) needs 
 /// An engine that knows what to do from the name of the function. "t::echo" gives the data back,
 /// "t::fail" fails, "t::quiet" does not answer, "t::busy" answers the quiet one and makes a call before it
 /// gives the data back, "t::first" tells the type of the first message, "t::observed" the ids of the
-/// observers, "t::refuse" refuses the worker, "t::leave" ends the connection.
+/// observers and, with a -, of those that ended, "t::deny" refuses the observer with this id, "t::refuse"
+/// refuses the worker, "t::leave" ends the connection.
 priv fn answer_one_client(listener: std.os.Fd, feature: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed, canon.BadJson, std.NotFound }
@@ -264,6 +294,7 @@ priv fn answer_one_client(listener: std.os.Fd, feature: str)
             let m = canon.parse(frame.payload)?
             let kind = m.get("type")?.as_str() ?? ""
             if kind == "observe" { observers.push(m.get("id")?.as_str() ?? "") }
+            if kind == "unobserve" { observers.push("-${m.get("id")?.as_str() ?? ""}") }
             if first.len() == 0 { first = kind }
             if (try m.get("invocation_id")) is .Err(_) { continue }
             let id = m.get("invocation_id")?.encode()
@@ -280,6 +311,10 @@ priv fn answer_one_client(listener: std.os.Fd, feature: str)
                 },
                 "t::first" => push_answer(mut out, id, "\"result\":\"$first\""),
                 "t::observed" => push_answer(mut out, id, "\"result\":\"${std.text.join(observers, " ")}\""),
+                "t::deny" => {
+                    push_text(mut out, "{\"type\":\"observeresult\",\"id\":$data,\"state\":\"error\",\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"no\"}}")
+                    push_answer(mut out, id, "\"result\":1")
+                },
                 "t::refuse" => push_text(mut out, r#"{"type":"registrationrejected","code":"C"}"#),
                 "t::leave" => return,
                 _ => {},

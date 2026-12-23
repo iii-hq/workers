@@ -53,7 +53,7 @@ export async function waitFor(fn, ms) {
 }
 
 // What the workers read from the environment. Only a test may give these.
-const VARIABLES = ['NAMESPACE', 'WORKER_NAME', 'TOKEN', 'ISOLATION', 'CONFIG_NAME', 'COMPOSE_DIR'].map((name) => 'III_' + name)
+const VARIABLES = ['NAMESPACE', 'WORKER_NAME', 'TOKEN', 'ISOLATION', 'CONFIG_NAME', 'COMPOSE_DIR', 'STATE_UI_WATCH'].map((name) => 'III_' + name)
 
 /** The environment of a process: ours, without what a worker reads, and then the variables of the test. */
 export function childEnv(variables = {}) {

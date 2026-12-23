@@ -66,6 +66,7 @@ priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -
         saver: saver.Saver.new(),
         calls: calls.Calls.new(),
         reloads: Reloads { calls: std.VecDeque.new(), attempt: 0, again_at: .None },
+        assets: ui.assets(),
         held: [],
         tickets: 0,
     }

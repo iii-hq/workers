@@ -33,6 +33,7 @@ priv struct Worker {
     saver: saver.Saver
     calls: calls.Calls
     reloads: Reloads
+    assets: Vec<ui.Asset>
     held: Vec<Held>
     tickets: u64
 }
@@ -97,25 +98,36 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     // These before the public ones: who sees that we serve can reach its private scopes too.
     for prefix in w.claims.prefixes() { functions.append_move(specs.accessors(prefix)) }
     functions.append_move(specs.public())
+    functions.push(specs.ui_content())
     functions.push(specs.on_config_change())
     link.register(move functions)
+    offer_page(mut w, mut link)
     follow_settings(mut link, w.entry)
+    let folder = ui.watch_dir(std.sys.Env.var("III_STATE_UI_WATCH") ?? "")
+    if folder is .Some(path) { note("ui watch enabled — hot reload on rebuild: $path") }
     let dir = w.kv.dir.clone()
     let jobs: std.sync.Channel<saver.Job> = std.sync.Channel.new(1)
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
+    let stop = std.sync.WaitFlag.new()
+    let found: std.sync.Channel<Vec<(str, str)>> = std.sync.Channel.new(1)
     let (end, failed) = scope {
         let writing = fork { saver.run(jobs, dones, dir) }
+        let watching = fork { if folder is .Some(path) { ui.watch(path, stop, found) } }
         let writer = Writer { jobs, dones }
-        let end = serve(mut w, move link, signals, writer)
+        let end = serve(mut w, move link, signals, writer, found)
         marker.remove(mark)
         // The connection is closed, so no call can change the store after this save. The signals stay
         // ours until it ends: a second Ctrl+C must not cut it.
         let failed = save_rest(mut w, writer)
         // The thread waits for a job, and only this ends the wait.
         std.sync.Channel.close(jobs)
+        stop.notify_all()
         writing.join_ok()
+        watching.join_ok()
         (end, failed)
     }
+    std.sync.WaitFlag.close(move stop)
+    std.sync.Channel.release(move found)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move dones)
     try { std.sys.Signals.close(move signals)? } catch { _ => {} }
@@ -123,12 +135,18 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
 
-priv fn serve(mut w: Worker, move link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> End
+priv fn serve(
+    mut w: Worker,
+    move link: session.Session,
+    signals: std.sys.SignalWatcher,
+    writer: Writer,
+    found: std.sync.Channel<Vec<(str, str)>>,
+) -> End
     needs { std.sys.Host, http.HostLookup }
 {
     defer session.Session.close(move link)
     loop {
-        if talk(mut w, mut link, signals, writer) is .Some(end) { return end }
+        if talk(mut w, mut link, signals, writer, found) is .Some(end) { return end }
         if !connect(mut w, mut link, signals, writer) { return End.Stopped }
     }
 }
@@ -155,17 +173,25 @@ priv fn connect(mut w: Worker, mut link: session.Session, signals: std.sys.Signa
 }
 
 /// Answers calls until the connection ends. .None means connect again.
-priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWatcher, writer: Writer) -> Option<End>
+priv fn talk(
+    mut w: Worker,
+    mut link: session.Session,
+    signals: std.sys.SignalWatcher,
+    writer: Writer,
+    found: std.sync.Channel<Vec<(str, str)>>,
+) -> Option<End>
     needs { std.sys.Host }
 {
     loop {
         save(mut w, mut link, writer)
         give_up(mut w, mut link)
         reload_again(mut w, mut link)
+        refresh_page(mut w, mut link, found)
         if stopped(signals, 0) { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
             .Call(invoke) if invoke.function_id == claims.CLAIM => begin_claim(mut w, mut link, move invoke),
             .Call(invoke) if invoke.function_id == specs.ON_CONFIG_CHANGE => begin_reload(mut w, mut link, move invoke),
+            .Call(invoke) if invoke.function_id == specs.UI_CONTENT => serve_file(w, mut link, move invoke),
             .Call(invoke) => {
                 let (reply, change) = answer(mut w, mut invoke, link.v2())
                 if change is .Some(c) { link.emit(specs.ON_CHANGED, handlers.event(c), invoke) }
@@ -183,6 +209,7 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
             .ObserverRemoved { function_id, id } => {
                 if function_id == specs.ON_CHANGED { w.watchers.removed(id) }
             },
+            .ObserverFailed { id, code, message } => refused_file(w, id, code, message),
             .Idle => {},
             .Lost { why } => {
                 note("lost the connection: $why")
