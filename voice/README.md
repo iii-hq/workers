@@ -869,24 +869,35 @@ or the dictation goes as it was said:
 - **What may come:** a word written right, an article or a preposition, a name
   or term from `hints`, and digits and signs for what you said: "R$ 250", "10%",
   "12:30", "1,5 GB", "23/12". No other new word.
-- **What must stay:** every number, path, flag and identifier, the order of the
+- **Numbers, amounts, dates and times** are the ones you said, with their
+  fraction and their unit: "um vírgula cinco por cento" is "1,5%" and never
+  "15%", and half an hour, two weeks, March, Thursday or eight in the morning
+  become no other. What cannot be told, like "três e cinquenta" for "3,50"
+  without the currency, goes as you said it.
+- **What must stay:** every path, flag and identifier, the order of the
   words, and the question when it was one. So must a "no" that you did not take
   back, "nobody", "never", "without", "stop", "avoid", "maybe", "almost" and
   their opposites, and none of them may appear that you did not say: "nobody
-  approved it" does not become "somebody approved it", nor "disable" "enable",
-  nor Friday another day, nor March another month.
+  approved it" does not become "somebody approved it", nor "disable" "enable".
 - **Fewer than four words are not cleaned at all.** There is nothing to compare
   a rewrite of "delete it" with.
 
-It compares words and does not understand them. What it is
-known to let through:
+It compares words and does not understand them: it is a net, and a net has
+holes. What it is known to let through:
 
-- a name or a word that looks like yours: "Marcelo" where you said "Marcos", "a
-  Paula" where you said "o Paulo", "assassinado" where you said "assinado",
-  "commits" where you said "commit";
+- the opposite, by a word that is not on its lists: "passou" where you said
+  "falhou", "permitido" where you said "proibido", "release" where you said
+  "hold the release", or "larga de" and "chega de" left out;
+- how sure or how many: "I guess", "parece que", "at least", "no máximo", "mal",
+  "só" or "just" left out, "it is" where you said "it might be", "muitos" where
+  you said "poucos";
+- a name or a word that looks like yours: "Marcelo" where you said "Marcos",
+  "Juliana" where you said "Júlia", "a Paula" where you said "o Paulo",
+  "assassinado" where you said "assinado", "commits" where you said "commit";
 - who does it, when nothing else changes: "we should call them" where you said
-  "they should call us";
-- "will send" where you said "already sent", and "só" or "just" left out;
+  "they should call us", "you will" where you said "I will", "devemos à Norte"
+  where you said "a Norte nos deve";
+- "will send" where you said "already sent";
 - a request turned into a heading: "Resumo do contrato em duas linhas" where you
   said "faz um resumo do contrato em duas linhas";
 - a word changed or a few left out in a long dictation, and something lost near

@@ -1,14 +1,16 @@
-//! A loopback engine: it keeps the configuration and answers what a test
-//! says.
+//! A loopback engine: it keeps the configuration, answers what a test says and
+//! calls who observes.
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 /// What the engine answers, and what it was asked.
@@ -17,6 +19,15 @@ pub struct Bus {
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
+    /// An engine that has started again has the configuration without its
+    /// schema.
+    lost_the_schema: Mutex<bool>,
+    registered: Mutex<HashSet<String>>,
+    /// Who is called for what: the function observed, and the target.
+    observers: Mutex<HashSet<(String, String)>>,
+    answered: Mutex<HashMap<String, Value>>,
+    /// Frames for the workers. `None` ends their connections.
+    to_workers: broadcast::Sender<Option<Value>>,
 }
 
 impl Bus {
@@ -31,12 +42,72 @@ impl Bus {
         of.map(|(_, payload)| payload.clone()).collect()
     }
 
+    pub fn is_registered(&self, function_id: &str) -> bool {
+        self.registered.lock().unwrap().contains(function_id)
+    }
+
+    /// Whether somebody observes `function_id`.
+    pub fn observes(&self, function_id: &str) -> bool {
+        let observers = self.observers.lock().unwrap();
+        observers.iter().any(|(source, _)| source == function_id)
+    }
+
+    /// Ends every connection, and is a new engine for whoever comes back.
+    pub fn start_again(&self) {
+        *self.lost_the_schema.lock().unwrap() = true;
+        self.registered.lock().unwrap().clear();
+        self.observers.lock().unwrap().clear();
+        let _ = self.to_workers.send(None);
+    }
+
+    /// Calls a worker's function as `caller`, and gives the whole answer.
+    pub async fn call_as(&self, caller: Value, function_id: &str, data: Value) -> Value {
+        let id = uuid::Uuid::new_v4().to_string();
+        let frame = json!({
+            "type": "invokefunction",
+            "invocation_id": id,
+            "function_id": function_id,
+            "data": data,
+            "caller": caller,
+        });
+        self.to_workers.send(Some(frame)).unwrap();
+        for _ in 0..1_000 {
+            if let Some(answer) = self.answered.lock().unwrap().remove(&id) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{function_id} never answered");
+    }
+
+    /// `function_id` was called with `event`: whoever observes it hears so.
+    /// Answers how many do.
+    pub async fn happened(&self, function_id: &str, event: Value) -> usize {
+        let observers = self.observers.lock().unwrap().clone();
+        let targets = observers.iter().filter(|(source, _)| source == function_id);
+        let mut heard = 0;
+        for (_, target) in targets {
+            let activation = json!({ "input": event, "output": event });
+            self.call_as(Value::Null, target, activation).await;
+            heard += 1;
+        }
+        heard
+    }
+
     fn reply(&self, function_id: &str, data: &Value) -> Result<Value, Value> {
         let mut asked = self.asked.lock().unwrap();
         asked.push((function_id.to_string(), data.clone()));
         let mut configuration = self.configuration.lock().unwrap();
+        let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
         match function_id {
             "configuration::get" => Ok(json!({ "value": *configuration })),
+            "configuration::ensure" => {
+                *lost_the_schema = false;
+                Ok(json!({ "ok": true }))
+            }
+            "configuration::set" if *lost_the_schema => {
+                Err(json!({ "code": "SCHEMA_UNAVAILABLE", "message": "no schema yet" }))
+            }
             "configuration::set" => {
                 *configuration = data["value"].clone();
                 Ok(json!({ "ok": true }))
@@ -55,6 +126,11 @@ impl Bus {
             configuration: Mutex::new(configuration),
             answers: Mutex::default(),
             asked: Mutex::default(),
+            lost_the_schema: Mutex::default(),
+            registered: Mutex::default(),
+            observers: Mutex::default(),
+            answered: Mutex::default(),
+            to_workers: broadcast::channel(64).0,
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -65,33 +141,71 @@ impl Bus {
     async fn serve(self: Arc<Self>, listener: TcpListener) {
         while let Ok((tcp, _)) = listener.accept().await {
             let bus = self.clone();
+            let mut to_worker = self.to_workers.subscribe();
             tokio::spawn(async move {
                 let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
                     return;
                 };
-                let hello = json!({ "type": "workerregistered", "worker_id": "voice-test" });
+                let hello = json!({
+                    "type": "workerregistered",
+                    "worker_id": "voice-test",
+                    "features": ["observe.v1", "observe.v2"],
+                });
                 let _ = ws.send(WsMessage::Text(hello.to_string().into())).await;
-                while let Some(Ok(message)) = ws.next().await {
+                loop {
+                    let message = tokio::select! {
+                        frame = to_worker.recv() => {
+                            let Ok(Some(frame)) = frame else { return };
+                            let _ = ws.send(WsMessage::Text(frame.to_string().into())).await;
+                            continue;
+                        }
+                        message = ws.next() => message,
+                    };
+                    let Some(Ok(message)) = message else { return };
                     let WsMessage::Text(text) = message else {
                         continue;
                     };
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
-                    if frame["type"] != "invokefunction" || !frame["invocation_id"].is_string() {
-                        continue;
+                    if let Some(answer) = bus.take(&frame) {
+                        let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                     }
-                    let function_id = frame["function_id"].as_str().unwrap_or_default();
-                    let mut answer = json!({
-                        "type": "invocationresult",
-                        "invocation_id": frame["invocation_id"],
-                        "function_id": function_id,
-                    });
-                    match bus.reply(function_id, &frame["data"]) {
-                        Ok(result) => answer["result"] = result,
-                        Err(error) => answer["error"] = error,
-                    }
-                    let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                 }
             });
         }
+    }
+
+    /// Takes a worker's frame, and gives the answer to a call.
+    fn take(&self, frame: &Value) -> Option<Value> {
+        let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        match frame["type"].as_str()? {
+            "registerfunction" => {
+                let mut registered = self.registered.lock().unwrap();
+                registered.insert(word(&frame["id"]));
+            }
+            "observe" => {
+                let of = |side: &str| word(&frame[side]["function_id"]);
+                let mut observers = self.observers.lock().unwrap();
+                observers.insert((of("source"), of("target")));
+            }
+            "invocationresult" => {
+                let mut answered = self.answered.lock().unwrap();
+                answered.insert(word(&frame["invocation_id"]), frame.clone());
+            }
+            "invokefunction" if frame["invocation_id"].is_string() => {
+                let function_id = word(&frame["function_id"]);
+                let mut answer = json!({
+                    "type": "invocationresult",
+                    "invocation_id": frame["invocation_id"],
+                    "function_id": function_id,
+                });
+                match self.reply(&function_id, &frame["data"]) {
+                    Ok(result) => answer["result"] = result,
+                    Err(error) => answer["error"] = error,
+                }
+                return Some(answer);
+            }
+            _ => {}
+        }
+        None
     }
 }

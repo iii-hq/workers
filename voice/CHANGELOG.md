@@ -25,3 +25,13 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+
+### Fixed
+
+- **The settings can be saved after the engine alone starts again.** The engine
+  keeps the settings and not their schema, so it refused every change until
+  Voice was started again too. Voice brings the schema as soon as it is back,
+  and reads the settings again.
+- **A cleaned dictation keeps its numbers.** "Um vírgula cinco por cento" could
+  come back as "15%", and half an hour, May or two weeks as another time or
+  date. What can't be told goes as it was said.

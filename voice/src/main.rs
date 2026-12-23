@@ -237,25 +237,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     look_at_the_yes(state.clone(), true).await;
     let reload_engine = engine.clone();
-    configuration::observe_config_changes(
-        &iii,
+    let on_reload: configuration::OnReload = Arc::new(move |cfg| {
+        // Another screen may have changed who listens or reads.
+        options.tell();
+        let engine = reload_engine.clone();
+        tokio::spawn(look_at_the_yes(state.clone(), false));
+        tokio::spawn(async move {
+            let now = LoadKey::from_config(&cfg);
+            if engine.live_key().await.is_some_and(|key| key != now) {
+                tracing::info!("speech model settings changed; the recognizer reloads on next use");
+                engine.invalidate().await;
+            }
+        });
+    });
+    configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    let returns = tokio::spawn(configuration::register_at_each_return(
+        iii.clone(),
+        seed,
         cell.clone(),
-        Arc::new(move |cfg| {
-            // Another screen may have changed who listens or reads.
-            options.tell();
-            let engine = reload_engine.clone();
-            tokio::spawn(look_at_the_yes(state.clone(), false));
-            tokio::spawn(async move {
-                let now = LoadKey::from_config(&cfg);
-                if engine.live_key().await.is_some_and(|key| key != now) {
-                    tracing::info!(
-                        "speech model settings changed; the recognizer reloads on next use"
-                    );
-                    engine.invalidate().await;
-                }
-            });
-        }),
-    );
+        on_reload,
+    ));
 
     tracing::info!(url = %cli.url, "voice worker ready");
 
@@ -263,6 +264,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     sweep.abort();
     unload.abort();
     leftovers.abort();
+    returns.abort();
     calls.stop_all().await;
     sessions.stop_all().await;
     speaker.stop(None).await;
