@@ -412,6 +412,17 @@ describe('on a computer', () => {
     expect(selected()).toBe(LETTERS[2].id)
   })
 
+  it('names the keys only where there surely is a keyboard', async () => {
+    const said: Record<string, unknown> = {}
+    for (const platform of ['android', 'ipados', 'macos', 'web'] as const) {
+      await triage({ queue: 'emails' }, undefined, { env: { ...wide.env, platform } })
+      said[platform] = host.prop('footer-part', 'text') ?? ''
+      expect(host.prop('footer-count', 'text')).toBe('41 messages')
+    }
+    const keys = '↑ ↓ move · Space picks · Shift ↓ picks as you go'
+    expect(said).toEqual({ android: '', ipados: '', macos: keys, web: keys })
+  })
+
   it('picks the ones that make sense, and puts them back together', async () => {
     await triage()
     expect(host.prop('pick-good', 'text')).toBe('Pick the 35 that haven’t expired')
