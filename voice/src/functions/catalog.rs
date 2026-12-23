@@ -6,7 +6,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::AppState;
+use super::{AppState, choices};
 use crate::events::EventKind;
 use crate::memory;
 use crate::models::{self, ModelSpec, Progress, ProgressSink};
@@ -243,6 +243,10 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
     let removed = spec.is_installed(&dir);
     models::remove(spec, &dir).await?;
     state.engine.invalidate().await;
+    if removed {
+        // Another screen still draws it as there.
+        choices::say_options(&state.emitter).await;
+    }
     Ok(RemoveResponse {
         id: spec.id.to_string(),
         removed,

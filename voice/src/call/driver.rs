@@ -21,10 +21,13 @@ use tokio::time::Instant;
 
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
+use crate::agreed::{self, Agreed};
+use crate::config::WorkerConfig;
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
+use crate::problem::Side;
 use crate::session::{self, Output, Session, Sessions, now_ms};
 use crate::speech_text::TextFormat;
 
@@ -402,6 +405,10 @@ pub struct Start {
     pub output_function_id: String,
     pub language: Option<String>,
     pub voice: Option<String>,
+    /// The settings it begins with.
+    pub cfg: Arc<WorkerConfig>,
+    /// Who the person said yes to.
+    pub agreed: Agreed,
     /// Said aloud when something begins to wait for a tap.
     pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
@@ -441,7 +448,13 @@ impl Calls {
         let (words, heard) = mpsc::unbounded_channel();
         let session = state
             .sessions
-            .open(Output::Reader(words), start.language.clone())
+            .open_with(
+                start.cfg.clone(),
+                Output::Reader(words),
+                start.language.clone(),
+                start.agreed.clone(),
+                None,
+            )
             .await?;
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
@@ -483,6 +496,8 @@ impl Calls {
             output_function_id: start.output_function_id,
             language: start.language,
             voice: start.voice,
+            reads: Mutex::new(start.cfg),
+            agreed: start.agreed,
         });
         tracing::info!(call_id = %id, "call started");
         let calls = Arc::downgrade(self);
@@ -1040,6 +1055,9 @@ struct Chat {
     output_function_id: String,
     language: Option<String>,
     voice: Option<String>,
+    /// The settings that read the sentence before.
+    reads: Mutex<Arc<WorkerConfig>>,
+    agreed: Agreed,
 }
 
 impl Chat {
@@ -1161,8 +1179,15 @@ impl World for Chat {
 
     async fn speak(&self, text: &str) -> Result<Sound, String> {
         let state = self.state.upgrade().ok_or("the worker is stopping")?;
+        let now = state.cfg.read().await.clone();
+        let cfg = {
+            let mut reads = self.reads.lock().await;
+            *reads = agreed::held_or(&self.iii, now, Side::Reading, &self.agreed, &reads).await;
+            reads.clone()
+        };
         let spoken = speak::for_call(
             &state,
+            cfg,
             speak::Request {
                 text: text.to_string(),
                 // Prose already.
@@ -2339,6 +2364,8 @@ mod tests {
             output_function_id: "app::call".into(),
             language: None,
             voice: None,
+            cfg: Arc::default(),
+            agreed: Agreed::default(),
             tap: None,
             most: 2,
         };

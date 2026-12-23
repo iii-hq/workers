@@ -4,6 +4,7 @@ while [ "$#" -gt 0 ]; do
         --model)
             case "$2" in
                 */slow.bin) exec /bin/sleep 20 ;;
+                */order.bin) sounds='{"text":"The order goes out today at nine."}' ;;
                 */sounds.bin) sounds='{"text":"[Music]"},{"text":"Go ahead."},{"text":"(door closes)"}' ;;
             esac
             shift
