@@ -136,10 +136,16 @@ scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
 
 Save a screen in the very moment the worker writes it, and nothing is lost: an
 edit is made again on what you saved, and a change that was made for an older
-version is refused. A whole new screen takes the place, and the bytes of yours
-stay in `objects/` until a day after the round. That is sure of tools that put
-a new file in the place of the old one, as most editors do. One that empties the
-file and writes it again can, once in hundreds of such moments, lose that save.
+version is refused. So is an edit that meets a program that never stops saving,
+after a few tries. A whole new screen takes the place, and the bytes of yours
+stay in `objects/` until a day after the round, also when the worker is killed
+right then: its next start says in the log which they are. What can't be kept
+there, over 8 MB or a folder, stays beside its place as `cart.html.found-…`.
+
+That is sure of tools that put a new file in the place of the old one, as most
+editors do, on a disk where two files can change places or one can have two
+names. A tool that empties the file and writes it again can lose the save of
+that instant, and so can any tool on a disk with neither, such as FAT.
 
 A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
@@ -227,9 +233,10 @@ The settings are the `canvas` entry of the engine's configuration, and in the
 iii app. All but the folder of the canvases take effect at once. A supervisor
 gives the entry another id in `III_CONFIG_NAME` (`config_name` in
 `worker-compose.yaml`). When that entry is another worker's, nothing is written
-in it, and this worker says so and doesn't start. The one called `canvas` is
-always this worker's, and it starts with it whatever is there: a setting with a
-value it can't use gets its default, and the log says which.
+in it, and this worker says so and doesn't start. The one called `canvas`, or
+`<namespace>-<container>` as compose calls it, is always this worker's, and it
+starts with it whatever is there: a setting with a value it can't use gets its
+default, and the log says which.
 
 | Setting | Default | |
 |---|---|---|
@@ -258,9 +265,14 @@ value it can't use gets its default, and the log says which.
   `always_ask: ["canvas::export", "canvas::notes::add"]` in them.
 - A conversation held to a folder draws from the pages and pictures in it, and
   exports into it. One that another conversation started is held to the folders
-  of both. **One that is held to no folder reads none of the disk by `path`**:
-  only what is in the canvas's own folder. It sends the bytes of anything else,
-  and its `canvas::export` waits for the person's yes.
+  of both. **By `path`, one that is held to no folder names only what is in the
+  canvas's own folder**, and sends the bytes of anything else. What is in that
+  folder counts as the canvas's, also a second name (a hard link) of a file
+  elsewhere: who can make one there can read that file anyway.
+- `canvas::export` with `to` writes in any folder the engine's user can, for a
+  conversation that isn't held to one, and says when a file is there already.
+  So the person is asked first, with the folder in the question, and it doesn't
+  pass in a pipe.
 - In a pipe or a batch of the `fp` worker only what reads a canvas passes: a
   step doesn't say who calls, and would be taken for the person.
 - `canvas::export` follows no link, at any level: a link in `to` is refused,

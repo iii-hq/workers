@@ -12,7 +12,11 @@ pub mod keep;
 pub mod layout;
 pub mod library;
 mod meanwhile;
+#[cfg(test)]
+mod meanwhile_tests;
 pub mod model;
+#[cfg(test)]
+mod moments;
 pub mod names;
 pub mod notes;
 pub mod objects;
@@ -407,22 +411,23 @@ impl<'a> Canvas<'a> {
             ));
         }
         self.room()?;
-        if text.trim().is_empty() {
-            self.dir.remove(&rel("agreed.md"))?;
-        } else {
-            let text = format!("{}\n", text.trim_end());
-            let was = objects::sha256(was.as_bytes());
-            let half = self.dir.half(&rel("agreed.md"), text.as_bytes())?;
-            if let Some(theirs) = half.over(Some(&was))?
-                // Letters nobody can read were read as something else.
-                && objects::sha256(String::from_utf8_lossy(&theirs.bytes).as_bytes()) != was
-            {
-                theirs.back(&objects::sha256(text.as_bytes()))?;
-                return Err(refuse(
-                    codes::CHANGED,
-                    "somebody saved agreed.md right now, and nothing was written: read it again, then change it",
-                ));
+        let place = rel("agreed.md");
+        let seen = objects::sha256(was.as_bytes());
+        let (theirs, ours) = match text.trim_end() {
+            "" => (self.dir.take(&place, Some(&seen))?, String::new()),
+            text => {
+                let text = format!("{text}\n");
+                let half = self.dir.half(&place, text.as_bytes())?;
+                (half.over(Some(&seen))?, objects::sha256(text.as_bytes()))
             }
+        };
+        // Letters nobody can read were read as something else.
+        if let Some(theirs) = theirs.filter(|now| String::from_utf8_lossy(&now.bytes) != was) {
+            self.give_back(theirs, &ours)?;
+            return Err(refuse(
+                codes::CHANGED,
+                "somebody saved agreed.md right now, and nothing was written: read it again, then change it",
+            ));
         }
         self.files_are_in();
         self.changed(What::Agreed);

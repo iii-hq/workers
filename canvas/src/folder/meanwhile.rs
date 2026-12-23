@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::dir::Theirs;
+use super::dir::{Theirs, parts_of};
 use super::model::{Board, Scene, Seen, Shown};
 use super::names::Rel;
 use super::sync::board_place;
@@ -58,7 +58,7 @@ impl Canvas<'_> {
         match objects::put(&self.dir, &bytes) {
             Ok(_) => Ok(bytes),
             Err(refusal) => {
-                theirs.back(ours)?;
+                self.give_back(theirs, ours)?;
                 Err(refusal)
             }
         }
@@ -77,6 +77,39 @@ impl Canvas<'_> {
     pub(super) fn clear(&self, place: &Rel, seen: Option<&str>) -> Res<Option<Vec<u8>>> {
         let theirs = self.dir.take(place, seen)?;
         theirs.map(|theirs| self.keep(theirs, "")).transpose()
+    }
+
+    /// Goes through what a crash left in hand in a folder where people save
+    /// too. What nobody else has is kept before it goes: a file with the bytes
+    /// of every version, a folder under a name beside its place.
+    pub(super) fn rescue(&self, folder: &str, before: i64) -> Res<usize> {
+        let mut gone = 0;
+        for half in self.dir.halves(folder, before)? {
+            let (_, place) = parts_of(&half);
+            // Beside the folders there is one file of theirs.
+            let is_ours = folder.is_empty() && !["", "agreed.md"].contains(&place);
+            match self.dir.half_left(folder, &half)? {
+                _ if is_ours => {}
+                Some(bytes) => {
+                    let sha = objects::sha256(&bytes);
+                    if !objects::has(&self.dir, &sha)? {
+                        objects::put(&self.dir, &bytes)?;
+                        tracing::warn!(
+                            canvas = %self.id,
+                            "this worker was stopped as it wrote {place} in {folder:?}: what was there, or was to be, \
+                             is kept in objects/{}/{}",
+                            &sha[..2],
+                            &sha[2..]
+                        );
+                    }
+                }
+                None if self.dir.leave_beside(folder, &half)?.is_some() => continue,
+                // A link: what it leads to is where it was.
+                None => {}
+            }
+            gone += usize::from(self.dir.remove_half(folder, &half)?);
+        }
+        Ok(gone)
     }
 
     /// What somebody saved as a screen of `was` is how that screen was: a

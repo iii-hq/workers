@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::names::{Rel, is_file_name};
 use crate::error::{Res, codes, disk, refuse};
-use crate::held::{HALF, Held, Kind, Look, missing};
+use crate::held::{HALF, Held, Kind, Look, half_of, missing};
 
 /// How a file looked: enough to know that it wasn't touched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,11 +63,18 @@ pub struct Theirs {
 const SETTLES: u32 = 10;
 const BETWEEN: Duration = Duration::from_millis(20);
 
-/// Whether a file was written to less than that ago.
+/// Whether a file was written to less than that ago, also by a clock that is
+/// ahead of this one.
 fn is_fresh(look: &Look) -> bool {
     let ago = SystemTime::now()
         .duration_since(UNIX_EPOCH + Duration::from_nanos(look.time.unsigned_abs()));
-    ago.is_ok_and(|ago| ago < BETWEEN)
+    ago.map_or(true, |ago| ago < BETWEEN)
+}
+
+fn wait() {
+    std::thread::sleep(BETWEEN);
+    #[cfg(test)]
+    super::moments::pass(super::moments::Moment::Waited);
 }
 
 impl Half {
@@ -79,17 +86,22 @@ impl Half {
 
     fn trade(self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
         let folder = self.dir.made(&self.rel)?;
+        #[cfg(test)]
+        super::moments::pass(super::moments::Moment::Before);
         // From here on its name is the one of what was there, and that goes
         // when this is dropped.
         let there = folder.trade(&self.half, self.rel.name());
+        #[cfg(test)]
+        super::moments::pass(super::moments::Moment::After);
         if !there.map_err(disk(self.rel.as_str()))? {
             return Ok(None);
         }
         self.theirs(seen, waits)
     }
 
-    /// What is in hand under this name, if it isn't `seen`. A link, or more
-    /// than a canvas can show, could be no screen.
+    /// What is in hand under this name, if it isn't `seen`. A link could be no
+    /// screen, and what it leads to stays; more than a canvas can keep gets a
+    /// name beside its place.
     fn theirs(self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
         let is_seen = |bytes: &[u8]| seen == Some(super::objects::sha256(bytes).as_str());
         let mut found = self.in_hand()?;
@@ -99,11 +111,24 @@ impl Half {
                 .as_ref()
                 .is_some_and(|(bytes, look)| is_seen(bytes) && is_fresh(look))
         {
-            std::thread::sleep(BETWEEN);
+            wait();
             found = self.in_hand()?;
+        }
+        if found.is_none() {
+            self.dir.leave_beside(self.rel.folder(), &self.half)?;
         }
         let theirs = found.filter(|(bytes, _)| !is_seen(bytes));
         Ok(theirs.map(|(bytes, _)| Theirs { bytes, held: self }))
+    }
+
+    /// Whether the file in its place is the one with this sha256.
+    fn is_in_place(&self, sha: &str) -> Res<bool> {
+        let now = match self.dir.read(&self.rel, super::MAX_FILE) {
+            Err(refusal) if refusal.code == codes::TOO_BIG => return Ok(false),
+            now => now?,
+        };
+        let now = now.map(|(bytes, _)| super::objects::sha256(&bytes));
+        Ok(now.unwrap_or_default() == sha)
     }
 
     fn in_hand(&self) -> Res<Option<(Vec<u8>, Look)>> {
@@ -111,6 +136,12 @@ impl Half {
         let read = folder.map(|folder| whole(&folder, &self.half, super::MAX_FILE));
         Ok(read.and_then(|read| read.ok().flatten()))
     }
+}
+
+/// The two parts of a half's name: its own, and the place it is of.
+pub fn parts_of(half: &str) -> (&str, &str) {
+    let name = half.strip_prefix(HALF).unwrap_or(half);
+    name.split_once('-').unwrap_or((name, ""))
 }
 
 /// All the bytes of a file, or an error past `max`.
@@ -132,7 +163,7 @@ impl Theirs {
     pub fn whole(&self) -> Res<Vec<u8>> {
         let mut last = self.bytes.clone();
         for _ in 0..SETTLES {
-            std::thread::sleep(BETWEEN);
+            wait();
             match self.held.in_hand()? {
                 Some((now, _)) if now != last => last = now,
                 _ => break,
@@ -141,12 +172,17 @@ impl Theirs {
         Ok(last)
     }
 
-    /// It gets its place back from `ours`, unless somebody saved something
-    /// newer there: then that one stays. What was given up is returned.
+    /// It gets its place back from `ours`, `""` for none, unless somebody saved
+    /// something newer there: then that one stays. What was given up is
+    /// returned.
     pub fn back(self, ours: &str) -> Res<Vec<Vec<u8>>> {
         let mut older = Vec::new();
         let (mut theirs, mut over) = (self, ours.to_string());
-        loop {
+        // Who never rests isn't followed for ever: they save again.
+        for _ in 0..SETTLES {
+            if !theirs.held.is_in_place(&over)? {
+                break;
+            }
             let own = super::objects::sha256(&theirs.bytes);
             let Some(newer) = theirs.held.trade(Some(&over), false)? else {
                 return Ok(older);
@@ -154,6 +190,8 @@ impl Theirs {
             older.push(theirs.bytes);
             (theirs, over) = (newer, own);
         }
+        older.push(theirs.whole()?);
+        Ok(older)
     }
 }
 
@@ -229,7 +267,7 @@ impl Dir {
     /// The file whole on the disk, and not in its place yet. A disk with no
     /// room says so here, while nothing has changed.
     pub fn half(&self, rel: &Rel, bytes: &[u8]) -> Res<Half> {
-        let half = self.made(rel)?.half(bytes, true);
+        let half = self.made(rel)?.half(rel.name(), bytes, true);
         Ok(Half {
             half: half.map_err(disk(rel.as_str()))?,
             dir: self.clone(),
@@ -262,7 +300,16 @@ impl Dir {
         let Some(folder) = self.way(rel.folder(), false)? else {
             return Ok(None);
         };
-        let half = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
+        // A folder of that name is no file of this canvas.
+        if folder
+            .look(rel.name())
+            .is_ok_and(|look| look.kind == Kind::Folder)
+        {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        super::moments::pass(super::moments::Moment::Before);
+        let half = half_of(rel.name());
         match folder.rename(rel.name(), &half) {
             Ok(()) => {}
             Err(error) if missing(&error) => return Ok(None),
@@ -353,23 +400,54 @@ impl Dir {
         Ok(())
     }
 
-    /// Files a crash left half written, older than `before` (nanoseconds
-    /// since 1970).
-    pub fn sweep_halves(&self, folder: &str, before: i64) -> Res<usize> {
-        let mut swept = 0;
-        let halves = |(name, look): &(String, Look)| {
-            name.starts_with(HALF) && look.kind == Kind::File && look.time < before
-        };
+    /// What a crash left under a half's name, older than `before`
+    /// (nanoseconds since 1970).
+    pub fn halves(&self, folder: &str, before: i64) -> Res<Vec<String>> {
         let mut left = self.entries(folder)?;
-        left.retain(halves);
-        if left.is_empty() {
-            return Ok(0);
-        }
+        left.retain(|(name, look)| name.starts_with(HALF) && look.time < before);
+        Ok(left.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// The bytes of a half, when a canvas can keep them.
+    pub fn half_left(&self, folder: &str, half: &str) -> Res<Option<Vec<u8>>> {
         let held = self.way(folder, false)?;
-        for (name, _) in left {
-            swept += usize::from(held.as_ref().is_some_and(|held| held.remove(&name).is_ok()));
+        let read = held.map(|held| whole(&held, half, super::MAX_FILE));
+        let read = read.and_then(|read| read.ok().flatten());
+        Ok(read.map(|(bytes, _)| bytes))
+    }
+
+    /// Whether a half was there to remove. A folder stays.
+    pub fn remove_half(&self, folder: &str, half: &str) -> Res<bool> {
+        let held = self.way(folder, false)?;
+        Ok(held.is_some_and(|held| held.remove(half).is_ok()))
+    }
+
+    /// Gives a half a name a person finds, beside the place it is of: what it
+    /// has is nowhere else, and can't be kept with the versions. What was too
+    /// large, or is a folder. `None` for anything else.
+    pub fn leave_beside(&self, folder: &str, half: &str) -> Res<Option<String>> {
+        let Some(held) = self.way(folder, false)? else {
+            return Ok(None);
+        };
+        if !held
+            .look(half)
+            .is_ok_and(|look| matches!(look.kind, Kind::File | Kind::Folder))
+        {
+            return Ok(None);
         }
-        Ok(swept)
+        let (id, place) = parts_of(half);
+        let place = if place.is_empty() { "file" } else { place };
+        let found = format!("{place}.found-{}", id.get(..8).unwrap_or(id));
+        held.rename(half, &found).map_err(disk(&found))?;
+        let found = match folder {
+            "" => found,
+            folder => format!("{folder}/{found}"),
+        };
+        tracing::warn!(
+            folder = %self.root.display(),
+            "{found} was in the way of what was written, and can't be kept with the versions: it is there under that name"
+        );
+        Ok(Some(found))
     }
 }
 
@@ -495,14 +573,17 @@ mod tests {
     fn what_a_crash_left_is_swept_and_never_listed() {
         let (_folder, dir) = dir();
         dir.write(&rel("boards/a.html"), b"a").unwrap();
-        fs::write(dir.root().join("boards/.half-1"), b"ha").unwrap();
+        fs::write(dir.root().join("boards/.half-1-b.html"), b"ha").unwrap();
         assert_eq!(dir.files("boards").unwrap().len(), 1);
         assert_eq!(
-            dir.sweep_halves("boards", 0).unwrap(),
+            dir.halves("boards", 0).unwrap().len(),
             0,
             "it may be going on"
         );
-        assert_eq!(dir.sweep_halves("boards", i64::MAX).unwrap(), 1);
+        assert_eq!(dir.halves("boards", i64::MAX).unwrap(), [".half-1-b.html"]);
+        assert_eq!(parts_of(".half-1-b-2.html"), ("1", "b-2.html"));
+        assert_eq!(parts_of(".half-1"), ("1", ""));
+        assert!(dir.remove_half("boards", ".half-1-b.html").unwrap());
         assert!(dir.files("boards").unwrap().len() == 1);
     }
 }

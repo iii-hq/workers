@@ -400,7 +400,12 @@ impl Canvas<'_> {
                 done => return Ok((done?, changed)),
             }
         }
-        Err(self.changed_meanwhile(id))
+        Err(refuse(
+            codes::CHANGED,
+            format!(
+                "somebody saves {id} again and again, and nothing of this edit was written: try it again when they stop"
+            ),
+        ))
     }
 
     /// Takes screens off. Earlier rounds still have them.

@@ -9,8 +9,14 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Res, bad, codes, disk, refuse};
 
-/// What a file being written is called until it is whole.
+/// What a file being written is called until it is whole, and what was in its
+/// place until it is known whose it is.
 pub const HALF: &str = ".half-";
+
+/// Such a name, which nobody looks for. It says of which place it is.
+pub fn half_of(place: &str) -> String {
+    format!("{HALF}{}-{place}", uuid::Uuid::new_v4().simple())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -366,14 +372,14 @@ impl Held {
     /// `bytes`. A link of that name gives its place, and what it leads to
     /// stays as it was. With `safely`, also after a crash.
     pub fn put(&self, name: &str, bytes: &[u8], safely: bool) -> io::Result<Look> {
-        let half = self.half(bytes, safely)?;
+        let half = self.half(name, bytes, safely)?;
         self.land(&half, name, safely)
     }
 
     /// The first part of it, which takes the room and the time: all of
     /// `bytes`, under a name nobody looks for.
-    pub fn half(&self, bytes: &[u8], safely: bool) -> io::Result<String> {
-        let half = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
+    pub fn half(&self, name: &str, bytes: &[u8], safely: bool) -> io::Result<String> {
+        let half = half_of(name);
         let written = self.create(&half).and_then(|mut file| {
             file.write_all(bytes)?;
             if safely { file.sync_all() } else { Ok(()) }
@@ -406,10 +412,12 @@ impl Held {
     pub fn trade(&self, half: &str, name: &str) -> io::Result<bool> {
         let traded = match self.look(name) {
             // No file takes a folder's place.
-            Ok(look) if look.kind != Kind::Folder => match self.swap(half, name) {
-                Ok(()) => Ok(true),
+            Ok(look) if look.kind != Kind::Folder => match self.swap_files(half, name) {
                 // It went away right now, or this disk can't swap.
-                Err(_) => self.trade_by_link(half, name),
+                Err(error) if error.kind() != ErrorKind::IsADirectory => {
+                    self.trade_by_link(half, name)
+                }
+                swapped => swapped.map(|()| true),
             },
             _ => self.rename(half, name).map(|()| false),
         };
@@ -417,10 +425,24 @@ impl Held {
         traded
     }
 
+    /// In one step. A folder somebody put there since it was looked at goes
+    /// back to its place.
+    fn swap_files(&self, half: &str, name: &str) -> io::Result<()> {
+        self.swap(half, name)?;
+        match self.look(half) {
+            Ok(was) if was.kind == Kind::Folder => {
+                self.swap(half, name)?;
+                Err(ErrorKind::IsADirectory.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// In two steps, for disks that can't in one: who saves between the two is
-    /// written over.
+    /// written over. So is who saved before them on a disk that gives a file no
+    /// second name either.
     fn trade_by_link(&self, half: &str, name: &str) -> io::Result<bool> {
-        let aside = format!("{HALF}{}", uuid::Uuid::new_v4().simple());
+        let aside = half_of(name);
         let had = self.link(name, &aside).is_ok();
         let landed = self.rename(half, name);
         match (had, landed) {
@@ -477,17 +499,24 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(disk.path().join(name)).unwrap();
         for trade in [Held::trade, Held::trade_by_link] {
             let _ = held.remove("page");
-            let first = held.half(b"one", true).unwrap();
+            let first = held.half("page", b"one", true).unwrap();
             assert!(!trade(&held, &first, "page").unwrap(), "there was none");
-            let second = held.half(b"two", true).unwrap();
+            let second = held.half("page", b"two", true).unwrap();
             assert!(trade(&held, &second, "page").unwrap());
             assert_eq!((read("page"), read(&second)), ("two".into(), "one".into()));
             held.remove(&second).unwrap();
             assert_eq!(held.names().unwrap(), ["page"]);
         }
         std::fs::create_dir(disk.path().join("folder")).unwrap();
-        let half = held.half(b"one", true).unwrap();
-        assert!(held.trade(&half, "folder").is_err());
+        let half = held.half("folder", b"one", true).unwrap();
+        // Also when it wasn't one a moment ago.
+        for trade in [
+            |held: &Held, half: &str| held.trade(half, "folder").map(drop),
+            |held: &Held, half: &str| held.swap_files(half, "folder"),
+        ] {
+            assert!(trade(&held, &half).is_err());
+            assert_eq!(read(&half), "one");
+        }
         assert!(disk.path().join("folder").is_dir());
     }
 
