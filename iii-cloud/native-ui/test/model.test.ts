@@ -21,7 +21,7 @@ import { badStretches, beganAt, failingNow, heightOf, lastHours, stateOf, storie
 import { around, foldLines, fullest, happenedIn, killedAt, momentAt } from '../src/model/moment'
 import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
 import { picture } from '../src/model/png'
-import { edgeOf } from '../src/model/release'
+import { BOX, edgeOf } from '../src/model/release'
 import { reuse } from '../src/model/same'
 import { aheadOf, between, inOrder, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
 import { lasting, needsOf, shareText, speaksOfMoney, why } from '../src/model/words'
@@ -286,7 +286,7 @@ describe('a moment', () => {
       served: null,
     })
     // Older than every version that was read: none is named.
-    expect(servedAt(deployments, at(-9))).toBeNull()
+    expect(servedAt(deployments, at(-60))).toBeNull()
   })
   it('shows the group that is fullest', () => {
     if (!usage) throw new Error('no usage')
@@ -439,12 +439,12 @@ describe('what is drawn as boxes', () => {
     expect([row(0), row(8)]).toEqual(['111111111111', '111000000111'])
   })
   it('fills one on its way from the ground, as far as it came', () => {
-    const [dot, body, full] = edgeOf('large', 0.5)
+    const [dot, body, full] = edgeOf(BOX.large, 0.5)
     expect([dot.edge, body.edge, full.edge]).toEqual([1, 1, undefined])
     expect(full.y + full.h).toBe(body.y + body.h)
     expect(full.h / body.h).toBeCloseTo(0.5, 1)
-    expect(edgeOf('large', 0)).toHaveLength(2)
-    expect(edgeOf('large', 7)[2].h).toBe(body.h)
+    expect(edgeOf(BOX.large, 0)).toHaveLength(2)
+    expect(edgeOf(BOX.large, 7)[2].h).toBe(body.h)
   })
 })
 

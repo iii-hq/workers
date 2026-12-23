@@ -22,7 +22,6 @@ import {
   type JSX,
   List,
   ListRow,
-  type NodeRef,
   onCleanup,
   Row,
   Segmented,
@@ -34,7 +33,6 @@ import {
   type Tone,
   untrack,
 } from '@iii-dev/native-ui'
-import { handKey, handOver, isBusy } from '../actions'
 import type { Deployment, Level } from '../model/api'
 import {
   type Capped,
@@ -64,6 +62,7 @@ import { fraction } from '../model/versions'
 import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment } from './clock'
+import { HandButton } from './hand'
 import { againLog, copy, type LogPlace, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
 import { Heading, room, StateMark } from './parts'
@@ -509,27 +508,34 @@ export function NothingSaid(props: { place: LogPlace }) {
 /** Everything that is new, or that went wrong, for an agent. */
 export function HandAll(props: { place: LogPlace; weight?: number }) {
   const p = () => props.place
-  let anchor: NodeRef | undefined
   const all = createMemo(() => worst(p().shown()))
-  const text = () =>
-    all().length === 1
-      ? 'Give it to an agent'
-      : `Give the ${grouped(all().length)} ${all()[0]?.state === 'new' ? 'new ones ' : ''}to an agent`
   return (
-    <Show when={p().world.canHand() && all().length}>
-      <Button
-        ref={(node) => (anchor = node)}
+    <Show when={all().length}>
+      <HandButton
         testTag="hand-all"
+        label={
+          all().length === 1
+            ? 'Give it to an agent'
+            : `Give the ${grouped(all().length)} ${all()[0]?.state === 'new' ? 'new ones ' : ''}to an agent`
+        }
+        env={p().env()}
+        world={p().world}
+        problem={() => problemFrom(p(), all())}
+        gets={() => getsFrom(p(), all())}
         kind="primary"
-        icon="bot"
         weight={props.weight}
-        loading={isBusy(handKey(p().env()))}
-        onPress={() => void handOver(p().env(), problemFrom(p(), all()), anchor ?? null)}
-      >
-        {text()}
-      </Button>
+      />
     </Show>
   )
+}
+/** What goes with sentences, in words. */
+const getsFrom = (p: LogPlace, all: readonly Sentence[]): string[] => {
+  const n = p.said().value?.compared?.number
+  return [
+    all.length === 1 ? 'what it says' : `the ${grouped(all.length)} things it says`,
+    'when',
+    ...(n ? [`what #${n} changed`] : []),
+  ]
 }
 
 const LEVEL_WORD: Record<Level, string> = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
@@ -792,21 +798,16 @@ function When(props: { place: LogPlace; sentence: Sentence }) {
 
 export function HandSentence(props: { place: LogPlace; sentence: Accessor<Sentence>; second?: boolean }) {
   const p = () => props.place
-  let anchor: NodeRef | undefined
   return (
-    <Show when={p().world.canHand()}>
-      <Button
-        ref={(node) => (anchor = node)}
-        testTag="hand-sentence"
-        kind={props.second ? 'outline' : 'primary'}
-        small
-        icon="bot"
-        loading={isBusy(handKey(p().env()))}
-        onPress={() => void handOver(p().env(), problemFrom(p(), [props.sentence()]), anchor ?? null)}
-      >
-        Ask an agent
-      </Button>
-    </Show>
+    <HandButton
+      testTag="hand-sentence"
+      env={p().env()}
+      world={p().world}
+      problem={() => problemFrom(p(), [props.sentence()])}
+      gets={() => getsFrom(p(), [props.sentence()])}
+      kind={props.second ? 'outline' : 'primary'}
+      small
+    />
   )
 }
 

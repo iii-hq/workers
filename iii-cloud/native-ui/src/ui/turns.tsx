@@ -1,0 +1,308 @@
+/**
+ * The versions of an environment as a row of the brand's "i"s: the taller,
+ * the longer it took to go live; a red one never did, and an edge is on its
+ * way. Under each, how long it served.
+ *
+ * The bodies are the bars of a chart, for only a chart fills any height with
+ * the ink of the theme; the dots and the edges lie under it, so that it
+ * takes the taps.
+ */
+
+import {
+  Box,
+  Chart,
+  Column,
+  createMemo,
+  For,
+  type Hue,
+  iii,
+  Row,
+  Show,
+  Spacer,
+  Text,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import type { Bars } from '../model/api'
+import { clock, doneOf, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
+import { edgeOf } from '../model/release'
+import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
+import { Axis } from './clock'
+import { Boxes } from './ink'
+
+/** In a chart and a meter `default` is a color of their own; the ink of the theme is `secondary`. */
+const TONE: Record<Went, Tone> = { live: 'secondary', past: 'secondary', failed: 'danger', never: 'dim', coming: 'dim' }
+const GAP = 2
+/** The line around the one that is chosen: its dot stands over it. */
+const RING = 4
+/** A dot is one letter of the code face: as wide as the bars are, near enough. */
+const DOT = 16
+const minutes = (ms: number) => Math.round((ms / MINUTE) * 10) / 10
+
+/** What a bar says of its version. */
+const saysOf = (t: Turn): string => {
+  const n = `#${t.d.number}`
+  if (t.went === 'coming') return `${n}, on its way`
+  if (t.went === 'failed') return `${n}, didn’t go live`
+  if (t.went === 'never') return `${n}, never went live`
+  return `${n}${t.took === null ? '' : `, ${clock(t.took)} to go live`}`
+}
+/** How tall a version stands, in minutes: one on its way as tall as it usually gets. */
+const heightOf = (t: Turn, usual: number | null): number => minutes(t.went === 'coming' ? (usual ?? 0) : (t.took ?? 0))
+
+/** What stands over a bar, or in its place: the dot, or the whole edge of one on its way. */
+function Over(props: { turn: Turn; px: number; width: number }) {
+  const t = () => props.turn
+  const done = () => {
+    const steps = stepsOf(t().d, [])
+    return steps.length ? steps.reduce((a, s) => a + doneOf(s, 0), 0) / steps.length : 0
+  }
+  return (
+    <Show
+      when={t().went === 'coming'}
+      fallback={
+        <>
+          <Text role="codeSmall" tone={TONE[t().went]} visible={t().went === 'live' || t().went === 'past'}>
+            ▃
+          </Text>
+          <Spacer size={props.px + (t().went === 'failed' || t().went === 'never' ? 0 : GAP)} />
+        </>
+      }
+    >
+      <Boxes
+        color="grey"
+        width={props.width}
+        height={Math.max(24, Math.round(props.px))}
+        of={edgeOf({ w: props.width, h: Math.max(24, Math.round(props.px)), dot: 6, gap: 3 }, done())}
+      />
+    </Show>
+  )
+}
+
+/** The newest versions side by side, oldest first. */
+export function Turns(props: {
+  turns: readonly Turn[]
+  usual: number | null
+  now: number
+  hue: Hue
+  selected: string | null
+  onSelect: (id: string) => void
+  height: number
+}) {
+  const at = () => props.turns.findIndex((t) => t.d.id === props.selected)
+  const top = createMemo(() => Math.max(1, ...props.turns.map((t) => heightOf(t, props.usual))))
+  /** The bars leave room for the dots. */
+  const room = () => props.height - DOT
+  const px = (t: Turn) => (heightOf(t, props.usual) / top()) * room()
+  const pick = (i: number) => {
+    const t = props.turns[Math.floor(i / slots())]
+    if (t) props.onSelect(t.d.id)
+  }
+  /** How many slots a version has, the middle one its own: a bar as narrow as an "i" however few there are. */
+  const slots = createMemo(() => 2 * Math.max(0, Math.round(iii.env.width / props.turns.length / 20 - 0.5)) + 1)
+  const wide = <T,>(of: (t: Turn) => T, empty: T): T[] =>
+    props.turns.flatMap((t) => Array.from({ length: slots() }, (_, i) => (i === (slots() - 1) / 2 ? of(t) : empty)))
+  const unit = () => (props.turns.some((t) => (servedFor(t, props.now) ?? 0) > 2 * DAY) ? DAY : HOUR)
+  return (
+    <Column gap={4} testTag="turns">
+      <Box width={-1} height={props.height}>
+        <Row width={-1} height={props.height}>
+          <For each={props.turns}>
+            {(t) => (
+              <Column weight={1} height={props.height} justify="end" align="center">
+                <Over turn={t} px={px(t) + (t.d.id === props.selected ? RING : 0)} width={7} />
+              </Column>
+            )}
+          </For>
+        </Row>
+        <Column width={-1} height={props.height} justify="end">
+          <Chart
+            testTag="took"
+            a11yLabel="How long each version took to go live"
+            kind="bar"
+            width={-1}
+            height={room()}
+            series={wide<number | null>((t) => (t.went === 'coming' ? null : heightOf(t, null) || null), null)}
+            tones={wide<Tone>((t) => TONE[t.went], 'dim')}
+            labels={wide<string>(saysOf, '')}
+            unit="min"
+            max={top()}
+            thresholds={props.usual ? [{ value: minutes(props.usual), tone: 'muted' }] : null}
+            selected={at() < 0 ? null : at() * slots() + (slots() - 1) / 2}
+            onSelect={pick}
+          />
+        </Column>
+      </Box>
+      <Row width={-1}>
+        <For each={props.turns}>
+          {(t) => (
+            <Column weight={1} align="center">
+              <Text
+                role="codeSmall"
+                testTag={`turn:${t.d.number}`}
+                a11yLabel={saysOf(t)}
+                tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'faint'}
+                maxLines={1}
+                overflow="clip"
+                onPress={() => props.onSelect(t.d.id)}
+              >
+                {String(t.d.number)}
+              </Text>
+            </Column>
+          )}
+        </For>
+      </Row>
+      <Chart
+        testTag="served"
+        a11yLabel="How long each version served"
+        kind="bar"
+        stack="opposed"
+        width={-1}
+        height={Math.round(props.height * 0.5)}
+        series={[
+          wide<number | null>(() => null, null),
+          wide<number | null>((t) => {
+            const ms = servedFor(t, props.now)
+            return ms === null ? null : Math.round((ms / unit()) * 10) / 10
+          }, null),
+        ]}
+        labels={wide<string>((t) => `#${t.d.number} served ${lasting(servedFor(t, props.now) ?? 0)}`, '')}
+        hues={[props.hue, props.hue]}
+        unit={unit() === DAY ? 'days' : 'h'}
+        onSelect={pick}
+      />
+      <Row width={-1}>
+        <Text role="small" tone="muted" weight={1} maxLines={2}>
+          {`Up, how long it took to go live${props.usual ? ', the line is the usual' : ''}. Down, how long it served.`}
+        </Text>
+      </Row>
+    </Column>
+  )
+}
+
+/** Two hours each: as iii cloud counts a week of requests. */
+const SLOTS = 84
+const WEEK = 7 * DAY
+
+/** Seven days on one line: each version where it went up, over the requests where they are still counted. */
+export function Week(props: {
+  from: number
+  now: number
+  turns: readonly Turn[]
+  bars: Bars | null
+  usual: number | null
+  /** The longest of all the weeks, in minutes, so that they compare. */
+  top: number
+  hue: Hue
+  selected: string | null
+  onSelect: (id: string) => void
+  height: number
+}) {
+  const slots = createMemo(() => slotsOf(props.turns, props.from, props.from + WEEK, SLOTS, props.now))
+  const here = createMemo(() => slots().flatMap((t) => (t ? [t] : [])))
+  const n = (went: Went) => here().filter((t) => t.went === went).length
+  const live = () => n('live') + n('past')
+  const at = () => slots().findIndex((t) => t?.d.id === props.selected)
+  const LABEL = 16
+  const room = () => props.height - DOT - LABEL
+  const px = (t: Turn) => (heightOf(t, props.usual) / props.top) * room()
+  const pick = (i: number) => {
+    // A finger is wider than two hours: the nearest one.
+    const near = slots()
+      .map((t, k) => ({ t, far: Math.abs(k - i) }))
+      .filter((x) => x.t && x.far <= 4)
+      .sort((a, b) => a.far - b.far)[0]
+    if (near?.t) props.onSelect(near.t.d.id)
+  }
+  /** A number that would lie on the one before it is left out; the one chosen never is. */
+  const named = (i: number) => {
+    const t = slots()[i]
+    return (
+      t?.d.id === props.selected ||
+      !slots()
+        .slice(Math.max(0, i - 3), i)
+        .some((x) => x)
+    )
+  }
+  return (
+    <Row gap={12} align="start" testTag="week">
+      <Column width={84} gap={2}>
+        <Timestamp at={props.from + DAY / 2} style="date" role="smallStrong" />
+        <Text role="small" tone="muted">
+          {live() ? `${live()} live` : 'none live'}
+        </Text>
+        <Text role="small" tone="danger" visible={n('failed') > 0}>
+          {`${n('failed')} failed`}
+        </Text>
+      </Column>
+      <Column weight={1}>
+        <Box width={-1} height={props.height}>
+          <Show when={props.bars}>
+            {(b) => (
+              <Column width={-1} height={props.height} justify="end">
+                <Chart
+                  kind="bar"
+                  width={-1}
+                  height={Math.round(props.height * 0.45)}
+                  series={[...b().requests]}
+                  hues={[props.hue]}
+                  a11yLabel="Requests, two hours a bar"
+                />
+              </Column>
+            )}
+          </Show>
+          <For each={slots().flatMap((t, i) => (t ? [{ t, i }] : []))}>
+            {({ t, i }) => (
+              <Column width={-1} height={props.height} justify="end">
+                <Row width={-1} visible={named(i)}>
+                  <Spacer weight={i + 0.5} />
+                  <Text
+                    role="codeSmall"
+                    tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
+                    maxLines={1}
+                  >
+                    {String(t.d.number)}
+                  </Text>
+                  <Spacer weight={SLOTS - i - 0.5} />
+                </Row>
+                {/* As wide as its bar's slot, so that it stands right over it. */}
+                <Row width={-1}>
+                  <Spacer weight={Math.max(0.001, i)} />
+                  <Column weight={1} align="center">
+                    <Over turn={t} px={px(t) + (t.d.id === props.selected ? RING : 0)} width={7} />
+                  </Column>
+                  <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />
+                </Row>
+              </Column>
+            )}
+          </For>
+          <Column width={-1} height={props.height} justify="end">
+            <Chart
+              testTag="week-took"
+              a11yLabel={`${many(here().length, 'version')} in these seven days`}
+              kind="bar"
+              width={-1}
+              height={room()}
+              series={slots().map((t) => (t && t.went !== 'coming' ? heightOf(t, null) || 0.1 : null))}
+              tones={slots().map((t) => (t ? TONE[t.went] : 'dim'))}
+              labels={slots().map((t) => (t ? saysOf(t) : ''))}
+              unit="min"
+              max={props.top}
+              selected={at() < 0 ? null : at()}
+              onSelect={pick}
+            />
+          </Column>
+        </Box>
+        <Axis span={{ from: props.from, to: props.from + WEEK }} at={null} every={DAY} />
+      </Column>
+    </Row>
+  )
+}
+export const WEEKS = 4
+/** The last weeks, the newest at the foot. The newest ends with the hours still being counted. */
+export const weeksFrom = (bars: Bars | null, now: number): number[] => {
+  const newest = bars ? bars.from : now - WEEK
+  return Array.from({ length: WEEKS }, (_, i) => newest - (WEEKS - 1 - i) * WEEK)
+}
+export const topOf = (turns: readonly Turn[], usual: number | null): number =>
+  Math.max(1, ...turns.map((t) => heightOf(t, usual)))

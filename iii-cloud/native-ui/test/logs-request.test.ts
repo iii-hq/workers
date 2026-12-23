@@ -111,8 +111,10 @@ describe('its page', () => {
     expect(h.clipboard).toEqual([ORDER, 'POST /orders, 3 things in it'])
   })
   it('goes to what was around it, and to an agent with its times', async () => {
-    const h = await open(speaking(), { ui: { actionMenu: () => 0 } } as never)
+    const h = await open(speaking())
     await h.press('hand-request')
+    expect(read(h, 'hand-gets')).toEqual(['It gets its lines and how long each step took.'])
+    await h.press('hand:look')
     await h.tick(300)
     expect(called(h, 'iii-cloud::handoff')[0]).toMatchObject({
       environment_id: 'shop-prod',

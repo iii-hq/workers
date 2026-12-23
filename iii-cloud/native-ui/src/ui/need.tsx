@@ -18,7 +18,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { answer, backKey, goBack, isBusy, openUrl, pullRequest } from '../actions'
+import { answer, backKey, goBack, isBusy } from '../actions'
 import type { Commit, Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
@@ -29,6 +29,8 @@ import { DayBars, Marks } from './clock'
 import { Held } from './held'
 import { EnvTag, HoldButton } from './parts'
 import { Release, Stages } from './release'
+import { WayUp } from './up'
+import { openDeploy } from './version'
 
 export const openEnv = (env: Env, at?: number | null): void =>
   void iii.nav.push('env', { id: env.id, ...(at ? { at } : {}) })
@@ -124,7 +126,18 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
         </Button>
         {closer()}
       </Match>
-      <Match when={n().kind === 'failed'}>{closer('primary')}</Match>
+      <Match when={n().kind === 'failed' && n().deployment}>
+        {(d) => (
+          <Button
+            testTag={`why:${n().key}`}
+            kind="primary"
+            small={props.small}
+            onPress={() => openDeploy(env(), d().id)}
+          >
+            See why
+          </Button>
+        )}
+      </Match>
       <Match when={n().ready}>
         {(ready) => (
           <>
@@ -136,19 +149,14 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
             >
               See them
             </Button>
-            <Show when={pullRequest(ready())}>
-              {(url) => (
-                <Button
-                  testTag={`pull:${n().key}`}
-                  kind="ghost"
-                  small={props.small}
-                  trailingIcon="arrow-up-right"
-                  onPress={() => openUrl(url())}
-                >
-                  Pull request
-                </Button>
-              )}
-            </Show>
+            <WayUp
+              ready={ready()}
+              commits={props.commits}
+              world={props.world}
+              testTag={`pull:${n().key}`}
+              small={props.small}
+              brief
+            />
           </>
         )}
       </Match>
@@ -226,7 +234,7 @@ const share = (d: Deployment): number => DONE(d) / Math.max(1, d.stages.length)
 export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue }) {
   const d = () => props.deployment
   return (
-    <Card testTag={`going:${d().id}`} gap={10} onPress={() => openEnv(props.env)}>
+    <Card testTag={`going:${d().id}`} gap={10} onPress={() => openDeploy(props.env, d().id)}>
       <Row gap={12} align="center">
         <Release state="coming" done={share(d())} size="large" />
         <Column weight={1} gap={2}>

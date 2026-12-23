@@ -1,8 +1,6 @@
 /** What is where: every commit of a project across its environments, or every project in one environment. */
 
 import {
-  type Accessor,
-  Button,
   Column,
   createMemo,
   createSignal,
@@ -22,7 +20,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { openUrl, pullRequest } from '../actions'
+import { pullRequest } from '../actions'
 import type { Commit, Env, Project } from '../model/api'
 import { aheadOf, between, inOrder, isGoing, type Place, placeOf, type Ready, skipped } from '../model/versions'
 import { many, titleOf, why } from '../model/words'
@@ -31,6 +29,7 @@ import { Gate } from '../ui/gate'
 import { openEnv, readyTitle } from '../ui/need'
 import { Each, EnvTag, Heading, huesOf, room, Silence, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
+import { WayUp } from '../ui/up'
 
 const LOOK: Record<Place, 'top' | 'stem' | ReleaseState | null> = {
   serves: 'top',
@@ -129,7 +128,7 @@ export function Versions(props: { world: World; only?: string | null }) {
         <Row weight={1} align="stretch">
           {board()}
           <Divider vertical />
-          <Take project={p()} projects={projects()} />
+          <Take project={p()} projects={projects()} world={props.world} />
         </Row>
       )}
     </Show>
@@ -137,7 +136,7 @@ export function Versions(props: { world: World; only?: string | null }) {
 }
 
 /** On a desk, beside the board: what would go up, and what else isn't the same everywhere. */
-function Take(props: { project: Project; projects: readonly Project[] }) {
+function Take(props: { project: Project; projects: readonly Project[]; world: World }) {
   const ready = createMemo(() => aheadOf(props.project) as Ready)
   const list = useRead<readonly Commit[]>(() => commitsAsk(ready().from))
   const waiting = createMemo(() =>
@@ -203,37 +202,19 @@ function Take(props: { project: Project; projects: readonly Project[] }) {
         </Column>
       </Scroll>
       <Show when={pullRequest(ready())}>
-        {(url) => (
-          <>
-            <Divider />
-            <Column gap={6} padding={16}>
-              <PullButton project={props.project} to={ready().to.name} url={url()} wide />
-            </Column>
-          </>
-        )}
+        <Divider />
+        <Column padding={16}>
+          <WayUp
+            ready={ready()}
+            commits={list().value}
+            world={props.world}
+            testTag={`take:${props.project.id}`}
+            weight={1}
+            told
+          />
+        </Column>
       </Show>
     </Column>
-  )
-}
-
-function PullButton(props: { project: Project; to: string; url: string; wide?: boolean }) {
-  return (
-    <>
-      <Row>
-        <Button
-          testTag={`take:${props.project.id}`}
-          kind="primary"
-          weight={props.wide ? 1 : undefined}
-          trailingIcon="arrow-up-right"
-          onPress={() => openUrl(props.url)}
-        >
-          {`Open the pull request to ${props.to}`}
-        </Button>
-      </Row>
-      <Text role="small" tone="muted">
-        GitHub opens it with every commit of the branch. Nothing goes live until it is merged.
-      </Text>
-    </>
   )
 }
 
@@ -354,12 +335,8 @@ function Board(props: {
           <Text role="small" tone="muted" visible={hidden() > 0}>{`And ${many(hidden(), 'commit')} more`}</Text>
         </Show>
       </Show>
-      <Show when={ready() && !props.aside && pullRequest(ready() as Ready)}>
-        {(url: Accessor<string>) => (
-          <Column gap={6}>
-            <PullButton project={p()} to={ready()?.to.name ?? ''} url={url()} />
-          </Column>
-        )}
+      <Show when={!props.aside && ready()}>
+        {(r) => <WayUp ready={r()} commits={list().value} world={props.world} testTag={`take:${p().id}`} told />}
       </Show>
     </Column>
   )

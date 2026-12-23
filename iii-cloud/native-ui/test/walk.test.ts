@@ -41,7 +41,7 @@ const SCENES: Record<string, () => Worker> = {
       status: connection({
         status: 'waiting',
         teams: [],
-        device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: null },
+        device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: '2026-12-18T18:27:00Z' },
       }),
     }),
   refused: () => {
@@ -72,6 +72,11 @@ const PAGES: [string, Json][] = [
     'env',
     { id },
   ]),
+  ...['cour-prod', 'shop-prod', 'shop-dev'].map((id): [string, Json] => ['env', { id, tab: 'deploys' }]),
+  ...[209, 212, 214, 1].map((n): [string, Json] => ['deploy', { env: 'shop-prod', id: `dep-shop-prod-${n}` }]),
+  ['deploy', { env: 'supp-prod', id: 'dep-supp-prod-88' }],
+  ['back', { env: 'cour-prod' }],
+  ['back', { env: 'shop-prod' }],
   ['code', { env: 'cour-prod' }],
 ]
 

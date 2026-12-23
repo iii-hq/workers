@@ -28,7 +28,11 @@ describe('nobody signed in', () => {
     w.status = connection({
       status: 'waiting',
       teams: [],
-      device: { user_code: 'ABCD-1234', verification_uri: 'https://cloud.example/device', expires_at: null },
+      device: {
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://cloud.example/device',
+        expires_at: '2026-12-18T18:27:00Z',
+      },
     })
     await host.press('sign-in')
     await host.tick(200)

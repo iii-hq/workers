@@ -101,6 +101,40 @@ export function stoppedAt(d: Deployment): string {
   return where[d.failure?.stage ?? ''] ?? 'on the way'
 }
 
+/** What failed, as the biggest line of its page: `site didn’t build`. */
+export function failedTitle(d: Deployment): string {
+  const who = d.failure?.worker
+  switch (d.failure?.stage) {
+    case 'validation':
+      return 'Its plan didn’t pass the check'
+    case 'build':
+      return `${who ?? 'The code'} didn’t build`
+    case 'resources':
+      return 'What it needs couldn’t be made'
+    case 'config_secrets':
+      return 'Its values couldn’t be set'
+    case 'release':
+      return 'Its release command failed'
+    case 'workers':
+      return `${who ?? 'A worker'} didn’t start`
+    case 'routes_tls':
+      return 'Its address couldn’t be set up'
+    default:
+      return 'It didn’t go live'
+  }
+}
+/** iii cloud's own words about a failure, as sentences. What is paid isn't this screen's to say. */
+export function reasonOf(d: Deployment): string | null {
+  // What the title says already isn't said twice.
+  const bare = (x: string) => x.replace(/did not/g, 'didn’t').replace(/\.$/, '')
+  const said = [d.failure?.hint, d.failure?.next].filter((x): x is string => !!x && bare(x) !== failedTitle(d))
+  if (!said.length) return null
+  // A worker may be called `billing`: its name says nothing of what is paid.
+  const unnamed = (x: string) => (d.failure?.worker ? x.split(d.failure.worker).join('') : x)
+  if (OWNERS.test(d.failure?.code ?? '') || said.some((x) => speaksOfMoney(unnamed(x)))) return `${OWNER}.`
+  return said.flatMap((x) => (here(x) ? `${here(x).replace(/\.$/, '')}.` : [])).join(' ') || null
+}
+
 /** What a version waits for, as the end of a sentence: `needs one secret`. */
 export function needsOf(d: Deployment): string {
   const secrets = d.asks.filter((a) => a.code === 'SECRET_MISSING' && a.name)

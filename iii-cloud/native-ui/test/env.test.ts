@@ -207,10 +207,16 @@ describe('handing it to an agent', () => {
     expect(there('hand')).toBe(false)
   })
   it('asks how far it may go, and says what is on the screen', async () => {
-    await open('cour-prod', able(), { ui: { actionMenu: () => 1 } })
+    await open('cour-prod', able())
     await host.press('hand')
     await host.tick(100)
-    expect(JSON.stringify(host.menus[0])).toContain('Fix it, also in production')
+    const sheet = read(host, 'hand-sheet')
+    expect(sheet[0]).toBe('It gets 6 restarts, 321 requests that failed and what #57 changed.')
+    for (const line of ['Explain it', 'Changes nothing', 'Fix it and show me', 'You deploy it', 'Fix it in production'])
+      expect(sheet).toContain(line)
+    expect(called(host, 'iii-cloud::handoff')).toEqual([])
+    await host.press('hand:prepare')
+    await host.tick(100)
     expect(called(host, 'iii-cloud::handoff')).toEqual([
       {
         kind: 'live_fix',
@@ -220,7 +226,7 @@ describe('handing it to an agent', () => {
         text: 'courier production: tracker keeps running out of memory. Find out why and fix it.',
         moment: {
           from: new Date(at(0, 14, 10)).toISOString(),
-          to: new Date(at(0, 14, 15)).toISOString(),
+          to: expect.stringMatching(/^2026-12-18T18:12:00/),
           deployment_id: 'dep-cour-prod-57',
           worker: 'tracker',
         },
@@ -228,10 +234,21 @@ describe('handing it to an agent', () => {
     ])
     expect(host.chats[0]).toMatchObject({ text: expect.stringMatching(/^\[iii-cloud hand-off hand1\]\n\ncourier/) })
   })
-  it('sends nothing when the menu is left', async () => {
-    await open('cour-prod', able(), { ui: { actionMenu: () => -1 } })
+  it('lets it into production only when that is held', async () => {
+    await open('cour-prod', able())
     await host.press('hand')
+    await host.press('hand:production')
     expect(called(host, 'iii-cloud::handoff')).toEqual([])
+    await hold('hand:production')
+    expect(called(host, 'iii-cloud::handoff')).toMatchObject([{ reach: 'production', intent: 'fix' }])
+  })
+  it('has no such step where nothing is production', async () => {
+    const w = able()
+    w.cloud.projects[2].envs[1].health = 'down'
+    await open('shop-stg', w)
+    await host.press('hand')
+    expect(tagged(host, 'hand:')).toEqual(['look', 'prepare'])
+    expect(read(host, 'hand-sheet')).toContain('It deploys to staging')
   })
   const NO_FOLDER = {
     'iii-cloud::handoff': () => {
@@ -241,8 +258,9 @@ describe('handing it to an agent', () => {
   it('offers to bring the code when it isn’t here, then goes on', async () => {
     const w = able({ without: new Set(), more: { ...NO_FOLDER } })
     w.status = status({ folders: [] })
-    await open('cour-prod', w, { ui: { actionMenu: () => 0 } })
+    await open('cour-prod', w, {})
     await host.press('hand')
+    await host.press('hand:look')
     await host.tick(200)
     expect(host.deck[host.deck.length - 1]?.name).toBe('code')
     const path = String(host.prop('path', 'value'))
@@ -256,8 +274,9 @@ describe('handing it to an agent', () => {
   })
   it('says why the code didn’t come, in the page, and keeps the folder typed', async () => {
     const w = able({ without: new Set(), more: { ...NO_FOLDER } })
-    await open('cour-prod', w, { ui: { actionMenu: () => 0 } })
+    await open('cour-prod', w, {})
     await host.press('hand')
+    await host.press('hand:look')
     await host.tick(200)
     w.more['iii-cloud::clone'] = () => {
       throw new HostError('CLONE_FAILED', 'That folder isn’t empty.')
@@ -270,8 +289,9 @@ describe('handing it to an agent', () => {
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(1)
   })
   it('has no button for it where the worker can’t bring it', async () => {
-    await open('cour-prod', able({ more: { ...NO_FOLDER } }), { ui: { actionMenu: () => 0 } })
+    await open('cour-prod', able({ more: { ...NO_FOLDER } }), {})
     await host.press('hand')
+    await host.press('hand:look')
     await host.tick(200)
     expect(read(host, 'no-clone')[0]).toBe('courier has no folder on this computer')
     expect(there('bring')).toBe(false)
@@ -347,12 +367,16 @@ describe('the log', () => {
     const w = worker(world(), { without: new Set() })
     w.more['iii-cloud::logs::said'] = () => ({
       read: 412,
-      capped: true,
+      capped: {
+        at: new Date(NOW - HOUR).toISOString(),
+        reason: 'lines',
+        message: 'It has more lines than one call reads.',
+      },
       groups: [
         said1({
           id: 'a',
           say: 'started, {0} routes',
-          holes: [{ kind: 'number', values: [['0', 6]] }],
+          holes: [{ kind: 'number', distinct: 1, values: [{ value: '0', count: 6 }] }],
           level: 'info',
           count: 6,
           state: 'same',
@@ -376,6 +400,8 @@ describe('the log', () => {
 })
 const said1 = (more: Json): Json => ({
   worker: 'tracker',
+  source: 'worker',
+  sample: { at: new Date(NOW - MINUTE).toISOString(), text: 'x' },
   holes: [],
   first: new Date(NOW - HOUR).toISOString(),
   last: new Date(NOW - MINUTE).toISOString(),

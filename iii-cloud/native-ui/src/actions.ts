@@ -4,8 +4,20 @@
  * and the screen says what moved.
  */
 
-import { createSignal, iii, type JsonObject, type NodeRef, untrack } from '@iii-dev/native-ui'
-import { type Agent, type Deployment, type Env, iso, obj, readDeployments, str } from './model/api'
+import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
+import {
+  type Agent,
+  type Commit,
+  type Deployment,
+  type Env,
+  iso,
+  num,
+  obj,
+  readDeployment,
+  readDeployments,
+  str,
+} from './model/api'
+import { canCancel } from './model/deploys'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -161,13 +173,17 @@ export const giveValue = (env: Env, d: Deployment, name: string, value: string):
   })
 
 export const sendKey = (e: Env): string => `send ${e.id}`
-/** The same commit again, now that it has what it waited for: iii cloud never takes up a version that waits by itself. */
+/**
+ * The same code again: a version that waited, now that it has what it waited
+ * for (iii cloud never takes one up by itself), or one that never went live.
+ */
 export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =>
   once(sendKey(env), async () => {
+    const held = seen.status === 'needs_action'
     let sent = false
     try {
       const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
-      if (newest?.id !== seen.id || newest.status !== 'needs_action') {
+      if (newest?.id !== seen.id || newest.status !== seen.status) {
         toast(
           newest?.id === seen.id
             ? `#${seen.number} doesn’t wait any more. Nothing was sent.`
@@ -177,8 +193,11 @@ export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =
         return false
       }
       sent = true
-      await write(`send ${seen.id}`, `${envPath(env)}/deployments`, { commit: seen.sha })
-      toast(`${called(env)} gets #${seen.number}’s commit again`, 'success')
+      const path = `${envPath(env)}/deployments`
+      await (held
+        ? write(`send ${seen.id}`, path, { commit: seen.sha })
+        : write(`send ${seen.id}`, `${path}/${seen.id}/retry`))
+      toast(`${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`, 'success')
       return true
     } catch (e) {
       toast(
@@ -193,19 +212,87 @@ export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =
     }
   })
 
+export const cancelKey = (d: Deployment): string => `cancel ${d.id}`
+/** Stops a version on its way; what serves goes on serving. */
+export const cancel = (env: Env, seen: Deployment): Promise<boolean | null> =>
+  once(cancelKey(seen), async () => {
+    const path = `${envPath(env)}/deployments/${seen.id}`
+    try {
+      const now = readDeployment(await cloud(path))
+      if (!now || !canCancel(now)) {
+        toast(
+          now?.current
+            ? `#${seen.number} is live already. Nothing was sent.`
+            : `#${seen.number} can’t be stopped any more. Nothing was sent.`,
+          'error',
+        )
+        return false
+      }
+      await write(`cancel ${seen.id}`, `${path}/cancel`)
+      toast(`#${seen.number} was canceled`, 'success')
+      return true
+    } catch (e) {
+      toast(
+        isLost(e)
+          ? `No answer about #${seen.number}. Look at it before you try again.`
+          : `Couldn’t cancel #${seen.number}: ${why(e)}`,
+        'error',
+      )
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
 // ── The way up ──────────────────────────────────────────────────────────────
 
-/**
- * The pull request from one environment's branch to production's, on GitHub:
- * the worker opens one only for the project its own page has in use, which
- * these screens never change. null: no repository, or one branch for both.
- */
+/** The pull request from one environment's branch to production's, as GitHub's own page begins it. null: no repository, or one branch for both. */
 export function pullRequest(ready: Ready): string | null {
   const { project, from, to } = ready
   if (!project.repository || !from.branch || !to.branch || from.branch === to.branch) return null
   const branch = (b: string) => b.split('/').map(encodeURIComponent).join('/')
   return `https://github.com/${project.repository}/compare/${branch(to.branch)}...${branch(from.branch)}`
 }
+
+export const upKey = (r: Ready): string => `up ${r.from.id} ${r.to.id} ${r.from.current?.sha}`
+/** What came of each way up asked for here: a pull request on GitHub, or why there is none. */
+type Taken = { number: number; url: string } | { failed: string }
+const [taken, setTaken] = createSignal<ReadonlyMap<string, Taken>>(new Map())
+export const takenUp = (r: Ready): Taken | undefined => taken().get(upKey(r))
+
+/**
+ * Opens the pull request, or finds the one already open. It takes the commits
+ * that were on the screen: when the branch went on since, only up to the one
+ * its environment runs.
+ */
+export const takeUp = (r: Ready, commits: readonly Commit[] | null): Promise<boolean | null> =>
+  once(upKey(r), async () => {
+    const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r), t))
+    const sha = r.from.current?.sha
+    const whole = !sha || commits?.[0]?.sha === sha
+    try {
+      const pr = obj(
+        await iii.call(
+          FN.promote,
+          { from_environment_id: r.from.id, to_environment_id: r.to.id, ...(whole ? {} : { commit: sha }) },
+          { timeoutMs: 120_000 },
+        ),
+      )
+      const [number, url] = [num(pr?.number), str(pr?.url)]
+      if (!number || !url?.startsWith('https://github.com/')) throw new Refusal('UNREADABLE', 'GitHub gave no address')
+      keep({ number, url })
+      toast(pr?.created === false ? `#${number} was open already` : `#${number} is open on GitHub`, 'success')
+      return true
+    } catch (e) {
+      const lost = (e as { code?: unknown } | null)?.code === 'timeout'
+      keep({
+        failed: lost
+          ? 'Nobody answered. Look at the pull requests on GitHub before you try again'
+          : `It couldn’t be opened from here: ${why(e)}`,
+      })
+      return false
+    }
+  })
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 
@@ -218,13 +305,9 @@ export async function answer(agent: Agent): Promise<void> {
   }
 }
 
+/** How far an agent may go: it reads, it prepares a fix, or it fixes production too. */
 export type Reach = 'look' | 'prepare' | 'production'
-const REACH: readonly { reach: Reach; label: string; icon: string }[] = [
-  { reach: 'look', label: 'Look, and tell me why', icon: 'eye' },
-  { reach: 'prepare', label: 'Prepare a fix, I decide', icon: 'git-pull-request' },
-  { reach: 'production', label: 'Fix it, also in production', icon: 'rocket' },
-]
-export const isReach = (v: unknown): v is Reach => REACH.some((r) => r.reach === v)
+export const isReach = (v: unknown): v is Reach => v === 'look' || v === 'prepare' || v === 'production'
 
 /** What the person looks at when they hand it over. */
 export interface Problem {
@@ -234,16 +317,8 @@ export interface Problem {
   says: string
   deployment: string | null
   worker: string | null
-}
-
-/** Asks how far the agent may go, then hands it over. */
-export async function handOver(env: Env, problem: Problem, anchor: NodeRef | null): Promise<void> {
-  const i = await iii.ui.actionMenu(anchor, {
-    title: 'How far may the agent go?',
-    actions: REACH.map(({ label, icon }) => ({ label, icon })),
-  })
-  const reach = REACH[i]?.reach
-  if (reach) await hand(env, problem, reach)
+  /** It is a version that never went live, and not something that breaks while it runs. */
+  failed?: boolean
 }
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
@@ -258,8 +333,9 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<boolean 
         await iii.call(
           FN.handoff,
           {
-            kind: 'live_fix',
+            kind: problem.failed ? 'deploy_fix' : 'live_fix',
             environment_id: env.id,
+            ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
             intent: reach === 'look' ? 'ask' : 'fix',
             reach,
             text,

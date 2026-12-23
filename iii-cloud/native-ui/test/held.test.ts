@@ -1,7 +1,7 @@
 /** A version that waits for values: each is given here, stays nowhere, and then the version is sent again. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, provided, read, tagged, type Worker, worker } from './fake'
 import { deployment, type Json, NOW, world } from './world'
 
 let host: TestHost
@@ -88,7 +88,7 @@ describe('giving a value', () => {
     expect(host.prop(field, 'value') ?? '').toBe('')
     expect(host.prop(field, 'enabled')).toBe(false)
     expect(elsewhere()).toEqual([])
-    answer({ name: NAME, state: 'set', cloud: 'set', local: 'set' })
+    answer(provided())
     await host.tick(200)
     expect(elsewhere()).toEqual([])
   })
@@ -99,7 +99,7 @@ describe('giving a value', () => {
       () => {
         throw new HostError('INVALID', `The value ${VALUE} has a space`)
       },
-      () => ({ state: 'failed', cloud: 'failed', error: { code: 'INVALID', message: `Not ${VALUE}` } }),
+      () => provided({ state: 'failed', cloud: 'failed', error: { code: 'INVALID', message: `Not ${VALUE}` } }),
     ]) {
       w.more['iii-cloud::secret::provide'] = refuse
       await give()
@@ -142,7 +142,7 @@ describe('giving a value', () => {
 
   it('says when only iii cloud has it', async () => {
     const w = await open()
-    w.more['iii-cloud::secret::provide'] = () => ({ name: NAME, state: 'set', cloud: 'set', local: 'no_folder' })
+    w.more['iii-cloud::secret::provide'] = () => provided({ local: 'no_folder', local_skipped: null })
     await give()
     expect(said()[0]).toContain('Only iii cloud: the project has no folder here')
   })

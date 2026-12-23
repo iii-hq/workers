@@ -242,9 +242,11 @@ describe('a sentence', () => {
 describe('an agent', () => {
   it('gets what is new, in the worker’s own words, with the time and the version', async () => {
     const w = speaking()
-    await open(w, { ui: { actionMenu: () => 0 } } as never)
+    await open(w)
     expect(read(host, 'hand-all')).toEqual(['Give the 8 new ones to an agent'])
     await host.press('hand-all')
+    expect(read(host, 'hand-gets')).toEqual(['It gets the 8 things it says, when and what #57 changed.'])
+    await host.press('hand:look')
     await host.tick(500)
     const [sent] = called(host, 'iii-cloud::handoff')
     expect(sent).toMatchObject({
@@ -272,10 +274,12 @@ describe('an agent', () => {
         return said
       },
     })
-    await open(w, { ui: { actionMenu: () => 1 } } as never)
+    await open(w)
     await host.itemPress('said', 'told')
     await host.tick(300)
     await host.press('hand-sentence')
+    // The page and the sentence each have a sheet of their own.
+    await host.press(host.findAll('hand:prepare').slice(-1)[0].id)
     await host.tick(500)
     const [sent] = called(host, 'iii-cloud::handoff')
     expect(sent.moment).toMatchObject({ worker: 'notify' })

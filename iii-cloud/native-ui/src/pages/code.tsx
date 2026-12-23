@@ -32,6 +32,7 @@ const readProblem = (raw: unknown): Problem | null => {
     says: str(o?.says) ?? 'Something happened here',
     deployment: str(o?.deployment),
     worker: str(o?.worker),
+    failed: o?.failed === true,
   }
 }
 

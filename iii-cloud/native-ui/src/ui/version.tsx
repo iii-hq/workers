@@ -1,0 +1,475 @@
+/** One version: how it went up, what it served, what it changed and what its log said. */
+
+import {
+  type Accessor,
+  Button,
+  CodeView,
+  Column,
+  createMemo,
+  For,
+  iii,
+  Meter,
+  Row,
+  Show,
+  Spinner,
+  Text,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import { openLog } from '../doors'
+import type { Act, Bars, Changes, Deployment, Env, Line, Stats } from '../model/api'
+import {
+  clock,
+  lastWords,
+  patchOf,
+  requestsIn,
+  type Step,
+  servedFor,
+  settingName,
+  stageName,
+  stepsOf,
+  type Turn,
+  turnsOf,
+  usualOf,
+} from '../model/deploys'
+import { beforeIt } from '../model/versions'
+import { grouped, lasting, reasonOf, stoppedAt, titleOf, why } from '../model/words'
+import {
+  activityAsk,
+  changesAsk,
+  deploymentsAsk,
+  FN,
+  fileAsk,
+  historyAsk,
+  type Kept,
+  now,
+  statsAsk,
+  trafficAsk,
+  useRead,
+  type World,
+  weekAsk,
+  wordsAsk,
+} from '../store'
+import { Figure, Heading } from './parts'
+
+// ── What a page of versions reads ───────────────────────────────────────────
+
+/** The versions of one environment, and what is known around them. */
+export interface History {
+  env: Accessor<Env>
+  world: World
+  /** Newest first: four weeks of them, the newest ones as they are now. */
+  all: Accessor<readonly Deployment[]>
+  turns: Accessor<readonly Turn[]>
+  kept: Accessor<Kept<readonly Deployment[]>>
+  stats: Accessor<Stats | null>
+  week: Accessor<Bars | null>
+  who: (d: Deployment) => string | null
+  /** The people who sent some of these, by name. */
+  people: Accessor<readonly string[]>
+  /** What a version served, when it is still counted. */
+  counted: (t: Turn) => { requests: number; errors: number } | null
+}
+
+export function useHistory(world: World, env: Accessor<Env>): History {
+  const kept = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
+  const older = useRead<readonly Deployment[]>(() => historyAsk(env()))
+  const stats = useRead<Stats>(() => statsAsk(env()))
+  const week = useRead<Bars>(() => weekAsk(env()))
+  const day = useRead<Bars>(() => trafficAsk(env()))
+  const activity = useRead<readonly Act[]>(() => activityAsk({ teamId: env().teamId, id: env().projectId }))
+  const all = createMemo(() => {
+    const byId = new Map((older().value ?? []).map((d) => [d.id, d]))
+    for (const d of kept().value ?? []) byId.set(d.id, d)
+    return [...byId.values()].sort((a, b) => b.number - a.number)
+  })
+  const names = createMemo(() => {
+    const out = new Map<string, string>()
+    for (const a of activity().value ?? []) if (a.person) out.set(a.person, a.who)
+    return out
+  })
+  const who = (d: Deployment) => (d.by ? (names().get(d.by) ?? null) : d.byKey)
+  return {
+    env,
+    world,
+    all,
+    turns: createMemo(() => turnsOf(all())),
+    kept,
+    stats: () => stats().value,
+    week: () => week().value,
+    who,
+    people: createMemo(() => [...new Set(all().flatMap((d) => (d.by && names().get(d.by)) || []))].sort()),
+    counted: (t) => {
+      if (t.from === null) return null
+      const until = t.until ?? now()
+      return requestsIn(day().value, t.from, until) ?? requestsIn(week().value, t.from, until)
+    },
+  }
+}
+
+/** The page of one version: how it goes, or what stopped it. */
+export const openDeploy = (env: Env, id: string): void => void iii.nav.push('deploy', { env: env.id, id })
+/** What comes back with an earlier version, and what stays; the newest one it can be when none is named. */
+export const openBack = (env: Env, to?: string): void =>
+  void iii.nav.push('back', { env: env.id, ...(to ? { to } : {}) })
+/** The log of a version, from its first word to its last. */
+export const logOf = (env: Env, d: Deployment): (() => void) | null => {
+  const open = openLog
+  const from = d.startedAt ?? d.createdAt
+  return open && (() => open(env, { deployment: d.id, from, to: d.finishedAt ?? now() }))
+}
+
+// ── Pieces ──────────────────────────────────────────────────────────────────
+
+const LINE = 12
+const STEP_TONE: Record<Step['status'], Tone> = {
+  // The ink: `default` is a color of a meter's own.
+  passed: 'secondary',
+  running: 'muted',
+  failed: 'danger',
+  canceled: 'dim',
+  skipped: 'dim',
+  pending: 'dim',
+}
+/** How a version went up, from its first stage to the last, each as long as it took; what it didn't reach is empty. */
+export function Strip(props: { steps: readonly Step[]; label: string; testTag?: string }) {
+  const long = (s: Step) => s.took ?? (s.status === 'passed' ? 0 : (s.usual ?? 0))
+  const whole = () => Math.max(1, ...[props.steps.reduce((a, s) => a + long(s), 0)])
+  return (
+    <Row gap={2} testTag={props.testTag} a11yLabel={props.label}>
+      <For each={props.steps.filter((s) => s.status !== 'skipped')}>
+        {(s) => (
+          <Meter
+            weight={Math.max(0.03, long(s) / whole())}
+            thickness={LINE}
+            max={1}
+            values={[s.status === 'pending' ? 0 : 1]}
+            tones={[STEP_TONE[s.status]]}
+          />
+        )}
+      </For>
+    </Row>
+  )
+}
+
+/** The files and the settings that are not the same in two versions, or why that can't be said. */
+export function ChangeList(props: {
+  env: Env
+  world: World
+  title: string
+  from: string
+  to: string
+  most: number
+  onFile?: (path: string) => void
+}) {
+  const kept = useRead<Changes>(() =>
+    props.world.can(FN.changes) ? changesAsk(props.env, props.from, props.to) : null,
+  )
+  const files = () => kept().value?.files ?? []
+  const settings = () => kept().value?.settings ?? []
+  const left = () => Math.max(0, files().length - props.most) + Math.max(0, settings().length - props.most)
+  return (
+    <Show when={props.world.can(FN.changes)}>
+      <Column gap={6} testTag="changes">
+        <Heading
+          title={props.title}
+          aside={kept().value ? `${grouped(files().length)} ${files().length === 1 ? 'file' : 'files'}` : undefined}
+        />
+        <Show
+          when={kept().value}
+          fallback={
+            <Show when={kept().error} fallback={<Spinner padding={4} />}>
+              {(e) => (
+                <Text role="small" tone="muted" maxLines={3}>
+                  {`Couldn’t compare them: ${why(e())}`}
+                </Text>
+              )}
+            </Show>
+          }
+        >
+          <For each={files().slice(0, props.most)}>
+            {(f) => (
+              <Row gap={8} align="center" testTag={`file:${f.path}`}>
+                <Text
+                  role="codeSmall"
+                  weight={1}
+                  maxLines={1}
+                  overflow="middle"
+                  onPress={props.onFile && !f.secret ? () => props.onFile?.(f.path) : undefined}
+                >
+                  {f.path}
+                </Text>
+                <Text role="codeSmall" tone="success" visible={!!f.added}>{`+${grouped(f.added ?? 0)}`}</Text>
+                <Text role="codeSmall" tone="danger" visible={!!f.removed}>{`−${grouped(f.removed ?? 0)}`}</Text>
+                <Text role="small" tone="muted" visible={f.status !== 'changed'}>
+                  {f.status === 'added' ? 'new' : f.status === 'removed' ? 'gone' : 'moved'}
+                </Text>
+              </Row>
+            )}
+          </For>
+          <For each={settings().slice(0, props.most)}>
+            {(s) => (
+              <Row gap={8} align="center" testTag="setting">
+                <Text role="codeSmall" weight={1} maxLines={1} overflow="middle">
+                  {settingName(s)}
+                </Text>
+                <Text role="codeSmall" tone="muted" maxLines={1}>
+                  {s.hidden ? 'changed' : `${s.before ?? 'none'} → ${s.after ?? 'none'}`}
+                </Text>
+              </Row>
+            )}
+          </For>
+          <Text role="small" tone="muted" visible={files().length === 0 && settings().length === 0}>
+            The same files and settings
+          </Text>
+          <Text role="small" tone="muted" visible={left() > 0 || kept().value?.cut === true}>
+            {left() > 0 ? `And ${grouped(left())} more${kept().value?.cut ? ', at least' : ''}` : 'There may be more'}
+          </Text>
+        </Show>
+      </Column>
+    </Show>
+  )
+}
+
+/** One file, as one version changed it. */
+export function FileChange(props: { env: Env; path: string; from: string; to: string }) {
+  const kept = useRead(() => fileAsk(props.env, props.path, props.from, props.to))
+  const said = (): string | null => {
+    const f = kept().value
+    if (!f) return kept().error ? `Couldn’t read it: ${why(kept().error)}` : null
+    const w = [f.from.why, f.to.why]
+    if (w.includes('secret')) return 'It holds secrets by its name, so it stays closed'
+    if (w.includes('binary')) return 'It isn’t text'
+    return null
+  }
+  const patch = createMemo(() => {
+    const f = kept().value
+    return f && !said() ? patchOf(f.from.text ?? '', f.to.text ?? '') : null
+  })
+  return (
+    <Column gap={6} testTag={`patch:${props.path}`}>
+      <Text role="codeSmall" tone="muted" maxLines={2}>
+        {props.path}
+      </Text>
+      <Show
+        when={patch()}
+        fallback={
+          <Show when={said()} fallback={<Spinner padding={8} />}>
+            <Text role="small" tone="muted">
+              {said() ?? ''}
+            </Text>
+          </Show>
+        }
+      >
+        {(p) => (
+          <>
+            <CodeView text={p().text} language="diff" lineNumbers numbers={p().numbers} />
+            <Text role="small" tone="muted" visible={p().cut || !!kept().value?.to.cut || !!kept().value?.from.cut}>
+              Only the beginning is here
+            </Text>
+          </>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+/** What a version's log said, or the last of it. */
+export function Words(props: {
+  env: Env
+  deployment: Deployment
+  moving: boolean
+  most: number
+  title: string
+  /** The newest first, as it comes. */
+  newest?: boolean
+}) {
+  const kept = useRead<readonly Line[]>(() => wordsAsk(props.env, props.deployment.id, props.moving))
+  const rows = createMemo(() => {
+    const last = lastWords(kept().value ?? [], props.most)
+    return props.newest ? last.reverse() : last
+  })
+  return (
+    <Column gap={6} testTag="words">
+      <Row gap={12} align="center">
+        <Column weight={1}>
+          <Heading title={props.title} aside={props.newest ? 'newest first' : undefined} />
+        </Column>
+        <Show when={logOf(props.env, props.deployment)}>
+          {(open) => (
+            <Button testTag="all-log" kind="ghost" small onPress={() => open()()}>
+              All of the log
+            </Button>
+          )}
+        </Show>
+      </Row>
+      <Show
+        when={rows().length}
+        fallback={
+          <Show
+            when={kept().value === null && !kept().error}
+            fallback={
+              <Text role="small" tone="muted" testTag="no-words">
+                {kept().error
+                  ? `Couldn’t read the log: ${why(kept().error)}`
+                  : props.moving
+                    ? 'It said nothing yet'
+                    : 'Its log is gone, or it said nothing: logs are kept for 7 days'}
+              </Text>
+            }
+          >
+            <Spinner padding={4} />
+          </Show>
+        }
+      >
+        <For each={rows()}>
+          {(l) => (
+            <Row gap={8} align="start">
+              <Timestamp at={l.at} style="time" role="codeSmall" tone="faint" />
+              <Text
+                role="codeSmall"
+                weight={1}
+                maxLines={3}
+                selectable
+                tone={l.level === 'error' ? 'danger' : l.level === 'warn' ? 'warning' : 'default'}
+              >
+                {l.worker && !l.text.startsWith(l.worker) ? `${l.worker} ${l.text}` : l.text}
+              </Text>
+            </Row>
+          )}
+        </For>
+      </Show>
+    </Column>
+  )
+}
+
+/** `Ana, yesterday` : who sent it and when. */
+export function Sent(props: { history: History; d: Deployment }) {
+  const who = () => props.history.who(props.d)
+  return (
+    <Row gap={4} align="center" wrap>
+      <Text role="small" tone="muted" maxLines={1}>
+        {who() ? `${who()},` : 'Sent'}
+      </Text>
+      <Timestamp at={props.d.createdAt} style="dateTime" role="small" tone="muted" />
+    </Row>
+  )
+}
+
+/** What a failure came to: where it stopped, and what fixed it. */
+export const afterFailure = (t: Turn): string => {
+  const { d, fixedBy } = t
+  const fixed =
+    fixedBy?.finishedAt && d.finishedAt
+      ? ` #${fixedBy.number} fixed it ${lasting(fixedBy.finishedAt - d.finishedAt)} later.`
+      : ' Nothing went live after it yet.'
+  return `It stopped ${stoppedAt(d)}.${fixed}`
+}
+
+/** A version in full, beside or under the others. */
+export function VersionDetail(props: {
+  history: History
+  turn: Turn
+  /** Its title is over it already. */
+  bare?: boolean
+  most?: number
+}) {
+  const h = () => props.history
+  const t = () => props.turn
+  const d = () => t().d
+  const steps = createMemo(() => stepsOf(d(), h().all()))
+  const usual = () => usualOf(h().all(), d())
+  const before = createMemo(() => beforeIt(h().all(), d()))
+  const longest = () => [...steps()].sort((a, b) => (b.took ?? 0) - (a.took ?? 0))[0]
+  const counted = createMemo(() => h().counted(t()))
+  const served = () => servedFor(t(), now())
+  return (
+    <Column gap={18} testTag={`version:${d().number}`}>
+      <Show when={!props.bare}>
+        <Column gap={4}>
+          <Row gap={8} align="center">
+            <Text role="strong" weight={1} maxLines={3}>
+              {titleOf(d(), h().all())}
+            </Text>
+            <Text role="codeSmall" tone="muted">
+              {d().sha?.slice(0, 7) ?? ''}
+            </Text>
+          </Row>
+          <Sent history={h()} d={d()} />
+        </Column>
+      </Show>
+      <Show when={t().went === 'failed'}>
+        <Text tone="secondary" maxLines={5} testTag="failure">
+          {[reasonOf(d()), afterFailure(t())].filter((x) => x).join(' ')}
+        </Text>
+      </Show>
+      <Show when={t().went === 'never'}>
+        <Text tone="secondary" maxLines={3} testTag="never-live">
+          {neverSays(t(), h().all())}
+        </Text>
+      </Show>
+      <Row gap={16} align="start">
+        <Show when={t().took}>
+          {(ms) => (
+            <Figure
+              testTag="v-took"
+              value={clock(ms())}
+              label={t().went === 'failed' ? 'until it failed' : 'to go live'}
+            />
+          )}
+        </Show>
+        <Show when={served()}>
+          {(ms) => (
+            <Figure testTag="v-served" value={lasting(ms())} label={d().current ? 'serving so far' : 'served'} />
+          )}
+        </Show>
+        <Show when={counted()}>
+          {(c) => (
+            <Figure
+              testTag="v-failed"
+              value={grouped(c().errors)}
+              tone={c().errors && c().errors / Math.max(1, c().requests) >= 0.01 ? 'danger' : undefined}
+              label={`failed of ${grouped(c().requests)}`}
+            />
+          )}
+        </Show>
+      </Row>
+      <Show when={steps().length > 0 && steps().some((s) => s.took !== null)}>
+        <Column gap={6}>
+          <Heading title="ON ITS WAY UP" aside={usual() ? `usually ${clock(usual() as number)}` : undefined} />
+          <Strip
+            testTag="strip"
+            steps={steps()}
+            label={steps()
+              .map((s) => `${s.title}, ${s.status}`)
+              .join('. ')}
+          />
+          <Show when={longest()?.took}>
+            {(ms) => <Text role="small" tone="muted">{`${longest().title} took ${clock(ms())} of it`}</Text>}
+          </Show>
+        </Column>
+      </Show>
+      <Show when={before()}>
+        {(b) => (
+          <ChangeList
+            env={h().env()}
+            world={h().world}
+            title={`CHANGED SINCE #${b().number}`}
+            from={b().id}
+            to={d().id}
+            most={props.most ?? 5}
+          />
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+/** Why a version never went live, when it didn't fail. */
+export const neverSays = (t: Turn, all: readonly Deployment[]): string => {
+  const next = all.find((x) => x.id === t.d.replacedBy)
+  if (next) return `#${next.number} took its place before it went live.`
+  if (t.d.status === 'replaced') return 'A newer version took its place before it went live.'
+  const at = t.d.stages.find((s) => s.status === 'canceled')
+  return `It was canceled${at ? ` at ${stageName(at.name)}` : ''}. Nothing changed for its visitors.`
+}

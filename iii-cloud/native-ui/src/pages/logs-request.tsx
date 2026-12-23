@@ -10,7 +10,6 @@ import {
   IconButton,
   iii,
   type JsonObject,
-  type NodeRef,
   Page,
   Row,
   Scroll,
@@ -18,13 +17,13 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { handKey, handOver, isBusy } from '../actions'
 import { type Env, type Group, num } from '../model/api'
 import { isFar, seconds } from '../model/logs'
 import { type Request, requestSays, requestTitle } from '../model/logs-request'
 import { MINUTE, many, SECOND, why } from '../model/words'
 import { groupsAsk, now, useRead, useWorld } from '../store'
 import { Gate } from '../ui/gate'
+import { HandButton } from '../ui/hand'
 import { copy, huesIn } from '../ui/logplace'
 import { Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
 import { Silence } from '../ui/parts'
@@ -46,7 +45,6 @@ export function RequestPage(props: { params: JsonObject }) {
   const hueOf = (who: string): Hue => huesIn(groups().value ?? [])(who)
   const r = () => traced().value?.request
   const first = () => r()?.steps[0].line.at ?? at
-  let anchor: NodeRef | undefined
   return (
     <Page
       testTag="request"
@@ -107,32 +105,26 @@ export function RequestPage(props: { params: JsonObject }) {
             >
               Around it
             </Button>
-            <Show when={world.canHand() && r() && env()}>
+            <Show when={r() && env()}>
               {(e: Accessor<Env>) => (
-                <Button
-                  ref={(node) => (anchor = node)}
+                <HandButton
                   testTag="hand-request"
-                  kind="primary"
-                  icon="bot"
-                  weight={1}
-                  loading={isBusy(handKey(e()))}
-                  onPress={() => {
+                  env={e()}
+                  world={world}
+                  problem={() => {
                     const q = r() as Request
-                    void handOver(
-                      e(),
-                      {
-                        from: first() - MINUTE,
-                        to: first() + q.total + MINUTE,
-                        says: requestSays(q, trace),
-                        deployment: q.steps[0].line.deployment,
-                        worker: null,
-                      },
-                      anchor ?? null,
-                    )
+                    return {
+                      from: first() - MINUTE,
+                      to: first() + q.total + MINUTE,
+                      says: requestSays(q, trace),
+                      deployment: q.steps[0].line.deployment,
+                      worker: null,
+                    }
                   }}
-                >
-                  Ask an agent why
-                </Button>
+                  gets={() => ['its lines', 'how long each step took']}
+                  kind="primary"
+                  weight={1}
+                />
               )}
             </Show>
           </Row>

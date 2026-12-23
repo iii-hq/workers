@@ -49,11 +49,7 @@ mod tests {
 
     /// What the app calls and hides when it isn't there: the functions another
     /// branch adds to this worker. Each leaves this list when it is served.
-    const NOT_YET: [&str; 3] = [
-        "iii-cloud::handoffs",
-        "iii-cloud::clone",
-        "iii-cloud::logs::said",
-    ];
+    const NOT_YET: [&str; 1] = ["iii-cloud::handoffs"];
     /// Private functions the app observes: nobody calls them.
     const OBSERVED: [&str; 2] = ["iii-cloud::on-change", "iii-cloud::on-stream"];
 
