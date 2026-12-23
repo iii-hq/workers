@@ -482,6 +482,13 @@ export async function show(host: TestHost, view: 'In short' | 'Every line' | 'Si
   return host.press(view === 'In short' ? 'in-short' : 'every-line')
 }
 
+/** The list was drawn, and came to its end: every host says so once for so many rows. */
+export async function landed(host: TestHost) {
+  const [list] = host.findAll('lines')
+  if (list && host.prop('lines', 'anchor') === 'bottom' && host.items('lines').length)
+    await host.emit('lines', 'endReached')
+}
+
 export const LOGS: Record<string, (payload: Json) => unknown> = {
   'iii-cloud::logs::said': (p) => answerSaid(p),
   'iii-cloud::logs::lines': answerLines,

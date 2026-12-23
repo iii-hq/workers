@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { passes } from '../src/model/logs-feed'
 import { type LogLine, readLogLine } from '../src/model/logs-lines'
 import { app, called, DESK, FOLD, PHONE, read, TURNED, tagged, throughEvery, type Worker, worker } from './fake'
-import { answerLog, LOGS, ROLE, show } from './logs'
+import { answerLog, LOGS, landed, ROLE, show } from './logs'
 import { answer, at, iso, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -64,8 +64,10 @@ async function open(w: Worker, options: Parameters<typeof app>[1] = {}, params: 
   await host.tick(1000)
   if (!host.findAll('lines').length) await show(host, 'Every line')
   await host.tick(1500)
+  await landed(host)
 }
 const rows = (): Json[] => host.items('lines') as Json[]
+const dot = () => host.findAll('live-bar').length > 0 && host.prop('following-dot', 'visible') !== false
 const texts = (): string[] => rows().flatMap((r) => (r.kind === 1 || r.kind === 3 ? [String(r.text)] : []))
 /** The questions to the log search itself. */
 const asked = (rest = ''): Json[] =>
@@ -111,6 +113,10 @@ describe('as it is written', () => {
   })
   it('counts what comes while a person reads further up, and goes there', async () => {
     await open(speaking())
+    // The first page is a few rows, all in sight; over the next one a person goes up.
+    await host.emit('lines', 'startReached')
+    await host.tick(800)
+    expect(read(host, 'follows')).toEqual(['Live'])
     await host.emit('lines', 'startReached')
     await host.tick(800)
     const before = rows().length
@@ -120,10 +126,80 @@ describe('as it is written', () => {
     expect(rows()).toHaveLength(before)
     expect(read(host, 'waits')).toEqual(['2 new lines'])
     expect(read(host, 'live')).toEqual(['Go live'])
+    // It says that it is live only of the newest.
+    expect([read(host, 'follows'), dot()]).toEqual([['Earlier lines'], false])
     await host.press('live')
     await host.tick(1500)
+    await landed(host)
     expect(tagged(host, 'pause')).toHaveLength(1)
+    expect(read(host, 'follows')).toEqual(['Live'])
     expect(host.prop('lines', 'anchor')).toBe('bottom')
+  })
+  it('opens at the newest where the list is drawn at its top first and asks for older ones on its way', async () => {
+    host = await app(speaking())
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1000)
+    if (!host.findAll('lines').length) await show(host, 'Every line')
+    await host.tick(500)
+    const [had, drawn] = [asked().length, rows().length]
+    expect(drawn).toBeGreaterThan(20)
+    // Drawn at the top.
+    await host.emit('lines', 'startReached')
+    await host.tick(1500)
+    expect([asked().length, rows().length]).toEqual([had, drawn])
+    // Not there yet, and it doesn't say that it is.
+    expect([read(host, 'follows'), dot()]).toEqual([['Connecting…'], false])
+    // At its end: now it is live, and what the list asked for is read without anybody having left.
+    await host.emit('lines', 'endReached')
+    expect([read(host, 'follows'), dot(), asked().length]).toEqual([['Live'], true, had])
+    await host.tick(1500)
+    expect(asked().length).toBeGreaterThan(had)
+    expect(rows().length).toBeGreaterThan(drawn)
+    expect(read(host, 'follows')).toEqual(['Live'])
+    await say(written(3000, 'the newest'))
+    await host.tick(800)
+    expect(texts().slice(-1)).toEqual(['the newest'])
+    expect(tagged(host, 'pause')).toHaveLength(1)
+  })
+  it('is made with its first lines in it, each time it begins', async () => {
+    const log: Log = { more: [], down: true }
+    await open(speaking({}, log))
+    const empty = host.find('lines').id
+    log.down = false
+    await host.press('lines-retry')
+    await host.tick(1500)
+    const first = host.find('lines').id
+    expect([first === empty, rows().length > 20]).toEqual([false, true])
+    await host.press('search')
+    await host.type('search-field', 'parcels')
+    await host.tick(1500)
+    expect([host.find('lines').id === first, rows().length > 5]).toEqual([false, true])
+  })
+  it('doesn’t say that it is live where the list never came to its end, and offers the way there', async () => {
+    host = await app(speaking())
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1000)
+    if (!host.findAll('lines').length) await show(host, 'Every line')
+    await host.tick(5000)
+    expect([read(host, 'follows'), dot(), read(host, 'live')]).toEqual([['Earlier lines'], false, ['Go live']])
+    const before = host.find('lines').id
+    await host.press('live')
+    await host.tick(1500)
+    await landed(host)
+    expect(host.find('lines').id).not.toBe(before)
+    expect(read(host, 'follows')).toEqual(['Live'])
+  })
+  it('stays live over a few lines that are all in sight, though the list asks for older ones', async () => {
+    await open(speaking())
+    await host.press('search')
+    await host.type('search-field', 'FATAL')
+    await host.submit('search-field')
+    await host.tick(1500)
+    await landed(host)
+    expect(rows().length).toBeLessThan(20)
+    await host.emit('lines', 'startReached')
+    await host.tick(1500)
+    expect(read(host, 'follows')).toEqual(['Live'])
   })
   it('stands still when it is asked to', async () => {
     await open(speaking())
@@ -171,6 +247,7 @@ describe('as it is written', () => {
     await open(speaking())
     await event({ type: 'end', reason: 'time_limit' })
     await host.tick(500)
+    await landed(host)
     expect(called(host, FOLLOW)).toHaveLength(2)
     expect(read(host, 'follows')).toEqual(['Live'])
   })
@@ -452,6 +529,7 @@ describe('one line', () => {
     expect(asked().slice(-1)[0]).toMatchObject({ worker: 'tracker' })
     await host.shortcut('l')
     await host.tick(1500)
+    await landed(host)
     expect(read(host, 'follows')).toEqual(['Live'])
   })
   it('of a stranger is only text', async () => {
@@ -474,6 +552,7 @@ describe('when it can’t be read', () => {
     await host.press('lines-retry')
     await host.tick(1500)
     expect(rows().length).toBeGreaterThan(20)
+    await landed(host)
     log.down = true
     await host.emit('lines', 'startReached')
     await host.tick(500)
@@ -599,12 +678,12 @@ describe('a page that is turned', () => {
     await open(speaking(), { env: PHONE })
     await host.press('search')
     await host.type('search-field', 'push serv')
+    await host.tick(1500)
     await throughEvery(host, () => [
       host.prop('search-field', 'value'),
       host.find('search-field').id,
       host.find('lines').id,
     ])
-    await host.tick(1500)
     expect(asked().slice(-1)[0]).toMatchObject({ q: 'push serv' })
     // Two columns of a desk are its own, and are there again when it is one again.
     await host.env(DESK)
