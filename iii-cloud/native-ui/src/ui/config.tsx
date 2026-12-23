@@ -436,7 +436,7 @@ export function ConfigView(props: {
       </Each>
       <Show when={some()}>
         <Button testTag="all-fields" kind="ghost" onPress={() => setAll((on) => !on)}>
-          {all() ? 'Only what somebody set' : 'Show the defaults and the fixed ones too'}
+          {all() ? 'Only what somebody set' : 'Show every field'}
         </Button>
       </Show>
     </Column>
