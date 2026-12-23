@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iii_activity::channel;
 use iii_activity::{
     Actor, Authority, CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest,
     now_ms,
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::remote::{Command, Outcome, completed, failed, refused};
+use super::remote::{Command, Outcome, UNSAID, completed, failed, refused};
 use super::{Control, Grants, SharedProject, grants, seal, shared};
 use crate::acted::{ANSWERED, MACHINE_WIDE, in_shared};
 use crate::admission::{self, Asking, Verdict};
@@ -1456,6 +1457,7 @@ async fn respond(asked: &Asked<'_>) -> Done {
     match crate::attention::respond_as(ctx, request, by, true).await {
         Ok(done) => match done["status"].as_str() {
             Some("refused") if done["reason"] == "not_open" => Done::refused(item, "item_closed"),
+            _ if done["reason"] == channel::NO_ANSWER => Done::new(item, failed(UNSAID)),
             Some("refused" | "failed") => Done::refused(
                 item,
                 &code_of(done["reason"].as_str()).unwrap_or_else(|| "action_not_allowed".into()),
@@ -1464,6 +1466,9 @@ async fn respond(asked: &Asked<'_>) -> Done {
         },
         Err(Error::Remote { code, .. }) if code == "not_open" || code == "not_found" => {
             Done::refused(item, "item_closed")
+        }
+        Err(Error::Remote { code, .. }) if code == channel::NO_ANSWER => {
+            Done::new(item, failed(UNSAID))
         }
         Err(_) => Done::new(item, failed("failed")),
     }

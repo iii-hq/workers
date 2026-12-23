@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use iii_activity::channel;
 use iii_activity::{
     Actor, Authority, CallerCheck, ExecutionContext, IIICLOUD_REFERENCE, Origin, StartProject,
     StartRequest, StartResponse, activity_id, now_ms, validate_start_input, with_context,
@@ -75,6 +76,9 @@ pub(crate) fn provider_refusal(message: &str) -> Option<(&'static str, &str)> {
         Some((*code, why))
     })
 }
+
+/// iii cloud's word for a worker that did not say whether it took an answer.
+pub(super) const UNSAID: &str = "call_failed";
 
 pub(super) fn failed(reason: &str) -> Outcome {
     Outcome {
@@ -347,10 +351,13 @@ async fn respond(ctx: &Arc<Ctx>, command: &Command, item: &str, payload: &Value)
         Ok(done) => match (done["status"].as_str(), done["reason"].as_str()) {
             (_, Some("not_open")) => refused("item_closed"),
             (_, Some("preview_stale")) => refused("preview_stale"),
-            (Some("failed"), _) => failed("failed"),
+            // Its worker did not take it, or did not say so: the item is still open.
+            (_, Some(channel::NO_ANSWER)) => failed(UNSAID),
+            (_, Some("failed")) | (Some("failed"), _) => failed("failed"),
             (status, _) => completed(json!({ "status": status.unwrap_or("completed") })),
         },
         Err(Error::Remote { code, .. }) if code == "not_open" => refused("item_closed"),
+        Err(Error::Remote { code, .. }) if code == channel::NO_ANSWER => failed(UNSAID),
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),
     }

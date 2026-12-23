@@ -164,13 +164,22 @@ export function fetchItem(iii: ExtensionIii, itemId: string): Promise<AttentionI
   return iii.call('control-plane::attention::get', { item_id: itemId })
 }
 
-export function respond(
-  iii: ExtensionIii,
-  itemId: string,
-  actionId: string,
-  input?: unknown,
-): Promise<{ status: string; reason?: string; message?: string; preview?: Preview }> {
-  return iii.call('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input })
+interface Responded {
+  status: string
+  reason?: string
+  message?: string
+  preview?: Preview
+}
+
+/** The control plane says in words why an answer was not taken. When nothing came from it, these do: never the engine's error. */
+export function respond(iii: ExtensionIii, itemId: string, actionId: string, input?: unknown): Promise<Responded> {
+  return iii.call<Responded>('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input }).catch((cause: unknown) => {
+    const code = String((cause as { code?: unknown } | null)?.code).toLowerCase()
+    if (code === 'timeout' || code === 'invocation_stopped')
+      throw new Error('The machine did not respond in time: your answer may or may not have counted. If this stays open, try again.')
+    if (code === 'function_not_found') throw new Error('Nothing was decided: the machine did not respond. Try again.')
+    throw cause
+  })
 }
 
 export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {

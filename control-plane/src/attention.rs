@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use iii_activity::channel;
 use iii_activity::{
     Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
     Authority, CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
@@ -1208,7 +1209,8 @@ async fn forward(
             action: None,
             timeout_ms: Some(30_000),
         })
-        .await?;
+        .await
+        .map_err(not_taken)?;
     let response: RespondResponse = serde_json::from_value(answer).map_err(db)?;
     // The worker did it: the item closes now, signed by who answered, so the
     // Console, iii cloud and the channels say who and where. The worker's own
@@ -1221,6 +1223,24 @@ async fn forward(
         close_and_tell(ctx, &request.item_id, by, state).await;
     }
     Ok(serde_json::to_value(response).unwrap_or_default())
+}
+
+/// The worker did not say that it took an answer: the person reads what
+/// happened, never an error of the engine or of its code. What a worker says
+/// under a code of its own stays.
+fn not_taken(error: Error) -> Error {
+    tracing::warn!(%error, "an answer to an item was not taken");
+    if channel::may_have_counted(&error) {
+        return remote(channel::NO_ANSWER, channel::MAYBE_DECIDED);
+    }
+    match &error {
+        Error::Remote { code, .. }
+            if !matches!(code.as_str(), "function_not_found" | "invocation_failed") =>
+        {
+            error
+        }
+        _ => remote("failed", channel::NOT_DECIDED),
+    }
 }
 
 /// Approvals nobody answered within `commands.approval_ttl_s` are refused.

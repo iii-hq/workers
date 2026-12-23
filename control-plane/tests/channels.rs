@@ -232,8 +232,19 @@ async fn world_behind(fault: Option<Fault>) -> Option<World> {
         let takes = request.input != Some(json!("not that"));
         // And, like the harness, it tells an answer to a hold that is over.
         let over = request.attention_id.ends_with("@1700");
+        // Its own call to the gate failed, or ran out of time; or it never said a thing.
+        let failure = match request.attention_id.rsplit(':').next() {
+            Some("gate-down") => Some(Ok(RespondResponse::refused("failed", SENTINEL))),
+            Some("gate-late") => Some(Ok(RespondResponse::refused("no_answer", SENTINEL))),
+            Some("broken") => Some(Err(Error::Handler(SENTINEL.into()))),
+            Some("silent") => Some(Err(Error::Timeout)),
+            _ => None,
+        };
         on_respond.lock().unwrap().push(request);
         async move {
+            if let Some(failure) = failure {
+                return failure;
+            }
             Ok::<_, Error>(if over {
                 RespondResponse::refused("not_open", "The approval is no longer waiting.")
             } else if takes {
@@ -2018,6 +2029,53 @@ async fn whoever_is_where_it_was_sent_answers_an_item_and_only_what_fits() {
         .reply("slack", "r_of_another_machine", "approve", None, "U1", true)
         .await;
     assert_eq!(reason(&elsewhere), "unknown_item");
+}
+
+/// An answer whose worker failed is never said to be applied: the item stays
+/// open, and the channel hears whether trying again is for one that did not
+/// count or for one that may have.
+#[tokio::test]
+async fn an_answer_its_worker_did_not_take_leaves_the_card_to_try_again() {
+    let Some(w) = world().await else { return };
+    w.put(job("a", None)).await;
+    w.set("slack", json!({ "enabled": true, "kinds": ["approval"] }))
+        .await
+        .unwrap();
+    w.pair("slack", "U1").await;
+    for (at, (id, why)) in [
+        ("gate-down", "failed"),
+        ("gate-late", "no_answer"),
+        ("broken", "failed"),
+        ("silent", "no_answer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.raise(item(id, "approval", "a")).await;
+        let card = w.delivered("slack", at + 1).await[at].item.item_ref.clone();
+        let said = w.reply("slack", &card, "approve", None, "U1", true).await;
+        assert_eq!(said["result"], "refused", "{id}: {said}");
+        assert_eq!(reason(&said), why, "{id}");
+        assert_eq!(w.item(id).await["state"], "open", "{id}");
+        assert!(w.slack_seen.lock().unwrap().withdrawn.is_empty(), "{id}");
+    }
+    // In Needs you the person reads it in words, never the error.
+    for (id, said) in [
+        ("broken", "Nothing was decided"),
+        ("silent", "may or may not have counted"),
+    ] {
+        let respond =
+            json!({ "item_id": format!("default:shell:attention:{id}"), "action_id": "approve" });
+        let error = call(&w.person, "control-plane::attention::respond", respond)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(said), "{error}");
+        assert!(
+            !error.contains(SENTINEL) && !error.contains("timed out"),
+            "{error}"
+        );
+    }
 }
 
 /// The same call held again is another item, with a card of its own: a button of

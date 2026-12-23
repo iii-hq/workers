@@ -153,6 +153,13 @@ async fn world() -> Option<World> {
             }
             // `gone`: settled elsewhere, or held for something else since it was read.
             let gone = refuse || request.attention_id.ends_with(":gone");
+            match request.attention_id.rsplit(':').next() {
+                // Its own call to the gate failed, or ran out of time; or it never said a thing.
+                Some("gate-down") => return Ok(RespondResponse::refused("failed", SECRET_TEXT)),
+                Some("gate-late") => return Ok(RespondResponse::refused("no_answer", SECRET_TEXT)),
+                Some("silent") => return Err(Error::Timeout),
+                _ => {}
+            }
             Ok::<_, Error>(match gone {
                 true => RespondResponse::refused("not_open", SECRET_TEXT),
                 false => RespondResponse::completed(),
@@ -1233,6 +1240,23 @@ async fn an_answer_given_anywhere_is_in_the_history_once() {
             w.runtime.emit_attention_answered(&item(name), true).await;
         }
         said.push(done("approve", "cloud"));
+        settled(&said).await;
+    }
+
+    // Its worker did not take the answer, or did not say so: iii cloud is not told that it did, and nothing is kept.
+    for (name, why) in [
+        ("gate-down", "failed"),
+        ("gate-late", "call_failed"),
+        ("silent", "call_failed"),
+    ] {
+        raise(name, "approval").await;
+        let respond = json!({ "item_id": item(name), "action_id": "approve" });
+        let answer = w.execute("attention.respond", respond, 60).await;
+        assert_eq!(
+            (&answer["status"], &answer["reason"]),
+            (&json!("failed"), &json!(why)),
+            "{name}: {answer}"
+        );
         settled(&said).await;
     }
 
