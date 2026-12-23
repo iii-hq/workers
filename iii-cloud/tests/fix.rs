@@ -2833,10 +2833,7 @@ async fn a_fix_has_one_way_to_github() {
     let w = fixing().await;
     let brief = w.brief().await.brief;
     let step = &brief.next_step;
-    assert!(
-        step.contains("call `iii-cloud::handoff::push` with its `push`"),
-        "{step}"
-    );
+    assert!(step.contains(THE_CALL), "{step}");
     for shell in ["git push", "gh pr create", "--force"] {
         assert!(!step.contains(shell), "{shell}: {step}");
     }
@@ -2905,7 +2902,7 @@ impl World {
     }
 }
 
-const THE_CALL: &str = "call `iii-cloud::handoff::push` with its `push` and a commit `message`";
+const THE_CALL: &str = "call `iii-cloud::handoff::push` with the arguments `{handoff_id, repository, branch, files, pull_request, message}`, each at the top";
 
 /// Whatever is fixed, the brief says the one call that takes it to its pull request, and that call,
 /// made with what the brief says, opens it.
@@ -3156,6 +3153,16 @@ async fn after_a_denied_call_nobody_asks_the_agent_to_send_it() {
     w.until("asking", |f| f.state == FixState::Asking).await;
     w.no_more_than(2).await;
 
+    // The machine refuses the next call by itself: nobody was asked, and it takes back nothing they said.
+    w.agent.lock().unwrap().status = "running".into();
+    w.until("at work", |f| f.state == FixState::Working).await;
+    let mut refused = denied("nobody", PUSH, json!({}));
+    refused["details"] = json!({ "error": "hook_denied", "message": "It can't be read." });
+    w.agent.lock().unwrap().results = vec![refused];
+    w.stops();
+    w.until("asking", |f| f.state == FixState::Asking).await;
+    w.no_more_than(2).await;
+
     // They approve it the next time.
     w.agent.lock().unwrap().status = "running".into();
     let done = w.sends_it_with(true).await;
@@ -3183,9 +3190,19 @@ fn only_a_call_that_sends_a_fix_and_that_the_person_denied_is_their_word() {
     let split = json!({"command": "gh", "args": ["pr", "create"]});
     assert_eq!(read(&[denied("user", "shell::exec", split)]), Some(true));
     assert_eq!(read(&[shell("npm test")]), None);
-    assert_eq!(read(&[push("permissions")]), Some(false));
     assert_eq!(read(&[push("user"), shell("npm test")]), Some(true));
-    assert_eq!(read(&[push("user"), push("permissions")]), Some(false));
+    // One that went on, and one that the machine refused with nobody asked: that takes back no word.
+    let with = |details: Value| {
+        let mut call = push("user");
+        call["details"] = details;
+        call
+    };
+    let went = with(json!({}));
+    let refused = with(json!({ "error": "hook_denied", "message": "It can't be read." }));
+    assert_eq!(read(&[push("user"), went.clone()]), Some(false));
+    assert_eq!(read(&[push("user"), refused.clone()]), Some(true));
+    assert_eq!(read(&[went, refused.clone()]), Some(false));
+    assert_eq!(read(&[refused]), None);
     // Of an earlier fix of the same chat.
     let earlier = [json!({ "message": push("user") })];
     assert_eq!(
@@ -3387,6 +3404,13 @@ impl World {
         assert_eq!(in_chat, on_its_way, "{entry}");
         assert!(self.may_send().await, "without it");
         in_chat
+    }
+
+    /// What the gate is told of these arguments of a sending, made by this chat.
+    async fn said_of_sending(&self, chat: &str, arguments: &Value) -> HandoffAllows {
+        let mut call = self.call(PUSH, arguments.clone());
+        call.session_id = chat.into();
+        iii_cloud::leave::allows(&self.h.ctx, call).await.unwrap()
     }
 
     async fn may_send(&self) -> bool {
@@ -4008,6 +4032,65 @@ async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) 
         !w.may_send_after(entry(OURS, "Open no pull request.", json!(null)))
             .await
     );
+}
+
+of_both_buttons!(a_sending_that_cannot_be_read_is_told_so);
+
+/// The agent copied the brief's `push` whole, as an argument of its own: the call can only fail, and the
+/// person was shown its JSON to approve (D-126).
+async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
+    let w = fix_from(button).await;
+    let whole = w.sending().await.arguments;
+    let without = |field: &str| {
+        let mut arguments = whole.clone();
+        arguments.as_object_mut().unwrap().remove(field);
+        arguments
+    };
+    let with = |field: &str, value: Value| {
+        let mut arguments = whole.clone();
+        arguments[field] = value;
+        arguments
+    };
+    let nested = json!({ "message": whole["message"], "push": without("message") });
+    for (arguments, wrong) in [
+        (nested.clone(), "unknown field `push`"),
+        (without("message"), "missing field `message`"),
+        (with("files", json!("hunter2")), "`files`"),
+        (with("pull_request", json!("hunter2")), "`pull_request`"),
+        (json!("hunter2"), "the request"),
+        (json!(null), "missing field"),
+    ] {
+        // Of a fix or of nobody's: nothing would be done.
+        for chat in ["chat-1", "another"] {
+            let answer = w.said_of_sending(chat, &arguments).await;
+            assert!(!answer.allowed && answer.handoff_id.is_none());
+            let why = answer.unreadable.expect(wrong);
+            for word in [
+                wrong,
+                "`{handoff_id, repository, branch, files, pull_request, message}`",
+            ] {
+                assert!(why.contains(word), "{word}: {why}");
+            }
+            assert!(!why.contains("hunter2"), "{why}");
+        }
+    }
+
+    // What the function takes is judged as before: right, and with the id under its other name.
+    let mut id = without("handoff_id");
+    id["id"] = whole["handoff_id"].clone();
+    for arguments in [whole.clone(), id, with("cause_found", json!(true))] {
+        let answer = w.said_of_sending("chat-1", &arguments).await;
+        assert!(answer.unreadable.is_none(), "{arguments}");
+        assert!(answer.allowed, "{arguments}");
+        let other = w.said_of_sending("another", &arguments).await;
+        assert!(!other.allowed && other.unreadable.is_none());
+    }
+    let none = with("pull_request", json!(false));
+    let none = w.said_of_sending("chat-1", &none).await;
+    assert!(!none.allowed && none.unreadable.is_none());
+    // Only the sending is read here.
+    let edit = iii_cloud::leave::allows(&w.h.ctx, w.call(EDIT, nested)).await;
+    assert_eq!(edit.unwrap().unreadable, None);
 }
 
 /// The page leaves the first message for the person to send: as it was, it is the press's.

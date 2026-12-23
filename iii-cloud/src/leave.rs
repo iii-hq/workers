@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::functions::HANDOFF_PUSH_ID;
+use crate::functions::{HANDOFF_PUSH_ID, parse_request};
 use crate::handoff::{first_text, is_a_word, is_sent};
 use crate::leak::holds_secrets;
-use crate::push::{callers, its_copy, own};
+use crate::push::{ARGUMENTS, callers, its_copy, own};
 use crate::store::State;
 use crate::types::*;
 
@@ -169,11 +169,29 @@ pub async fn allows(ctx: &Arc<Ctx>, request: HandoffAllowsRequest) -> Res<Handof
             "Only the machine's approval gate asks this.",
         ));
     }
-    let handoff_id = fix_of(ctx, &request).await;
+    let unreadable = why_unreadable(&request);
+    let handoff_id = match unreadable {
+        Some(_) => None,
+        None => fix_of(ctx, &request).await,
+    };
     Ok(HandoffAllows {
         allowed: handoff_id.is_some(),
         handoff_id,
+        unreadable,
     })
+}
+
+/// What `iii-cloud::handoff::push` would say of arguments it can't read, by its own reading of them:
+/// one that it takes is never refused here.
+fn why_unreadable(call: &HandoffAllowsRequest) -> Option<String> {
+    if call.function_id != HANDOFF_PUSH_ID {
+        return None;
+    }
+    let error = parse_request::<HandoffPushRequest>(call.arguments.clone()).err()?;
+    Some(format!(
+        "Nothing was sent, and nobody was asked: `{HANDOFF_PUSH_ID}` can't read this call ({}). Make it again {ARGUMENTS}.",
+        error.message
+    ))
 }
 
 /// The fix whose press covers the call.

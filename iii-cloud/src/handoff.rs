@@ -3732,7 +3732,8 @@ fn way_out(production: bool, said_no: bool) -> String {
         (true, true) => " The person asked for no pull request, so open none: end your turn by telling them what you did, the branch it is on, and that its pull request waits for them. Only when they ask for it since, send `pull_request: true`.".to_string(),
     };
     format!(
-        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`, instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{word}"
+        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. Use it instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{word}",
+        crate::push::ARGUMENTS
     )
 }
 

@@ -25,6 +25,10 @@ use crate::leak::{self, Leak, Piece, Secrets, holds_secrets};
 use crate::tool::{gh, git};
 use crate::types::*;
 
+/// How an agent writes the call, as every text that asks for it says. "With its `push`" had them send
+/// the brief's `push` whole, as one argument (D-126).
+pub(crate) const ARGUMENTS: &str = "with the arguments `{handoff_id, repository, branch, files, pull_request, message}`, each at the top: a commit `message` of yours, and the others copied out of `push` of `iii-cloud::handoff::brief`";
+
 /// The files a refusal names, at most.
 const NAMED: usize = 20;
 

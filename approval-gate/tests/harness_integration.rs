@@ -480,6 +480,9 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
             };
             // The worker that keeps the fixes: this chat's may change files and send.
             answers("iii-cloud::handoff::allows", |req| {
+                if !req["arguments"]["push"].is_null() {
+                    return json!({ "allowed": false, "handoff_id": null, "unreadable": "Make it again." });
+                }
                 let its_own = req["session_id"] == "s_fix" && req["turn_id"] == "t_1";
                 json!({ "allowed": its_own, "handoff_id": its_own.then_some("h_1") })
             });
@@ -526,6 +529,12 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                 let sent = run(id, "iii-cloud::handoff::push", json!({ "message": message })).await;
                 assert_eq!(sent["is_error"], json!(false), "{sent}");
             }
+            // One that can't be read goes back to the agent with the reason, and waits for nobody.
+            let nested = json!({ "message": "new", "push": { "branch": "b" } });
+            let refused = run("c_5", "iii-cloud::handoff::push", nested).await;
+            assert_eq!(refused["is_error"], json!(true), "{refused}");
+            assert_eq!(refused["content"][0]["text"], json!("Make it again."));
+            assert_eq!(refused["details"]["error"], json!("hook_denied"));
             // Anything else waits for a person, and is not the fix's.
             let shell = run("c_4", "shell::exec", json!({ "command": "ls" })).await;
             assert_eq!(shell["pending"], json!(true), "{shell}");
@@ -542,7 +551,9 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let seen = seen();
+            // Each says its place: the deliveries may come in another order.
+            let mut seen = seen();
+            seen.sort_by_key(|event| event["seq"].as_u64());
             let words: Vec<_> = seen.iter().map(|e| e["op"].as_str().unwrap()).collect();
             assert_eq!(
                 words,

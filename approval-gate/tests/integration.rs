@@ -921,6 +921,75 @@ async fn without_a_clear_yes_of_the_worker_the_call_asks() {
     .await;
 }
 
+/// A sending that the worker says it can't read would do nothing: it goes back to the agent with the
+/// reason, whatever would have asked, and what is denied or allowed before stays so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sending_that_cannot_be_read_goes_back_to_the_agent_and_asks_nobody() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        const WHY: &str = "unknown field `push`. Make it again.";
+        // Both at once is no way to go on.
+        let mut answer = covered();
+        answer["unreadable"] = json!(WHY);
+        let questions = register_fixes(&stack, answer);
+        stack.iii.register_function(
+            "policy::asks",
+            RegisterFunction::new_async(|_: Value| async {
+                Ok::<_, Error>(json!({ "decision": "needs_approval" }))
+            }),
+        );
+        settle().await;
+        let plain = stack.config.read().await.as_ref().clone();
+        let asks = WorkerConfig {
+            always_ask: vec![SENDS.into()],
+            ..plain.clone()
+        };
+        let policy = WorkerConfig {
+            policy: Some(PolicyConfig {
+                function_id: "policy::asks".into(),
+                timeout_ms: 1_000,
+            }),
+            ..plain.clone()
+        };
+        let never = WorkerConfig {
+            never: vec![SENDS.into()],
+            ..plain.clone()
+        };
+        let nested = || json!({ "message": "Fix", "push": { "branch": "b" } });
+        for cfg in [plain.clone(), asks, policy] {
+            *stack.config.write().await = cfg.into();
+            let answer = asked(&stack, "s_fix", SENDS, nested()).await;
+            assert_eq!(answer["decision"], "deny", "{answer}");
+            assert_eq!(answer["reason"], WHY);
+            assert!(
+                approval_gate::pending::list_all(stack.iii.as_ref())
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "nobody is asked"
+            );
+        }
+        // Only of a sending: the same words of a change of files are not heard.
+        *stack.config.write().await = plain.clone().into();
+        assert!(passes(&stack, "s_fix", CHANGES[0], json!({ "path": "a.ts" })).await);
+
+        // One the person approved already goes on, and the function answers for itself.
+        let mut input = hook_input("s_fix", "c_released", SENDS);
+        input["call"]["arguments"] = nested();
+        input["call"]["released"] = json!(true);
+        let answer = call(&stack.iii, "approval::gate", input).await.unwrap();
+        assert_eq!(answer["decision"], "continue", "{answer}");
+
+        // What is never allowed says so, and asks the worker nothing.
+        let before = questions.lock().unwrap().len();
+        *stack.config.write().await = never.into();
+        let answer = asked(&stack, "s_fix", SENDS, nested()).await;
+        assert_eq!(answer["decision"], "deny");
+        assert!(answer["reason"].as_str().unwrap().contains("`never`"));
+        assert_eq!(questions.lock().unwrap().len(), before);
+    })
+    .await;
+}
+
 /// The way back for who wants to be asked before the code leaves the machine, as the README of
 /// `iii-cloud` says it: the sending asks, every time, and the fix goes on changing its copy.
 #[tokio::test(flavor = "multi_thread")]
@@ -1032,8 +1101,10 @@ async fn a_rule_a_floor_or_a_policy_decides_before_a_fix_does() {
         away["call"]["implicit_namespace"] = json!("default");
         let answer = call(&stack.iii, "approval::gate", away).await.unwrap();
         assert_eq!(answer["decision"], "hold");
+        // Of a sending it is asked, for one that can't be read: its yes changed nothing above.
+        let of_files = |question: &Value| question["function_id"] != SENDS;
         assert!(
-            questions.lock().unwrap().is_empty(),
+            !questions.lock().unwrap().iter().any(of_files),
             "nobody asked the worker"
         );
         assert!(passes(&stack, "s_fix", SENDS, json!({})).await);
