@@ -473,7 +473,21 @@ pub fn recent(path: &Path) -> RecentProject {
     }
 }
 
+/// Each setup has a cloud, repositories and their `git`: many at once are more files than a process may open at first.
+fn more_files() {
+    #[cfg(unix)]
+    // SAFETY: both read or write the one struct they are given.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < 8192 {
+            limit.rlim_cur = limit.rlim_max.min(8192);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 pub async fn setup() -> Setup {
+    more_files();
     let server = MockServer::start().await;
     let shop = repo();
     let h = connected(&server, "worker-compose.yaml").await;

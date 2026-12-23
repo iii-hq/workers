@@ -114,6 +114,10 @@ impl Back {
     fn end(&self) -> chrono::DateTime<Utc> {
         self.verify().unwrap().until.parse().unwrap()
     }
+    /// The first last look has the requests too, and is the only one.
+    fn counts_soon(&self) {
+        self.s.cloud.lock().unwrap().traffic["buckets"][0]["start"] = json!(soon(900));
+    }
     /// Until the end of the time, in ms.
     fn left(&self) -> i64 {
         (self.end() - Utc::now()).num_milliseconds()
@@ -1635,7 +1639,10 @@ async fn it_is_the_last_moment_that_says_whether_it_held() {
         ),
         (
             "after the time, before the last look",
-            |b| b.puts(b.left() + 200, "error", AGAIN),
+            |b| {
+                b.counts_soon();
+                b.puts(b.left() + 280, "error", AGAIN);
+            },
             VerifyState::CameBack,
             "The log said the same once.",
         ),
@@ -1711,7 +1718,8 @@ async fn it_is_the_last_moment_that_says_whether_it_held() {
     // The problem is a restart, and there is one after the time and before the last look.
     let b = restarting().await;
     b.looks().await;
-    b.restarts_at(soon(b.left() + 200));
+    b.counts_soon();
+    b.restarts_at(soon(b.left() + 280));
     let v = b.over().await;
     assert_eq!(
         (v.state, v.note.as_deref()),

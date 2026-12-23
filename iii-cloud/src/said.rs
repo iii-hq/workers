@@ -263,9 +263,6 @@ pub struct SaidGroup {
     /// That is what it is: iii cloud keeps some of its lines as ordinary ones.
     #[serde(skip)]
     pub(crate) raised: bool,
-    /// A crash that says no level: looking for crashes finds it.
-    #[serde(skip)]
-    pub(crate) sought: bool,
     /// What caused it may be in a line that wasn't read: it may be another failure, that began the same way.
     #[serde(skip)]
     pub(crate) open: bool,
@@ -3003,11 +3000,9 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             let state = state(kind, &g.id, g.since, count);
             let then = then(kind, earlier.as_ref());
             let bars = told.cover[kind].bars(window, &g.buckets);
-            let word = told.kind(g, part);
-            let sought = g.raised && (CRASHED..CRASHED + ASKED).contains(&word);
             let raw = Raw::new(g.template.as_str().into(), part, g.sample);
             let mut g = shown(g, &raw, state, bars, then);
-            (g.sought, g.open) = (sought, open[0].contains(&g.id));
+            g.open = open[0].contains(&g.id);
             for (hole, new) in g.holes.iter_mut().zip(new) {
                 hole.new = values(new);
             }
@@ -3277,7 +3272,6 @@ fn shown(
         source: g.source.clone(),
         level: g.level.into(),
         raised: g.raised || g.own,
-        sought: false,
         open: false,
         count: g.count,
         first: stamp(g.first),

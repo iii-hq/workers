@@ -1528,7 +1528,6 @@ mod tests {
             source: "worker".into(),
             level: last,
             raised: false,
-            sought: false,
             open: false,
             count: 1,
             first: t(1),
@@ -1598,6 +1597,28 @@ mod tests {
             });
             assert_eq!(unread_part(false, &log).unwrap().later, again, "{reason:?}");
         }
+    }
+
+    /// The same line may have a cause that was not read: then nobody knows how often it was the problem.
+    #[test]
+    fn a_line_whose_cause_was_not_read_is_not_counted() {
+        let e = evidence(vec![said(
+            "no label: no ink",
+            LogLevel::Error,
+            11,
+            SaidState::New,
+        )]);
+        let mut sign = Sign::of(&moment(), &e);
+        let mut log = told(true, true, LogLevel::Error, false);
+        log.groups[0].worker = Some("orders".into());
+        log.groups[0].sample.text = "no label".into();
+        sign.sought[0].head = "no label".into();
+        assert_eq!(times_in(&sign, &log), Some(0));
+        log.crashes = false;
+        assert_eq!(times_in(&sign, &log), None);
+        log.crashes = true;
+        log.groups[0].open = true;
+        assert_eq!(times_in(&sign, &log), None);
     }
 
     /// Of the workers it is about, and in words that neither the evidence nor the log from before the change has.

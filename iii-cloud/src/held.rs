@@ -337,14 +337,10 @@ impl<'a> Proofs<'a> {
                 self.m.group.as_ref().is_none_or(|g| *g == w.group)
                     && worker.as_ref().is_none_or(|x| *x == w.worker)
             };
-            let all: Vec<_> = health.all.iter().filter(of).collect();
             let name = worker.as_deref().unwrap_or("What it is about");
-            let ready = all.iter().all(|w| w.ready && !w.crashloop);
-            need(
-                !all.is_empty(),
-                later(format!("{name} does not run there now.")),
-            )?;
-            need(ready, later(format!("{name} is not ready.")))?;
+            let gone = later(format!("{name} does not run there now."));
+            // One that is not ready was told already.
+            need(health.all.iter().any(|w| of(&w)), gone)?;
         }
 
         let (serves, moving) = self.serves.as_ref().map_err(Missing::clone)?;
@@ -768,6 +764,9 @@ mod tests {
             // 4. It was used.
             ("01 by nobody", |r| r.now = counted(6, &[(5, 0, 0)]), NotKnown, true, UNUSED),
             ("before the change only, maybe", |r| r.now = counted(6, &[(0, 0, 90)]), NotKnown, true, UNUSED),
+            ("what failed before iii cloud counted again may be from before", |r| {
+                r.now = counted(9, &[(2, 40, 50), (5, 0, 812)]);
+            }, Held, false, "812 requests, nothing failed."),
             ("13 a restart, by nobody", |r| {
                 r.sign.restarted = Some((None, None));
                 r.now = counted(6, &[]);
