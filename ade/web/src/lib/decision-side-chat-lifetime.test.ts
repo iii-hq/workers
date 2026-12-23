@@ -62,6 +62,14 @@ function setup(
       }
       if (functionId === 'harness::ask::list') return { entries: asks }
       if (functionId === 'approval::list-pending') return { pending: holds }
+      if (functionId === 'approval::get-pending') {
+        const pending = (holds as Array<Record<string, unknown>>).find(
+          (hold) =>
+            hold.session_id === payload?.session_id &&
+            hold.function_call_id === payload?.function_call_id,
+        )
+        return pending ? { pending } : null
+      }
       if (functionId === 'kanban::question::list')
         return { questions: options.board ?? [] }
       if (functionId === 'session::get') {
@@ -100,17 +108,43 @@ function setup(
 }
 
 describe('decision side chat lifetime', () => {
+  it('keeps the copy of a call held again when the end of its earlier hold is heard', async () => {
+    const holds = [{ session_id: 'session', function_call_id: 'call' }]
+    const harness = setup(
+      [copy('held-copy', 'session/call', 'held')],
+      [],
+      holds,
+    )
+    await tick()
+    const ended = () =>
+      harness.fire('iii::console::decision_side_chat_hold_resolved', {
+        session_id: 'session',
+        function_call_id: 'call',
+      })
+    ended()
+    await tick()
+    expect(harness.remove).not.toHaveBeenCalled()
+
+    holds.length = 0
+    ended()
+    await tick()
+    expect(harness.remove).toHaveBeenCalledExactlyOnceWith('held-copy')
+    harness.stop()
+  })
+
   it('deletes question and held copies when their sources close', async () => {
+    const holds = [{ session_id: 'session', function_call_id: 'call' }]
     const harness = setup(
       [
         copy('question-copy', 'session/question', 'question'),
         copy('held-copy', 'session/call', 'held'),
       ],
       [{ session_id: 'session', question_id: 'question', state: 'open' }],
-      [{ session_id: 'session', function_call_id: 'call' }],
+      holds,
     )
     await tick()
     expect(harness.remove).not.toHaveBeenCalled()
+    holds.length = 0
 
     harness.fire('iii::console::decision_side_chat_ask_settled', {
       session_id: 'session',

@@ -171,6 +171,7 @@ describe('translateTurnSource — approvals', () => {
       session_id: 'sess-a',
       turn_id: 't-1',
       outcome: 'allow',
+      pending_at: 3,
       resolved_at: 5,
     }
     const event: TurnSourceEvent = {
@@ -181,6 +182,8 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        pendingAt: 3,
+        resolvedAt: 5,
         running: true,
       },
     ])
@@ -203,6 +206,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        resolvedAt: 5,
         running: false,
       },
     ])

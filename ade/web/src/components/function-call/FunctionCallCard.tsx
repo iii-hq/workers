@@ -720,9 +720,13 @@ export function FunctionCallCard({
   // payload underneath; pending approvals open themselves because they
   // require action.
   const expandedSurface = open || pending
-  const [submitting, setSubmitting] = useState<
-    'approve' | 'deny' | 'always_allow' | null
-  >(null)
+  const [submitted, setSubmitted] = useState<{
+    kind: 'approve' | 'deny' | 'always_allow'
+    pendingAt: number | undefined
+  } | null>(null)
+  // An answer is to one hold: held again for something else, the call asks anew.
+  const submitting =
+    submitted?.pendingAt === message.pendingAt ? submitted?.kind : undefined
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const customPreview = unloaded
@@ -767,19 +771,31 @@ export function FunctionCallCard({
       ? !hasCustomTerminal && streamingTail === undefined
       : false
 
+  // The error stays here: the prompt remounts when the call is held again, and
+  // the person still reads why their answer decided nothing.
+  const runResolveFilesystemAccess = async (action: FilesystemAccessAction) => {
+    setSubmitError(null)
+    try {
+      await onResolveFilesystemAccess?.(action)
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err))
+      throw err
+    }
+  }
+
   const runResolve = async (kind: 'approve' | 'deny' | 'always_allow') => {
     const handler =
       kind === 'approve' ? onApprove : kind === 'deny' ? onDeny : onAlwaysAllow
     if (!handler || submitting) return
     setSubmitError(null)
-    setSubmitting(kind)
+    setSubmitted({ kind, pendingAt: message.pendingAt })
     try {
       await handler()
       // Leave `submitting` set; the message patches once the resurrected
       // execution emits real events (pendingApproval flips off, output
       // arrives), at which point this whole pending block stops rendering.
     } catch (err) {
-      setSubmitting(null)
+      setSubmitted(null)
       setSubmitError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -1063,14 +1079,15 @@ export function FunctionCallCard({
       {pending && filesystemAccess ? (
         <FilesystemAccessPrompt
           // A held call can be re-parked with a fresh access request (same
-          // function_call_id, different root) — remount so submitting/confirm
-          // state from the previous round never wedges the buttons.
-          key={`${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
+          // function_call_id) — remount so submitting/confirm state from the
+          // previous round never wedges the buttons.
+          key={`${message.pendingAt} ${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
           requestedRoot={filesystemAccess.requestedRoot}
           workingDir={workingDir}
           namespace={message.namespace}
           onceOnly={filesystemAccess.onceOnly}
-          onResolve={(action) => onResolveFilesystemAccess?.(action)}
+          onResolve={runResolveFilesystemAccess}
+          error={submitError}
           onManage={onManageFilesystemAccess}
           disabled={!onResolveFilesystemAccess}
         />

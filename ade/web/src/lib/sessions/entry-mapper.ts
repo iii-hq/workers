@@ -1325,6 +1325,20 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * Whether the hold since `heldAt` is the one that ended. The same call can be
+ * held again before that end is heard; an older gate does not say which hold
+ * it was, so it is one that began before the end.
+ */
+export function isHoldOver(
+  heldAt: number | undefined,
+  ended: { pendingAt?: number; resolvedAt?: number },
+): boolean {
+  if (heldAt === undefined) return true
+  if (ended.pendingAt !== undefined) return heldAt === ended.pendingAt
+  return ended.resolvedAt === undefined || heldAt < ended.resolvedAt
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */

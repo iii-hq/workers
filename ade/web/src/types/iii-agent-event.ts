@@ -122,6 +122,8 @@ export interface PendingApprovalRecord {
 /** `approval::on-pending-resolved` payload — a held call left the inbox. */
 export interface PendingResolvedEvent {
   function_call_id: string
+  /** The `pending_at` of the hold that ended. Absent from an older gate. */
+  pending_at?: number
   function_id: string
   session_id: string
   turn_id: string

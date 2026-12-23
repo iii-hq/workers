@@ -175,7 +175,11 @@ import {
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
-import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import {
+  belongsToEntry,
+  isCallSettled,
+  isHoldOver,
+} from '@/lib/sessions/entry-mapper'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -2130,6 +2134,8 @@ export function ChatView({
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
   const announcedApprovalIdsRef = useRef(new Set<string>())
+  /** The newest hold heard of each call: its card may not be drawn yet. */
+  const heardHoldsRef = useRef(new Map<string, number>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList
    * row-level memoization isn't broken by a fresh lambda identity on
@@ -2162,6 +2168,8 @@ export function ChatView({
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
+        if (event.functionCallId && event.pendingAt !== undefined)
+          heardHoldsRef.current.set(event.functionCallId, event.pendingAt)
         const existing = event.functionCallId
           ? messagesRef.current.find(
               (message): message is FunctionCallMessage =>
@@ -2223,6 +2231,10 @@ export function ChatView({
           message.role === 'function-call' &&
           message.functionCallId === event.functionCallId,
       )
+      const heldAt =
+        heardHoldsRef.current.get(event.functionCallId) ?? existing?.pendingAt
+      // The call is held again already, for something else: it still asks.
+      if (!isHoldOver(heldAt, event)) return
       announcedApprovalIdsRef.current.delete(event.functionCallId)
       if (existing) {
         onPatchMessage(conversation.id, existing.id, {
@@ -3230,6 +3242,11 @@ export function ChatView({
             }
             case 'fcall-start': {
               if (event.functionCallId) {
+                if (event.pendingAt !== undefined)
+                  heardHoldsRef.current.set(
+                    event.functionCallId,
+                    event.pendingAt,
+                  )
                 // Dedupe against rows created earlier in this stream AND
                 // rows the session-events reconciler derived from the
                 // assistant entry's function_call blocks.
@@ -3323,6 +3340,10 @@ export function ChatView({
                   (m): m is FunctionCallMessage =>
                     m.id === clearedId && m.role === 'function-call',
                 )
+                const heldAt =
+                  heardHoldsRef.current.get(event.functionCallId) ??
+                  cleared?.pendingAt
+                if (!isHoldOver(heldAt, event)) break
                 onPatchMessage(conversationId, clearedId, {
                   pendingApproval: false,
                   // Allowed calls execute now; their result pairs in from

@@ -69,6 +69,10 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** The `pendingAt` of the hold that ended. Absent from an older gate. */
+      pendingAt?: number
+      /** When it ended (ms epoch). */
+      resolvedAt?: number
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
