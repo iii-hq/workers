@@ -14,6 +14,7 @@
 
 use std::time::{Duration, Instant};
 
+use iii_sdk::fx::{Fx, Write};
 use lapin::{
     BasicProperties, Channel,
     message::Delivery,
@@ -21,6 +22,8 @@ use lapin::{
     publisher_confirm::{Confirmation, PublisherConfirm},
     types::{AMQPValue, FieldTable},
 };
+
+use crate::fx::Jobs;
 
 /// How often the broker says that the message was returned.
 const RETURNED: &str = "x-delivery-count";
@@ -116,6 +119,9 @@ impl Look {
         let confirm = self
             .channel
             .basic_publish("", &self.queue_name, options, &delivery.data, properties)
+            // So a function that only looks can write: the message again, and a
+            // second copy of it when the worker dies before the ack below.
+            .fx::<Write<Jobs>>()
             .await?;
         self.writing.push((delivery.delivery_tag, confirm));
         if self.writing.len() >= BATCH {
