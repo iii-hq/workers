@@ -25,8 +25,8 @@ use crate::types::{AttentionEvent, AttentionRespondRequest, DidNot, PreviewReque
 pub mod asked;
 mod fix_ready;
 mod loss;
-pub(crate) use fix_ready::put_live;
 pub use fix_ready::{PREFIX as FIX_ITEM, fixes};
+pub(crate) use fix_ready::{check_fix, put_live};
 
 /// Whether an open item waits for the person, "Needs you": the one rule. The
 /// summary counts by it, `attention::list` and `attention::get` say it of each

@@ -3110,6 +3110,7 @@ struct Linked {
     live: Arc<Mutex<Value>>,
     handoff: Arc<Mutex<Scripted>>,
     deploy: Arc<Mutex<Scripted>>,
+    check_again: Arc<Mutex<Scripted>>,
     stop: Arc<Mutex<Scripted>>,
     function: iii_sdk::runtime::FunctionRef,
 }
@@ -3176,6 +3177,8 @@ impl Rig {
         let serving = live.clone();
         let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
         let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
+        let check = "iii-cloud::handoff::check_again";
+        let check_again = Scripted::register(&self.cloud, check, subject.to_owned());
         let stop = Scripted::register(&self.cloud, "iii-cloud::handoff::stop", subject.to_owned());
         let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
         let (repository, branch, subject, served) = (
@@ -3241,6 +3244,7 @@ impl Rig {
             live,
             handoff,
             deploy,
+            check_again,
             stop,
             function,
         }
@@ -3561,6 +3565,107 @@ async fn the_view_marks_the_agents_that_are_open_and_do_nothing() {
 
 fn fix_of(about: Value) -> Value {
     json!({ "cloud_project_id": SHOP, "environment_id": PRODUCTION, "about": about })
+}
+
+/// Contract B (D-162, D-164): "Ask to check it again" from the person's browser is the press of the item,
+/// by the same path, and the worker hears which press it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_asks_to_check_a_ready_fix_again() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.put(session("s1", Some("p1"))).await;
+    *linked.fixes.lock().unwrap() = json!([{
+        "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+        "about": FAILED, "state": "ready", "files": 3, "checked_at": "at 0c7a95e3",
+        "check_id": "c1", "commit": "0c7a95e3",
+    }]);
+    w.moved().await;
+    let item = w.fix_waits("ready").await;
+    let press = |handoff: &str, environment: &str| {
+        let order = json!({ "activity_id": item["activity_id"], "environment_id": environment, "handoff_id": handoff });
+        w.chat("check_fix", order)
+    };
+    let asked = || linked.check_again.lock().unwrap().asked.clone();
+    // Nothing refused it: it waits for the deploy, not for this. Nor does another one.
+    linked.check_again.lock().unwrap().answer = Ok(json!({ "sent": true }));
+    for (handoff, environment) in [("h1", PRODUCTION), ("h9", PRODUCTION), ("h1", SHOP)] {
+        let (_, answer) = press(handoff, environment).await;
+        assert_eq!(reason(&answer), "not_ready", "{handoff} {answer}");
+    }
+    linked.deploy.lock().unwrap().answer = Err("MAIN_MOVED");
+    let deploy = json!({ "activity_id": item["activity_id"], "environment_id": PRODUCTION, "handoff_id": "h1" });
+    let (_, answer) = w.chat("deploy_fix", deploy).await;
+    assert_eq!(reason(&answer), "main_moved", "{answer}");
+    w.fix_waits("refused").await;
+
+    // The permissions of `deploy_fix`.
+    w.share(json!({ "remote_commands": "off" })).await;
+    let (_, answer) = press("h1", PRODUCTION).await;
+    assert_eq!(reason(&answer), "grant_off", "{answer}");
+    w.share(json!({ "remote_commands": "respond" })).await;
+    linked.check_again.lock().unwrap().answer = Err("NOT_SENT");
+    let (_, answer) = press("h1", PRODUCTION).await;
+    assert_eq!(reason(&answer), "not_sent", "{answer}");
+    linked.check_again.lock().unwrap().asked.clear();
+
+    linked.check_again.lock().unwrap().answer = Ok(json!({ "sent": true }));
+    for _ in 0..2 {
+        let (_, answer) = press("h1", PRODUCTION).await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+    }
+    let [asked] = &asked()[..] else {
+        panic!("once: {:?}", asked())
+    };
+    fits("iii-cloud.handoff.check_again", "/request_schema", asked);
+    assert_eq!(
+        (&asked["handoff_id"], &asked["why"], &asked["from"]),
+        (
+            &json!("h1"),
+            &json!("main changed since the check."),
+            &json!("cloud")
+        )
+    );
+    assert_eq!(asked["order"]["project_id"], "p1");
+    w.no_fix_waits("the agent was asked").await;
+    let by = w.item(&item["id"]).await["resolved_by"].clone();
+    assert_eq!(
+        (&by["origin"], &by["reason"]),
+        (&json!("cloud"), &json!("check_again")),
+        "{by}"
+    );
+
+    // It stands while the person lets their browsers act here, and no longer.
+    let stands = async || {
+        let answer = call(
+            &w.cloud,
+            "control-plane::remote::order",
+            asked["order"].clone(),
+        )
+        .await;
+        let answer = answer.unwrap();
+        (answer["accepted"] == true, answer["permitted"] == true)
+    };
+    assert_eq!(stands().await, (true, true));
+    w.share(json!({ "accept_work": { "enabled": false } }))
+        .await;
+    assert_eq!(stands().await, (true, true), "it is no work it gave");
+    for (off, back) in [
+        (
+            json!({ "remote_commands": "off" }),
+            json!({ "remote_commands": "respond" }),
+        ),
+        (json!({ "chat": false }), json!({ "chat": true })),
+        (
+            json!({ "projects": { "p1": false } }),
+            json!({ "projects": { "p1": true } }),
+        ),
+    ] {
+        w.share(off.clone()).await;
+        assert_eq!(stands().await, (true, false), "{off}");
+        w.share(back).await;
+        assert_eq!(stands().await, (true, true), "{off}, and back");
+    }
 }
 
 /// The worker that fixes proves an order of iii cloud here: this control plane hands it over, says
@@ -4242,7 +4347,11 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     let Some(w) = rig().await else { return };
     w.chat_on().await;
     let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
-    w.put(session("s1", Some("p1"))).await;
+    // A conversation the person began in the chat: its agent answers other items for them.
+    let mut record = session("s1", Some("p1"));
+    record.context.session_id = Some("s1".into());
+    record.context.started_from = Some("chat".into());
+    w.put(record).await;
     let fix = |state: &str, commit: &str| {
         json!([{
             "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
@@ -4253,10 +4362,12 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     *linked.fixes.lock().unwrap() = fix("ready", "0c7a95e3");
     w.moved().await;
     let item = w.fix_waits("ready").await;
+    // A page of this machine's console.
+    let page = connect(&w._engine.url, "browser:1a2b").await;
     let respond = |action: &str| {
         let answer = json!({ "item_id": item["id"], "action_id": action });
-        let person = w.person.clone();
-        async move { call(&person, "control-plane::attention::respond", answer).await }
+        let page = page.clone();
+        async move { call(&page, "control-plane::attention::respond", answer).await }
     };
     let ids = |item: &Value| -> Vec<Value> {
         let actions = item["actions"].as_array().unwrap();
@@ -4275,19 +4386,45 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     );
     assert_eq!(ids(&refused), ["check_again", "dismiss"]);
 
+    // D-164: what it renews is for the person alone. An agent, also in a conversation of theirs, is
+    // refused before the worker hears of it.
+    let answer = json!({ "item_id": item["id"], "action_id": "check_again" });
+    for (session, theirs) in [("s1", true), ("stranger", false)] {
+        let agent = ExecutionContext {
+            session_id: Some(session.into()),
+            ..ExecutionContext::default()
+        };
+        let asks = call(&page, "control-plane::attention::respond", answer.clone());
+        match with_context(&agent, asks).await {
+            Ok(refused) => assert_eq!((theirs, &refused["reason"]), (true, &json!("forbidden"))),
+            Err(refused) => assert!(!theirs, "{refused}"),
+        }
+    }
+    assert!(linked.check_again.lock().unwrap().asked.is_empty());
+
+    // The chat did not take it: it waits as before.
+    linked.check_again.lock().unwrap().answer = Err("NOT_SENT");
+    let answer = respond("check_again").await.unwrap();
+    assert_eq!(
+        (&answer["status"], &answer["reason"]),
+        (&json!("refused"), &json!("not_sent"))
+    );
+    assert_eq!(w.fix_waits("not sent").await["id"], item["id"]);
+
+    linked.check_again.lock().unwrap().answer = Ok(json!({ "sent": true }));
     let answer = respond("check_again").await.unwrap();
     assert_eq!(answer["status"], "completed", "{answer}");
-    let said = w.seen.lock().unwrap().messages.pop().unwrap();
-    assert_eq!(
-        (&*said.external_id, said.by.origin),
-        ("s1", iii_activity::Origin::Local)
+    let asked = linked.check_again.lock().unwrap().asked.pop().unwrap();
+    let press =
+        json!({ "handoff_id": "h1", "why": "main changed since the check.", "from": "machine" });
+    assert_eq!(asked, press);
+    fits("iii-cloud.handoff.check_again", "/request_schema", &asked);
+    answers_with(
+        "iii-cloud.handoff.check_again",
+        &Ok(json!({ "sent": true })),
     );
-    assert!(
-        said.text.contains("main changed since the check."),
-        "{}",
-        said.text
-    );
-    assert!(said.text.ends_with("check it again."), "{}", said.text);
+    // The worker writes to the chat: this control plane sends no words of its own.
+    assert!(w.seen.lock().unwrap().messages.is_empty());
     w.no_fix_waits("the agent was asked").await;
     let ended = w.item(&item["id"]).await;
     assert_eq!(ended["resolved_by"]["reason"], "check_again", "{ended}");

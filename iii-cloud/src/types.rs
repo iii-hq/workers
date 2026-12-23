@@ -1529,6 +1529,8 @@ pub struct Leave {
     pub from: AskedFrom,
     /// The order of iii cloud, when it is from there: what it allows lasts while the order stands.
     pub order: Option<CloudOrder>,
+    /// The press of iii cloud that asked to check the ready fix again: it lasts while that stands too.
+    pub check: Option<CloudOrder>,
     /// When it was pressed, in milliseconds since epoch.
     pub at_ms: i64,
     /// The fix ended, or the person took back what let iii cloud ask for it. It stays so in the same
@@ -1543,12 +1545,36 @@ pub struct Leave {
     pub turn: Option<String>,
 }
 
-/// An order of iii cloud, as this machine's control plane knows it.
+/// An order of iii cloud, as this machine's control plane knows it: work it gave, or a press there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CloudOrder {
     pub work_id: String,
     /// The project of this machine it is for.
     pub project_id: String,
+}
+
+/// `iii-cloud::handoff::check_again` input: the person's press of "Ask to check it again", as the control
+/// plane of this machine saw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffCheckAgainRequest {
+    /// The ready fix.
+    pub handoff_id: String,
+    /// Why its deploy was refused, in the words the person read.
+    pub why: String,
+    /// Where they pressed. Unknown (absent): the agent is asked, and what it does asks as any other call.
+    #[serde(default)]
+    pub from: AskedFrom,
+    /// With `from: cloud`, the press there.
+    #[serde(default)]
+    pub order: Option<CloudOrder>,
+}
+
+/// `iii-cloud::handoff::check_again` output.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct HandoffCheckAgain {
+    /// False: a press before this one asked already, and the agent has not checked it yet.
+    pub sent: bool,
 }
 
 /// `iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided.
@@ -1629,6 +1655,9 @@ pub struct Fix {
     /// What its agent said it changed, when it last sent it.
     #[serde(default)]
     pub told_changes: Option<ToldChanges>,
+    /// The check the person asked its agent to make again.
+    #[serde(default)]
+    pub asked_again: Option<String>,
 }
 
 /// What an agent said of the changes of a commit it sent, and what this machine saw of it.

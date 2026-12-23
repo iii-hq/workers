@@ -6048,6 +6048,193 @@ async fn what_the_worker_told_another_fix_is_not_the_persons_word(button: AskedF
     assert!(!w.may_send().await);
 }
 
+impl World {
+    /// "Ask to check it again", as the control plane hands it over: here, or in iii cloud.
+    async fn checks_again(
+        &self,
+        from: AskedFrom,
+        id: &str,
+    ) -> Result<HandoffCheckAgain, iii_cloud::error::CloudError> {
+        let asks = iii_cloud::leave::check_again(&self.h.ctx, check_again_of(from, id));
+        iii_sdk::scope(call_of("control-plane", None), asks).await
+    }
+
+    /// Whether the person lets iii cloud give work here, and act here, as the control plane says it.
+    fn lets(&self, work: bool, act: bool) {
+        self.h
+            .fake
+            .on("control-plane::remote::order", move |asked| {
+                let permitted = match asked["work_id"].as_str() {
+                    Some("work-1") => work,
+                    Some("press-1") => act,
+                    _ => panic!("{asked}"),
+                };
+                Ok(json!({ "accepted": true, "permitted": permitted }))
+            });
+    }
+
+    /// A fix begun with `button`, ready, and the environment's branch moved on since.
+    async fn ready_and_behind(button: AskedFrom) -> (World, String) {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.lets(true, true);
+        let id = w.begins(button, w.deploy_fix(FAILED)).await.id;
+        w.may_go_on(2).await;
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        w.until("ready", |f| f.state == FixState::Ready).await;
+        somebody_sends(&w, "main", "origin/main");
+        (w, id)
+    }
+}
+
+fn check_again_of(from: AskedFrom, id: &str) -> HandoffCheckAgainRequest {
+    let press = CloudOrder {
+        work_id: "press-1".into(),
+        project_id: "proj_1".into(),
+    };
+    HandoffCheckAgainRequest {
+        handoff_id: id.into(),
+        why: "main changed since the check.".into(),
+        from,
+        order: (from == AskedFrom::Cloud).then_some(press),
+    }
+}
+
+of_both_buttons!(asking_to_check_it_again_is_a_press_until_it_is_checked);
+
+/// D-164: the deploy was refused because main moved on, and the person asked the agent to check it again.
+/// It did, and then stopped at an OK for the sending, because the press of the fix had ended with it.
+async fn asking_to_check_it_again_is_a_press_until_it_is_checked(button: AskedFrom) {
+    let (w, id) = World::ready_and_behind(button).await;
+    assert!(!w.may_edit().await && !w.may_send().await, "it ended ready");
+
+    // No agent renews what it may do, by itself or through the control plane.
+    let session = [("iii.session.id", "chat-1")];
+    let stamp = json!({ "__harness_session": "chat-1" });
+    for (worker, carries, stamp) in [
+        ("harness", &[][..], None),
+        ("control-plane", &session[..], None),
+        ("control-plane", &[][..], Some(stamp)),
+        (PAGE, &[][..], None),
+    ] {
+        let asks = iii_cloud::leave::check_again(&w.h.ctx, check_again_of(button, &id));
+        let asks = iii_sdk::scope(call_of(worker, stamp), asks);
+        let refused = iii_helpers::observability::run_with_baggage(carries, asks).await;
+        assert_eq!(refused.unwrap_err().code, "NOT_AUTHORIZED", "{worker}");
+    }
+    assert!(!w.may_edit().await && !w.may_send().await);
+    w.no_more_than(2).await;
+
+    // Pressed twice, it is asked once.
+    let (one, two) = tokio::join!(w.checks_again(button, &id), w.checks_again(button, &id));
+    let sent = [one.unwrap().sent, two.unwrap().sent];
+    assert!(sent.contains(&true) && sent.contains(&false), "{sent:?}");
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    assert!(
+        told.ends_with(
+            "it was refused: main changed since the check. Bring it up to date and check it again."
+        ),
+        "{told}"
+    );
+    assert_eq!(w.fix(&id).await.state, FixState::Working);
+    assert!(w.may_edit().await && w.may_send().await);
+
+    // The agent brings it up to date, and its pull request with it: no OK, up to the new check.
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    git(&ws, &["merge", "-q", "--no-edit", "origin/main"]);
+    let done = w.sends_as("Bring it up to date").await;
+    assert_eq!(done.pull_request.unwrap().number, 41);
+    assert!(w.may_send().await);
+    w.rests().await;
+    w.until("ready again", |f| f.state == FixState::Ready).await;
+    assert!(
+        !w.may_edit().await && !w.may_send().await,
+        "checked, it is over"
+    );
+    w.no_more_than(3).await;
+    w.puts_up(&id).await.unwrap();
+    let refused = w.checks_again(button, &id).await.unwrap_err();
+    assert_eq!(refused.code, "NOT_READY");
+}
+
+/// What the person writes after that press is their word, as after the first one.
+#[tokio::test]
+async fn words_after_asking_to_check_it_again_make_the_sending_ask() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    // What they had written before it is not about it.
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = true);
+    w.checks_again(AskedFrom::Machine, &id).await.unwrap();
+    w.sends(3).await;
+    assert!(w.may_send().await);
+    let words = entry("e1", "Open no pull request.", json!(null));
+    assert!(!w.may_send_after(words).await);
+    assert!(w.may_edit().await);
+}
+
+/// A press of iii cloud lasts while the person lets it act here, and an order of it while it may give
+/// work: with either taken back, the fix asks.
+#[tokio::test]
+async fn a_check_asked_for_in_iii_cloud_hangs_on_what_it_came_through() {
+    use AskedFrom::{Cloud, Machine, Unknown};
+    for (began, pressed, needs_work, needs_act) in [
+        (Cloud, Cloud, true, true),
+        (Machine, Cloud, false, true),
+        (Cloud, Machine, false, false),
+        (Machine, Machine, false, false),
+    ] {
+        for (work, act) in [(false, true), (true, false)] {
+            let (w, id) = World::ready_and_behind(began).await;
+            w.checks_again(pressed, &id).await.unwrap();
+            assert!(w.may_edit().await);
+            w.lets(work, act);
+            let goes = (work || !needs_work) && (act || !needs_act);
+            let case = format!("{began:?} {pressed:?} {work} {act}");
+            assert_eq!(w.may_edit().await, goes, "{case}");
+            iii_cloud::leave::check_orders(&w.h.ctx).await;
+            w.lets(true, true);
+            assert_eq!(w.may_edit().await, goes, "{case}: given back");
+        }
+    }
+    // Asked for from anywhere else, the agent is told and nothing goes on alone.
+    let (w, id) = World::ready_and_behind(Machine).await;
+    assert!(w.checks_again(Unknown, &id).await.unwrap().sent);
+    w.sends(3).await;
+    assert!(!w.may_edit().await);
+}
+
+/// The press is of that fix only. Of one that is kept while the next one works, the chat is told, and what
+/// the next one may do stays as it was: a press on another fix is not a word about it, nor an OK for it.
+#[tokio::test]
+async fn asking_to_check_a_fix_again_says_nothing_of_the_next_one() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    assert!(w.may_edit().await && w.may_send().await);
+    let sent = w.checks_again(AskedFrom::Machine, &first).await.unwrap();
+    assert!(sent.sent);
+    w.sends(5).await;
+    assert!(w.may_send().await);
+    let again = w.checks_again(AskedFrom::Machine, &first).await.unwrap();
+    assert!(!again.sent);
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.over = true);
+    assert!(!w.may_edit().await);
+    let refused = w.checks_again(AskedFrom::Machine, &second).await;
+    assert_eq!(refused.unwrap_err().code, "NOT_READY");
+}
+
+/// A chat that takes no message leaves the fix with its press, to ask again.
+#[tokio::test]
+async fn a_check_the_chat_did_not_hear_of_is_asked_for_again() {
+    let (w, id) = World::ready_and_behind(AskedFrom::Machine).await;
+    let there = || Ok(json!({ "meta": { "status": "idle", "metadata": {} } }));
+    w.h.fake.on("session::get", |_| Ok(json!({ "meta": null })));
+    let refused = w.checks_again(AskedFrom::Machine, &id).await;
+    assert_eq!(refused.unwrap_err().code, "NOT_SENT");
+    w.h.fake.on("session::get", move |_| there());
+    assert!(!w.may_edit().await);
+    assert!(w.checks_again(AskedFrom::Machine, &id).await.unwrap().sent);
+}
+
 of_both_buttons!(what_the_harness_writes_in_the_chat_is_nobodys_word);
 
 /// It writes in the person's place, and only the origin tells its notes from their words.

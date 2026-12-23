@@ -23,6 +23,7 @@ use crate::ctx::Ctx;
 const HANDOFF_FN: &str = "iii-cloud::handoff";
 const DEPLOY_FN: &str = "iii-cloud::deploy";
 const STOP_FN: &str = "iii-cloud::handoff::stop";
+const CHECK_AGAIN_FN: &str = "iii-cloud::handoff::check_again";
 /// The worker makes a worktree, which fetches the repository, before it answers.
 const HANDOFF_TIMEOUT_MS: u64 = 120_000;
 /// A deploy merges a pull request and waits for iii cloud to take the push.
@@ -876,6 +877,64 @@ pub(super) async fn cancel(ctx: &Ctx, handoff: &str) -> Result<(), &'static str>
             _ => "failed",
         }),
         Err(_) => Err("failed"),
+    }
+}
+
+/// Where the person pressed "Ask to check it again". The worker goes by it: the fix does what it needs to
+/// with no OK until it is checked, and that is for the person alone to renew.
+pub(crate) enum Press {
+    /// A page of this machine's console.
+    Page,
+    /// Their browser, in iii cloud: the command that brought it, and the project of the fix.
+    Cloud { command: String, project: String },
+    /// Any other call of theirs: the agent is asked, and nothing is renewed.
+    Other,
+}
+
+/// "Ask to check it again", of the fix that waits there: the worker tells its agent `why` the deploy was
+/// refused, once however many times it is pressed.
+pub(crate) async fn check_again(
+    ctx: &Ctx,
+    (activity, environment, about): (&str, &str, &str),
+    why: &str,
+    press: Press,
+) -> Result<(), &'static str> {
+    let handoff: Option<String> = ctx
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT json_extract(last, '$.handoff_id') FROM fixes
+                  WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3 AND closed_at IS NULL",
+                [activity, environment, about],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(|_| "not_sent")?;
+    let mut payload = json!({ "handoff_id": handoff.ok_or("not_ready")?, "why": why });
+    match press {
+        Press::Page => payload["from"] = json!("machine"),
+        Press::Cloud { command, project } => {
+            payload["from"] = json!("cloud");
+            payload["order"] =
+                json!({ "work_id": crate::order::check(&command), "project_id": project });
+        }
+        Press::Other => {}
+    }
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: CHECK_AGAIN_FN.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(CANCEL_TIMEOUT_MS),
+        })
+        .await;
+    ctx.federation.cloud.kick();
+    match answer {
+        Ok(_) => Ok(()),
+        Err(Error::Remote { code, .. }) if code == "NOT_READY" => Err("not_ready"),
+        Err(_) => Err("not_sent"),
     }
 }
 

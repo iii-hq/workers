@@ -146,6 +146,20 @@ pub async fn person_here(ctx: &Ctx, why: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// How the engine names the connection of a console's page (`iii-browser-sdk`).
+const PAGE: &str = "browser:";
+
+/// Whether the call is of a page of this machine's console and of nobody's chat: where the person presses.
+pub fn on_the_page() -> bool {
+    let calls = |call: iii_sdk::InvocationCtx| {
+        call.activation.is_none()
+            && call.caller.is_some_and(|by| {
+                by.function_id.is_none() && by.worker_name.is_some_and(|n| n.starts_with(PAGE))
+            })
+    };
+    current().origin == Origin::Local && iii_sdk::current_invocation().is_some_and(calls)
+}
+
 /// `control-plane::authority::of` (ARCHITECTURE-empresa A22 a).
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct OfRequest {

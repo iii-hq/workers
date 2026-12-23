@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{action, close_and_tell, item};
-use crate::commands;
 use crate::ctx::Ctx;
 use crate::federation::cloud::{self, Environment};
+use crate::federation::fixes::{self as worker, Press};
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
-use crate::types::{AttentionEvent, PreviewRequest};
+use crate::types::AttentionEvent;
 
 /// What the id of the item of a fix begins with.
 pub const PREFIX: &str = "control-plane:fix:";
@@ -589,43 +589,68 @@ fn item_of(ctx: &Ctx, id: &str) -> Option<Raised> {
     all.into_iter().find(|i| i.id == id)
 }
 
-/// The person's "Ask to check it again", after a refusal the agent can solve: it goes to the
-/// agent's chat as the person's words, and the fix waits for them again when it is ready.
+/// The person's "Ask to check it again", from the item. An agent answers many items for the person, in a
+/// conversation of theirs, but never this one: it would renew what a fix may do with no OK.
 pub(super) async fn check_again(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
     let refused = |reason: &str, message: &str| json!({ "status": "refused", "message": message, "reason": reason });
-    let Some(item) = item_of(ctx, id) else {
-        return refused("not_ready", "It doesn't wait for this any more.");
-    };
-    let why = item.description.trim_end_matches(ASK).trim_end();
-    let request = PreviewRequest {
-        action: "message".into(),
-        target: json!({ "activity_id": item.activity }),
-        include_shared: None,
-        args: Some(json!({
-            "text": format!("I tried to deploy this, and it was refused: {why} Bring it up to date and check it again.")
-        })),
-    };
-    let key = uuid::Uuid::new_v4().to_string();
-    let sent = match commands::run_direct(ctx, by, &key, &request).await {
-        Some(command) => ctx
-            .store
-            .with_conn(|c| commands::command_json(c, &command))
-            .ok()
-            .flatten()
-            .is_some_and(|c| c["results"][0]["status"] == "completed"),
-        None => false,
-    };
-    if !sent {
-        return refused(
-            "not_sent",
-            "The agent's chat didn't take the message. Open the chat to see why.",
-        );
+    if by.actor.kind == "agent" {
+        return refused("forbidden", "Only the person asks to check it again.");
     }
+    let press = match crate::authority::on_the_page() {
+        true => Press::Page,
+        false => Press::Other,
+    };
+    let asked = match item_of(ctx, id) {
+        Some(item) => ask_again(ctx, &item, by, press).await,
+        None => Err("not_ready"),
+    };
+    match asked {
+        Ok(()) => json!({ "status": "completed" }),
+        Err("not_ready") => refused("not_ready", "It doesn't wait for this any more."),
+        Err(reason) => refused(
+            reason,
+            "The agent's chat didn't take the message. Open the chat to see why.",
+        ),
+    }
+}
+
+/// The same press in iii cloud, of the fix the browser names. Pressed again, it is on its way already.
+pub(crate) async fn check_fix(
+    ctx: &Arc<Ctx>,
+    activity: &str,
+    (environment, about): (&str, &str),
+    by: &Authority,
+    press: Press,
+) -> Result<(), &'static str> {
+    let mut all = ctx.store.with_conn(raised).unwrap_or_default().into_iter();
+    let its = |i: &Raised| {
+        i.activity == activity && i.of.environment == environment && i.of.about == about
+    };
+    match all.find(its) {
+        Some(item) if item.state == "open" => ask_again(ctx, &item, by, press).await,
+        Some(item) if item.why.as_deref() == Some(CHECK_AGAIN) => Ok(()),
+        _ => Err("not_ready"),
+    }
+}
+
+/// After a refusal the agent can solve: the `iii-cloud` worker tells it why, and the fix waits for the
+/// person again when it is ready.
+async fn ask_again(
+    ctx: &Arc<Ctx>,
+    item: &Raised,
+    by: &Authority,
+    press: Press,
+) -> Result<(), &'static str> {
+    if !item.actions.contains(&json!(CHECK_AGAIN).to_string()) {
+        return Err("not_ready");
+    }
+    let why = item.description.trim_end_matches(ASK).trim_end();
+    let of = (&*item.activity, &*item.of.environment, &*item.of.about);
+    worker::check_again(ctx, of, why, press).await?;
     let mut asked = json!(by);
     asked["reason"] = json!(CHECK_AGAIN);
-    close_and_tell(ctx, id, &asked, "resolved").await;
-    ctx.federation.cloud.kick();
-    json!({ "status": "completed" })
+    close_and_tell(ctx, &item.id, &asked, "resolved").await;
+    Ok(())
 }
 
 /// The person's "Deploy the fix", from the item.

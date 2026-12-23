@@ -484,7 +484,11 @@ the sealed set (`fixes`, by activity, for 14 days), never in the clear. The agen
 chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
 is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one
 got ready in its place. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
-says how it went (`sending`, `sent`, `refused` with a code).
+says how it went (`sending`, `sent`, `refused` with a code). After a refusal that the agent can put right (`main_moved`
+and the others whose item says "Ask to check it again"), `check_fix {activity_id, environment_id, handoff_id}` asks it to,
+with the permissions of `deploy_fix` and by the path of that item: the machine writes the message, one however many times
+it is asked for. It answers `not_ready` when the fix does not wait for that, and `not_sent` when its chat did not take the
+message. The fix then goes on without asking until it is checked, while `remote_commands` and the chat stay on.
 
 One agent works on an environment at a time, and the fixes asked for meanwhile wait in a queue. Such an entry has
 `waits_for {handoff_id, position, asks, risk}`: the agent it waits for (the `handoff_id` of another entry, or of one

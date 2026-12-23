@@ -10,32 +10,44 @@ use rusqlite::params;
 
 use crate::config;
 use crate::ctx::Ctx;
-use crate::federation::{grants, shared};
+use crate::federation::{Control, grants, shared};
 use crate::types::{RemoteOrderRequest, RemoteOrderResponse};
+
+/// What the order of a press of "Ask to check it again" in iii cloud begins with: the command that brought
+/// it comes after.
+const CHECK: &str = "check_fix:";
+
+/// The order such a press is, for the worker to ask about.
+pub(crate) fn check(command: &str) -> String {
+    format!("{CHECK}{command}")
+}
 
 /// `remote::order`.
 pub async fn state(ctx: &Ctx, req: RemoteOrderRequest) -> Result<RemoteOrderResponse, Error> {
     CallerCheck::new(IIICLOUD_REFERENCE)
         .require(&ctx.iii)
         .await?;
+    let press = req.work_id.strip_prefix(CHECK);
+    let (taken, id) = match press {
+        Some(command) => ("kind = 'chat.check_fix' AND id = ?1", command),
+        None => ("kind = 'work.offer' AND target = ?1", &*req.work_id),
+    };
+    let taken = format!("SELECT 1 FROM remote_commands WHERE {taken} AND status = 'completed'");
     let accepted = ctx
         .store
-        .with_conn(|c| {
-            c.prepare_cached(
-                "SELECT 1 FROM remote_commands
-                  WHERE kind = 'work.offer' AND target = ?1 AND status = 'completed'",
-            )?
-            .exists(params![req.work_id])
-        })
+        .with_conn(|c| c.prepare_cached(&taken)?.exists(params![id]))
         .map_err(|e| crate::functions::remote("database_error", e.to_string()))?;
-    // The permissions it came through, as they are now: `federation::remote::offer` reads the same.
+    // The permissions it came through, as they are now: `federation::remote::offer` reads the same, and
+    // `federation::chat::check_fix`.
     let grants = grants(&config::current(&ctx.policy));
-    let permitted = grants.accept_work_on
-        && grants
-            .accept_work
-            .iter()
-            .any(|kind| kind == "agent.session")
-        && shared(&ctx.store).contains_key(&req.project_id);
+    let may = match press {
+        Some(_) => grants.chat && grants.remote_commands >= Control::Respond,
+        None => {
+            let agents = |kind: &String| kind == "agent.session";
+            grants.accept_work_on && grants.accept_work.iter().any(agents)
+        }
+    };
+    let permitted = may && shared(&ctx.store).contains_key(&req.project_id);
     Ok(RemoteOrderResponse {
         accepted,
         permitted,

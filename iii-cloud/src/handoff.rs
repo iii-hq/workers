@@ -1149,7 +1149,7 @@ fn mode_line(intent: Intent, id8: &str) -> String {
 
 /// A message of the person's as the agent reads it: the mode, where the person is, their words.
 /// Redacted: a value the person pasted never reaches the model.
-fn ask_text(
+pub(crate) fn ask_text(
     ctx: &Ctx,
     h: &Handoff,
     mode: Option<Intent>,
@@ -1556,7 +1556,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 39] = [
+const DENY: [&str; 40] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1566,6 +1566,7 @@ const DENY: [&str; 39] = [
     "iii-cloud::handoff::bind",
     "iii-cloud::handoff::stop",
     "iii-cloud::handoff::allows",
+    "iii-cloud::handoff::check_again",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
@@ -2924,10 +2925,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     ctx.store.update(|s| {
         let open = s.check.clone();
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
-            // A stop that landed meanwhile stays. The agent's own progress is
-            // kept as the agent last said it (a call may have landed during
-            // this poll), minus the problems that left the newest check.
-            if h.agent.state != AgentPhase::Stopped {
+            // A stop that landed meanwhile stays, and so does a press: its turn is not in what this
+            // poll read. The agent's own progress is kept as the agent last said it (a call may have
+            // landed during this poll), minus the problems that left the newest check.
+            let pressed = h.leave.at_ms > handoff.leave.at_ms;
+            if h.agent.state != AgentPhase::Stopped && !pressed {
                 let (working_on, note) = (h.agent.working_on.clone(), h.agent.note.clone());
                 // A request that landed meanwhile may have widened or grown the scope, or changed
                 // what the person authorizes and where they are.

@@ -618,7 +618,8 @@ pub struct RemoteExecuteResponse {
     pub result: Option<Json>,
 }
 
-/// `remote::order`: an order of iii cloud for an agent, and the project of this machine it is for.
+/// `remote::order`: an order of iii cloud for an agent, or a press there that asked to check a fix again,
+/// and the project of this machine it is for.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoteOrderRequest {
     pub work_id: String,

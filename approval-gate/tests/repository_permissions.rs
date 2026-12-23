@@ -169,8 +169,9 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::problem::skip",
             "iii-cloud::config::import",
             "iii-cloud::override::choose",
-            // What a fix may do with no approval is for the gate to ask.
+            // What a fix may do with no approval is for the gate to ask, and for the person to renew.
             "iii-cloud::handoff::allows",
+            "iii-cloud::handoff::check_again",
         ] {
             assert!(
                 matches!(

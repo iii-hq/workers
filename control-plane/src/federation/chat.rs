@@ -407,6 +407,8 @@ struct Asked<'a> {
     key: &'a Key,
     request: &'a Value,
     msg_id: &'a str,
+    /// The command that brought it.
+    command: &'a str,
     grants: &'a Grants,
 }
 
@@ -520,6 +522,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         key: &key,
         request: &request,
         msg_id,
+        command: &command.id,
         grants: &grants,
     };
     let done = match op.as_str() {
@@ -533,6 +536,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "names" => names(&asked),
         "link" => link(&asked).await,
         "deploy_fix" => deploy_fix(&asked).await,
+        "check_fix" => check_fix(&asked).await,
         "cancel_fix" => cancel_fix(&asked).await,
         _ => refuse("invalid_input"),
     };
@@ -593,6 +597,7 @@ async fn answer(
             | "names"
             | "link"
             | "deploy_fix"
+            | "check_fix"
             | "cancel_fix"
     )
     .then_some(op);
@@ -1339,6 +1344,41 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
     match crate::attention::put_live(ctx, activity, environment, about, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
+    }
+}
+
+// --- check_fix ---------------------------------------------------------------------------------------
+
+/// The person asks the agent of a ready fix to check it again, after its deploy was refused for something
+/// the agent can put right: "Ask to check it again" of its item, from their browser. This machine writes
+/// the message, and the browser sends no text.
+async fn check_fix(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let of = |field: &str| asked.request[field].as_str().unwrap_or_default();
+    let (activity, handoff) = (of("activity_id"), of("handoff_id"));
+    if asked.grants.remote_commands < Control::Respond {
+        return Done::refused(activity, "grant_off");
+    }
+    if !super::remote::in_shared_project(ctx, activity) {
+        return Done::refused(activity, "project_not_shared");
+    }
+    let place = super::fixes::place_of(ctx, activity, handoff);
+    let project = super::fixes::conversation_of(ctx, handoff).and_then(|(_, project)| project);
+    let (Some((environment, about)), Some(project)) = (place, project) else {
+        return Done::refused(activity, "not_ready");
+    };
+    if environment != of("environment_id") {
+        return Done::refused(activity, "not_ready");
+    }
+    let by = authority(&asked.key.id, "respond");
+    let press = super::fixes::Press::Cloud {
+        command: asked.command.to_owned(),
+        project,
+    };
+    let at = (&*environment, &*about);
+    match crate::attention::check_fix(ctx, activity, at, &by, press).await {
+        Ok(()) => Done::new(activity, ok()),
+        Err(code) => Done::refused(activity, code),
     }
 }
 

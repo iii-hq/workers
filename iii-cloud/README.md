@@ -292,6 +292,21 @@ with what is wrong and how to write it. These always ask:
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
 
+**"Ask to check it again"** is such a press too. The deploy of a ready fix was refused for something its agent can put
+right, as when the branch moved on, and the person asks for that in Needs you or in iii cloud. The worker writes the
+message, once for each check however many times it is pressed (`iii-cloud::handoff::check_again`), and that fix goes on
+without asking until the new check is made. Any other fix of the same chat stays as it was. Only the control plane of
+this machine calls the function, for a press on a page of the console or from the person's own browser in iii cloud. On a
+call that comes of a turn it is refused, so no agent renews what it may do. A press in iii cloud lasts while the person
+lets their browsers act on this machine; if iii cloud also gave the work, its order has to stand as well.
+
+What this worker writes in the chat by itself is not the person's word either, to any fix there: it keeps the key and
+the hash of each message as it goes. What the person writes on the page goes by a key of the worker's too and is not
+kept, and one that they add to while it waits in the queue is not what was kept: both are theirs.
+
+A fix that was ready stays ready when the worker starts again. Nothing is asked of its agent, also when the branch moved
+on meanwhile: the press says so and offers to check it again.
+
 **Who pressed** is read from who makes the call that opens the fix, as the engine names them, and kept with it:
 
 - here, a page of this machine's console, in nobody's chat, that says the button was pressed;

@@ -215,6 +215,7 @@ pub(crate) async fn start(
         landed: None,
         up: None,
         told_changes: None,
+        asked_again: None,
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -662,6 +663,7 @@ async fn join(
                 landed: None,
                 up: None,
                 told_changes: None,
+                asked_again: None,
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1748,25 +1750,27 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
     }
 }
 
-/// Whether a fix is ready to deploy, as whoever follows it is told.
+/// The check a fix is ready by, as whoever follows it is told. None: it is not ready to deploy.
+pub(crate) fn ready_by<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Check> {
+    let fix = h.fix.as_ref()?;
+    let check = check_of(s, h, fix)?;
+    (state_of(h, fix, Some(check)).0 == FixState::Ready).then_some(check)
+}
+
+/// Whether a fix is ready to deploy.
 pub(crate) fn is_ready(ctx: &Ctx, h: &Handoff) -> bool {
-    h.fix.as_ref().is_some_and(|fix| {
-        ctx.store
-            .read(|s| state_of(h, fix, check_of(s, h, fix)).0 == FixState::Ready)
-    })
+    ctx.store.read(|s| ready_by(s, h).is_some())
 }
 
 /// It was ready when its turn ended, and nothing was done in its folder since: there is nothing to check
 /// again, also when the environment's branch moved on. The press says so then, and offers to check it.
 pub(crate) async fn rests_ready(ctx: &Ctx, h: &Handoff) -> bool {
-    let Some(fix) = h.fix.as_ref().filter(|_| h.agent.state == AgentPhase::Done) else {
+    if h.agent.state != AgentPhase::Done {
         return false;
-    };
-    let ready = ctx.store.read(|s| {
-        let check = check_of(s, h, fix)?;
-        let is = state_of(h, fix, Some(check)).0 == FixState::Ready;
-        is.then(|| check.commit.clone())
-    });
+    }
+    let ready = ctx
+        .store
+        .read(|s| ready_by(s, h).map(|check| check.commit.clone()));
     let Some(ready) = ready else { return false };
     let ws = Path::new(&h.workspace_path);
     let same = git(ws, &["rev-parse", "HEAD"]).await;
