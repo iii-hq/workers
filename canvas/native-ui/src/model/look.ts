@@ -7,6 +7,8 @@ import type { Rect } from './api'
 const PHONE = 390
 /** On a phone, one is a third of the surface and never narrower than this. */
 const THIRD = 104
+/** Where there is room, no screen of the first section is narrower than this: under it its name can't be read. */
+const NAMED = 72
 /** Where there is room, from this on every screen of a canvas can be read, and all of it is shown. */
 const READ = 1 / 4
 /** Its beginning is shown between these two: under the first a screen loses its title, over the second only one is seen. */
@@ -45,9 +47,9 @@ function across(all: Rect, from: number, room: number, free: number): number {
 /**
  * How a canvas opens. All of it, when it can be read from there. Else, on a
  * phone, a screen of a phone takes a third of the width, and where there is
- * room the first section is whole; either way what is looked at is at the top,
- * and the map has the rest. `said`: the screens something is said about, which
- * go before the first ones.
+ * room the first section is whole, unless its names couldn't be read then:
+ * what is looked at is at the top, and the map has the rest. `said`: the
+ * screens something is said about, which go before the first ones.
  */
 export function firstLook(
   boards: readonly Placed[],
@@ -59,7 +61,8 @@ export function firstLook(
   const all = around(boards)
   const first = boards.reduce((a, b) => (b.y < a.y || (b.y === a.y && b.x < a.x) ? b : a))
   const mine = said[0] ?? first
-  const section = around(boards.filter((b) => (mine.section ? b.section === mine.section : sameLine(b, mine))))
+  const line = boards.filter((b) => (mine.section ? b.section === mine.section : sameLine(b, mine)))
+  const section = around(line)
   const whole = Math.min((box.w - AROUND.across * 2) / all.w, (box.h - AROUND.along * 2) / all.h)
   const over = UNDER_BAR + (named ? NAME : TITLES)
   const fits = (side: number) => Math.min(MOST, (box.w - side * 2) / section.w, (box.h - over - UNDER_BAR) / section.h)
@@ -68,13 +71,17 @@ export function firstLook(
     compact
       ? Math.min(Math.max(THIRD, box.w / 3) / PHONE, MOST, (box.w - EDGE * 2) / mine.w)
       : // The free room at its sides goes before its size does.
-        Math.max(Math.min(READ, fits(UNDER_BAR)), fits(AROUND.across)),
+        Math.max(
+          Math.min(READ, fits(UNDER_BAR)),
+          fits(AROUND.across),
+          Math.min(MOST, NAMED / Math.min(...line.map((b) => b.w))),
+        ),
   )
   if (whole >= (compact ? zoom : READ)) return { all: true }
   const [w, h] = [box.w / zoom, box.h / zoom]
   const beside = (box.w - section.w * zoom) / 2
   const free = (compact ? EDGE : Math.max(UNDER_BAR, Math.min(AROUND.across, beside))) / zoom
-  const on = compact ? around(together(said.length ? said : [first], box, zoom)) : section
+  const on = compact ? around(together(said.length ? said : [first], box, zoom)) : begins(section, mine, box, zoom)
   // Several that something is said about are in the middle; what is wider begins at its start.
   const x = compact && said.length && on.w <= w ? on.x + on.w / 2 - w / 2 : on.x - free
   const end = all.y + all.h + AROUND.along / zoom - h
@@ -84,6 +91,16 @@ export function firstLook(
     w,
     h,
     pad: 0,
+  }
+}
+
+/** A section that isn't whole at `zoom` begins at its start, or where `mine` is when that would be out of view. */
+function begins(section: Rect, mine: Rect, box: Size, zoom: number): Rect {
+  const past = (from: number, to: number, room: number) => (to - from) * zoom > room - AROUND.across
+  return {
+    ...section,
+    x: past(section.x, mine.x + mine.w, box.w) ? mine.x : section.x,
+    y: past(section.y, mine.y + mine.h, box.h - NAME) ? mine.y : section.y,
   }
 }
 
@@ -97,6 +114,22 @@ export function together<T extends Rect>(some: readonly T[], box: Size, zoom: nu
     if (w * zoom <= box.w && h * zoom <= box.h) kept.push(b)
   }
   return kept
+}
+
+/**
+ * The part of a screen that is seen from near, before and now, around `at`: a
+ * phone's whole width, half of a computer's. In fractions of it, with the
+ * shape of `room`; what is taller than the screen ends with it.
+ */
+export function closeUp(
+  screen: Size,
+  at: { x: number; y: number } | null,
+  room: Size,
+): [number, number, number, number] {
+  const w = screen.w > PHONE * 2 ? 1 / 2 : 1
+  const h = Math.min(1, (room.h / room.w) * w * (screen.w / screen.h))
+  const from = (middle: number, size: number) => Math.min(Math.max(0, middle - size / 2), 1 - size)
+  return at ? [from(at.x, w), from(at.y, h), w, h] : [0, 0, w, h]
 }
 
 /** What a round did, `done` with the most wanted first: on a phone the first screen, whole; where there is room, with the ones of its line that can be read with it. */

@@ -42,6 +42,8 @@ import { isRoomy, isWide, Waiting } from '../ui'
 interface Playing {
   board: string
   title: string
+  /** Under it, where it stands alone. */
+  name: string
   run: number
   version: string | null
   src: HostFile
@@ -75,6 +77,7 @@ export function PlayPage(props: { params: JsonObject }) {
     return {
       board: of,
       title: b.title,
+      name: b.name,
       run: n,
       version: b.version,
       src: b.page,
@@ -94,7 +97,7 @@ export function PlayPage(props: { params: JsonObject }) {
     if (!to) return toast('That goes to no screen of this canvas', 'info')
     const next = board(to)
     if (!next?.page)
-      return toast(`${next?.title ?? 'It'} ${next?.live ? 'isn’t drawn yet' : 'is only a picture'}`, 'info')
+      return toast(`${next?.name ?? 'It'} ${next?.live ? 'isn’t drawn yet' : 'is only a picture'}`, 'info')
     setAt(to)
   }
   /** Back to the surface, with the next tap on this screen for a note. */
@@ -115,7 +118,7 @@ export function PlayPage(props: { params: JsonObject }) {
       async (version) => {
         const playing = now()
         if (!version || !playing || version === playing.version || board(playing.board)?.state !== 'ready') return
-        const go = await iii.ui.toast(`${playing.title} was drawn again`, { kind: 'info', action: 'Start again' })
+        const go = await iii.ui.toast(`${playing.name} was drawn again`, { kind: 'info', action: 'Start again' })
         if (go && here && now() === playing) again()
       },
     ),
@@ -132,7 +135,9 @@ export function PlayPage(props: { params: JsonObject }) {
   }
   const laidOut = () => {
     const of = now()
-    if (!of || bend()) return null
+    if (!of) return null
+    // Over the fold a phone's screen takes the whole width; one that is wider than it keeps its own.
+    if (bend()) return of.drawn.w > (iii.env.width || 882) ? { w: of.drawn.w } : null
     if (isWide()) return { ...shown(), radius: radiusFor(shown().w) }
     return of.drawn.w > PHONE ? { w: of.drawn.w } : null
   }
@@ -233,7 +238,7 @@ export function PlayPage(props: { params: JsonObject }) {
                   id={id}
                   canvas={canvas}
                   board={of().board}
-                  title={of().title}
+                  name={of().name}
                   onPlay={play}
                   onStop={() => page.pop()}
                 />
@@ -280,7 +285,7 @@ function Pill(props: {
         }
       >
         <Card testTag="pill" padding={3}>
-          <Row gap={2}>
+          <Row gap={2} alignSelf="center">
             <IconButton
               testTag="stop"
               icon="x"

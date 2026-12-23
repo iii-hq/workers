@@ -224,7 +224,7 @@ export function TablePage(props: { listing: Listing }) {
           onRegion={(_x, _y, _w, _h, z) => setZoom(z)}
           bar={
             <>
-              <Column padding={[0, 8]} justify="center" testTag="picked">
+              <Column padding={[0, 8]} align="start" justify="center" testTag="picked">
                 <Text role="smallStrong" maxLines={1}>
                   {mine()?.title ?? ''}
                 </Text>
@@ -270,9 +270,10 @@ export function TablePage(props: { listing: Listing }) {
 /** How close the surface is, with the two steps and the way back to all of it. */
 export function ZoomControl(props: { zoom: number; all: string; onStep: (n: number) => void; onAll: () => void }) {
   return (
-    <Column padding={16}>
+    <Column align="end" padding={16}>
       <Card padding={[1, 4]} testTag="zoom">
-        <Row gap={2}>
+        {/* As wide as it needs: a Row, too, takes the whole width of what holds it. */}
+        <Row gap={2} alignSelf="center">
           <IconButton testTag="zoom-out" icon="minus" label="Smaller" onPress={() => props.onStep(1 / 1.35)} />
           <Text
             testTag="zoom-all"

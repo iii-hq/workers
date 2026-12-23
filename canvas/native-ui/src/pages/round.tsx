@@ -29,11 +29,12 @@ import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
+import type { Size } from '../model/look'
 import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
 import { isRoomy, isWide, Notices, ROW, Shot, Waiting } from '../ui'
-import { notesOf, replyOn, told } from './rounds'
+import { APART, NEAR, nameIn, notesOf, replyOn, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
 const SIDE = () => (isRoomy() ? 340 : 264)
@@ -54,8 +55,18 @@ export function RoundPage(props: { params: JsonObject }) {
   const at = () => boards().findIndex((b) => b.board === one()?.board)
   const after = () => boards()[at() + 1]
   const notes = () => notesOf(view.value(), one()?.board)
+  const nameOf = (b: Changed) => nameIn(drawing(), b)
   const book = () => iii.env.posture === 'book' && !!iii.env.hinge
   const isNow = () => drawing()?.rounds[0]?.round === n
+  /** What each of the two has, about: the words and the buttons take the rest. */
+  const room = createMemo((): Size => {
+    const [w, h] = [iii.env.width || 390, iii.env.height || 844]
+    if (book()) return { w: w / 2 - 48, h: h - 300 }
+    if (!isWide()) return { w: w - 32, h: h - 340 }
+    const all = w - SIDE() - 65
+    return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
+  })
+  const near = useNear(one, notes, room, NEAR)
   const files = createMemo(() => {
     const b = one()
     const width = isWide() ? 520 : 390
@@ -83,7 +94,7 @@ export function RoundPage(props: { params: JsonObject }) {
       else next.delete(b.board)
       return next
     })
-    toast(back ? `${b.title} is as it was. Nothing was lost` : `${b.title} is the new one again`)
+    toast(back ? `${nameOf(b)} is as it was. Nothing was lost` : `${nameOf(b)} is the new one again`)
   }
   const turnWord = (b: Changed) => (undone().has(b.board) ? 'Redo' : b.after ? 'Undo' : 'Bring it back')
   const canTurn = (b: Changed) => b.before !== null && view.value()?.dropped !== true && b.what !== 'moved'
@@ -104,7 +115,7 @@ export function RoundPage(props: { params: JsonObject }) {
             weight={more.width ? 0 : 1}
             width={more.width}
             height={more.width ? -1 : undefined}
-            label={`${b.title}, before and after round ${n}`}
+            label={`${nameOf(b)}, before and after round ${n}`}
             before={files().before}
             after={files().after}
             beforeLabel={more.fold ? undefined : `Before, round ${n - 1}`}
@@ -120,12 +131,10 @@ export function RoundPage(props: { params: JsonObject }) {
     )
   }
   /** Side by side, the two stand near each other: as wide as they are at the height there is. */
-  const across = (b: Changed): number => {
-    const shape = b.after ?? b.before
-    const room = (iii.env.width || 1200) - SIDE() - 65
-    if (mode() !== 'side' || !shape) return room
-    const tall = (iii.env.height || 844) - 56 - 56 - 28
-    return Math.min(room, Math.round((2 * tall * shape.w) / shape.h) + 48)
+  const across = (): number => {
+    const all = (iii.env.width || 1200) - SIDE() - 65
+    if (mode() !== 'side') return all
+    return Math.min(all, Math.round(2 * room().h * (near.shape() ?? 1)) + APART.gap)
   }
   const only = (b: Changed) =>
     b.what === 'new' ? 'It is new: there is nothing before it.' : b.what === 'gone' ? 'It was taken off.' : null
@@ -138,13 +147,17 @@ export function RoundPage(props: { params: JsonObject }) {
           title={view.value()?.round.title ?? `Round ${n}`}
           subtitle={line()}
           actions={
-            <Segmented
-              testTag="mode"
-              options={['Side by side', 'Wipe']}
-              visible={isWide()}
-              selected={mode() === 'side' ? 0 : 1}
-              onSelect={(i) => setMode(i === 0 ? 'side' : 'wipe')}
-            />
+            <Show when={isWide()}>
+              <Row gap={8}>
+                <near.Turn />
+                <Segmented
+                  testTag="mode"
+                  options={['Side by side', 'Wipe']}
+                  selected={mode() === 'side' ? 0 : 1}
+                  onSelect={(i) => setMode(i === 0 ? 'side' : 'wipe')}
+                />
+              </Row>
+            </Show>
           }
         >
           <Notices stale={view.value() ? view.error() : ''} disk={view.value()?.diskTrouble} retry={view.retry} />
@@ -176,7 +189,12 @@ export function RoundPage(props: { params: JsonObject }) {
                       </Column>
                       <Divider />
                       <Column gap={10} padding={16}>
-                        <Which boards={boards()} picked={b().board} onPick={setPicked} />
+                        <Row gap={10}>
+                          <Column weight={1}>
+                            <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
+                          </Column>
+                          <near.Turn />
+                        </Row>
                         <Text role="small" tone="muted" visible={only(b()) !== null}>
                           {only(b()) ?? ''}
                         </Text>
@@ -211,7 +229,7 @@ export function RoundPage(props: { params: JsonObject }) {
                 >
                   <Row weight={1} align="stretch">
                     <Row weight={1} padding={[28, 32]} justify="center" align="stretch">
-                      {compare(b(), { width: across(b()) })}
+                      {compare(b(), { width: across() })}
                     </Row>
                     <Divider vertical />
                     <Column width={SIDE()}>
@@ -278,6 +296,8 @@ export function RoundPage(props: { params: JsonObject }) {
             <Text role="heading" weight={1} padding={[0, 16, 0, (iii.env.hinge?.size ?? 0) + 24]}>
               {b().after ? (isNow() ? 'Now' : `After round ${n}`) : 'It was taken off'}
             </Text>
+            <near.Turn />
+            <Column width={12} />
           </Row>
           <Column weight={1} padding={[8, 0, 20, 0]}>
             {compare(b(), { fold: true })}
@@ -287,7 +307,7 @@ export function RoundPage(props: { params: JsonObject }) {
               <Text tone="muted" maxLines={4}>
                 {told(notes())?.words ?? view.value()?.round.about ?? ''}
               </Text>
-              <Which boards={boards()} picked={b().board} onPick={setPicked} />
+              <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
             </Column>
             <Column weight={1} gap={14} padding={[0, 20, 0, (iii.env.hinge?.size ?? 0) + 24]}>
               <Column gap={6}>
@@ -312,7 +332,7 @@ export function RoundPage(props: { params: JsonObject }) {
                   testTag="next"
                   kind="primary"
                   weight={1}
-                  a11yLabel={after() ? `Next, ${after()?.title}` : undefined}
+                  a11yLabel={after() ? `Next, ${nameOf(after() as Changed)}` : undefined}
                   onPress={() => (after() ? setPicked(after()?.board ?? null) : page.pop())}
                 >
                   {after() ? 'Next' : 'Done'}
@@ -326,14 +346,19 @@ export function RoundPage(props: { params: JsonObject }) {
   )
 }
 
-const Which = (props: { boards: readonly Changed[]; picked: string; onPick: (board: string) => void }) => (
+const Which = (props: {
+  boards: readonly Changed[]
+  nameOf: (b: Changed) => string
+  picked: string
+  onPick: (board: string) => void
+}) => (
   <Show when={props.boards.length > 1}>
     <Scroll axis="horizontal" gap={8} testTag="which">
       <For each={props.boards}>
         {(b) => (
           <Chip
             testTag={`which-${b.board}`}
-            text={b.title}
+            text={props.nameOf(b)}
             selected={b.board === props.picked}
             onPress={() => props.onPick(b.board)}
           />

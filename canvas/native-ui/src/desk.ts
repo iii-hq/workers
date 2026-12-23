@@ -456,7 +456,7 @@ export function useDesk(id: string, params: JsonObject) {
   const [copying, setCopying] = createSignal<'png' | 'html' | null>(null)
   const copyAs = async (as: 'png' | 'html', of = picked()) => {
     if (!of || copying()) return
-    if (of.state !== 'ready') return toast(`${of.title} isn’t drawn yet`, 'info')
+    if (of.state !== 'ready') return toast(`${of.name} isn’t drawn yet`, 'info')
     setCopying(as)
     await copy(id, of, as)
     setCopying(null)
@@ -484,7 +484,7 @@ export function useDesk(id: string, params: JsonObject) {
         : ['Keep it on Home', 'house', () => keepOnHome(on)],
     ]
     const choice = await iii.ui.actionMenu(null, {
-      title: on.title,
+      title: on.name,
       subtitle: `${on.w} × ${on.h}`,
       actions: items.map(([label, icon]) => ({ label, icon })),
     })
@@ -494,8 +494,8 @@ export function useDesk(id: string, params: JsonObject) {
   const [keptFirst, setKeptFirst] = createSignal<string | null>(null)
   const keepOnHome = async (on: BoardView) => {
     keepAtHome({ canvas: id, board: on.id, title: on.title })
-    if (await kept(TOLD)) toast(`${on.title} is kept on Home`)
-    else setKeptFirst(on.title)
+    if (await kept(TOLD)) toast(`${on.name} is kept on Home`)
+    else setKeptFirst(on.name)
   }
   const gotIt = () => {
     setKeptFirst(null)

@@ -6,6 +6,7 @@ import {
   Column,
   createEffect,
   createMemo,
+  createSignal,
   Divider,
   iii,
   Match,
@@ -32,7 +33,7 @@ interface Given {
   canvas: OpenCanvas
   /** The screen that plays. */
   board: string
-  title: string
+  name: string
   onPlay: (board: string) => void
   onStop: () => void
 }
@@ -43,11 +44,13 @@ export function Tabletop(props: Given) {
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
   const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
   const beside = () => (iii.env.width || 882) >= TWO_SIDES
+  /** The keyboard takes the most of this half: only what one writes with stays. */
+  const [typing, setTyping] = createSignal(false)
   /** The note being written stays on the screen it began on. */
   const on = () => {
     const spot = book.writing()?.spot
-    if (!spot || !book.words().trim()) return props.title
-    return drawing()?.boards.find((b) => b.id === spot.board)?.title ?? 'the whole canvas'
+    if (!spot || !book.words().trim()) return props.name
+    return drawing()?.boards.find((b) => b.id === spot.board)?.name ?? 'the whole canvas'
   }
   const type = (words: string) => {
     const now = book.writing()
@@ -98,22 +101,24 @@ export function Tabletop(props: Given) {
   )
   return (
     <Row weight={1} align="stretch" testTag="tabletop">
-      <Column weight={1} padding={[8, beside() ? 24 : 16, 20, beside() ? 24 : 16]}>
-        <Show when={!beside() && screens().length > 1}>
+      <Column weight={1} padding={[8, beside() ? 24 : 16, typing() ? 8 : 20, beside() ? 24 : 16]}>
+        <Show when={!beside() && !typing() && screens().length > 1}>
           <Scroll axis="horizontal" gap={8} testTag="screens">
             <Each each={screens()} key={(b) => b.id} atOnce={12}>
               {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} />}
             </Each>
           </Scroll>
         </Show>
-        <Row gap={12} height={44}>
-          <Text testTag="table-title" role="heading" weight={1} maxLines={1}>
-            {title()}
-          </Text>
-          <Text role="small" tone="muted" visible={!!underWay() && !book.drafts().length && beside()}>
-            You can fold it and go
-          </Text>
-        </Row>
+        <Show when={!typing()}>
+          <Row gap={12} height={44}>
+            <Text testTag="table-title" role="heading" weight={1} maxLines={1}>
+              {title()}
+            </Text>
+            <Text role="small" tone="muted" visible={!!underWay() && !book.drafts().length && beside()}>
+              You can fold it and go
+            </Text>
+          </Row>
+        </Show>
         <Scroll weight={1}>
           <Choose>
             <Match when={book.drafts().length}>
@@ -130,15 +135,16 @@ export function Tabletop(props: Given) {
           </Choose>
           <Waits of={book} boards={drawing()?.boards ?? []} />
         </Scroll>
-        <Row gap={10} padding={[12, 0, 0, 0]}>
+        <Row gap={10} padding={[typing() ? 0 : 12, 0, 0, 0]}>
           <TextField
             testTag="words"
             weight={1}
             value={book.words()}
             placeholder={book.writing()?.asked ? 'Your answer' : `Note on ${on()}`}
-            hint={book.words().trim() && on() !== props.title ? `On ${on()}` : undefined}
+            hint={book.words().trim() && on() !== props.name ? `On ${on()}` : undefined}
             imeAction="done"
             onChange={type}
+            onFocus={setTyping}
             onSubmit={() => void book.save()}
           />
           <Button
@@ -158,8 +164,8 @@ export function Tabletop(props: Given) {
       </Column>
       <Show when={beside()}>
         <Divider vertical />
-        <Column width={292} gap={10} padding={[16, 20, 20, 20]}>
-          <Text role="micro" tone="muted">
+        <Column width={292} gap={10} padding={typing() ? [8, 20] : [16, 20, 20, 20]}>
+          <Text role="micro" tone="muted" visible={!typing()}>
             Screens
           </Text>
           <Scroll weight={1} testTag="screens">
@@ -178,7 +184,11 @@ export function Tabletop(props: Given) {
               </Each>
             </Column>
           </Scroll>
-          <Actions wide />
+          <Show when={typing()} fallback={<Actions wide />}>
+            <Row gap={10}>
+              <Actions wide={false} />
+            </Row>
+          </Show>
         </Column>
       </Show>
     </Row>
@@ -197,7 +207,7 @@ const Screen = (props: { board: BoardView; on: boolean; grows?: boolean; onPlay:
     onPress={() => props.onPlay(props.board.id)}
   >
     <Text role="strong" align="center" width={props.grows ? -1 : undefined} maxLines={props.grows ? 2 : 1}>
-      {props.board.title}
+      {props.board.name}
     </Text>
   </Card>
 )
