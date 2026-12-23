@@ -71,7 +71,8 @@ export async function write(
   change: string,
   path: string,
   body?: JsonObject,
-  method: 'POST' | 'PATCH' | 'DELETE' = 'POST',
+  /** `GET` is of what only a person may be given: it changes nothing. */
+  method: 'POST' | 'PATCH' | 'DELETE' | 'GET' = 'POST',
   /** What was on the screen: iii cloud refuses it when that changed since. */
   match?: string | null,
   query?: JsonObject,
@@ -83,7 +84,7 @@ export async function write(
         {
           method,
           path,
-          idempotency_key: keyOf(change),
+          ...(method === 'GET' ? {} : { idempotency_key: keyOf(change) }),
           ...(body ? { body } : {}),
           ...(match ? { if_match: match } : {}),
           ...(query ? { query } : {}),

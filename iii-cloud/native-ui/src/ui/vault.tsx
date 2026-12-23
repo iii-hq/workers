@@ -43,6 +43,7 @@ import {
   type Exported,
   type Finding,
   findingOf,
+  hasCopies,
   isReady,
   type Login,
   opened,
@@ -70,6 +71,7 @@ import {
   now,
   trafficAsk,
   useRead,
+  useReads,
   type World,
 } from '../store'
 import { HoldOr } from './give'
@@ -93,6 +95,11 @@ export function useKeeps(world: World, env: Accessor<Env>): Keeps {
   const stores = useRead<readonly Store[]>(() => storesAsk(env()))
   const day = useRead<Bars>(() => trafficAsk(env()))
   const all = createMemo(() => stores().value ?? [])
+  const copies = useReads<Copies>(() =>
+    all()
+      .filter(hasCopies)
+      .map((s) => copiesAsk(env(), s)),
+  )
   // What is on its way is said to the minute, and what is guessed of the night doesn't change faster.
   const minute = createMemo(() => Math.floor(now() / MINUTE) * MINUTE)
   const said = createMemo(() => {
@@ -100,7 +107,7 @@ export function useKeeps(world: World, env: Accessor<Env>): Keeps {
     return new Map(
       all().map((s) => {
         const peak = runs ? peakOf(s, day().value, minute()) : null
-        return [s.id, { peak, finding: findingOf(s, all(), peak, minute()) }]
+        return [s.id, { peak, finding: findingOf(s, all(), peak, minute(), copies().get(copiesKey(s))?.value) }]
       }),
     )
   })
@@ -332,8 +339,9 @@ export function Passwords(props: { keeps: Keeps; of: readonly Store[]; row?: boo
 }
 
 const storePath = (e: Env, s: Store) => `${envPath(e)}/resources/${s.id}`
+const copiesKey = (s: Store) => `copies ${s.id}`
 const copiesAsk = (e: Env, s: Store): Ask<Copies> => ({
-  key: `copies ${s.id}`,
+  key: copiesKey(s),
   every: 5 * MINUTE,
   run: async () => {
     const copies = readCopies(await cloud(`${storePath(e, s)}/backups`))
@@ -341,20 +349,25 @@ const copiesAsk = (e: Env, s: Store): Ask<Copies> => ({
     return copies
   },
 })
-/** Only of a database: what is kept in memory has none, and nobody makes any of the rest. */
-export const hasCopies = (s: Store): boolean => s.kind === 'database' && isReady(s)
 /** One layer a copy, as wide as what was in it. */
 export function Layers(props: { keeps: Keeps; s: Store; named?: boolean }) {
   const copies = useRead<Copies>(() => copiesAsk(props.keeps.env(), props.s))
   const all = () => copies().value?.all.slice(0, 7) ?? []
   const most = () => Math.max(1, ...all().map((c) => c.bytes))
+  const missed = () => props.keeps.finding(props.s)?.copies
   /** Both what is written on it have room on the smallest. */
   const wide = (n: number) => Math.max(0.55, n / most())
   return (
     <Column gap={8} testTag="copies">
       <Heading
         title={props.named ? `COPIES OF ${props.keeps.name(props.s).toUpperCase()}` : 'COPIES'}
-        aside={copies().value?.on ? `one a night${props.s.days ? `, kept ${props.s.days} days` : ''}` : undefined}
+        aside={
+          !copies().value?.on
+            ? undefined
+            : missed()
+              ? 'there should be one a night'
+              : `one a night${props.s.days ? `, kept ${props.s.days} days` : ''}`
+        }
       />
       <Choose>
         <Match when={all().length}>
@@ -530,6 +543,9 @@ export function StoreView(props: {
   const only = () => (s().usedBy.length === 1 ? s().usedBy[0] : null)
   const text = () =>
     finding()?.detail ?? stateText(s()) ?? (s().kind === 'state' ? 'It lives in memory: no copy of it is kept.' : null)
+  // Where a night was missed, they come first: the way out is there.
+  const missed = () => !!props.alone && !!k().finding(s())?.copies
+  const Copied = () => <Layers keeps={props.keeps} s={s()} />
   return (
     <Column gap={16} testTag="store-view">
       <Column gap={4}>
@@ -546,6 +562,9 @@ export function StoreView(props: {
           {text() ?? ''}
         </Text>
       </Column>
+      <Show when={missed()}>
+        <Copied />
+      </Show>
       <Column>
         <Said name="Used by" tag="by" text={s().usedBy.length ? and(s().usedBy) : null} />
         <Said
@@ -584,8 +603,8 @@ export function StoreView(props: {
         </Show>
       </Column>
       <Passwords keeps={props.keeps} of={[s()]} />
-      <Show when={props.alone && hasCopies(s())}>
-        <Layers keeps={props.keeps} s={s()} />
+      <Show when={props.alone && hasCopies(s()) && !missed()}>
+        <Copied />
       </Show>
       <ExportPart keeps={props.keeps} s={s()} of={file} />
       <Show when={isReady(s())}>

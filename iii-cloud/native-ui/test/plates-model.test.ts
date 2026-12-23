@@ -222,7 +222,7 @@ describe('what follows when it is taken away', () => {
   }
   it('is that who needs it can’t start, and when', () => {
     expect(says({ need: 'required' })).toMatch(
-      /^api reads it and can’t start without it\. What serves goes on as it is until app restarts or the next deploy\. The next deploy waits/,
+      /^Without it api can’t start\. What serves goes on as it is until app restarts or the next deploy\. The next deploy waits/,
     )
     expect(says({ need: 'required' }, {}, reads('live'))).toContain('That counts at once.')
     expect(says({ need: 'required' }, {}, reads('next_deployment'))).toContain('as it is until the next deploy.')
@@ -234,10 +234,11 @@ describe('what follows when it is taken away', () => {
     expect(says({}, {}, on, ['api'], {}, coming(9))).toMatch(/until the next deploy\..*#89 is the last version/)
   })
   it('is what the code takes instead, and never says a secret’s', () => {
-    expect(says({ need: 'has_default', default: '30' }, { secret: false })).toMatch(/^api takes “30” instead\./)
-    expect(says({ need: 'has_default', default: '30' })).toMatch(/^api takes what the code says instead\./)
+    expect(says({ need: 'has_default', default: '30' }, { secret: false })).toMatch(/^Without it api takes “30”\./)
+    expect(says({ need: 'has_default', default: '30' })).toMatch(/^Without it api takes what the code says\./)
     expect(says({ need: 'optional' })).toMatch(/^api works without it\./)
-    expect(says({}, {}, undefined, [])).toMatch(/^Nothing in the code reads it now\. (?!What serves)/)
+    // Nobody reads it, which the page has said: nothing follows but that it is gone.
+    expect(says({}, {}, undefined, [])).toMatch(/^#88 is the last version that has it\. Nobody can read it/)
   })
   it('names the last version that has it only when that is known', () => {
     expect(says({})).toContain('#88 is the last version that has it.')

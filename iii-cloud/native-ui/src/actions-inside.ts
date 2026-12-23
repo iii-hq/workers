@@ -350,12 +350,15 @@ export const dropExport = (env: Env, s: Store, id: string): Promise<boolean | nu
     },
     'The file is still there',
   )
-/** Opens the file. Its link opens everything the database has: it goes to the system and nowhere else. */
+/**
+ * Opens the file. Its link opens everything the database has: only a person's own function is given one, and it goes
+ * to the system and nowhere else.
+ */
 export const download = (env: Env, s: Store, id: string): Promise<boolean | null> =>
   about(
     s,
     async () => {
-      const url = linkOf(await cloud(`${storePath(env, s)}/exports/${id}/download`))
+      const url = linkOf(await write(`open ${id}`, `${storePath(env, s)}/exports/${id}/download`, undefined, 'GET'))
       if (!url) throw new Refusal('UNREADABLE', 'iii cloud gave no link to it')
       openUrl(url)
     },
@@ -365,7 +368,8 @@ export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | nul
   about(
     s,
     async () => {
-      await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`)
+      const made = obj(await write(`copy ${env.id} ${s.id}`, `${storePath(env, s)}/backup`))
+      if (made?.state === 'failed') throw new Refusal('FAILED', 'the copy failed')
       toast(`${name} is being copied`, 'success')
     },
     `${name} isn’t copied`,

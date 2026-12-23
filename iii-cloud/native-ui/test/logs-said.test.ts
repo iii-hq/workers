@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerLog, answerSaid, LOGS, show } from './logs'
+import { answerLines, answerLog, answerSaid, LOGS, show } from './logs'
 import { answer, HOUR, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -112,16 +112,41 @@ describe('what it says', () => {
     expect(read(host, 'headline')).toEqual(['108,650 lines say at least 18 things'])
     // What went wrong is known to the last line, so what is new of it too.
     expect(read(host, 'news')[0]).toBe('6 are new since #57')
-    expect(read(host, 'partly')[0]).toMatch(/^Not every line below a warning was read/)
-    expect(read(host, 'capped')).toEqual([
-      '36,719 of them were read. Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
+    // One line, and why once somebody asks.
+    expect(read(host, 'in-part')).toEqual(['Read in part, 36,719 of 108,650 lines'])
+    expect(host.findAll('in-part-why')).toEqual([])
+    await host.press('in-part')
+    expect(read(host, 'in-part-why')).toEqual([
+      'Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
+      'Not every line below a warning was read before the version went live: whether those are new can’t be told.',
     ])
+    await host.press('in-part')
+    expect(host.findAll('in-part-why')).toEqual([])
     expect(titles()[0]).toBe('NEW SINCE #57')
     expect(rows('said').some((r) => /^api · at least [\d,]+ times/.test(String(r.who)))).toBe(true)
+  })
+  it('says how often what is gone was said before, and that it wasn’t counted where it wasn’t', async () => {
+    const goneBy = (before: Json | undefined) =>
+      speaking({
+        [SAID]: (p) => {
+          const s = answerSaid(p) as { groups: Json[] }
+          return { ...s, groups: s.groups.map((g) => (g.state === 'gone' ? { ...g, before } : g)) }
+        },
+      })
+    for (const [before, who] of [
+      [{ count: 1204, buckets: Array(24).fill(50) }, 'tracker · 1,204 times before'],
+      [undefined, 'tracker · said before, not counted'],
+    ] as const) {
+      await open(goneBy(before))
+      expect(rows('said').find((r) => r.key === 'last20')).toMatchObject({ who, word: 'last' })
+      if (before) host.dispose()
+    }
   })
   it('counts the ones an answer had no room for', async () => {
     await open(speaking({ [SAID]: (p) => ({ ...answerSaid(p), rest: { groups: 45, lines: 1200 } }) }))
     expect(read(host, 'headline')[0]).toBe('13,927 lines say 62 things')
+    expect(read(host, 'in-part')).toEqual(['45 more things it said aren’t here'])
+    await host.press('in-part')
     expect(read(host, 'rest')[0]).toContain('45 more things it said, 1,200 lines in all, aren’t listed.')
   })
 })
@@ -165,8 +190,21 @@ describe('when it can’t be read', () => {
   })
   it('says it when a secret may stand in it', async () => {
     const unhidden = '`.env` couldn’t be read: a value of it may be in a line.'
-    await open(speaking({ [SAID]: (p) => ({ ...answerSaid(p), unhidden }) }))
-    expect(read(host, 'unhidden')).toEqual([unhidden])
+    const says = '.env couldn’t be read: a value of it may be in a line.'
+    await open(
+      speaking({
+        [SAID]: (p) => ({ ...answerSaid(p), unhidden }),
+        [LINES]: (p) => ({ ...answerLines(p), unhidden }),
+      }),
+    )
+    // Over a list of sentences it is one line more to open; over the lines themselves it stays in sight.
+    expect(read(host, 'in-part')).toEqual(['A secret may stand in it'])
+    expect(host.findAll('unhidden')).toEqual([])
+    await host.press('in-part')
+    expect(read(host, 'in-part-why')).toEqual([says])
+    await host.itemPress('said', 'route503')
+    await host.tick(500)
+    expect(read(host, 'unhidden')).toEqual([says])
   })
   it('keeps what it had, and says how old it is', async () => {
     let down = false

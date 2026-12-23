@@ -1,11 +1,13 @@
 /** What a store of an environment answers: its copies, its file, and a new password. */
-import { iso, type Json, MINUTE, NOW } from './world'
+import { at, iso, type Json, MINUTE, NOW } from './world'
 
 export interface Stored {
   /** By store: the newest file asked for. */
   files: Record<string, Json>
   /** By store: its copies; one that isn't here has none, for none is made. */
   copies: Record<string, Json[]>
+  /** How a copy goes that is asked for now. */
+  copying?: string
 }
 export const LINK = 'https://files.example/dump.sql.gz?signature=opens-everything'
 export const aFile = (state: string, more: Json = {}): Json => ({
@@ -16,11 +18,11 @@ export const aFile = (state: string, more: Json = {}): Json => ({
   requested_by: 'Leo',
   ...more,
 })
-/** One a night, the newest first. */
-export const nights = (gib: readonly number[]): Json[] =>
+/** One a night at three, the newest first: of this night, or of `ago` nights before. */
+export const nights = (gib: readonly number[], ago = 0): Json[] =>
   gib.map((g, i) => ({
     id: `copy-${i}`,
-    created_at: iso(Date.parse('2026-12-03T06:00:00Z') - i * 24 * 60 * MINUTE),
+    created_at: iso(at(-ago - i, 3)),
     bytes: Math.round(g * 1024 ** 3),
     sha256: 'x',
   }))
@@ -36,7 +38,7 @@ export function answerStore(of: Stored, all: Json[], method: string, id: string,
     }
   if (what === 'backup')
     return of.copies[id]
-      ? { status: 202, body: { id: 'copy-new', state: 'running' } }
+      ? { status: 202, body: { id: 'copy-new', state: of.copying ?? 'running' } }
       : no(503, 'NOT_CONFIGURED', 'No copy was made.')
   if (what === 'rotate-credentials') {
     s.credentials = { ...(s.credentials as Json), rotating: true }

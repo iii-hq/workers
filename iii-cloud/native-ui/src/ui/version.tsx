@@ -309,7 +309,7 @@ export function FileChange(props: { env: Env; path: string; from: string; to: st
             <Small testTag="hidden" visible={hidden() > 0}>
               {`${many(hidden(), 'value')} hidden`}
             </Small>
-            <Small testTag="unhidden" visible={!!kept().value?.unhidden}>
+            <Small testTag="unhidden" tone="warning" visible={!!kept().value?.unhidden}>
               {kept().value?.unhidden ?? ''}
             </Small>
           </>

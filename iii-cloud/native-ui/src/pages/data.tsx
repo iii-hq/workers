@@ -20,7 +20,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
-import { restTitle, type Store } from '../model/stores'
+import { hasCopies, restTitle, type Store } from '../model/stores'
 import { shortName } from '../model/text'
 import { and, MINUTE, why } from '../model/words'
 import { now, useWorld, type World } from '../store'
@@ -29,7 +29,6 @@ import { Bare } from '../ui/house'
 import { Heading, How, room, Small } from '../ui/parts'
 import {
   ExportButton,
-  hasCopies,
   type Keeps,
   Layers,
   Passwords,
@@ -128,7 +127,13 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
     keeps.worst()?.title ??
     (stopped() ? 'It is stopped, and what it keeps stays' : restTitle(all(), Math.floor(now() / MINUTE) * MINUTE))
   /** The database whose copies are the ground of the page. */
-  const base = createMemo(() => [shown(), ...all()].find((s) => s && hasCopies(s)) ?? null)
+  const base = createMemo(() => {
+    const worst = keeps.worst()
+    return [worst?.copies ? worst.store : null, shown(), ...all()].find((s) => s && hasCopies(s)) ?? null
+  })
+  /** The title is about them: they come first, with the button that makes one. */
+  const missed = () => !!keeps.worst()?.copies
+  const Copied = () => <Show when={base()}>{(s) => <Layers keeps={keeps} s={s()} named />}</Show>
   const file = useExport(keeps, () => (phone() ? base() : null))
   const open = (s: Store) => {
     if (phone()) void iii.nav.push('store', { id: props.env().id, store: s.id })
@@ -174,6 +179,9 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
           {`Couldn’t be read again: ${why(keeps.stores().error)}.`}
         </Small>
       </Column>
+      <Show when={missed()}>
+        <Copied />
+      </Show>
       <Show when={workers().length}>
         <Column gap={6}>
           <Row gap={6} wrap testTag="who">
@@ -211,7 +219,9 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
           </Column>
         </Row>
       </Show>
-      <Show when={base()}>{(s) => <Layers keeps={keeps} s={s()} named />}</Show>
+      <Show when={!missed()}>
+        <Copied />
+      </Show>
       <Show when={!phone() && all().some((s) => s.logins.length)}>
         <Column gap={12} testTag="passwords">
           <Heading title="PASSWORDS" aside="iii cloud makes them, nobody sees them" />

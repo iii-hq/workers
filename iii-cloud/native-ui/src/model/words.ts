@@ -177,9 +177,12 @@ const CODES: Record<string, string> = {
 /** Whether a sentence speaks of what is paid. */
 export const speaksOfMoney = (text: string): boolean => MONEY.test(text)
 
+/** What the worker says, as a person reads it: a name in it stands without the marks of a page of code. */
+export const plain = (text: string): string => text.replace(/`/g, '')
+
 /** What a reason says without the sentences that send a person to iii cloud's own pages: these screens open none. */
 const here = (message: string): string =>
-  message
+  plain(message)
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => !/https?:\/\/|\bwebsite\b|\bconsole\b/i.test(sentence))
     .join(' ')

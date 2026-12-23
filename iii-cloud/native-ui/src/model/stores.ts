@@ -46,6 +46,7 @@ export interface Store {
   memory: number | null
   /** Since when it takes nothing more. */
   readOnly: number | null
+  made: number | null
   /** For how many days each copy is kept. */
   days: number | null
   logins: readonly Login[]
@@ -90,6 +91,7 @@ function readOne(r: Record<string, unknown>, env: string): Store | null {
         : null,
     memory: mib === null ? null : mib * 1024 * 1024,
     readOnly: time(r.read_only_since),
+    made: time(r.created_at),
     days: num(r.backup_retention_days),
     // A database's own is named by what binds it: one that nothing here binds has none to change.
     logins:
@@ -198,9 +200,17 @@ export interface Finding {
   title: string
   detail: string
   tone: 'danger' | 'warning' | 'default'
+  /** It is about its copies: what is wrong today, before anything that only may be. */
+  copies?: boolean
 }
 /** What there is to say of one, the worst only; null: nothing. */
-export function findingOf(s: Store, all: readonly Store[], peak: Peak | null, now: number): Finding | null {
+export function findingOf(
+  s: Store,
+  all: readonly Store[],
+  peak: Peak | null,
+  now: number,
+  copies: Copies | null = null,
+): Finding | null {
   const [name, login, r] = [storeName(s, all), s.read?.login, s.read]
   const say = (tone: Finding['tone'], title: string, detail: string): Finding => ({ store: s, tone, title, detail })
   if (s.status === 'failed')
@@ -215,6 +225,21 @@ export function findingOf(s: Store, all: readonly Store[], peak: Peak | null, no
     )
   if (login && login.open >= login.limit)
     return say('danger', `${name} has no session left`, `${opened(s)} are open. The next one is refused.`)
+  const missed = missedCopies(s, copies, now)
+  if (missed) {
+    // Named where it could be another's.
+    const of = all.filter(hasCopies).length > 1 ? ` of ${name}` : ''
+    return {
+      ...say(
+        'warning',
+        missed.last === null
+          ? `${name} has no copy`
+          : `The last copy${of} is ${lasting(Math.floor((now - missed.last) / HOUR) * HOUR)} old`,
+        'There should be one from every night. What came in since then is nowhere else.',
+      ),
+      copies: true,
+    }
+  }
   if (s.logins.some((l) => l.turn === 'stuck'))
     return say(
       'warning',
@@ -245,9 +270,10 @@ export function findingOf(s: Store, all: readonly Store[], peak: Peak | null, no
     return say('default', `${name} gets a new password`, 'The one before works until everybody has it.')
   return null
 }
-const RANK = { danger: 0, warning: 1, default: 2 } as const
+const RANK = { danger: 0, warning: 2, default: 3 } as const
+const rank = (f: Finding) => (f.copies ? 1 : RANK[f.tone])
 export const worstOf = (all: readonly (Finding | null)[]): Finding | null =>
-  all.reduce((a, b) => (b && (!a || RANK[b.tone] < RANK[a.tone]) ? b : a), null)
+  all.reduce((a, b) => (b && (!a || rank(b) < rank(a)) ? b : a), null)
 
 /** `9 of 20`: of the login nearest to its limit, whose name isn't known. */
 export const opened = (s: Store): string => (s.read?.login ? `${s.read.login.open} of ${s.read.login.limit}` : '')
@@ -314,6 +340,18 @@ export function readCopies(raw: unknown): Copies | null {
       return id && at !== null && bytes !== null ? { id, at, bytes } : null
     }).sort((a, b) => b.at - a.at),
   }
+}
+
+/** Only of a database: what is kept in memory has none, and nobody makes any of the rest. */
+export const hasCopies = (s: Store): boolean => s.kind === 'database' && isReady(s)
+/** One is made each night: past this, a night went by without. */
+const NIGHT = 36 * HOUR
+/** When the newest was made, where a night went by without one; `last` null: there is none at all. null: all is as it should. */
+export function missedCopies(s: Store, copies: Copies | null, now: number): { last: number | null } | null {
+  if (!copies?.on || !hasCopies(s)) return null
+  const last = copies.all[0]?.at ?? null
+  const since = last ?? s.made
+  return since !== null && now - since > NIGHT ? { last } : null
 }
 
 export interface Exported {

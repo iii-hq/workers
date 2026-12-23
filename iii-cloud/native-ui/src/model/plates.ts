@@ -300,11 +300,13 @@ export function awayText(
   going: Deployment | null,
 ): string {
   const out: string[] = []
-  if (!readers.length) out.push('Nothing in the code reads it now.')
-  else if (v?.required) out.push(`${does(readers, 'read')} it and can’t start without it.`)
-  else if (v && v.fallback !== null)
-    out.push(`${does(readers, 'take')} ${v.fallback && !p.secret ? `“${v.fallback}”` : 'what the code says'} instead.`)
-  else out.push(`${does(readers, 'work')} without it.`)
+  // Who reads it stands over the button already: only what they do without it is new.
+  if (readers.length && v?.required) out.push(`Without it ${and(readers)} can’t start.`)
+  else if (readers.length && v && v.fallback !== null)
+    out.push(
+      `Without it ${does(readers, 'take')} ${v.fallback && !p.secret ? `“${v.fallback}”` : 'what the code says'}.`,
+    )
+  else if (readers.length) out.push(`${does(readers, 'work')} without it.`)
   const serves = env.status === 'active' ? env.current : null
   // The one on its way may have taken it already.
   const has = going?.stages.some((s) => s.name === 'config_secrets' && s.finishedAt) ? going : null
