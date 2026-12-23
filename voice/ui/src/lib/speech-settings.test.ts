@@ -201,11 +201,17 @@ describe('router voices', () => {
   })
 })
 
-describe('language extensions', () => {
-  it.each(['en-x', 'en-a', 'de-U', 'en-a-b-abc', 'x', 'en-a-abc-A-def'])('rejects %s', (tag) => {
+describe('language tag syntax', () => {
+  it.each([
+    'en-x', 'en-a', 'de-U', 'en-a-b-abc', 'x', 'en-a-abc-A-def', 'en-12', 'en-1234-US',
+    'en-US-Latn', 'en-419-GB', 'en-abc-def-ghi-jkl', 'i-madeup', 'x-toolonggg', 'de-1901-1901', 'sl-rozaj-ROZAJ',
+  ])('rejects %s', (tag) => {
     expect(isLanguageTag(tag)).toBe(false)
   })
-  it.each(['en-x-custom', 'en-u-ca-gregory', 'x-a', 'i-klingon', 'en-x-a-x'])('accepts %s', (tag) => {
+  it.each([
+    'en-US', 'en-001', 'zh-cmn-Hans-CN', 'sgn-BE-FR', 'de-1901',
+    'en-x-custom', 'en-u-ca-gregory', 'x-a', 'i-klingon', 'en-x-a-x',
+  ])('accepts %s', (tag) => {
     expect(isLanguageTag(tag)).toBe(true)
   })
 })
