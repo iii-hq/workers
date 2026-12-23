@@ -1,5 +1,6 @@
 //! Detect the language of a short microphone sample with embedded Whisper.
 
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,11 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
             missing.ways_out = vec![WayOut::Download];
             return Err(missing.into());
         }
+        // A step may have given fp the name of a screen.
+        state.steps.refuse(ID).await.map_err(|error| match error {
+            Error::Handler(why) => why,
+            other => other.to_string(),
+        })?;
         let progress = catalog::progress_sink(state);
         state.engine.install(model, &dir, &progress).await?;
     }
