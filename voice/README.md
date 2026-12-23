@@ -145,6 +145,9 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   `service` that would have got it, and `ways_out: ["agree", "choose"]`: ask the
   person, then make the same call with that id in the list. A model on the
   engine (`engine:…`) needs no yes. A service does, whatever its address.
+- **Nobody takes its place.** The router gives a model whose provider it does not
+  know to whoever has one of that name, or to its default provider. A call with
+  `agreed` names the provider beside the model, so it goes there or fails.
 - **What goes on stays with who has it.** A dictation keeps who it began with to
   its end, live words included. In a call each stretch and each sentence looks
   again: somebody chosen meanwhile gets it with a yes, and without one the call
