@@ -1724,7 +1724,7 @@ pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generate
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
 node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, chatStart or surface
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
-pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5 and 6 too)
+pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6 and 7 too)
 ```
 
 The generators take `--check` (exit 1 when their output is stale), and a
