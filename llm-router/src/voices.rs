@@ -628,6 +628,7 @@ mod tests {
             modality: SpeechModality::Stt,
             languages: vec![],
             streaming: false,
+            r#trait: None,
         });
         let mut chat = tts("chat", "p");
         chat.speech = None;

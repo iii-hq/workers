@@ -9,7 +9,7 @@ use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use llm_router::types::model::{Model, SpeechModality, SpeechModel};
+use llm_router::types::model::{Model, SpeechModality, SpeechModel, SpeechTrait};
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde::Deserialize;
 
@@ -29,12 +29,23 @@ pub const STT_MODELS: [(&str, &str); 4] = [
 
 /// Text-to-speech models to declare before the first refresh lands, so a
 /// fresh install has something to pick, and for a key that may not list them.
-const STATIC_TTS_MODELS: [(&str, &str); 4] = [
-    ("eleven_v4", "Eleven v4"),
+/// Eleven v4 is not among them: their models page offers it through the Text
+/// to Dialogue API, and this worker speaks through Text to Speech.
+const STATIC_TTS_MODELS: [(&str, &str); 3] = [
     ("eleven_multilingual_v2", "Eleven Multilingual v2"),
     ("eleven_flash_v2_5", "Eleven Flash v2.5"),
     ("eleven_v3", "Eleven v3"),
 ];
+
+/// Their models page, on the two for every day: Multilingual v2 "delivers
+/// superior quality", Flash v2.5 is the "ultra-fast" one.
+fn trait_of(id: &str) -> Option<SpeechTrait> {
+    match id {
+        "eleven_multilingual_v2" => Some(SpeechTrait::Better),
+        "eleven_flash_v2_5" => Some(SpeechTrait::Faster),
+        _ => None,
+    }
+}
 
 fn speech_model(
     id: &str,
@@ -65,6 +76,7 @@ fn speech_model(
             modality,
             languages,
             streaming: false,
+            r#trait: trait_of(id),
         }),
     }
 }
@@ -251,5 +263,15 @@ mod tests {
         assert!(models.iter().any(|m| m.id == "eleven_multilingual_v2"
             && m.speech_modality() == Some(SpeechModality::Tts)));
         assert!(models.iter().all(|m| m.provider == PROVIDER_ID));
+        let marked = |wanted| {
+            let is = |m: &&Model| m.speech.as_ref().unwrap().r#trait == Some(wanted);
+            models
+                .iter()
+                .filter(is)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(SpeechTrait::Better), ["eleven_multilingual_v2"]);
+        assert_eq!(marked(SpeechTrait::Faster), ["eleven_flash_v2_5"]);
     }
 }

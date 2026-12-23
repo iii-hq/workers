@@ -83,7 +83,7 @@ same caller-supplied `request_id`.
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
-| `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
+| `router::provider::check` | What a provider's key may do, for the person who just typed it: `{provider, spend?}` → `{provider, supported, checks[{id, name, state: yes\|no\|unknown, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url?, sample?{audio_base64, mime}}`, from `provider::<id>::check`; `supported: false` for a provider without one. Spends nothing unless `spend` is true, and never returns the key. See [Checking a key](#checking-a-key). |
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
@@ -627,12 +627,16 @@ refuses them with a message that names the right door.
   "speech": { "modality": "stt", "languages": ["en", "hi"], "streaming": true } }
 ```
 
+`speech.trait` is optional: `better` on the model a provider says sounds or
+writes best, `faster` on the one it says answers soonest, each on at most one
+of a modality. A picker then offers two words instead of two ids.
+
 | Function | Request | Response |
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
 | `provider::<id>::voices` | `{model?, language?, search?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
-| `provider::<id>::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?, manage_url?}` |
+| `provider::<id>::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?, manage_url?, sample?}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
 default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
@@ -718,7 +722,8 @@ checked. Each line has a `state`: `yes`, `no` with `how` to give the key that
 permission, or `unknown` when nobody could tell. Never answer `yes` or `no` on
 a guess. A check spends nothing of the account; a line that only a real
 request can settle is `unknown` with a `proof`, a sentence that says what it
-would take, and `spend: true` does it. The sentences go to a person as they
+would take, and `spend: true` does it; what was read aloud then comes back in
+`sample`, to be heard instead of paid for again. The sentences go to a person as they
 are: write them plain, and never repeat what the service answered. The
 function is denied to agents, as `router::speak` is.
 

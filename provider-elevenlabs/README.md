@@ -33,7 +33,7 @@ the live list.
 | Family | Ids | Notes |
 |---|---|---|
 | Speech to text | `scribe_v3` (default), `scribe_v2`, `scribe_v1`, `scribe_v1_experimental` | 90+ languages, detected automatically; word timings become sentence segments. ElevenLabs deprecated the `scribe_v1` ids and answers them with `scribe_v3`, at its price: they stay listed for settings that name them. |
-| Text to speech | every model `GET /v1/models` marks `can_do_text_to_speech` (`eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_v3`, ...) | Each carries the language ids it speaks. `eleven_multilingual_v2` is the default. |
+| Text to speech | every model `GET /v1/models` marks `can_do_text_to_speech` (`eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_v3`, ...) | Each carries the language ids it speaks. `eleven_multilingual_v2` is the default, and the one marked `trait: "better"`; `eleven_flash_v2_5` is `"faster"`. |
 
 `router::models::list` with `modality: "stt"` or `"tts"` lists them;
 `router::models::supports` answers `stt`, `tts` and `streaming` (no: this
@@ -46,7 +46,7 @@ worker serves batch requests only).
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
-| `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url}` |
+| `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
 - `voice` is a voice id or the name of a voice on the account (`George`,
@@ -64,7 +64,7 @@ worker serves batch requests only).
   without a recording. A missing permission is a `no`. Any other refusal is
   `unknown`, because ElevenLabs does not document that the permission is looked
   at first; `spend: true` then says the word "Hi" and transcribes one second of
-  silence, and the line becomes `yes` or `no`.
+  silence, and the line becomes `yes` or `no`; the word it read is in `sample`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is

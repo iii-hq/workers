@@ -111,6 +111,23 @@
           "limit"
         ],
         "type": "object"
+      },
+      "Sample": {
+        "description": "A short sound the account paid for, to be heard instead of paid again.",
+        "properties": {
+          "audio_base64": {
+            "type": "string"
+          },
+          "mime": {
+            "description": "`audio/mpeg`, `audio/wav`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio_base64",
+          "mime"
+        ],
+        "type": "object"
       }
     },
     "description": "`provider::<id>::check`'s answer.",
@@ -142,6 +159,17 @@
       },
       "provider": {
         "type": "string"
+      },
+      "sample": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Sample"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "With `spend: true`: what the key read aloud to prove it may."
       },
       "supported": {
         "description": "`false`: this provider has no check, and `checks` is empty.",

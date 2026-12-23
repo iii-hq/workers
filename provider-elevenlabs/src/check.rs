@@ -12,9 +12,11 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use llm_router::check::{Check, CheckReply, CheckRequest, CheckState, Credits};
+use llm_router::check::{Check, CheckReply, CheckRequest, CheckState, Credits, Sample};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use serde_json::{Value, json};
 
@@ -31,6 +33,8 @@ const NO_VOICE: &str = "iii-key-check";
 /// One of their low-price models.
 const PROOF_SPEAK_MODEL: &str = "eleven_flash_v2_5";
 const PROOF_TEXT: &str = "Hi";
+/// Far more than those two letters take.
+const MOST_SOUND_BYTES: usize = 512 * 1024;
 
 /// What came of one request.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +79,9 @@ async fn ask(request: reqwest::RequestBuilder, credential: &str, sound: bool) ->
     };
     let status = response.status().as_u16();
     if sound && response.status().is_success() {
-        return Answer::Done(Value::Null);
+        let sound = response.bytes().await.unwrap_or_default();
+        let whole = (1..=MOST_SOUND_BYTES).contains(&sound.len());
+        return Answer::Done(whole.then(|| BASE64.encode(&sound)).into());
     }
     answer_of(status, &response.text().await.unwrap_or_default())
 }
@@ -272,6 +278,14 @@ async fn run(http: &reqwest::Client, api_url: &str, credential: &str, spend: boo
         ],
         credits: credits_of(&subscription),
         manage_url: Some(MANAGE_URL.into()),
+        sample: match reads {
+            // The format they answer in when none is asked for.
+            Answer::Done(Value::String(audio_base64)) => Some(Sample {
+                audio_base64,
+                mime: "audio/mpeg".into(),
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -376,6 +390,7 @@ mod tests {
         let (reply, states, asked) = states(account(ALL, true), false).await;
         assert_eq!(states, [Yes, Unknown, Unknown, Yes, Yes]);
         assert!(reply.checks[1].proof.is_some() && reply.checks[2].proof.is_some());
+        assert_eq!(reply.sample, None);
         assert_eq!(
             reply.credits,
             Some(Credits {
@@ -397,6 +412,10 @@ mod tests {
         let (reply, states, asked) = states(account(ALL, true), true).await;
         assert_eq!(states, [Yes, Yes, Yes, Yes, Yes]);
         assert!(reply.checks.iter().all(|c| c.proof.is_none()));
+        // What was paid for can be heard.
+        let sample = reply.sample.unwrap();
+        assert_eq!(BASE64.decode(sample.audio_base64).unwrap(), b"{}");
+        assert_eq!(sample.mime, "audio/mpeg");
         assert_eq!(asked.len(), 6);
         // Also when they look at the request before the permission.
         let only_lists = &["voices_read", "user_read"];

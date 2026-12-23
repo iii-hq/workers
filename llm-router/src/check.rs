@@ -77,6 +77,14 @@ pub struct Credits {
     pub resets_at_ms: Option<i64>,
 }
 
+/// A short sound the account paid for, to be heard instead of paid again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Sample {
+    pub audio_base64: String,
+    /// `audio/mpeg`, `audio/wav`.
+    pub mime: String,
+}
+
 /// `provider::<id>::check`'s answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckReply {
@@ -88,6 +96,9 @@ pub struct CheckReply {
     /// The page of the service where keys are edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_url: Option<String>,
+    /// With `spend: true`: what the key read aloud to prove it may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<Sample>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
