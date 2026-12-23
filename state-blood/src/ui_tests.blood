@@ -1,0 +1,32 @@
+/// The page of the iii console, as the Rust worker serves it (state/src/ui.rs).
+namespace state_blood
+
+test "serves the page script" {
+    let .Some((content, content_type)) = ui.content("state/page.js") else { assert false }
+    assert content_type == "text/javascript; charset=utf-8"
+    assert content.contains("export")
+}
+
+test "serves the stylesheet, scoped to the worker" {
+    let .Some((content, content_type)) = ui.content("state/styles.css") else { assert false }
+    assert content_type == "text/css; charset=utf-8"
+    // esbuild prints the attribute selector without quotes when it minifies.
+    assert content.contains(r#"[data-iii-ui="state"]"#) || content.contains("[data-iii-ui=state]")
+}
+
+test "serves nothing for another path" {
+    for path in ["state/nope.js", "page.js", "/state/page.js", ""] { assert ui.content(path) is .None }
+}
+
+test "names the known paths for an unknown one" {
+    assert ui.unknown_path("state/nope.js") == "UNKNOWN_UI_ASSET: 'state/nope.js' is not one of this worker's ui assets (expected one of: state/page.js, state/styles.css)"
+}
+
+test "describes the content function as internal" {
+    let f = specs.ui_content()
+    assert f.id == "state::ui-content"
+    assert canon.parse(std.bytes.of_str(f.request_format))?.is_object()
+    assert canon.parse(std.bytes.of_str(f.response_format))?.is_object()
+    assert f.metadata is .Some(m) && m == r#"{"internal":true}"#
+    assert !f.r#private
+}

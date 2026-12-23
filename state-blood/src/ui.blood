@@ -1,0 +1,22 @@
+/// The page of the iii console. The two assets are the ones the Rust worker embeds.
+namespace state_blood.ui
+
+priv const PAGE_PATH: str = "state/page.js"
+priv const STYLES_PATH: str = "state/styles.css"
+
+/// The text and the content type of an asset. state_blood.ui_assets is generated: the comments on
+/// the lines that use it show in the compiler error when it is missing.
+pub fn content(path: str) -> Option<(str, str)> {
+    if path == PAGE_PATH {
+        .Some((state_blood.ui_assets.PAGE_JS, "text/javascript; charset=utf-8")) // missing? run: node tools/build-ui.mjs
+    } else if path == STYLES_PATH {
+        .Some((state_blood.ui_assets.STYLES_CSS, "text/css; charset=utf-8")) // missing? run: node tools/build-ui.mjs
+    } else {
+        .None
+    }
+}
+
+/// Why there is no content, in the words of the Rust worker.
+pub fn unknown_path(path: str) -> str {
+    "UNKNOWN_UI_ASSET: '$path' is not one of this worker's ui assets (expected one of: $PAGE_PATH, $STYLES_PATH)"
+}

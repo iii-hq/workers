@@ -12,6 +12,18 @@ pub struct FunctionSpec {
     pub r#private: bool
 }
 
+/// The content function of the console page. Not one of public(): nothing serves it yet.
+pub fn ui_content() -> FunctionSpec {
+    FunctionSpec {
+        id: "state::ui-content",
+        description: r#"Serve the state worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path})."#,
+        request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Input of the content function: the console asks for one asset by path.","properties":{"path":{"description":"The asset path from the observer's args (e.g. `state/page.js`).","type":"string"}},"required":["path"],"title":"UiContentInput","type":"object"}"#,
+        response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"Output of the content function.","properties":{"content":{"description":"The asset source, verbatim.","type":"string"},"content_type":{"description":"MIME type the console should serve the asset with.","type":"string"}},"required":["content","content_type"],"title":"UiContentResult","type":"object"}"#,
+        metadata: .Some(r#"{"internal":true}"#),
+        r#private: false,
+    }
+}
+
 /// The functions that anybody may call.
 pub fn public() -> Vec<FunctionSpec> {
     [
