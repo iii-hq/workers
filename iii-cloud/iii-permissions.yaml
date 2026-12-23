@@ -28,6 +28,8 @@ rules:
   # Takes a secret value: the person types it on the page (a console call
   # bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'
+  # Gives a secret a random value, over the one it has when asked to: the person's, on the page.
+  - '!iii-cloud::secret::generate'
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
