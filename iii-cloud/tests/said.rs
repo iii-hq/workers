@@ -1191,7 +1191,7 @@ async fn a_log_made_to_be_slow_ends_within_the_limit_and_says_so() {
     }
 }
 
-/// A line of a log before the version that couldn't be folded in time makes nothing new.
+/// The limits are for a log made to be slow: 38,000 ordinary lines, of both windows, are all told.
 #[tokio::test]
 async fn an_ordinary_log_of_the_largest_size_is_told_whole() {
     let mut lines: Vec<L> = Vec::new();
