@@ -338,13 +338,13 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
 /// `iii-cloud::agent::answer`: the person's pick, or own words, for an open question of the agent's. The harness
 /// delivers the answer to the agent the way its own chat card does.
 pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSent> {
-    let session = journey(
+    let h = journey(
         ctx,
         request.environment_id.as_deref(),
         request.handoff_id.as_deref(),
     )?
-    .and_then(|h| h.agent.session_id)
     .ok_or_else(no_agent)?;
+    let session = h.agent.session_id.clone().ok_or_else(no_agent)?;
     let asks = open_asks(ctx, &session).await?;
     let (_, questions) = asks
         .iter()
@@ -367,6 +367,15 @@ pub async fn answer(ctx: &Arc<Ctx>, request: AgentAnswerRequest) -> Res<AgentSen
             }),
         )
         .await?;
+    crate::history::keep_answer(
+        ctx,
+        &h.id,
+        &request.question_id,
+        crate::ctx::now(),
+        questions,
+        &answers,
+        &env_values(ctx),
+    );
     Ok(AgentSent {
         session_id: session,
         intent: None,

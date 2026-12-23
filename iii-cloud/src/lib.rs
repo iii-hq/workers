@@ -15,6 +15,7 @@ pub mod config;
 pub mod configuration;
 pub mod connect;
 pub mod console;
+pub mod copy;
 pub mod create;
 pub mod ctx;
 pub mod deploy;

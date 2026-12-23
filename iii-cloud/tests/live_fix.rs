@@ -707,3 +707,43 @@ async fn where_it_is_not_production_it_deploys_and_opens_no_pull_request() {
     assert!(step.contains("iii-cloud::auto::deploy") && step.contains("No pull request"));
     assert!(!step.contains("you never deploy"), "{step}");
 }
+
+/// The chat of a failed deployment's fix, as a live fix's: the worker starts it, on the person's model.
+#[tokio::test]
+async fn a_failed_deployments_fix_starts_its_own_chat_only_when_told() {
+    let failed = |draft| HandoffRequest {
+        kind: HandoffKind::DeployFix,
+        deployment_id: Some(V2.into()),
+        moment: None,
+        reach: None,
+        draft,
+        ..fix()
+    };
+    // What a page sends today: it opens the chat itself.
+    for draft in [None, Some(true)] {
+        let s = setup().await;
+        let made = s.ask(failed(draft)).await;
+        assert_eq!((made.session_id, made.delivered), (None, false));
+        assert!(s.sent().is_empty(), "{draft:?}");
+    }
+    let s = setup().await;
+    let made = s.ask(failed(Some(false))).await;
+    assert_eq!(made.session_id.as_deref(), Some("s-1"));
+    assert!(made.delivered);
+    let sent = s.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], json!("claude-opus-5-5"));
+    let said = sent[0]["message"].as_str().unwrap();
+    assert!(
+        said.contains("of courier, production, failed. Find out why, and fix it."),
+        "{said}"
+    );
+    assert_eq!(
+        sent[0]["options"]["functions"],
+        iii_cloud::handoff::function_policy(Intent::Fix)
+    );
+    // The same click again: the same one, and no second chat.
+    let again = s.ask(failed(Some(false))).await;
+    assert_eq!((again.id, again.reused), (made.id, true));
+    assert_eq!(s.chats.lock().unwrap().started, 1);
+}

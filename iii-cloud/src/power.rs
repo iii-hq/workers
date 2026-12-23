@@ -96,6 +96,20 @@ pub struct Acted {
 pub const DEPLOYS_MAX: usize = 3;
 /// Things one hand-off does before it asks the person. Going back is never among them.
 const ACTS_MAX: usize = 40;
+
+/// What it did since the person last said how far it goes. What was not sent did nothing.
+fn counted(h: &Handoff) -> impl Iterator<Item = &Acted> {
+    h.live.acts[h.live.counted_from.min(h.live.acts.len())..]
+        .iter()
+        .filter(|a| a.outcome != ActOutcome::NotSent)
+}
+
+/// Its deployments to production, of `DEPLOYS_MAX`.
+pub(crate) fn deploys_made(h: &Handoff) -> usize {
+    let is = |a: &&Acted| a.production && matches!(a.action, Act::Deploy | Act::Retry);
+    counted(h).filter(is).count()
+}
+
 /// `expected_serving` when nothing serves.
 pub const NOTHING: &str = "none";
 
@@ -312,7 +326,7 @@ pub const PERSONS: [&str; 35] = [
 ];
 
 /// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
-pub const AGENTS: [&str; 29] = [
+pub const AGENTS: [&str; 31] = [
     "iii-cloud::connect",
     "iii-cloud::status",
     "iii-cloud::project::resolve",
@@ -332,6 +346,8 @@ pub const AGENTS: [&str; 29] = [
     "iii-cloud::alerts",
     "iii-cloud::site::preview",
     "iii-cloud::handoffs",
+    "iii-cloud::handoff::changes",
+    "iii-cloud::handoff::file",
     "iii-cloud::handoff::brief",
     "iii-cloud::handoff::progress",
     "iii-cloud::handoff::worktree",
@@ -1219,7 +1235,7 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
     }
     // Counted and written down in one step: two calls at once never both take the last one.
     let id = new_id();
-    let counted = |s: &mut crate::store::State| {
+    let count = |s: &mut crate::store::State| {
         let h = s
             .handoffs
             .iter_mut()
@@ -1234,21 +1250,13 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
         {
             h.live.acts.pop();
         }
-        // What was not sent did nothing.
-        let since = || {
-            h.live.acts[h.live.counted_from.min(h.live.acts.len())..]
-                .iter()
-                .filter(|a| a.outcome != ActOutcome::NotSent)
-        };
-        let deploys = since()
-            .filter(|a| a.production && matches!(a.action, Act::Deploy | Act::Retry))
-            .count();
+        let deploys = deploys_made(h);
         if production && matches!(action.act, Act::Deploy | Act::Retry) && deploys >= DEPLOYS_MAX {
             return Err(ask_the_person(format!(
                 "You deployed to production {deploys} times in this hand-off."
             )));
         }
-        let all = since().count();
+        let all = counted(h).count();
         if action.act != Act::Rollback && all >= ACTS_MAX {
             return Err(ask_the_person(format!(
                 "You did {all} things in this hand-off."
@@ -1273,8 +1281,8 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
     };
     match production {
         // Without its record on the disk nobody could tell, after a restart, that it was sent, nor count it.
-        true => ctx.store.save(counted).map_err(|_| not_kept())??,
-        false => ctx.store.update(counted)?,
+        true => ctx.store.save(count).map_err(|_| not_kept())??,
+        false => ctx.store.update(count)?,
     }
     crate::history::tell(ctx, &h.id);
     Ok(Permit {

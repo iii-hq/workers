@@ -154,6 +154,8 @@ this version of the worker has for a screen.
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
 | `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret is hidden in its line and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` of the project couldn't be read, so a value of it may be shown. An agent may call it. |
+| `iii-cloud::handoff::changes` | `handoff_id` | What an agent changed in its own copy, before it is a version: the commits, files and compose settings as in `version::changes`, from the commit it started from (`base`) to the last one of its branch (`commit`), and how many files it is still at (`uncommitted`). `NO_COPY` when its copy isn't on this machine. An agent may call it. |
+| `iii-cloud::handoff::file` | `handoff_id`, `path` | One file of that copy, as the agent started with it and as it last committed it, hidden like `version::file`: also what only the copy's own `.env` tells is a secret. An agent may call it. |
 | `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
 | `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that is set (`ALREADY_SET`) unless `replace` is true. The run here doesn't get the value. `unchecked` says when it couldn't tell whether iii cloud sets that name itself. Yours only. |
 | `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
@@ -232,13 +234,19 @@ still what it takes, that the version serving is the one the agent saw
 (`MOVED_ON`), and that a deployment is of the commit its newest check found ready.
 Lowering the reach or stopping the agent ends what was not sent. What it did stays
 in the hand-off (`acts`), with the version to go back to (`undo`), and
-`iii-cloud::handoffs` lists every hand-off of every environment. Once its change
+`iii-cloud::handoffs` lists every hand-off of every environment, with who handed it
+over (`started_by`), when it went wrong (`moment`), what was answered to its question
+(`answered`) and how many deployments it has left (`deploys`). Once its change
 serves, the worker looks for the same problem for as long as it took to show, 5 to
 30 minutes, and says whether it held. It also reads whether the workers run and how
 many requests fail: when that is worse than before, or can't be read, it does not
 say that it held. Nor does it when some line that could say the problem again was not
 read (a log too long, or one iii cloud didn't answer for): it isn't known then, and
 it says why.
+
+A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
+`draft: false`, on the model of your newest chat. Without it the caller opens the chat,
+as this page does.
 
 When the agent is done, what it could do in production ends. It has it again when the
 problem comes back, within the same 3 deployments, or when you give it again.
