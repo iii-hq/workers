@@ -111,7 +111,8 @@ export function strip(
     pictures.push({
       board: b.id,
       title: b.title,
-      file: fileFor(b.files, cut),
+      // As wide as it is drawn: what is cut of it is only out of sight.
+      file: fileFor(b.files, w),
       w: cut,
       h: height,
       ...startOf(b, cut, height),
@@ -212,4 +213,11 @@ export const thumb = (
   of: { id: string; title: string; files: readonly BoardFile[]; w: number; h: number },
   w: number,
   h: number,
-): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h, ...startOf(of, w, h) })
+): Picture => ({
+  board: of.id,
+  title: of.title,
+  file: fileFor(of.files, Math.max(w, (of.w * h) / of.h)),
+  w,
+  h,
+  ...startOf(of, w, h),
+})

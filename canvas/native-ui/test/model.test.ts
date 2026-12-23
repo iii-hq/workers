@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
-import { type Group, goesOn, groupsOf, inColumns, recent, strip, tight } from '../src/model/library'
+import { type Group, goesOn, groupsOf, inColumns, recent, strip, thumb, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
 import { boardId, canvasOf, tableOf as drawn, FEW, planOf, softIn, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
@@ -82,6 +82,19 @@ describe('screens seen small', () => {
     expect(pictures.map((p) => p.w)).toEqual([73, 73, 73, 66])
     expect(strip(boards, 158, 90, 5)).toHaveLength(1)
     expect(strip([], 158, 90, 5)).toEqual([])
+  })
+  it('has one that is cut as sharp as a whole one: its picture is as wide as it is drawn', () => {
+    const files = [320, 960, 2880].map((w) => ({ w, fn: 'canvas::file', payload: {}, key: `wide-${w}` }))
+    const wide = { id: 'wide', title: 'Wide', x: 0, y: 0, w: 1440, h: 900, files }
+    // 253 dp wide at that height, of which 60 are seen.
+    const [cut] = strip([wide], 158, 60, 5)
+    expect([cut.w, cut.region?.[2], cut.file?.w]).toEqual([60, expect.closeTo(60 / 253, 2), 960])
+    const small = thumb(wide, 100, 158)
+    expect([small.w, small.region?.[2], small.file?.w]).toEqual([100, expect.closeTo(100 / 253, 2), 960])
+    // A tall one is as wide as its frame, and cut at its end.
+    const tall = { ...wide, w: 390, h: 844, files: [{ ...files[0] }, { ...files[1], w: 780 }] }
+    expect(thumb(tall, 200, 100).file?.w).toBe(780)
+    expect(thumb(tall, 40, 80).file?.w).toBe(320)
   })
 })
 
