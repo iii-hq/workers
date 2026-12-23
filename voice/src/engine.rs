@@ -1144,11 +1144,11 @@ pub async fn remote_transcribe(
         .filter(|l| !l.trim().is_empty())
         .or_else(|| (!remote.language.trim().is_empty()).then(|| remote.language.clone()));
     // The dictionary's words, as a hint the endpoint reads as its prompt.
-    if let Some(prompt) = crate::dictionary::current()
+    let prompt = crate::dictionary::current()
         .await
-        .hints(language.as_deref())
-    {
-        form = form.text("prompt", prompt);
+        .hints(language.as_deref());
+    if let Some(words) = &prompt {
+        form = form.text("prompt", words.clone());
     }
     if let Some(language) = language {
         form = form.text("language", language);
@@ -1169,7 +1169,13 @@ pub async fn remote_transcribe(
             "stt.openai.base_url and stt.openai.model (`{}`)",
             remote.model
         );
-        let detail = crate::refusal::service_error(&url, status, body.as_bytes(), "", &settings);
+        let detail = crate::refusal::service_error(
+            &url,
+            status,
+            body.as_bytes(),
+            prompt.as_deref().unwrap_or_default(),
+            &settings,
+        );
         return Err(crate::address::refused(&server, status, body.as_bytes(), &detail).into());
     }
     parse_remote_transcript(&body, duration_secs)
