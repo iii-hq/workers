@@ -2,14 +2,16 @@
 //! are in their places a moment later: whoever saves one of them in between
 //! with their own tools isn't written over without a word.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use super::dir::{Theirs, parts_of};
 use super::model::{Board, Scene, Seen, Shown};
 use super::names::Rel;
 use super::sync::board_place;
-use super::{Canvas, objects};
-use crate::error::{Res, codes};
+use super::{Canvas, lock, objects};
+use crate::error::{Refusal, Res, codes};
 
 /// The files of a canvas as they were last seen.
 pub(super) struct Before {
@@ -32,6 +34,12 @@ impl Before {
         };
         seen.map(|seen| seen.sha.as_str())
     }
+}
+
+/// A sweep goes over the same things day after day.
+fn is_news(what: &Path) -> bool {
+    static SAID: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+    lock(&SAID).insert(what.to_path_buf())
 }
 
 impl Canvas<'_> {
@@ -80,36 +88,62 @@ impl Canvas<'_> {
     }
 
     /// Goes through what a crash left in hand in a folder where people save
-    /// too. What nobody else has is kept before it goes: a file with the bytes
-    /// of every version, a folder under a name beside its place.
+    /// too. How many of them went: one that can't be rescued stays, and holds
+    /// up none of the others.
     pub(super) fn rescue(&self, folder: &str, before: i64) -> Res<usize> {
         let mut gone = 0;
         for half in self.dir.halves(folder, before)? {
-            let (_, place) = parts_of(&half);
-            // Beside the folders there is one file of theirs.
-            let is_ours = folder.is_empty() && !["", "agreed.md"].contains(&place);
-            match self.dir.half_left(folder, &half)? {
-                _ if is_ours => {}
-                Some(bytes) => {
-                    let sha = objects::sha256(&bytes);
-                    if !objects::has(&self.dir, &sha)? {
-                        objects::put(&self.dir, &bytes)?;
-                        tracing::warn!(
-                            canvas = %self.id,
-                            "this worker was stopped as it wrote {place} in {folder:?}: what was there, or was to be, \
-                             is kept in objects/{}/{}",
-                            &sha[..2],
-                            &sha[2..]
-                        );
-                    }
-                }
-                None if self.dir.leave_beside(folder, &half)?.is_some() => continue,
-                // A link: what it leads to is where it was.
-                None => {}
+            match self.rescue_one(folder, &half) {
+                Ok(went) => gone += usize::from(went),
+                Err(refusal) => self.stays(&format!("{folder}/{half}"), &refusal),
             }
-            gone += usize::from(self.dir.remove_half(folder, &half)?);
         }
         Ok(gone)
+    }
+
+    /// What nobody else has is kept before it goes: a file with the bytes of
+    /// every version, a folder under a name beside its place.
+    fn rescue_one(&self, folder: &str, half: &str) -> Res<bool> {
+        let (_, place) = parts_of(half);
+        let stopped = format!("this worker was stopped as it wrote {place:?} in {folder:?}");
+        // Beside the folders there is one file of theirs.
+        let is_ours = folder.is_empty() && !["", "agreed.md"].contains(&place);
+        match self.dir.half_left(folder, half)? {
+            _ if is_ours => {}
+            Some(bytes) => {
+                let sha = objects::sha256(&bytes);
+                if !objects::has(&self.dir, &sha)? {
+                    objects::put(&self.dir, &bytes)?;
+                    let (shelf, rest) = sha.split_at(2);
+                    tracing::warn!(
+                        canvas = %self.id,
+                        "{stopped}: what was there, or was to be, is kept in objects/{shelf}/{rest}"
+                    );
+                }
+            }
+            None => {
+                if let Some(found) = self.dir.leave_beside(folder, half)? {
+                    tracing::warn!(
+                        canvas = %self.id,
+                        "{stopped}: what was there can't be kept with the versions, and is {found} now"
+                    );
+                    return Ok(false);
+                }
+                // A link: what it leads to is where it was.
+            }
+        }
+        self.dir.remove_half(folder, half)
+    }
+
+    /// Something a sweep leaves for the next one. It is said once.
+    pub(super) fn stays(&self, what: &str, refusal: &Refusal) {
+        if is_news(&self.dir.root().join(what)) {
+            tracing::warn!(
+                canvas = %self.id,
+                "a crash of this worker left {what:?}, and it stays there for now: {}",
+                refusal.message
+            );
+        }
     }
 
     /// What somebody saved as a screen of `was` is how that screen was: a
@@ -146,5 +180,20 @@ impl Canvas<'_> {
             *shown = Shown::from(&board);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stays_is_said_once() {
+        let half = Path::new("/a canvas/boards/.half-1-cart.html");
+        assert!(is_news(half));
+        assert!(!is_news(half));
+        assert!(is_news(Path::new(
+            "/another canvas/boards/.half-1-cart.html"
+        )));
     }
 }

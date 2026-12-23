@@ -59,6 +59,9 @@ pub struct Theirs {
     held: Half,
 }
 
+/// How many names are tried for what is left beside a place.
+const MOST_FOUND: u32 = 100;
+
 /// How long somebody who writes a file in its place is waited for.
 const SETTLES: u32 = 10;
 const BETWEEN: Duration = Duration::from_millis(20);
@@ -102,7 +105,7 @@ impl Half {
     /// What is in hand under this name, if it isn't `seen`. A link could be no
     /// screen, and what it leads to stays; more than a canvas can keep gets a
     /// name beside its place.
-    fn theirs(self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
+    fn theirs(mut self, seen: Option<&str>, waits: bool) -> Res<Option<Theirs>> {
         let is_seen = |bytes: &[u8]| seen == Some(super::objects::sha256(bytes).as_str());
         let mut found = self.in_hand()?;
         // What was seen may have been half of what somebody is writing now.
@@ -115,10 +118,31 @@ impl Half {
             found = self.in_hand()?;
         }
         if found.is_none() {
-            self.dir.leave_beside(self.rel.folder(), &self.half)?;
+            self.leave_beside();
         }
         let theirs = found.filter(|(bytes, _)| !is_seen(bytes));
         Ok(theirs.map(|(bytes, _)| Theirs { bytes, held: self }))
+    }
+
+    /// What is written is in its place whatever comes of what was there.
+    fn leave_beside(&mut self) {
+        let (folder, rel) = (self.dir.root.display(), &self.rel);
+        match self.dir.leave_beside(rel.folder(), &self.half) {
+            Ok(None) => {}
+            Ok(Some(found)) => tracing::warn!(
+                %folder,
+                "{rel} was written over, and what was there can't be kept with the versions: it is {found} now"
+            ),
+            Err(refusal) => {
+                tracing::warn!(
+                    %folder,
+                    "{rel} was written over, and what was there got no other name yet: {}",
+                    refusal.message
+                );
+                // The next sweep tries again.
+                self.landed = true;
+            }
+        }
     }
 
     /// Whether the file in its place is the one with this sha256.
@@ -422,32 +446,30 @@ impl Dir {
         Ok(held.is_some_and(|held| held.remove(half).is_ok()))
     }
 
-    /// Gives a half a name a person finds, beside the place it is of: what it
-    /// has is nowhere else, and can't be kept with the versions. What was too
-    /// large, or is a folder. `None` for anything else.
+    /// Gives a half a name a person finds, beside the place it is of and over
+    /// nothing: what it has is nowhere else, and can't be kept with the
+    /// versions. What was too large, or is a folder. `None` for anything else.
     pub fn leave_beside(&self, folder: &str, half: &str) -> Res<Option<String>> {
         let Some(held) = self.way(folder, false)? else {
             return Ok(None);
         };
-        if !held
-            .look(half)
-            .is_ok_and(|look| matches!(look.kind, Kind::File | Kind::Folder))
-        {
+        let kind = held.look(half).map(|look| look.kind);
+        if !matches!(kind, Ok(Kind::File | Kind::Folder)) {
             return Ok(None);
         }
         let (id, place) = parts_of(half);
         let place = if place.is_empty() { "file" } else { place };
         let found = format!("{place}.found-{}", id.get(..8).unwrap_or(id));
-        held.rename(half, &found).map_err(disk(&found))?;
-        let found = match folder {
-            "" => found,
-            folder => format!("{folder}/{found}"),
-        };
-        tracing::warn!(
-            folder = %self.root.display(),
-            "{found} was in the way of what was written, and can't be kept with the versions: it is there under that name"
-        );
-        Ok(Some(found))
+        let more = (2..=MOST_FOUND).map(|n| format!("{found}-{n}"));
+        for name in std::iter::once(found.clone()).chain(more) {
+            match held.rename_new(half, &name) {
+                Ok(()) if folder.is_empty() => return Ok(Some(name)),
+                Ok(()) => return Ok(Some(format!("{folder}/{name}"))),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(disk(&name)(error)),
+            }
+        }
+        Err(disk(&found)(io::ErrorKind::AlreadyExists.into()))
     }
 }
 

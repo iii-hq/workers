@@ -141,8 +141,12 @@ impl Canvas<'_> {
     fn sweep_halves(&self) -> Res<usize> {
         let before = files_before(HALF_WRITTEN);
         let mut swept = 0;
+        let mut add = |folder: &str, went: Res<usize>| match went {
+            Ok(count) => swept += count,
+            Err(refusal) => self.stays(folder, &refusal),
+        };
         for folder in ["", "boards", "assets"] {
-            swept += self.rescue(folder, before)?;
+            add(folder, self.rescue(folder, before));
         }
         // Nobody but this worker writes in these.
         let shelves = self.dir.folders("objects")?.into_iter();
@@ -152,9 +156,11 @@ impl Canvas<'_> {
             .into_iter()
             .chain(shelves)
         {
-            for half in self.dir.halves(&folder, before)? {
-                swept += usize::from(self.dir.remove_half(&folder, &half)?);
-            }
+            let went = self.dir.halves(&folder, before).map(|halves| {
+                let went = |half: &String| self.dir.remove_half(&folder, half);
+                halves.iter().filter(|half| went(half) == Ok(true)).count()
+            });
+            add(&folder, went);
         }
         Ok(swept)
     }

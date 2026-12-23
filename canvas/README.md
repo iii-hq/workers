@@ -140,7 +140,8 @@ version is refused. So is an edit that meets a program that never stops saving,
 after a few tries. A whole new screen takes the place, and the bytes of yours
 stay in `objects/` until a day after the round, also when the worker is killed
 right then: its next start says in the log which they are. What can't be kept
-there, over 8 MB or a folder, stays beside its place as `cart.html.found-…`.
+there, over 8 MB or a folder, stays beside its place as `cart.html.found-…`,
+and takes no name that is there already.
 
 That is sure of tools that put a new file in the place of the old one, as most
 editors do, on a disk where two files can change places or one can have two
@@ -233,10 +234,11 @@ The settings are the `canvas` entry of the engine's configuration, and in the
 iii app. All but the folder of the canvases take effect at once. A supervisor
 gives the entry another id in `III_CONFIG_NAME` (`config_name` in
 `worker-compose.yaml`). When that entry is another worker's, nothing is written
-in it, and this worker says so and doesn't start. The one called `canvas`, or
-`<namespace>-<container>` as compose calls it, is always this worker's, and it
-starts with it whatever is there: a setting with a value it can't use gets its
-default, and the log says which.
+in it, and this worker says so and doesn't start. The one called `canvas` is
+always this worker's, and under compose so is the one named after this very
+container, `<namespace>-<container>`, whoever wrote in it before. It starts with
+them whatever is there: a setting with a value it can't use gets its default,
+and the log says which.
 
 | Setting | Default | |
 |---|---|---|

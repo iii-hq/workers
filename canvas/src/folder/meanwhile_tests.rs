@@ -328,6 +328,89 @@ fn a_folder_and_a_large_file_are_found_after_a_crash() {
     assert_eq!(box_.boards().len(), 1, "they are no screens");
 }
 
+/// The name it would get is somebody's already: it gets the next one.
+#[test]
+fn what_is_found_takes_nobodys_name() {
+    let box_ = canvas();
+    box_.draw("cart", "<p>first");
+    box_.file("boards/.half-0123456789-cart.html/notes.txt", "mine");
+    box_.file("boards/cart.html.found-01234567", "theirs");
+    box_.file("assets/.half-0123456789-film.gif", "");
+    let film = fs::File::create(box_.path("assets/.half-0123456789-film.gif"));
+    film.unwrap().set_len(MAX_FILE + 1).unwrap();
+    box_.file("assets/film.gif.found-01234567", "theirs");
+    box_.file("assets/film.gif.found-01234567-2/notes.txt", "theirs");
+    for folder in ["boards", "assets"] {
+        let gone = box_.with(|canvas| canvas.rescue(folder, i64::MAX));
+        assert_eq!(gone.unwrap(), 0, "{folder}: all of it is there");
+    }
+    let found = "boards/cart.html.found-01234567";
+    assert_eq!(text(&box_, found), "theirs");
+    assert_eq!(text(&box_, &format!("{found}-2/notes.txt")), "mine");
+    let found = "assets/film.gif.found-01234567";
+    assert_eq!(text(&box_, found), "theirs");
+    assert_eq!(text(&box_, &format!("{found}-2/notes.txt")), "theirs");
+    let film = fs::metadata(box_.path(&format!("{found}-3"))).unwrap();
+    assert_eq!(film.len(), MAX_FILE + 1);
+}
+
+/// One thing that can't be rescued holds up nothing else.
+#[cfg(unix)]
+#[test]
+fn a_sweep_goes_on_past_what_it_cant_rescue() {
+    use std::os::unix::fs::PermissionsExt;
+    let box_ = canvas();
+    box_.draw("cart", "<p>first");
+    let nobodys = box_.with(|canvas| objects::put(&canvas.dir, b"nobody's"));
+    nobodys.unwrap();
+    let old = SystemTime::now() - Duration::from_secs(3_600);
+    let left = |place: &str, bytes: &[u8]| {
+        box_.file(place, bytes);
+        let file = fs::File::options().write(true).open(box_.path(place));
+        file.unwrap().set_modified(old).unwrap();
+    };
+    let large = vec![b'x'; MAX_FILE as usize + 1];
+    left("boards/.half-0123456789-cart.html", &large);
+    left("assets/.half-0123456789-ui.css", b"p { color: red }");
+    let may = |mode: u32| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(box_.path("boards"), mode).unwrap();
+    };
+    may(0o555);
+    assert_eq!(box_.store.sweep_halves().unwrap(), 1);
+    assert!(is_kept(&box_, "p { color: red }"));
+    assert_eq!(others(&box_, "assets"), [""; 0]);
+    assert_eq!(others(&box_, "boards"), [".half-0123456789-cart.html"]);
+    // Nor does one beside it, when all the names it could get are taken.
+    let stuck = "assets/.half-0000000000-film.gif";
+    left(stuck, &large);
+    let taken = "assets/film.gif.found-00000000";
+    box_.file(taken, "theirs");
+    for n in 2..=100 {
+        box_.file(&format!("{taken}-{n}"), "theirs");
+    }
+    left("assets/.half-1111111111-ui.css", b"p { color: pink }");
+    assert_eq!(box_.store.sweep_halves().unwrap(), 1);
+    assert!(is_kept(&box_, "p { color: pink }"));
+    assert!(box_.path(stuck).exists());
+    // Nor does a folder it can't look in.
+    left("assets/.half-9876543210-ui.css", b"p { color: blue }");
+    may(0o000);
+    assert_eq!(box_.store.sweep_halves().unwrap(), 1);
+    assert!(is_kept(&box_, "p { color: blue }"));
+    may(0o555);
+    // Nor what the daily one is for.
+    box_.store.pass(2 * DAY);
+    box_.boards();
+    box_.store.pass(2 * DAY);
+    assert!(box_.store.sweep(90).unwrap() > 0);
+    assert!(!is_kept(&box_, "nobody's"));
+    // Once it can be, it is.
+    may(0o755);
+    box_.store.sweep_halves().unwrap();
+    assert_eq!(others(&box_, "boards"), ["cart.html.found-01234567"]);
+}
+
 /// Somebody puts something in the place that is no screen.
 #[test]
 fn a_folder_keeps_its_place_and_a_large_file_is_left_beside() {
