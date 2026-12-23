@@ -798,86 +798,92 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
 
 /// Whether the permission dialog `dialog` asks about the call of `tool`
 /// with `input`: it names the tool ([`dialog_names_tool`]), or it shows this
-/// very MCP call ([`shows_mcp_call`]).
+/// very MCP call ([`dialog_shows_call`]).
 pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
-    dialog_names_tool(dialog, tool) || shows_mcp_call(dialog, tool, input)
+    dialog_names_tool(dialog, tool) || dialog_shows_call(dialog, tool, input)
 }
 
-/// Whether `dialog` shows the MCP call of `tool` with `input` under another
-/// name: Claude Code writes the title the server gives a tool ("Claude
-/// Artifacts — Read this artifact" for
-/// `mcp__claude-artifacts__read_shared_artifact`, 2.1.356). What it shows
-/// of the call itself is the server, over its first `╌` rule, and the
-/// arguments under it, one `key: value` each. They have to be this call's,
-/// all of them and no other, one with a value to compare at least: an
-/// answer is given to a dialog known this way. A call with no such argument
-/// never is.
-fn shows_mcp_call(dialog: &str, tool: &str, input: &Value) -> bool {
-    /// The most of a value that is compared, in letters and digits, when the
-    /// dialog may not show it as it is.
-    const COMPARED: usize = 40;
+/// Whether `dialog` shows the MCP call of `tool` with `input`: the same
+/// server and the same arguments, all of them, whole, and no other. Which of
+/// the server's tools it is does not show for certain: Claude Code writes
+/// the title the server gives one ("Claude Artifacts — Read this artifact"
+/// for `mcp__claude-artifacts__read_shared_artifact`, 2.1.356), so two tools
+/// called with the same arguments read the same here (`permit.rs` minds
+/// it). Arguments are drawn between two `╌` rules, one `key: value` each (no
+/// rules without any); a text of several lines, or a long one, is drawn as
+/// it is under its key, each row after a `│`. One with a list or an object
+/// is never known.
+pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
     static KEY: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^([A-Za-z_$][\w.$-]*):(?:\s|$)").unwrap());
-    let Some((server, _)) = tool
+    let server = tool
         .strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
-    else {
-        return false;
-    };
-    let Some(args) = input.as_object() else {
+        .map(|(server, _)| letters(server));
+    let (Some(server), Some(args)) = (server, input.as_object()) else {
         return false;
     };
     let lines: Vec<&str> = dialog.lines().map(str::trim).collect();
-    let mut parts = lines.split(|l| l.chars().count() >= 8 && l.chars().all(|c| c == '╌'));
-    let (Some(head), Some(body), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    let (head, server) = (head.join(" "), letters(server));
-    if !head.contains("(MCP)") || server.is_empty() || !letters(&head).contains(&server) {
+    let parts: Vec<&[&str]> = lines
+        .split(|l| l.chars().count() >= 8 && l.chars().all(|c| c == '╌'))
+        .collect();
+    let named = parts[0]
+        .iter()
+        .find(|l| l.contains("(MCP)"))
+        .and_then(|l| l.split_once(" — "))
+        .is_some_and(|(name, _)| !server.is_empty() && letters(name) == server);
+    if !named {
         return false;
     }
-    // Each argument as drawn, with the lines the terminal wrapped it into.
-    let mut shown: Vec<(&str, String)> = Vec::new();
+    let body = match parts.len() {
+        1 => return args.is_empty(),
+        2 => return false,
+        _ => parts[1],
+    };
+    // Each argument as drawn: beside its key, and the rows under it. A row
+    // that starts as a key does is one of the text above it, unless it is an
+    // argument of this call not seen yet.
+    let mut shown: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in body {
-        match (KEY.captures(line), shown.last_mut()) {
-            (Some(key), _) => {
-                let (all, name) = (key.get(0).unwrap(), key.get(1).unwrap());
-                shown.push((name.as_str(), line[all.end()..].trim().to_string()));
-            }
-            (None, Some((_, text))) => text.push_str(line),
-            (None, None) => return false,
+        let key = KEY.captures(line).map(|c| c.get(1).unwrap().as_str());
+        match key.filter(|k| args.contains_key(*k) && shown.iter().all(|(seen, _)| seen != k)) {
+            Some(key) => shown.push((key, vec![&line[key.len() + 1..]])),
+            None => match shown.last_mut() {
+                Some((_, rows)) => rows.push(line),
+                None => return false,
+            },
         }
     }
-    let mut compared = false;
     shown.len() == args.len()
-        && args.iter().all(|(key, value)| {
-            let Some((_, text)) = shown.iter().find(|(name, _)| name == key) else {
-                return false;
-            };
-            match value {
-                Value::String(value) => {
-                    // Whole, or up to what may be drawn escaped or cut.
-                    let plain = value
-                        .split(|c: char| c.is_control() || matches!(c, '\\' | '"'))
-                        .next()
-                        .unwrap_or_default();
-                    compared |= !letters(plain).is_empty();
-                    if plain.len() == value.len() && !text.contains('…') {
-                        letters(text) == letters(value)
-                    } else {
-                        let start: String = letters(plain).chars().take(COMPARED).collect();
-                        letters(text).starts_with(&start)
-                    }
-                }
-                Value::Number(_) | Value::Bool(_) => {
-                    compared = true;
-                    let value = value.to_string();
-                    *text == value
-                }
-                _ => true,
-            }
-        })
-        && compared
+        && shown
+            .iter()
+            .all(|(key, rows)| shows_value(rows, &args[*key]))
+}
+
+/// Whether `rows` (beside a key, then under it) show `value`, the spaces and
+/// the line breaks aside: the terminal wraps.
+fn shows_value(rows: &[&str], value: &Value) -> bool {
+    fn solid(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    match value {
+        Value::String(text) if rows[0].trim().is_empty() => {
+            let drawn: String = rows[1..]
+                .iter()
+                .map(|r| solid(r.strip_prefix('│').unwrap_or(r)))
+                .collect();
+            rows.len() > 1 && drawn == solid(text)
+        }
+        Value::String(text) => {
+            let drawn = solid(&rows.concat());
+            drawn == solid(&value.to_string()) || drawn == format!("\"{}\"", solid(text))
+        }
+        Value::Number(_) | Value::Bool(_) | Value::Null => {
+            let value = value.to_string();
+            solid(&rows.concat()) == value
+        }
+        Value::Array(_) | Value::Object(_) => false,
+    }
 }
 
 /// The letters and digits of `s`, in lower case.
@@ -1750,30 +1756,68 @@ pub(crate) mod tests {
             json!({ "slug": "0000-demo", "limit": 50 }),
             json!({ "slug": "0000-demo", "limit": 6 }),
             json!({ "slug": "0000", "limit": 60 }),
+            json!({ "slug": "0000/demo", "limit": 60 }),
+            json!({ "slug": "0000-Demo", "limit": 60 }),
+            json!({ "slug": "0000-demo", "limit": "60" }),
             json!({ "slug": "0000-demo" }),
             json!({ "slug": "0000-demo", "limit": 60, "offset": 1 }),
             json!({}),
         ] {
             assert!(!dialog_asks(&dialog, TOOL, &other), "{other}");
         }
-        assert!(!dialog_asks(&dialog, "mcp__tracker__read_shared", &call));
-        assert!(!dialog_asks(&dialog, "Bash", &call));
-        // Nothing to compare: not known by its call.
+        for tool in [
+            "mcp__tracker__read_shared",
+            "mcp__artifacts__get_shared",
+            "Bash",
+        ] {
+            assert!(!dialog_asks(&dialog, tool, &call), "{tool}");
+        }
+        // As 2.1.356 draws them: a value the terminal wraps, a text of
+        // several lines (one reads as a key), one that is long.
+        let long = "note: a word and ".repeat(20);
+        let rows = |text: &str| {
+            text.as_bytes()
+                .chunks(150)
+                .map(|row| format!("   │ {}", std::str::from_utf8(row).unwrap()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let drawn = |body: &str, text: &str| {
+            titled(&format!(
+                " slug: \"0000-\n demo\"\n body:\n{body}\n text:\n{}\n deep: true",
+                rows(text)
+            ))
+        };
+        let body = "   │ Hi team,\n   │ slug: looks \"good\" \\ ok";
+        let call = json!({
+            "slug": "0000-demo", "body": "Hi team,\nslug: looks \"good\" \\ ok", "text": long, "deep": true,
+        });
+        assert!(dialog_asks(&drawn(body, &long), TOOL, &call));
+        // Another text after the same start, one cut, one with more to it.
+        for (body, text) in [
+            ("   │ Hi team,\n   │ please delete it", long.as_str()),
+            (body, &long[..120]),
+            (body, &format!("{long}and more")),
+        ] {
+            assert!(
+                !dialog_asks(&drawn(body, text), TOOL, &call),
+                "{body} {text}"
+            );
+        }
+        // A list or an object is not compared: never known by it.
         assert!(!dialog_asks(
-            &titled(" filter: {}"),
+            &titled(" slug: \"0000-demo\"\n edits: [{ old: \"a\" }]"),
             TOOL,
-            &json!({ "filter": {} })
+            &json!({ "slug": "0000-demo", "edits": [{ "old": "a" }] })
         ));
-        // A value the terminal wraps, one with line breaks, and a long one cut.
-        let long = "a word and ".repeat(40);
-        assert!(dialog_asks(
-            &titled(&format!(
-                " slug: \"0000-\n demo\"\n body: \"First line\\nsecond\"\n text: \"{}…",
-                &long[..120]
-            )),
-            TOOL,
-            &json!({ "slug": "0000-demo", "body": "First line\nsecond", "text": long }),
-        ));
+        // No arguments: no rules.
+        let bare = dialog
+            .lines()
+            .filter(|l| !l.starts_with('╌') && !l.starts_with("slug") && !l.starts_with("limit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(dialog_asks(&bare, TOOL, &json!({})));
+        assert!(!dialog_asks(&bare, TOOL, &json!({ "slug": "0000-demo" })));
         // By its name still, whatever the arguments.
         let named = permission_dialog(READ_ALL).unwrap();
         assert!(dialog_asks(

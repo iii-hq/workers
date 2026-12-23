@@ -785,6 +785,7 @@ impl Worker {
             "cc_p",
             req.tool_use_id.as_deref().or(req.request_id.as_deref()),
         );
+        self.note_asked(id, &question, &tool, &req.input, &plain);
         let answer = self
             .open_card_watching(
                 id,
@@ -807,8 +808,9 @@ impl Worker {
         if !answer.cancelled {
             self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
             // Claude Code may not take it from the hook (`permit.rs`): the
-            // dialog shown before the hook answers is the card's.
-            let raised = self.raised_dialog(id, &tool, &req.input).await;
+            // dialog shown now, before the hook answers, is the card's.
+            self.note_answered(id, &question, &decision);
+            let raised = self.raised_dialog(id, &tool, &req.input);
             let (me, id, question, tool, plain, decision) = (
                 self.clone(),
                 id.to_string(),
