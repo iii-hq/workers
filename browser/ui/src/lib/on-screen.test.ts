@@ -5,9 +5,11 @@ describe('watchInView', () => {
   it('follows a column that is swiped off the screen and back, until it ends', () => {
     let tell: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void = () => {}
     let watched: Element | null = null
+    let threshold = 0
     class Fake {
-      constructor(callback: typeof tell) {
+      constructor(callback: typeof tell, options: { threshold: number }) {
         tell = callback
+        threshold = options.threshold
       }
       observe(el: Element) {
         watched = el
@@ -21,6 +23,8 @@ describe('watchInView', () => {
     const seen: boolean[] = []
     const end = watchInView(el, (inView) => seen.push(inView), Fake)
     expect(watched).toBe(el)
+    // Without one the browser reports no step from some area to a bare edge.
+    expect(threshold).toBeGreaterThan(0)
     tell([at(1)])
     tell([at(0.4), { isIntersecting: false, intersectionRatio: 0 }])
     tell([at(1)])

@@ -110,11 +110,14 @@ const answering = new Set<string>()
 /** The person did what `id` asked. It shows again if the worker was not reached. */
 export async function answerHandoff(tab: OpenTab, id: string): Promise<void> {
   answering.add(id)
+  const asked = tab.handoffs().find((h) => h.id === id)
   heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
   try {
     await browser.handoffDone(tab.id, id)
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
+    // Without waiting for a read, which may not get through either.
+    if (asked && !tab.closed()) heardHandoff(tab, (queue) => [asked, ...queue.filter((h) => h.id !== id)])
   } finally {
     answering.delete(id)
     // A read that began before the answer arrived may list it still.

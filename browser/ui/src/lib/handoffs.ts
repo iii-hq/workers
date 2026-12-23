@@ -33,6 +33,9 @@ const stoppedSchema = z.object({ session_id: z.string() })
  * tells its requests from the earlier ones. */
 export const handoffKey = (h: BrowserHandoff): string => `${h.handoff_id}@${h.timestamp}`
 
+/** By then the observers of a page that just mounted or reconnected listen. */
+const SETTLED_MS = 2_000
+
 let waiting: readonly WaitingHandoff[] = []
 /** The event count each request arrived at (0: from a read). */
 const arrived = new Map<string, number>()
@@ -90,12 +93,13 @@ function tabStopped(payload: unknown): void {
   if (parsed.success) set(waiting.filter((h) => h.session_id !== parsed.data.session_id))
 }
 
-/** A read of the tab list begins; hand its answer to what this returns. */
-export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => void {
+/** A read of the tab list begins; hand its answer to what this returns, which
+ * says whether it was used: not after the answer of a read that began later. */
+export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => boolean {
   const begun = events
   const mine = ++reads
   return (sessions) => {
-    if (mine < lastRead) return
+    if (mine < lastRead) return false
     lastRead = mine
     const read = sessions
       .flatMap((s) => (s.handoffs ?? []).map((h) => ({ ...h, session_id: s.session_id })))
@@ -105,6 +109,7 @@ export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => void
       (h) => !keys.has(handoffKey(h)) && (arrived.get(handoffKey(h)) ?? 0) > begun,
     )
     set(inOrder([...read, ...since]))
+    return true
   }
 }
 
@@ -112,7 +117,9 @@ export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => void
 export async function readBrowserSessions(iii: ExtensionIii): Promise<BrowserSessionInfo[]> {
   const done = handoffRead()
   const sessions = await listBrowserSessions(iii)
-  done(sessions)
+  // Overtaken, yet the worker may have looked later for this one than for the
+  // other: neither answer is sure to be the newest, so ask again.
+  if (!done(sessions)) readBrowserSessions(iii).catch(() => {})
   return sessions
 }
 
@@ -141,8 +148,16 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
   // What was asked before anyone listened here, or while a locked phone or a
   // lost connection kept the events away.
   useEffect(() => {
-    const read = () => {
+    let again: number | undefined
+    const once = () => {
       if (!document.hidden) readBrowserSessions(host.iii).catch(() => {})
+    }
+    // Nothing tells when an observer is active: a second read finds what was
+    // asked between the first one and that moment.
+    const read = () => {
+      once()
+      window.clearTimeout(again)
+      again = window.setTimeout(once, SETTLED_MS)
     }
     read()
     let connected = true
@@ -155,6 +170,7 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
     window.addEventListener('online', read)
     return () => {
       off()
+      window.clearTimeout(again)
       document.removeEventListener('visibilitychange', read)
       window.removeEventListener('online', read)
     }

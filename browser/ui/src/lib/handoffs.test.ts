@@ -1,9 +1,11 @@
+import type { Host } from '@iii-dev/console-ui'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { BrowserHandoff, BrowserSessionInfo } from './browser'
 import {
   handoffRead,
   handoffRequested,
   handoffResolved,
+  readBrowserSessions,
   resetHandoffs,
   waitingHandoffs,
 } from './handoffs'
@@ -41,8 +43,29 @@ describe('what waits for a person', () => {
   it('a slow read does not take away what a later one found', () => {
     const slow = handoffRead()
     handoffRead()([tab('b1', ask('h1', 1))])
-    slow([tab('b1')])
+    expect(slow([tab('b1')])).toBe(false)
     expect(ids()).toEqual(['b1:h1'])
+  })
+
+  it('asks again when a later read overtook one: the worker may have looked later for that one', async () => {
+    const session = (...handoffs: BrowserHandoff[]) => ({
+      sessions: [
+        { session_id: 'b1', url: '', headless: true, created_ms: 0, last_used_ms: 0, console_entries: 0, handoffs },
+      ],
+    })
+    const answers: ((value: unknown) => void)[] = []
+    const iii = { call: () => new Promise((resolve) => answers.push(resolve)) } as unknown as Host['iii']
+    const slow = readBrowserSessions(iii)
+    const fast = readBrowserSessions(iii)
+    answers[1](session())
+    await fast
+    answers[0](session(ask('h1', 1)))
+    await slow
+    expect(answers).toHaveLength(3)
+    answers[2](session(ask('h1', 1)))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(ids()).toEqual(['b1:h1'])
+    expect(answers).toHaveLength(3)
   })
 
   it('a late read does not bring back a request that ended', () => {

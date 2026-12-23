@@ -762,6 +762,20 @@ describe('handoff and closed tabs', () => {
     expect(exists(host, 'handoff')).toBe(true)
   })
 
+  it('a handoff whose answer was not delivered shows again, even when the list cannot be read', async () => {
+    const asked = [{ handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 }]
+    const fake = new FakeBrowser([{ ...TABS[0], handoffs: asked }])
+    const { host } = await opened('t1', { fake })
+    const offline = () => {
+      throw new Error('offline')
+    }
+    fake.overrides['browser::handoff::confirm'] = offline
+    fake.overrides['browser::sessions::list'] = offline
+    await host.press('handoff-done')
+    await host.settle()
+    expect(exists(host, 'handoff')).toBe(true)
+  })
+
   it('a list read that began before a handoff does not take it away', async () => {
     const { host, fake } = await opened('t1')
     fake.tabs[0].handoffs = []
