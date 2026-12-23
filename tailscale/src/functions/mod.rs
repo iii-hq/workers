@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod devices;
 pub mod files;
+pub mod keys;
 pub mod node;
 pub mod peers;
 pub mod share;
@@ -110,6 +111,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(files::catalog());
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
+    specs.extend(keys::catalog());
     specs
 }
 
@@ -125,6 +127,7 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
         crate::api::engine(iii.clone()),
     ));
     devices::register(iii, &api);
+    keys::register(iii, &api);
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

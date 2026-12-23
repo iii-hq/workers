@@ -14,6 +14,9 @@ use super::WORKER_NAME;
 
 pub const WITHHELD: &str = "[withheld]";
 
+/// Stores a new key's value.
+pub const STORE_FN: &str = "secrets::compare-and-set";
+
 /// `secret://NAME` / `env://NAME` (scheme in any case) with a valid NAME, normalised.
 pub fn reference(value: &str) -> Option<String> {
     let (scheme, name) = value.trim().split_once("://")?;
@@ -172,11 +175,68 @@ pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> 
             "secret_exists: secret://{name} already exists; pick another name (nothing was created)"
         )),
         Ok(_) => Ok(()),
-        Err(error) if error.to_ascii_uppercase().contains("NOT_FOUND") => Ok(()),
+        // A free name answers null; an error, a missing secrets worker included, is no yes.
         Err(error) => Err(format!(
-            "secret_unavailable: the secrets worker could not be asked about {name}: {error}"
+            "secret_unavailable: the secrets worker could not be asked about {name}: {error} \
+             (nothing was created)"
         )),
     }
+}
+
+/// Refuse early when [`store`] could not store a value for `consumers`, for the
+/// same reason. The `secrets` worker seals a value only with a usable master
+/// key, takes at most 64 worker names of at most 128 bytes, and lets a worker
+/// name readers besides itself only with the manager token.
+pub async fn ensure_storable(engine: &EngineCall, consumers: &[String]) -> Result<(), String> {
+    if let Some(bad) = consumers.iter().find(|name| {
+        name.is_empty()
+            || name.len() > 128
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+    }) {
+        return Err(format!(
+            "invalid_request: consumer `{bad}` is not a worker name (nothing was created)"
+        ));
+    }
+    if consumers.iter().filter(|name| *name != WORKER_NAME).count() > 63 {
+        return Err(
+            "invalid_request: at most 63 consumers besides this worker (nothing was created)"
+                .to_string(),
+        );
+    }
+    let status = engine(iii_secrets_manager::STATUS_FN.to_string(), json!({}))
+        .await
+        .map_err(|error| {
+            format!(
+                "secret_unavailable: the secrets worker could not be asked for its status: \
+                 {error} (nothing was created)"
+            )
+        })?;
+    // `no_master_key` is no fault: the first stored value creates the key file.
+    let reason = status.pointer("/key/reason").and_then(Value::as_str);
+    if status.pointer("/key/ok").and_then(Value::as_bool) == Some(false)
+        && reason != Some("no_master_key")
+    {
+        return Err(format!(
+            "secret_unavailable: the secrets worker cannot use its master key ({}); \
+             secrets::status says how to repair it (nothing was created)",
+            reason.unwrap_or("unreadable, or not the vault's")
+        ));
+    }
+    if consumers.iter().all(|name| name == WORKER_NAME) {
+        return Ok(());
+    }
+    // A `secrets` worker from before the manager token has no `manager`, and needs none.
+    if status.get("manager").is_some_and(|m| !m.is_null())
+        && iii_secrets_manager::token(&status).is_none()
+    {
+        return Err(
+            "secret_forbidden: naming consumers takes the secrets worker's manager token, which \
+             this worker cannot read (nothing was created); leave `consumers` out, or set the \
+             same III_SECRETS_MANAGER_TOKEN for the secrets worker and this one"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// File `value` as `secret://NAME`, readable by this worker and `consumers`.
@@ -207,13 +267,23 @@ pub async fn store(
     {
         iii_secrets_manager::attach(&mut payload, &status);
     }
-    let answer = engine("secrets::compare-and-set".to_string(), payload)
-    .await
-    .map_err(|error| {
-        format!(
-            "secret_unavailable: storing secret://{name} failed ({error}); the new key was not kept"
-        )
-    })?;
+    let answer = engine(STORE_FN.to_string(), payload)
+        .await
+        .map_err(|error| {
+            let error = scrub(&error.replace(value, WITHHELD));
+            // Refused: another worker has the name by now, or the manager token is wrong.
+            if error.contains("SECRET_FORBIDDEN") {
+                return format!(
+                    "secret_forbidden: the secrets worker refused secret://{name} ({error}); \
+                     the new key was not kept, and a secret of that name is not this key"
+                );
+            }
+            // A call that timed out may still have stored it.
+            format!(
+                "secret_unavailable: storing secret://{name} failed ({error}); if it does not \
+                 appear, the new key's value is lost"
+            )
+        })?;
     if answer.get("swapped").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "secret_exists: secret://{name} appeared while the key was created; the new key was not kept"

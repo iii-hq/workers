@@ -17,6 +17,16 @@ pub struct Engine {
     pub token_hook: Option<Value>,
     /// Vault secrets: name -> (value, consumers).
     pub secrets: HashMap<String, (String, Vec<String>)>,
+    /// No `secrets` worker is connected.
+    pub no_secrets_worker: bool,
+    /// What `secrets::status` answers.
+    pub secrets_status: Value,
+    /// The manager token without which a secret takes no consumer but its creator.
+    pub manager_token: Option<String>,
+    /// How `secrets::compare-and-set` fails, when it does.
+    pub store_error: Option<String>,
+    /// The consumers of a secret that takes the name between the check and the store.
+    pub name_race: Option<Vec<String>>,
     /// `state`: (scope, key) -> value.
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
@@ -41,6 +51,9 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         .push((function_id.to_string(), payload.clone()));
     let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
     match function_id {
+        id if id.starts_with("secrets::") && engine.no_secrets_worker => {
+            Err(format!("remote error (function_not_found): {id}"))
+        }
         "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
             json!([{ "function_id": "auth::get_token" }])
         } else {
@@ -65,11 +78,24 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Some((_, consumers)) => {
                 Ok(json!({ "ref": format!("secret://{}", text("name")), "consumers": consumers }))
             }
-            None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
+            None => Ok(Value::Null),
         },
+        "secrets::status" => Ok(engine.secrets_status.clone()),
         "secrets::compare-and-set" => {
+            if let Some(error) = &engine.store_error {
+                return Err(error.clone());
+            }
             let name = text("name");
-            if engine.secrets.contains_key(&name) {
+            if let Some(consumers) = engine.name_race.take() {
+                engine
+                    .secrets
+                    .insert(name.clone(), ("theirs".into(), consumers));
+            }
+            if let Some((_, consumers)) = engine.secrets.get(&name) {
+                // Like the real worker: who may write comes before what is there.
+                if !consumers.iter().any(|c| c == "tailscale") {
+                    return Err("remote error (SECRET_FORBIDDEN): not a consumer".to_string());
+                }
                 return Ok(json!({ "swapped": false }));
             }
             let consumers: Vec<String> =
@@ -78,6 +104,12 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
                 return Err(
                     "remote error (INVALID_REQUEST): consumers must include the caller".to_string(),
                 );
+            }
+            if consumers.len() > 1
+                && let Some(token) = &engine.manager_token
+                && payload["manager_token"].as_str() != Some(token)
+            {
+                return Err("remote error (SECRET_FORBIDDEN): no manager token".to_string());
             }
             engine.secrets.insert(name, (text("value"), consumers));
             Ok(json!({ "swapped": true }))

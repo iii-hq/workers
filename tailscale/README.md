@@ -1,6 +1,6 @@
 # tailscale
 
-Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
+Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices, auth keys and OAuth clients. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
 
 ## Install
 
@@ -59,7 +59,7 @@ command_timeout_ms: 20000            # per CLI invocation
 
 ## Tailnet admin API
 
-The `devices::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
+The `devices::*` and `keys::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
 
 1. `auth::get_token` with `{ "provider": "tailscale" }` (`api.auth_provider`), when a worker serves it (the worker checks `engine::functions::list` first, so an engine without one logs nothing). It answers `{ "access_token": "...", "expires_at": <unix seconds> }`, or `{ "api_key": "..." }`. This keeps the OAuth client in the vault and gives the worker only short-lived tokens.
 2. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients): `api.oauth_client_id` with `api.oauth_client_secret: secret://NAME` (or `env://NAME`), resolved through the [`secrets`](../secrets) worker, which must list `tailscale` among the secret's consumers. The worker exchanges it for an access token at `/api/v2/oauth/token`.
@@ -79,11 +79,13 @@ api:
 
 The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
 
-Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes`, and their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
+Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes` for devices, `auth_keys` for auth keys, `oauth_keys` for OAuth clients, or their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
 
 `authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change.
 
-**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`).
+**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`). `keys::create` stores a new auth key or OAuth client secret in `secrets` under the name given in `store_as` and returns `secret://NAME`. An OAuth client's id is its key id.
+
+Before it creates a key, `keys::create` checks that the name is free, that `secrets` can use its master key and, when `consumers` names other workers, that this worker can read the [manager token](../secrets#who-may-change-a-secret) that takes; otherwise nothing is created. It never repeats a request that may have applied. When Tailscale got the request but does not answer, answers a 5xx, or answers a success that cannot be read, the error says the key may have been created: look for it with `keys::list` and `all: true`, and delete it with `keys::delete` before trying again. Without `all`, a credential from an OAuth client lists only OAuth clients. `keys::delete` leaves the stored secret in `secrets`, and devices that an auth key already added stay on the tailnet until `devices::delete`.
 
 ## Run from source with compose
 
@@ -109,4 +111,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
-- Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`) included: with an admin credential they read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those three in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`) included: with an admin credential they read owner logins, hostnames, subnet routes, and what each auth key and OAuth client may do across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those five in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

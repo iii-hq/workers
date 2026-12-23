@@ -1,0 +1,353 @@
+//! `tailscale::keys::*`: auth keys and OAuth clients of the tailnet. A new
+//! key's value never comes back: it is stored in the `secrets` worker and the
+//! caller gets `secret://NAME`.
+
+use std::sync::Arc;
+
+use iii_sdk::IIIClient;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::devices::strings;
+use super::{FunctionSpec, register_api_fn, spec};
+use crate::api::{Api, Request, secrets, segment};
+
+pub const LIST_ID: &str = "tailscale::keys::list";
+pub const GET_ID: &str = "tailscale::keys::get";
+pub const CREATE_ID: &str = "tailscale::keys::create";
+pub const DELETE_ID: &str = "tailscale::keys::delete";
+
+const LIST_DESC: &str = "List the tailnet's auth keys, OAuth clients and other API credentials that the worker's credential may read, without their values. Without all=true, an OAuth client credential sees only OAuth clients.";
+const GET_DESC: &str = "Read one auth key or OAuth client by id, without its value.";
+const CREATE_DESC: &str = "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. After an error that says a key may exist, check keys::list with all=true before trying again.";
+const DELETE_DESC: &str = "Revoke and delete an auth key or OAuth client. An auth key then adds no more devices, but devices it already added stay on the tailnet until devices::delete. Whatever uses a deleted OAuth client loses API access, this worker included when it is the worker's own credential. A secret holding the value stays in the secrets worker.";
+
+/// Ends the error of a create whose outcome is unknown.
+const MAY_EXIST: &str = "the key may have been created and its value is lost: look for it with keys::list and all=true, and delete it with keys::delete before trying again";
+
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct Key {
+    /// Key id.
+    pub id: String,
+    /// `auth` (adds devices), `client` (an OAuth client), `api` (an API access token) or
+    /// `federated`; null when the API does not say.
+    pub key_type: Option<String>,
+    /// Description given at creation.
+    pub description: String,
+    /// When it was created (RFC 3339).
+    pub created: Option<String>,
+    /// When it expires (RFC 3339).
+    pub expires: Option<String>,
+    /// When it was revoked, if it was.
+    pub revoked: Option<String>,
+    /// Whether it can no longer be used; null when the API does not say.
+    pub invalid: Option<bool>,
+    /// Auth keys: usable more than once; null when the API does not say.
+    pub reusable: Option<bool>,
+    /// Auth keys: devices it adds are removed once offline; null when the API does not say.
+    pub ephemeral: Option<bool>,
+    /// Auth keys: devices it adds need no approval; null when the API does not say.
+    pub preauthorized: Option<bool>,
+    /// Tags given to the devices it adds, or that an OAuth client may set.
+    pub tags: Vec<String>,
+    /// OAuth clients: granted scopes.
+    pub scopes: Vec<String>,
+}
+
+impl Key {
+    fn from_api(value: &Value) -> Self {
+        let text = |field: &str| {
+            value
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let opt = |field: &str| {
+            value
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.starts_with("0001-01-01"))
+                .map(ToOwned::to_owned)
+        };
+        let create = value
+            .pointer("/capabilities/devices/create")
+            .unwrap_or(&Value::Null);
+        let flag = |field: &str| create.get(field).and_then(Value::as_bool);
+        let mut tags = strings(create, "tags");
+        if tags.is_empty() {
+            tags = strings(value, "tags");
+        }
+        Self {
+            id: text("id"),
+            key_type: opt("keyType"),
+            description: text("description"),
+            created: opt("created"),
+            expires: opt("expires"),
+            revoked: opt("revoked"),
+            invalid: value.get("invalid").and_then(Value::as_bool),
+            reusable: flag("reusable"),
+            ephemeral: flag("ephemeral"),
+            preauthorized: flag("preauthorized"),
+            tags,
+            scopes: strings(value, "scopes"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ListInput {
+    /// Every key the credential may read. Without it, a user's API access token lists only
+    /// that user's keys, and an OAuth client only the tailnet's OAuth clients.
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListOutput {
+    /// Keys, without values.
+    pub keys: Vec<Key>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeyInput {
+    /// Key id from keys::list.
+    pub key_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyType {
+    /// An auth key, for adding devices.
+    Auth,
+    /// An OAuth client (trust credential).
+    Client,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateInput {
+    /// Secret name to store the new value under (`secret://<store_as>`); must not exist yet.
+    pub store_as: String,
+    /// `auth` (default) or `client`.
+    #[serde(default = "default_key_type")]
+    pub key_type: KeyType,
+    /// What it is for, shown in the admin console.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Auth keys: usable more than once.
+    #[serde(default)]
+    pub reusable: bool,
+    /// Auth keys: devices it adds are removed once offline.
+    #[serde(default)]
+    pub ephemeral: bool,
+    /// Auth keys: devices it adds need no approval.
+    #[serde(default)]
+    pub preauthorized: bool,
+    /// Tags for the devices it adds, or that the client may set (required with the
+    /// scopes `devices:core` and `auth_keys`).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// OAuth clients: scopes to grant, such as `devices:core:read`.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Auth keys: seconds until it expires (Tailscale's default is 90 days).
+    #[serde(default)]
+    pub expiry_seconds: Option<u64>,
+    /// Workers besides this one that may read the stored value.
+    #[serde(default)]
+    pub consumers: Vec<String>,
+}
+
+fn default_key_type() -> KeyType {
+    KeyType::Auth
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CreateOutput {
+    /// The new key, without its value.
+    pub key: Key,
+    /// Where the value is kept: `secret://<store_as>`.
+    pub secret: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeleteOutput {
+    /// Key id that was deleted.
+    pub key_id: String,
+    /// Always true when the call succeeds.
+    pub deleted: bool,
+}
+
+pub fn catalog() -> Vec<FunctionSpec> {
+    vec![
+        spec::<ListInput, ListOutput>(LIST_ID, LIST_DESC),
+        spec::<KeyInput, Key>(GET_ID, GET_DESC),
+        spec::<CreateInput, CreateOutput>(CREATE_ID, CREATE_DESC),
+        spec::<KeyInput, DeleteOutput>(DELETE_ID, DELETE_DESC),
+    ]
+}
+
+pub fn register(iii: &IIIClient, api: &Arc<Api>) {
+    register_api_fn!(iii, api, LIST_ID, LIST_DESC, ListInput, list);
+    register_api_fn!(iii, api, GET_ID, GET_DESC, KeyInput, get);
+    register_api_fn!(iii, api, CREATE_ID, CREATE_DESC, CreateInput, create);
+    register_api_fn!(iii, api, DELETE_ID, DELETE_DESC, KeyInput, delete);
+}
+
+pub async fn list(api: &Api, input: ListInput) -> Result<ListOutput, String> {
+    let mut request = Request::get(api.tailnet_path("/keys"));
+    if input.all {
+        request = request.query("all", "true");
+    }
+    let (body, _) = secrets::withhold(api.send(request).await?.body);
+    let keys = body
+        .get("keys")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(Key::from_api)
+        .collect();
+    Ok(ListOutput { keys })
+}
+
+/// A key's id as a path segment. A key pasted in its place is refused, not echoed.
+fn key_id(value: &str) -> Result<String, String> {
+    if value.contains("tskey-") {
+        return Err("invalid_request: key_id takes a key's id, not the key".to_string());
+    }
+    segment("key_id", value)
+}
+
+pub async fn get(api: &Api, input: KeyInput) -> Result<Key, String> {
+    let path = api.tailnet_path(&format!("/keys/{}", key_id(&input.key_id)?));
+    let (body, _) = secrets::withhold(api.send(Request::get(path)).await?.body);
+    Ok(Key::from_api(&body))
+}
+
+/// A new key's value, held only until it is stored: it never prints.
+struct KeyValue(String);
+
+impl std::fmt::Debug for KeyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(secrets::WITHHELD)
+    }
+}
+
+/// The new key and its value, taken out of the API's answer.
+fn take_value(answer: Value) -> Result<(Key, KeyValue), String> {
+    let (clean, withheld) = secrets::withhold(answer);
+    let key = Key::from_api(&clean);
+    if key.id.is_empty() {
+        return Err(format!(
+            "api_error: the API answered without a key id; {MAY_EXIST}"
+        ));
+    }
+    match withheld.into_iter().find(|taken| taken.path == "/key") {
+        Some(taken) => Ok((key, KeyValue(taken.value))),
+        None => Err(format!(
+            "api_error: key {} was created but the API answered without its value; delete it with keys::delete",
+            key.id
+        )),
+    }
+}
+
+pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, String> {
+    // Errors and the secret's name are readable, so a key pasted here must go no further.
+    if [&input.store_as]
+        .into_iter()
+        .chain(&input.description)
+        .chain(&input.tags)
+        .chain(&input.scopes)
+        .chain(&input.consumers)
+        .any(|text| text.contains("tskey-"))
+    {
+        return Err("invalid_request: no field takes a key's value".to_string());
+    }
+    if let Some(bad) = input
+        .tags
+        .iter()
+        .find(|t| !t.starts_with("tag:") || t.len() <= 4)
+    {
+        return Err(format!(
+            "invalid_request: `{bad}` is not a tag (tags look like `tag:server`)"
+        ));
+    }
+    let mut body = match input.key_type {
+        KeyType::Auth => {
+            if !input.scopes.is_empty() {
+                return Err("invalid_request: scopes are for key_type=client only".to_string());
+            }
+            let mut body = json!({
+                "keyType": "auth",
+                "capabilities": { "devices": { "create": {
+                    "reusable": input.reusable,
+                    "ephemeral": input.ephemeral,
+                    "preauthorized": input.preauthorized,
+                    "tags": input.tags,
+                }}},
+            });
+            if let Some(seconds) = input.expiry_seconds {
+                body["expirySeconds"] = json!(seconds);
+            }
+            body
+        }
+        KeyType::Client => {
+            if input.scopes.is_empty() {
+                return Err("invalid_request: an OAuth client needs at least one scope".to_string());
+            }
+            // Refused rather than dropped: an OAuth client does not expire.
+            if input.expiry_seconds.is_some()
+                || input.reusable
+                || input.ephemeral
+                || input.preauthorized
+            {
+                return Err("invalid_request: expiry_seconds, reusable, ephemeral and preauthorized are for key_type=auth only".to_string());
+            }
+            json!({ "keyType": "client", "scopes": input.scopes, "tags": input.tags })
+        }
+    };
+    if let Some(description) = input.description.filter(|d| !d.is_empty()) {
+        body["description"] = json!(description);
+    }
+    // Before the key exists, so a key is never minted only to be lost.
+    secrets::ensure_free(api.engine(), &input.store_as).await?;
+    secrets::ensure_storable(api.engine(), &input.consumers).await?;
+    let request = Request::post(api.tailnet_path("/keys"), body).if_unsure(MAY_EXIST);
+    let (key, value) = take_value(api.send(request).await?.body)?;
+    let secret = secrets::store(api.engine(), &input.store_as, &value.0, &input.consumers)
+        .await
+        .map_err(|error| {
+            format!(
+                "{error}; key {} was created: if its value is lost, delete it with keys::delete",
+                key.id
+            )
+        })?;
+    Ok(CreateOutput { key, secret })
+}
+
+pub async fn delete(api: &Api, input: KeyInput) -> Result<DeleteOutput, String> {
+    let key_id = key_id(&input.key_id)?;
+    let path = api.tailnet_path(&format!("/keys/{key_id}"));
+    api.send(Request::new(reqwest::Method::DELETE, path).discard_body())
+        .await?;
+    Ok(DeleteOutput {
+        key_id,
+        deleted: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_value_never_prints() {
+        let answer = json!({ "id": "k1", "key": "made-up-value" });
+        let taken = take_value(answer).unwrap();
+        assert_eq!(taken.1.0, "made-up-value");
+        let printed = format!("{taken:?}");
+        assert!(printed.contains(secrets::WITHHELD), "{printed}");
+        assert!(!printed.contains("made-up-value"), "{printed}");
+    }
+}

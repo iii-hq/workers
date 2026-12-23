@@ -1,0 +1,37 @@
+{
+  "description": "Revoke and delete an auth key or OAuth client. An auth key then adds no more devices, but devices it already added stay on the tailnet until devices::delete. Whatever uses a deleted OAuth client loses API access, this worker included when it is the worker's own credential. A secret holding the value stays in the secrets worker.",
+  "function_id": "tailscale::keys::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "key_id": {
+        "description": "Key id from keys::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "key_id"
+    ],
+    "title": "KeyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "deleted": {
+        "description": "Always true when the call succeeds.",
+        "type": "boolean"
+      },
+      "key_id": {
+        "description": "Key id that was deleted.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "deleted",
+      "key_id"
+    ],
+    "title": "DeleteOutput",
+    "type": "object"
+  }
+}

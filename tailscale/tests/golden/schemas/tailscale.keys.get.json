@@ -1,0 +1,109 @@
+{
+  "description": "Read one auth key or OAuth client by id, without its value.",
+  "function_id": "tailscale::keys::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "key_id": {
+        "description": "Key id from keys::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "key_id"
+    ],
+    "title": "KeyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "created": {
+        "description": "When it was created (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "Description given at creation.",
+        "type": "string"
+      },
+      "ephemeral": {
+        "description": "Auth keys: devices it adds are removed once offline; null when the API does not say.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "expires": {
+        "description": "When it expires (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Key id.",
+        "type": "string"
+      },
+      "invalid": {
+        "description": "Whether it can no longer be used; null when the API does not say.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "key_type": {
+        "description": "`auth` (adds devices), `client` (an OAuth client), `api` (an API access token) or `federated`; null when the API does not say.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "preauthorized": {
+        "description": "Auth keys: devices it adds need no approval; null when the API does not say.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "reusable": {
+        "description": "Auth keys: usable more than once; null when the API does not say.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "revoked": {
+        "description": "When it was revoked, if it was.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scopes": {
+        "description": "OAuth clients: granted scopes.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "tags": {
+        "description": "Tags given to the devices it adds, or that an OAuth client may set.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "description",
+      "id",
+      "scopes",
+      "tags"
+    ],
+    "title": "Key",
+    "type": "object"
+  }
+}
