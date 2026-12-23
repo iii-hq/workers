@@ -73,7 +73,7 @@
     "src/row_changes/capture.rs": "sha256:5baa174d0b4c43c8bf19295a9c491300457fab644462e4c6eb8f26892179ad2f",
     "src/row_changes/mod.rs": "sha256:1a838531de6cbb619724c31c6f5bd0e9ad4f4874c410d49ea5fa8a14a9c3c116",
     "src/row_changes/mysql_binlog.rs": "sha256:c36c01869943927b5aa22985196a7803f7446ccb48dac1d4fc62ef0e2caa835f",
-    "src/row_changes/native.rs": "sha256:6b21820f986c0f9fee8f7bbe6efe80ff86c8ceba75079f4797e1e13f35404767",
+    "src/row_changes/native.rs": "sha256:f681bd4db0af7c14f82fae35a4fb1562b90ad1d03cdde4a9335f8051c340682f",
     "src/row_changes/sql.rs": "sha256:9864baeebf118730fecb2a08fe7298c33c1152e3bf1f5f2972019723e4476f3e",
     "src/row_changes/sqlite_watch.rs": "sha256:5a312f2cf46403db4f366d07b75d9978d3e50f4ee07317c40a3305c7b4e873cf",
     "src/runtime.rs": "sha256:2ae832f5155b78ef7b9041660189509abca21321d898d578547a7ecc82e800ba",
