@@ -1,6 +1,6 @@
 iii: v1
 name: iii/app-skills
-version: 0.3.1
+version: 0.3.2
 iii_engine_version: ">=0.26.0"
 description: "Claude Code skills for building on iii and for bringing an agent's work to the iii app, and iii base, an agent profile that coordinates Claude Code, Codex and other harnesses as sub-agents. iii-backend designs lean backends from the registry's workers instead of libraries, ready for iii cloud from the first commit. iii-cloud-deploy takes one to iii cloud, the person typing the keys and pressing deploy. iii-storage uploads a file to the engine's storage and gives the user an iii://storage link that opens it in the app's Storage, with a signed download link beside it. iii-database reads and changes the engine's databases through its database worker, so the app's Database shows the changes, and saves queries where the app lists them. iii-native-ui gives a worker its own native screen in the app. iii base writes the brief into the project, spawns one sub-agent per workstream, points Claude Code children to these skills and checks what they deliver. Works on any engine."
 license: Apache-2.0

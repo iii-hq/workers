@@ -137,7 +137,7 @@ The worker folder holds the worker's own code and, for the app:
 # Copy the native UI SDK into the worker.
 WORKER='<the worker folder>'
 REPLACE=''    # 'yes' only after the user agreed to replace a vendor/native-ui that differs (the block says when)
-REF=a168bdecee46b49c3e9e9d5672f143fadbf2a677    # the SDK commit this skill's templates were built and tested with
+REF=ce68e9d454a4540fd3411a7bf768f936bb697db5    # the SDK with the catalogues up to 6; this skill's templates were built and tested with it
 case "$WORKER" in (*'<'*) echo "stopped: fill in WORKER first"; exit 1 ;; esac
 mkdir -p -- "$WORKER" || exit 1
 ws="$WORKER/pnpm-workspace.yaml"
@@ -337,8 +337,9 @@ test('lists the notes and adds one', async () => {
     ns: 'demo-notes',
     calls: {
       'demo-notes::list': () => ({ notes }),
-      'demo-notes::add': (p: { text: string }) => {
-        notes.unshift({ id: '2', text: p.text, when: '2026-01-01 10:05' })
+      'demo-notes::add': (payload) => {
+        const { text } = payload as { text: string }
+        notes.unshift({ id: '2', text, when: '2026-01-01 10:05' })
         return notes[0]
       },
     },
@@ -379,7 +380,23 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   drag and drop, `listFill`. 3: `Stat`, `Chart`, `Gauge`, `Meter`, `Timestamp`, `Checkbox`, `CodeView`, `Avatar`,
   `Steps`, `Waveform`. 4: `Stat.chart` and `Chart.curve` on a page (Home widgets carry their own). 5, time and data:
   `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`,
-  `Treemap`, `Flow`. An older iii app shows "Needs a newer iii app" instead of the app.
+  `Treemap`, `Flow`. 6, media and gestures: `Video`, `HtmlView`, `Image`'s `file`, `region`, `point`, `zoom`
+  and `anchor`, `Markdown.images`, `Scroll.snap`, `Text.size`, `TextField.role`, `ListRow`'s `subtitleTone` and
+  `titleLines`, `CodeView.numbers`, `Timestamp.size`, `muted` on a `Timeline`'s track and its `nowLabel`,
+  `DataGrid.checked`, `Diff kind="words"`, `Chart`'s `ahead` and `zeros`, `Meter.tones`, `onHold` and `keys` on a
+  button, `Page.shortcuts`, `iii.chat`, `iii.mic`. An older iii app shows "Needs a newer iii app" instead of the app.
+  The SDK copied in step 2 has the catalogues up to `catalogVersion` in `vendor/native-ui/catalog.json`: for a piece
+  of a later one, put a newer commit of iii-hq/workers that has it in `REF` and run that block again.
+- A screenshot, a recording or a published page the worker has goes as a **file** (`Image.file`, `Video.src`,
+  `HtmlView.src`: `{ fn, payload, key }`), never as base64 through the script: the iii app calls `fn` with `payload`
+  plus `{ offset, length }`, in any order, and reads `{ data, size, mime }` (`data` in base64, `size` the whole
+  file's). `payload` comes from a device: check that the path it names stays in its folder. With a `key` (a hash) the
+  app keeps the bytes for days, told by `fn`, `payload` and `key`: leave it out for a picture that shows private
+  things. `iii.mic` sends sound to a function of the worker the same way, without the script seeing it.
+- An `HtmlView` shows a page in a sealed box: it opens no connection, so what it needs is in it. Never count on the person
+  typing there (on Android it takes no text): taps are fine, and what the person writes goes in a `TextField`.
+- `region` (a picture) and `at` (a Video) set to the value they had go out again only when the app listens to
+  `onRegion` (`onTime`) and a signal of its own holds it: `createSignal(null, { equals: false })`.
 - No DOM, network, `fetch`, `URL`, `TextEncoder`, `Intl` or `eval`. Anything outside the screen goes through `iii`,
   and data comes from the worker's functions. Compute the strings a row shows in the worker or the script: the app
   formats nothing but times.
@@ -389,11 +406,20 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Long lists are `List` with `createList` (keys unique: pass repeated data through `lastPerKey`), never a `For` of
   a thousand rows.
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).
+- A button that takes another's place under the finger ("Delete" turned into "Sure?", the next item's "Approve") must
+  not take the tap meant for the one before: ignore presses in its first 400 ms, and act on what was shown when the
+  finger came down (keep that item's id with the button), never on what is current when the handler runs.
+- A Home widget can't ask the person anything: `iii.ui.confirm`, `actionMenu` and `prompt`, `iii.openUrl`, `iii.share`
+  and `iii.saveFile` from one are `forbidden` (Home draws no dialog). Open a page that asks (the `Widget`'s `open`, or
+  `iii.nav.push` in an app of catalogue 6), or ask on the button itself, with a second press.
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
 - The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.
 - Icons (the app's own in step 4, and every `icon=` in the app) are names from the `ICONS` list of the check block
-  in step 5: both iii apps draw those. Any other name shows a placeholder (a puzzle piece or a square).
+  in step 5: both iii apps draw those. Any other name shows a placeholder (a puzzle piece or a square), as an older
+  iii app does for the ten that came with catalogue 6 (`arrow-down-to-line`, `audio-lines`, `book-open`,
+  `chart-no-axes-column-increasing`, `folder-x`, `message-circle-question-mark`, `message-square-plus`, `mic`,
+  `pen-line`, `wrench`).
 
 ## 4. Serve it from the worker
 
@@ -577,27 +603,33 @@ why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); 
   printf '%s' "${m:-$r}" | head -c 600; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 IFS= read -r -d '' ICONS <<'END_OF_ICONS' || true
-activity anchor app-window archive arrow-big-up arrow-down arrow-down-wide-narrow arrow-left arrow-right arrow-up
-arrow-up-down arrow-up-narrow-wide arrow-up-right at-sign atom badge-check ban bell bell-ring binary bird bot box
-boxes braces brain bug building cable calendar camera case-sensitive cat chart-pie check chevron-down chevron-left
-chevron-right chevron-up chevrons-up-down circle circle-alert circle-check circle-dashed circle-dot circle-minus
-circle-play circle-plus circle-x clipboard-paste clock clock-arrow-up cloud cloud-upload code coffee columns-2
-columns-3 command container contrast copy corner-down-left corner-down-right corner-left-up cpu crown database
-database-zap dog dot download ellipsis ellipsis-vertical external-link eye eye-off feather file file-code file-diff
-file-key file-plus file-text files film fish flag flame flask-conical folder folder-open folder-plus folder-tree
-fullscreen funnel gallery-horizontal-end gamepad-2 gem ghost git-branch git-commit-horizontal git-compare git-fork
-git-graph git-merge git-pull-request globe grip-horizontal grip-vertical hand hard-drive hash heart hexagon history
-house image image-plus inbox infinity info kanban key key-round keyboard keyboard-off laptop layers layout-dashboard
-layout-grid leaf link link-2 list list-filter list-plus list-restart list-tree loader-circle lock lock-keyhole
-log-out mail maximize-2 message-circle message-square message-square-more messages-square minimize-2 minus monitor
-moon more-horizontal mountain mouse-pointer-click move music network notebook-pen option orbit palette panel-bottom
-panel-left panel-left-close panel-left-open panel-right panel-right-close panels-top-left paperclip pencil pin
-pin-off play plug plus power puzzle radar redo refresh-cw regex reply rocket rotate-ccw route rows-2 rows-3
-satellite save scaling scan scissors scroll-text search send server settings share share-2 shield shield-check
-signal-high sliders-horizontal sparkles sprout square square-plus square-split-horizontal square-terminal star sun
-table table-2 table-properties tag target tent terminal text-cursor-input text-wrap ticket timer toggle-left trash
-trash-2 trees triangle triangle-alert type undo undo-2 unlink unplug upload user users wand-sparkles
-waves-horizontal waypoints whole-word wifi wifi-off x zap zoom-in zoom-out
+activity anchor app-window archive arrow-big-up arrow-down arrow-down-right arrow-down-to-line arrow-down-up
+arrow-down-wide-narrow arrow-left arrow-left-right arrow-right arrow-up arrow-up-down arrow-up-narrow-wide
+arrow-up-right at-sign atom audio-lines badge-check ban bell bell-ring binary bird book-open bot box boxes braces
+brain bug building cable calendar calendar-clock camera case-sensitive cat chart-area chart-column chart-line
+chart-no-axes-column-increasing chart-pie check chevron-down chevron-left chevron-right chevron-up chevrons-up-down
+circle circle-alert circle-check circle-dashed circle-dot circle-minus circle-pause circle-play circle-plus
+circle-question-mark circle-stop circle-x clipboard-paste clock clock-arrow-up cloud cloud-upload code coffee
+columns-2 columns-3 command container contrast copy corner-down-left corner-down-right corner-left-up cpu crown
+database database-zap dog dot download ellipsis ellipsis-vertical ethernet-port external-link eye eye-off fan
+feather file file-archive file-audio file-code file-diff file-key file-plus file-text file-video files film fish
+flag flame flask-conical folder folder-git-2 folder-open folder-plus folder-tree folder-x fullscreen funnel
+gallery-horizontal-end gamepad-2 gauge gem ghost git-branch git-commit-horizontal git-compare git-fork git-graph
+git-merge git-pull-request globe gpu grip-horizontal grip-vertical hand hard-drive hash heart hexagon history
+hourglass house image image-plus inbox infinity info kanban key key-round keyboard keyboard-off laptop layers
+layout-dashboard layout-grid leaf link link-2 list list-checks list-filter list-plus list-restart list-todo
+list-tree loader-circle lock lock-keyhole log-in log-out mail maximize maximize-2 memory-stick message-circle
+message-circle-question-mark message-square message-square-more message-square-plus messages-square mic microchip
+milestone minimize minimize-2 minus monitor moon more-horizontal mountain mouse-pointer-click move music network
+notebook-pen option orbit palette panel-bottom panel-left panel-left-close panel-left-open panel-right
+panel-right-close panels-top-left paperclip pause pen-line pencil pin pin-off play plug plus power puzzle radar redo
+refresh-cw regex reply rocket rotate-ccw rotate-cw route rows-2 rows-3 satellite save scaling scan scissors
+scroll-text search send server settings share share-2 shield shield-check shield-off signal-high sliders-horizontal
+sparkles sprout square square-check square-plus square-split-horizontal square-terminal star sun table table-2
+table-properties tag target tent terminal text-cursor-input text-wrap thermometer thumbs-down thumbs-up ticket timer
+toggle-left trash trash-2 trees trending-down trending-up triangle triangle-alert type undo undo-2 unlink unplug
+upload user user-plus user-round users users-round volume-2 volume-x wand-sparkles waves-horizontal waypoints
+whole-word wifi wifi-off wrench x zap zoom-in zoom-out
 END_OF_ICONS
 IFS= read -r -d '' RULES <<'END_OF_RULES' || true
 def text($n): type == "string" and (gsub("\\s"; "") | length) > 0 and length <= $n;
