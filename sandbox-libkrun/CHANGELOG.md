@@ -372,6 +372,18 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **macOS: a deleted project no longer stops other sealed workers.** On a Mac,
+  once the build folder of any recorded worker was gone (its project or its
+  `.iii` deleted), each sealed start with a writable grant was refused with
+  S501 "the build directory ... does not exist and is in a writable folder of
+  this run", in every project, until that record was deleted. The check of a
+  missing build folder now compares identities on macOS as on Linux: only one
+  inside a writable folder of the run, or at or below a writable exact file,
+  refuses. Three rules that were on Linux only now hold on macOS too: a build
+  into a writable folder of another live sealed run is refused, a writable
+  folder that touches the recorded build folder of another VM is refused
+  (except under a `.iii`), and so is an exact file in a recorded folder that is
+  not proved.
 - **A first pull on a slow disk.** The adapter extracted an image on the thread
   that also sends its keepalive, so an extraction of over 60 s made the engine
   drop the adapter, and `sandbox::create` failed with S301 (`adapter

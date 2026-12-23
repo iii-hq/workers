@@ -2,7 +2,6 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use super::*;
-#[cfg(target_os = "linux")]
 use crate::sealed::mounts::{MountAuthority, ProjectMountRoot};
 
 thread_local! {
@@ -11,9 +10,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 use crate::wire::scoped_auth_token;
-#[cfg(target_os = "linux")]
 use crate::wire::{SealMount, SealMountKind};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod writers;
 
@@ -25,7 +25,6 @@ fn manager(root: &Path) -> WorkerVms {
     )
 }
 
-#[cfg(target_os = "linux")]
 fn root() -> (tempfile::TempDir, PathBuf) {
     let t = fixture::area();
     fixture::directory(t.path().join("control"));
@@ -33,7 +32,6 @@ fn root() -> (tempfile::TempDir, PathBuf) {
     (t, root)
 }
 
-#[cfg(target_os = "linux")]
 fn admit(root: &Path, paths: &[PathBuf]) -> PinnedMountSet {
     let project = ProjectMountRoot::open(root).unwrap();
     let mounts: Vec<_> = paths
@@ -58,7 +56,6 @@ fn build(vms: &WorkerVms, auth: &str, key: &str, path: &Path) -> Result<Arc<Mark
         .map(|(_, m)| m)
 }
 
-#[cfg(target_os = "linux")]
 fn reserve<'a>(
     vms: &'a WorkerVms,
     root: &Path,
@@ -266,7 +263,6 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
 /// token) reserves its folder as a record of this session does. A recorded
 /// folder that is gone refuses only a run with a writable folder at or above
 /// its path, with a message that names no host path; never S216.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_earlier_sessions_build_folder_stays_reserved() {
     use std::os::unix::fs::PermissionsExt;
@@ -336,7 +332,6 @@ fn an_earlier_sessions_build_folder_stays_reserved() {
 /// in it, refuses no writes start whose grants are elsewhere. A gone folder
 /// refuses a run with only writable folders too, when one is at or above
 /// it, also when a part above it is now a file; never the run's own.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_earlier_sessions_build_folder_refuses_only_near_its_grants() {
     use std::os::unix::fs::PermissionsExt;
@@ -405,7 +400,6 @@ fn an_earlier_sessions_build_folder_refuses_only_near_its_grants() {
 }
 
 /// A `build-dir` record of VM `key`, proven when `token` is the manager's.
-#[cfg(target_os = "linux")]
 fn record_with(vms: &WorkerVms, key: &str, dir: &Path, token: &str) {
     let vm = vms.base.join(vm_id(key));
     crate::worker_vm::state_dir::private_dirs(&vm).unwrap();
@@ -414,7 +408,6 @@ fn record_with(vms: &WorkerVms, key: &str, dir: &Path, token: &str) {
 
 /// `path`, absolute, named from the test process's working directory: a
 /// relative name that resolves.
-#[cfg(target_os = "linux")]
 fn from_cwd(path: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap();
     let mut name: PathBuf = std::iter::repeat_n("..", cwd.components().count() - 1).collect();
@@ -423,7 +416,6 @@ fn from_cwd(path: &Path) -> PathBuf {
     name
 }
 
-#[cfg(target_os = "linux")]
 fn private_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, b"fixture").unwrap();
@@ -435,7 +427,6 @@ fn private_file(path: &Path) {
 /// a name that is not absolute: none refuses a writes start whose file is
 /// elsewhere. Its folder that holds the file refuses by identity, also
 /// through a link above the name, and names the VM.
-#[cfg(target_os = "linux")]
 #[test]
 fn an_unproven_record_refuses_only_a_containment_by_identity() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -480,7 +471,6 @@ fn an_unproven_record_refuses_only_a_containment_by_identity() {
 /// makes the folder again replaces the file. Also the run's own record.
 /// Round 3: also a record that names the file itself, proven or not; never
 /// an unproven one that names a link to it.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_gone_record_over_a_writable_file_is_refused() {
     let (_t, root) = root();
@@ -518,7 +508,6 @@ fn a_gone_record_over_a_writable_file_is_refused() {
 }
 
 /// Round 3: a refusal for a proven record names its VM too.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_proven_records_refusal_names_its_vm() {
     let (_t, root) = root();
@@ -538,7 +527,6 @@ fn a_proven_records_refusal_names_its_vm() {
 
 /// Review C14 round 2: a proven folder removed while the start walks it is
 /// gone, not refused.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_proven_folder_removed_while_walked_is_gone() {
     let (_t, root) = root();
@@ -558,7 +546,6 @@ fn a_proven_folder_removed_while_walked_is_gone() {
 /// it can and skips the others: no S216, and a name that is not absolute
 /// names no folder, also one that resolves to a gone folder in the run's
 /// writable folder. Round 3: S216 names the VM of the record.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_folder_only_start_skips_records_it_cannot_use() {
     let (_t, root) = root();
