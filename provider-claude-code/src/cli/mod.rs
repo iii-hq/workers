@@ -32,6 +32,7 @@ pub mod permit;
 pub mod proxy;
 pub mod rules;
 pub mod sess;
+pub mod settings;
 pub mod skip;
 pub mod steer;
 pub mod stream;

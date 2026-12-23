@@ -53,6 +53,11 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
+    /// It was started on the conversation's own settings file, which says
+    /// which conversation it is (`settings.rs`), not on the one they all
+    /// shared before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_settings: bool,
 }
 
 impl Launch {
@@ -389,6 +394,9 @@ pub struct Sess {
     /// deleted: Claude Code keeps their files, and a scan must not open
     /// them again.
     pub deleted_children: Vec<String>,
+    /// Its background sessions that `claude rm` was not to forget
+    /// (`forget_bg`): their daemons may still list them.
+    pub left: Vec<Left>,
     /// An iii agent started this conversation as its sub-agent
     /// (`delegated.rs`): it never runs with more permission than the
     /// person's own conversations.
@@ -551,6 +559,7 @@ impl Sess {
             floor: None,
             children: Vec::new(),
             deleted_children: Vec::new(),
+            left: Vec::new(),
             delegated: false,
             parent: None,
             agent_id: None,
@@ -617,6 +626,27 @@ impl Sess {
 pub struct SavedState {
     #[serde(default)]
     pub sessions: Vec<SavedSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<Deleted>,
+}
+
+/// A background session a daemon may still list, and start again on its
+/// conversation's settings file (`settings.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Left {
+    /// The Claude Code folder of its daemon.
+    pub folder: PathBuf,
+    pub bg: String,
+}
+
+/// A deleted conversation, for as long as sessions of it are left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub session_id: String,
+    /// For its settings file, written again at each boot.
+    #[serde(default)]
+    pub delegated: bool,
+    pub left: Vec<Left>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -645,6 +675,8 @@ pub struct SavedSession {
     pub children: Vec<SavedChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_children: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Left>,
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
@@ -800,6 +832,7 @@ mod tests {
             skip_permissions: Some(true),
             skip_seen: None,
             mode_reset: false,
+            own_settings: true,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

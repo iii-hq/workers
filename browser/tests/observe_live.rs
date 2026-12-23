@@ -6,8 +6,9 @@
 //!   observer with `{ session_id }` receives that tab's frames only, one
 //!   without args every tab's, and `is_observed_for` is false for a tab
 //!   nobody watches.
-//! - `browser::cookies::list` and `browser::cookies::set`, registered by the
-//!   worker binary, refuse every observer (`NOT_OBSERVABLE`).
+//! - `browser::cookies::list`, `browser::cookies::set` and
+//!   `browser::render-html`, registered by the worker binary, refuse every
+//!   observer (`NOT_OBSERVABLE`).
 //!
 //! Self-skips when `iii` is not on PATH. Needs no Chromium. Scratch files
 //! live under cargo's per-target tmp dir; `BROWSER_OBSERVE_LIVE_KEEP=1` keeps
@@ -30,6 +31,13 @@ use tokio::time::{Instant, sleep, timeout};
 
 #[path = "support/required.rs"]
 mod required;
+
+/// What carries credentials, or somebody's documents.
+const CLOSED: [&str; 3] = [
+    "browser::cookies::list",
+    "browser::cookies::set",
+    "browser::render-html",
+];
 
 /// An engine with only the worker manager, and the worker binary when a test
 /// starts it.
@@ -260,7 +268,7 @@ async fn frame_observers_receive_their_tab_or_every_tab() {
 }
 
 #[tokio::test]
-async fn cookie_functions_refuse_observers() {
+async fn functions_with_secrets_or_documents_refuse_observers() {
     let Some(mut live) = Live::boot().await else {
         eprintln!("skipping: `iii` not available");
         return;
@@ -300,7 +308,7 @@ async fn cookie_functions_refuse_observers() {
             .unwrap_or_else(|| panic!("{id} is registered"))
             .clone()
     };
-    for id in ["browser::cookies::list", "browser::cookies::set"] {
+    for id in CLOSED {
         assert_eq!(entry(id)["observable"], false, "{id}: {}", entry(id));
     }
     assert_ne!(
@@ -313,12 +321,12 @@ async fn cookie_functions_refuse_observers() {
         "cookietest::sink",
         RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))),
     );
-    for id in ["browser::cookies::list", "browser::cookies::set"] {
+    for id in CLOSED {
         let observer = client.observe(Source::function(id), "cookietest::sink");
         let err = timeout(Duration::from_secs(10), observer.ready())
             .await
             .expect("refusal in time")
-            .expect_err("a cookie function refuses observers");
+            .expect_err("it refuses observers");
         assert!(format!("{err}").contains("NOT_OBSERVABLE"), "{id}: {err}");
         let _ = observer.dispose().await;
     }

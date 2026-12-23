@@ -284,6 +284,8 @@ mod keyword_tests {
         for sql in [
             "PREPARE p AS SELECT 1",
             "/* x */ execute p",
+            "/* a /* b */ c */ PREPARE p AS SELECT 1",
+            "-- x\rPREPARE p AS SELECT 1",
             "DEALLOCATE ALL",
         ] {
             assert!(super::reject_session_prepared_sql(sql).is_err(), "{sql}");
