@@ -137,7 +137,9 @@ scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
 Save a screen in the very moment the worker writes it, and nothing is lost: an
 edit is made again on what you saved, and a change that was made for an older
 version is refused. A whole new screen takes the place, and the bytes of yours
-stay in `objects/` until a day after the round.
+stay in `objects/` until a day after the round. That is sure of tools that put
+a new file in the place of the old one, as most editors do. One that empties the
+file and writes it again can, once in hundreds of such moments, lose that save.
 
 A round keeps how every screen was when it began and when it ended. What the
 agent drew in between can be gone back to until a day after the round, and then
