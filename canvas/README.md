@@ -168,7 +168,7 @@ Both are private functions to observe; neither is called by anybody else.
 | `canvas::on-notes` | Notes wait for the agent. `text` says it in a line, and `read` is the call that reads them | `input.canvas_id` |
 
 ```typescript
-await iii.observe(
+iii.observe(
   { function_id: 'canvas::on-change', filters: { 'input.what': { $eq: 'round' } } },
   'gallery::refresh',
 )
