@@ -545,7 +545,9 @@ impl Attention {
         };
         let text = match self.transport.reply(reply).await {
             Ok(answer) if answer.result == "applied" => "Your answer was applied.",
-            Ok(answer) => match refusal_text(answer.reason.as_deref()) {
+            Ok(answer) => match channel::decided_before(answer.standing.as_deref())
+                .or_else(|| refusal_text(answer.reason.as_deref()))
+            {
                 Some(text) => text,
                 // Another machine's item: no mail back.
                 None => {
@@ -850,6 +852,7 @@ mod tests {
         /// Where the control plane says the channel sends already.
         sends_to: Mutex<Option<String>>,
         reason: Mutex<Option<String>>,
+        standing: Mutex<Option<String>>,
     }
 
     #[async_trait]
@@ -875,7 +878,7 @@ mod tests {
             Ok(ReplyResponse {
                 result: if self.applied { "applied" } else { "refused" }.into(),
                 reason: self.reason.lock().unwrap().clone(),
-                standing: None,
+                standing: self.standing.lock().unwrap().clone(),
             })
         }
     }
@@ -1310,6 +1313,21 @@ mod tests {
         );
         let status = empty.status(StatusRequest {}).await.unwrap();
         assert!(!status.ready && status.account.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_came_second_is_told_the_one_that_stands() {
+        for (standing, text) in [
+            ("ran", "It was already approved, and it ran."),
+            ("denied", "It was already denied."),
+        ] {
+            let (attention, fake) = setup(false, true);
+            *fake.reason.lock().unwrap() = Some("item_closed".into());
+            *fake.standing.lock().unwrap() = Some(standing.into());
+            let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
+            attention.on_mail(&event).await.unwrap();
+            assert_eq!(fake.sent.lock().unwrap()[0].1.text, text);
+        }
     }
 
     #[tokio::test]
