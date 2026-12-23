@@ -1756,6 +1756,28 @@ pub(crate) fn is_ready(ctx: &Ctx, h: &Handoff) -> bool {
     })
 }
 
+/// It was ready when its turn ended, and nothing was done in its folder since: there is nothing to check
+/// again, also when the environment's branch moved on. The press says so then, and offers to check it.
+pub(crate) async fn rests_ready(ctx: &Ctx, h: &Handoff) -> bool {
+    let Some(fix) = h.fix.as_ref().filter(|_| h.agent.state == AgentPhase::Done) else {
+        return false;
+    };
+    let ready = ctx.store.read(|s| {
+        let check = check_of(s, h, fix)?;
+        let is = state_of(h, fix, Some(check)).0 == FixState::Ready;
+        is.then(|| check.commit.clone())
+    });
+    let Some(ready) = ready else { return false };
+    let ws = Path::new(&h.workspace_path);
+    let same = git(ws, &["rev-parse", "HEAD"]).await;
+    // With no folder there is no work to look at.
+    !ws.exists()
+        || same.is_ok_and(|head| head.trim() == ready)
+            && crate::snapshot::dirty_paths(ctx, ws)
+                .await
+                .is_some_and(|paths| paths.is_empty())
+}
+
 /// The fix changes nothing of the environment, or nothing after the ready fix it began over.
 pub(crate) async fn nothing_changed(worktree: &Path, fix: &Fix, check: &Check) -> bool {
     if files_of(worktree, check).await == Some(0) {

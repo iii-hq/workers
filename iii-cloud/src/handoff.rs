@@ -2723,6 +2723,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             {
                 return Poll::Continue;
             }
+            // Judged before this worker started: a restart is no reason to wake its agent.
+            local.idle_checked = local.idle_checked || crate::fix::rests_ready(ctx, &handoff).await;
             if !local.idle_checked {
                 local.idle_checked = true;
                 ctx.store.update(|s| {

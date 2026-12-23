@@ -4791,6 +4791,52 @@ async fn a_kept_fix_outlives_a_restart_and_authorizes_nothing() {
     assert_eq!(refused.unwrap_err().code, "NOT_READY");
 }
 
+/// D-163: a restart asks nothing of an agent whose fix was ready, also when somebody else's work went into
+/// the environment's branch since. The one that was at work goes on by itself, as before.
+#[tokio::test]
+async fn a_restart_leaves_a_ready_fix_with_its_press() {
+    for case in ["ready", "ready, its folder gone", "more work", "at work"] {
+        let (w, ready) = one_ready_on_the_page().await;
+        let file = w.h.ctx.store.dir().join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        somebody_sends(&w, "main", "origin/main");
+        match case {
+            "ready, its folder gone" => std::fs::remove_dir_all(w.worktree()).unwrap(),
+            "more work" => {
+                w.write("three", "x");
+                git(&w.worktree(), &["add", "-A"]);
+                git(&w.worktree(), &["commit", "-qm", "More"]);
+            }
+            "at work" => state["handoffs"][0]["agent"]["state"] = json!("working"),
+            _ => {}
+        }
+        // The follower of this start ends: what comes next is of the other one.
+        w.h.ctx.store.update(|s| s.handoffs.clear());
+        std::fs::write(&file, state.to_string()).unwrap();
+        let before = w.sent().len();
+        let ctx = w.h.again().await;
+        iii_cloud::handoff::resume(&ctx);
+        if !case.starts_with("ready") {
+            let told = w.sends(before + 1).await["message"].to_string();
+            assert!(told.contains("main has commits"), "{case}: {told}");
+            continue;
+        }
+        w.no_more_than(before).await;
+        let after = iii_cloud::fix::list(&ctx).await.remove(0);
+        assert_eq!(
+            (after.state, after.check_id.clone()),
+            (ready.state, ready.check_id)
+        );
+        if case != "ready" {
+            continue;
+        }
+        // The press says that main moved on, as it does with no restart.
+        let press = deploy_of(&ready.handoff_id, after.check_id.unwrap(), Some(41));
+        let refused = iii_cloud::deploy::deploy(&ctx, press).await.unwrap_err();
+        assert_eq!(refused.code, "MAIN_MOVED", "{refused}");
+    }
+}
+
 // --- the way to the pull request ----------------------------------------------------------------
 
 impl World {
