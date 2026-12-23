@@ -81,8 +81,9 @@
   refused (`waits_for_person`), or leaves the queue unread (`harness::on-message-returned`).
   `harness::side-chat::summarize` takes `items: true`: it
   waits for the reply, up to a minute, and returns each conclusion with the message it was said in
-  (`{ turn_id, entry_id?, summary?, items? }`), kept in the side chat's
-  `side_chat_summary_items`. Without them both answer as before.
+  (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
+  `side_chat_summary_items`. A side chat in which the person sent nothing answers
+  `{ items: [] }` and asks no model. Without them both answer as before.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and

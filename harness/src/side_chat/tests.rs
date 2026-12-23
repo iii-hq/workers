@@ -1209,7 +1209,7 @@ async fn summarize_sends_the_fixed_prompt_and_its_reply_joins_the_summaries() {
     .await
     .unwrap();
     let turn = fake.turn(&sid).await.unwrap();
-    assert_eq!(turn.turn_id, summarized.turn_id);
+    assert_eq!(Some(&turn.turn_id), summarized.turn_id.as_ref());
     assert_eq!(
         turn.options.metadata.as_ref().unwrap()[SUMMARY_TURN_KEY],
         json!(true)
@@ -1321,7 +1321,7 @@ async fn a_summary_with_items_names_the_message_of_each_conclusion() {
     done.status = TurnStatus::Completed;
     fake.put_turn(&done).await;
     let answer = asked.await.unwrap().unwrap();
-    assert_eq!(answer.turn_id, turn.turn_id);
+    assert_eq!(answer.turn_id.as_ref(), Some(&turn.turn_id));
     assert_eq!(answer.entry_id.as_deref(), Some(reply.as_str()));
     let summary = "Five tries stay.\nTwo minutes at most.";
     assert_eq!(answer.summary.as_deref(), Some(summary));
@@ -1358,6 +1358,56 @@ async fn a_summary_with_items_names_the_message_of_each_conclusion() {
     fake.put_turn(&failed).await;
     let error = asked.await.unwrap().unwrap_err();
     assert_eq!(code(&error).as_deref(), Some("side_chat_summary_failed"));
+}
+
+/// Its fork has the person's messages of the conversation: a model would sum
+/// those up, and be paid for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_in_which_nothing_was_sent_decided_nothing() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let asks = async |items: bool| {
+        let session_id = sid.clone();
+        let request = SideChatSummarizeRequest { session_id, items };
+        summarize(&fake.deps, request).await.unwrap()
+    };
+    let say = |id: &str, message: Value, origin: Value| {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(&sid).unwrap();
+        entries.push(json!({ "entry_id": id, "message": message, "origin": origin }));
+    };
+    let nothing = json!({ "items": [] });
+    let opened = fake.turn(&sid).await.unwrap().turn_id;
+    assert_eq!(json!(asks(true).await), nothing);
+    // Nor by what others wrote there, and a summary asked for before.
+    let notified = json!({ "notification": true, "binding": "sub_1" });
+    say("e_n", user("[notification] the build is done"), notified);
+    say("e_n_1", assistant("The build is done."), Value::Null);
+    say("e_s", user(SUMMARY_PROMPT), Value::Null);
+    say("e_s_1", assistant("Five tries stay."), Value::Null);
+    assert_eq!(json!(asks(true).await), nothing);
+    assert!(fake.calls_to("session::append").is_empty());
+    let turn = fake.turn(&sid).await.unwrap().turn_id;
+    assert_eq!(turn, opened, "no turn runs, so no model is asked");
+    let kept = &fake.session(&sid)["metadata"];
+    assert!(kept[summary::SIDE_CHAT_SUMMARY_ITEMS].is_null());
+
+    // Without items the reply is what was asked for.
+    assert!(asks(false).await.turn_id.is_some());
+}
+
+#[test]
+fn a_picture_alone_was_sent_by_the_person() {
+    let entry = |message: Value| {
+        let entry = json!({ "entry_id": "e_1", "message": message });
+        summary::is_from_the_person(&serde_json::from_value(entry).unwrap())
+    };
+    let mut picture = user("");
+    picture["content"] = json!([{ "type": "image", "data": "aWlp", "mime": "image/png" }]);
+    assert!(entry(picture));
+    assert!(entry(user("Why five tries?")));
+    assert!(!entry(user(SUMMARY_PROMPT)));
+    assert!(!entry(assistant("Five tries stay.")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

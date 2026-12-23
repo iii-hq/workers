@@ -62,13 +62,27 @@ fn text_of(entry: &LoadedEntry) -> Option<(&'static str, String)> {
     (!text.trim().is_empty()).then_some((who, text))
 }
 
-/// The side chat's own messages, after `fork` (its copy of the entry it was
-/// forked at), without the summaries asked for before.
-pub fn sources(entries: &[LoadedEntry], fork: Option<&str>, summaries: &[&str]) -> Vec<String> {
-    let own = fork
+/// The side chat's own entries: those after `fork`, its copy of the entry it
+/// was forked at, or all of them when that is not there.
+pub fn own<'a>(entries: &'a [LoadedEntry], fork: Option<&str>) -> &'a [LoadedEntry] {
+    let from = fork
         .and_then(|id| entries.iter().position(|entry| entry.entry_id == id))
         .map_or(0, |at| at + 1);
-    let said: Vec<String> = entries[own..]
+    &entries[from..]
+}
+
+/// Something the person sent, a picture alone included: no notification, and
+/// no summary they asked for.
+pub fn is_from_the_person(entry: &LoadedEntry) -> bool {
+    matches!(entry.message, Some(AgentMessage::User(_)))
+        && entry.origin.is_none()
+        && text_of(entry).is_none_or(|(_, text)| text != SUMMARY_PROMPT)
+}
+
+/// The messages among the side chat's `own` entries, without the summaries
+/// asked for before.
+pub fn sources(own: &[LoadedEntry], summaries: &[&str]) -> Vec<String> {
+    let said: Vec<String> = own
         .iter()
         .filter(|entry| !summaries.contains(&entry.entry_id.as_str()))
         .filter(|entry| text_of(entry).is_some_and(|(_, text)| text != SUMMARY_PROMPT))
