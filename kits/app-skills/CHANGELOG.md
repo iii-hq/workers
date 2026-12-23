@@ -8,7 +8,7 @@
   `Timeline`'s muted tracks, `DataGrid.checked`, `Diff kind="words"`, `Chart`'s `ahead` and `zeros`, `Meter.tones`,
   buttons that are held, a page's shortcuts, `iii.chat` and `iii.mic`. It says how
   a worker serves a file (parts, in any order, a path checked against its folder) instead of base64 through the script.
-  - It copies the SDK at `d5f09e46b22ecbb79eb170c8306d3a2658bfc1f1`, which has the catalogues up to 6 (0.3.1 copied one
+  - It copies the SDK at `ce68e9d454a4540fd3411a7bf768f936bb697db5`, which has the catalogues up to 6 (0.3.1 copied one
     with the first two). A worker with an older copy in `vendor/native-ui` keeps it until the person agrees to replace it.
   - It says which catalogues the SDK it copies has (`catalogVersion` in `vendor/native-ui/catalog.json`), and to take a
     newer commit for a piece of a later one.

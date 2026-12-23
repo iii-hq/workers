@@ -137,7 +137,7 @@ The worker folder holds the worker's own code and, for the app:
 # Copy the native UI SDK into the worker.
 WORKER='<the worker folder>'
 REPLACE=''    # 'yes' only after the user agreed to replace a vendor/native-ui that differs (the block says when)
-REF=d5f09e46b22ecbb79eb170c8306d3a2658bfc1f1    # the SDK with the catalogues up to 6; this skill's templates were built and tested with it
+REF=ce68e9d454a4540fd3411a7bf768f936bb697db5    # the SDK with the catalogues up to 6; this skill's templates were built and tested with it
 case "$WORKER" in (*'<'*) echo "stopped: fill in WORKER first"; exit 1 ;; esac
 mkdir -p -- "$WORKER" || exit 1
 ws="$WORKER/pnpm-workspace.yaml"
