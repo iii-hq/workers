@@ -472,6 +472,12 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if request.target.is_some() || request.kind == HandoffKind::LiveFix {
         return crate::fix::create(ctx, request).await;
     }
+    // Boxed, as what starts a fix is: whoever awaits this keeps its future whole.
+    Box::pin(create_for_the_page(ctx, request)).await
+}
+
+/// A hand-off of the environment the page shows.
+async fn create_for_the_page(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let press = crate::leave::pressed(ctx, &request).await;
     let sel = selected(ctx)?;
     if request.kind == HandoffKind::DeployFix {

@@ -63,7 +63,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // Read before anything else runs: it is of the call that goes.
     let press = crate::leave::pressed(ctx, &request).await;
     let _one = STARTING.lock().await;
-    start(ctx, request, new_id(), press, false).await
+    Box::pin(start(ctx, request, new_id(), press, false)).await
 }
 
 /// `queued`: it waited for its turn, and this is it.

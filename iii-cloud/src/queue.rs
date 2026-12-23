@@ -250,7 +250,8 @@ pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<Handoff
     let mut tried = vec![];
     while let Some(first) = ctx.store.read(|s| waiting(s, env).next().cloned()) {
         let id = first.id;
-        let answer = start(ctx, first.request, id.clone(), first.leave, true).await;
+        let begins = start(ctx, first.request, id.clone(), first.leave, true);
+        let answer = Box::pin(begins).await;
         let next = ctx.store.update(|s| match &answer {
             // Somebody is on the environment again: it still waits.
             Ok(answer) if answer.waits => false,

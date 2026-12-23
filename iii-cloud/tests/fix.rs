@@ -5999,6 +5999,24 @@ async fn the_whole_way_asks_as_before() {
     }
 }
 
+/// Prevents: the futures of a fix, each kept whole in the one that awaits it, filling the 2 MiB of a
+/// thread in a dev build. An overflow ends the process, and names this thread.
+#[test]
+fn the_whole_way_of_a_fix_fits_in_half_a_stack() {
+    let way = async || {
+        let w = fix_from(AskedFrom::Cloud).await;
+        assert!(w.may_edit().await && w.may_send().await);
+        w.write("worker-compose.yaml", APP);
+        assert!(w.sends_it().await.pull_request.is_some());
+    };
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().unwrap();
+    let thread = std::thread::Builder::new().name("a fix in 1 MiB".into());
+    let thread = thread.stack_size(1 << 20);
+    let ran = thread.spawn(move || runtime.block_on(way())).unwrap();
+    ran.join().unwrap();
+}
+
 /// A fix that waits for the agent keeps where it was asked for, and one that is there takes the press.
 #[tokio::test]
 async fn the_press_goes_with_its_own_fix() {

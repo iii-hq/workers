@@ -107,7 +107,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
         ..Default::default()
     };
     // What is blocked already is not worth the minutes of a run.
-    match check_and(ctx, check, is_deployable).await {
+    match Box::pin(check_and(ctx, check, is_deployable)).await {
         Ok(check) => done.check = Some(check),
         Err(e) => done.error = Some(e.to_worker_error()),
     }
