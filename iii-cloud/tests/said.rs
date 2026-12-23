@@ -772,6 +772,27 @@ async fn a_moment_longer_than_a_page_is_no_end_and_is_not_whole() {
     }
 }
 
+/// The same where the window begins in that moment: nothing is left before it, and it isn't whole.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_where_the_window_begins_is_not_whole() {
+    for (level, newer) in [
+        ("info", 20),
+        ("info", 2_000),
+        ("error", 20),
+        ("error", 2_000),
+    ] {
+        let many = (0..70).map(|i| (50.0, i));
+        let newer = (0..newer).map(|i| (1.0 + 40.0 * f64::from(i) / f64::from(newer), 100 + i));
+        let lines = many.chain(newer);
+        let lines = lines.map(|(ago, i)| by(ago, "courier", level, &format!("Order {i} accepted")));
+        let w = world(5_000.0, 50, lines.collect()).await;
+        let said = w.said(50.0, 0.0).await;
+        assert_eq!(said.whole.problems, level == "info", "{level}: {said:?}");
+        assert!(!said.whole.others, "{level}");
+        assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
+    }
+}
+
 /// Many lines of the same moment, over the edge of a page: none twice, none lost.
 #[tokio::test]
 async fn lines_of_one_moment_are_read_once_each() {
@@ -1088,6 +1109,64 @@ async fn a_rare_line_is_found_past_what_one_call_reads() {
         .unwrap();
     assert_eq!(second.lines.len(), 1);
     assert_eq!((second.cursor, second.capped), (None, None));
+}
+
+/// The newest second alone has more lines than one call reads: the calls go on past it.
+#[tokio::test]
+async fn a_burst_longer_than_one_call_reads_is_passed() {
+    let mut lines: Vec<L> = (0..45_000)
+        .map(|i| {
+            l(
+                f64::from(i) * 0.000_02 + 0.01,
+                format!("Order {i} accepted"),
+            )
+        })
+        .collect();
+    lines.push(l(30.0, "The van is gone"));
+    let w = world(3_600.0, 1_000, lines).await;
+    let said = w.said(31.0, 29.0).await;
+    let id = said.groups[0].id.clone();
+    let (mut cursor, mut found, mut before) = (None, 0, i64::MAX);
+    for call in 0..8 {
+        let page = lines_within(&w.h.ctx, ask_lines(&w, &id, 31.0, cursor), LONG);
+        let page = page.await.unwrap();
+        found += page.lines.len();
+        cursor = page.cursor;
+        let Some(next) = &cursor else { break };
+        let at: i64 = next.split('.').next().unwrap().parse().unwrap();
+        assert!(at < before, "call {call} got no further: {next}");
+        before = at;
+    }
+    assert_eq!((found, cursor), (1, None));
+}
+
+/// More crashes that say no level than are kept, and the one asked for is before them: the calls end, and say so.
+#[tokio::test]
+async fn a_crash_before_all_that_can_be_kept_ends_the_calls() {
+    let mut lines: Vec<L> = (0..12_000)
+        .map(|i| l(f64::from(i) * 0.01 + 1.0, format!("TypeError: no van {i}")))
+        .collect();
+    lines.push(l(900.0, "RangeError: too much ink"));
+    let w = world(3_600.0, 1_000, lines).await;
+    let said = w.said(901.0, 899.0).await;
+    let id = said.groups[0].id.clone();
+    let (mut cursor, mut ended) = (None, None);
+    for _ in 0..12 {
+        let ask = SaidLinesRequest {
+            level: Some(LogLevel::Error),
+            ..ask_lines(&w, &id, 1_000.0, cursor)
+        };
+        let page = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+        cursor = page.cursor;
+        if cursor.is_none() {
+            ended = Some((page.lines.len(), page.capped.map(|c| c.reason)));
+            break;
+        }
+    }
+    assert!(
+        matches!(ended, Some((1, None) | (0, Some(CapReason::Lines)))),
+        "{ended:?} {cursor:?}"
+    );
 }
 
 #[tokio::test]

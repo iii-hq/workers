@@ -45,6 +45,23 @@ fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
     out
 }
 
+/// How many secrets of `text` are hidden in `told`, its beginning: what it says already as a hidden one isn't.
+pub fn hidden(text: &str, told: &str) -> usize {
+    let mut parts = told.split(HIDDEN);
+    let mut rest = text.strip_prefix(parts.next().unwrap_or("")).unwrap_or("");
+    let mut count = 0;
+    for part in parts {
+        rest = match rest.strip_prefix(HIDDEN).map(|r| r.strip_prefix(part)) {
+            Some(Some(after)) => after,
+            _ => {
+                count += 1;
+                rest.split_once(part).map_or("", |(_, after)| after)
+            }
+        };
+    }
+    count
+}
+
 /// The secrets of a call, looked for in one pass however many they are: each line of a log is read
 /// alone, so what a visitor wrote in one hides nothing of the next. A value is caught in the forms
 /// `redact` knows, and two that overlap are hidden together.

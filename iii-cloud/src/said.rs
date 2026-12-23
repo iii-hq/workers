@@ -303,7 +303,7 @@ pub struct Hole {
     /// Where a part or a thing is named (`host=`, `key=`, `url`): the values that were never there before the
     /// deployment, with how often they were since. The sentence is not new, what it is about is. Told when they are
     /// five or fewer and all of the sentence's level was read on both sides.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new: Vec<HoleValue>,
 }
 
@@ -384,7 +384,8 @@ pub struct SaidLines {
     pub lines: Vec<SaidLine>,
     /// Set when there may be older ones: send it for them.
     pub cursor: Option<String>,
-    /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there.
+    /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from
+    /// there. Without one, what is older can't be looked through.
     pub capped: Option<Capped>,
     /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -975,7 +976,7 @@ impl<'a> Reader<'a> {
                 }
             };
             let Some(next) = next else {
-                read.lines.extend(page.lines);
+                read.take(page);
                 return read;
             };
             bytes += size(&page.lines);
@@ -1009,7 +1010,7 @@ impl<'a> Reader<'a> {
                 }
             };
             let Some(next) = next else {
-                read.lines.extend(page.lines);
+                read.take(page);
                 break;
             };
             let (count, raw) = (page.lines.len(), page.raw);
@@ -3307,7 +3308,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let reader = Reader::new(ctx, &known, query, limits);
     let loose = request.search.is_some();
     // Two seconds more: the frames of the first trace come after it.
-    let newest = Window {
+    let mut newest = Window {
         from: window.from,
         to: at.saturating_add(2 * SECOND).min(window.to),
     };
@@ -3315,7 +3316,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let (sought, stop) = loop {
         let enough = (wanted.as_str(), at, LINES + told + 1);
         let (mut sought, mut stop) =
-            seek(&reader, newest, level, enough, loose, limits.before).await?;
+            seek(&reader, &mut newest, level, enough, loose, limits.before).await?;
         let read = Window {
             from: stop.as_ref().map_or(window.from, |s| s.at),
             ..newest
@@ -3359,14 +3360,17 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     let (found, more, last) = tokio::task::spawn_blocking(telling)
         .await
         .map_err(|_| CloudError::new("INTERNAL", "The lines could not be told."))?;
-    // Read again from where it stopped, or from the same place when it got no further.
+    // Read again from where it stopped, or from the same place when it got no further. Not where it would stop there
+    // again: nothing is older, for all that can be read.
     let next = if more {
         last
     } else {
-        stop.as_ref().map(|s| match last {
-            Some((l, n)) if l <= s.at => (l, n),
-            _ if s.at < at => (s.at, 0),
-            _ => (at, told),
+        stop.as_ref().and_then(|s| match last {
+            Some((l, n)) if l <= s.at => Some((l, n)),
+            _ if s.at < at => Some((s.at, 0)),
+            // All of that moment was read.
+            _ if s.at == at && at > window.from => Some((at - 1, 0)),
+            _ => (!s.full()).then_some((at, told)),
         })
     };
     let capped = stop.filter(|_| !more);
@@ -3381,17 +3385,19 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
 }
 
 /// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; and where
-/// that stopped, when it isn't the window's beginning.
+/// that stopped, when it isn't the window's beginning. `window` ends sooner after `at` where the log is so thick that
+/// what is there would leave no room for the rest.
 async fn seek(
     reader: &Reader<'_>,
-    window: Window,
+    window: &mut Window,
     level: Option<LogLevel>,
     (wanted, at, enough): (&str, i64, usize),
     loose: bool,
     until: std::time::Instant,
 ) -> Res<(Sought, Option<Stop>)> {
-    let mut left = window;
+    let mut left = *window;
     let mut lines: Vec<Line> = Vec::new();
+    let mut nearer = [4, i64::MAX].into_iter();
     // A few lines first: a sentence said often is on the first pages.
     let mut room = 2_000;
     let mut more = [6_000, SOUGHT - 8_000].into_iter();
@@ -3412,6 +3418,14 @@ async fn seek(
                 ..Read::default()
             },
         };
+        let past = part.stop.as_ref().filter(|s| s.full() && s.at > at);
+        if let Some(stop) = past.filter(|_| lines.is_empty() && left.to > at + 1)
+            && let Some(of) = nearer.next()
+        {
+            window.to = at + 1 + (left.to - stop.at) / of;
+            left = *window;
+            continue;
+        }
         // Oldest first, before what was read already.
         let mut older = part.lines;
         older.reverse();

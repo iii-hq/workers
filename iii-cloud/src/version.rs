@@ -4,7 +4,7 @@
 //! shell, no hook, no filter, no diff driver of its own.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -17,7 +17,7 @@ use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place::{self, Place, owner};
-use crate::redact::{HIDDEN, Hider};
+use crate::redact::{Hider, hidden};
 
 /// Bytes of one text shown, and read past them: where it is cut there may be a secret.
 const TEXT: usize = 200 << 10;
@@ -97,7 +97,8 @@ pub struct VersionFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_path: Option<String>,
     pub status: FileStatus,
-    /// Lines; null for a binary.
+    /// Lines; null for a binary, and where they aren't known: GitHub was read, and both versions changed the file
+    /// since they parted.
     pub added: Option<u64>,
     pub removed: Option<u64>,
     /// It holds secrets by its name: never opened.
@@ -176,7 +177,7 @@ pub struct FileText {
     /// is there.
     pub hidden: u64,
     /// The text goes on after what is here.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
 }
 
@@ -750,8 +751,41 @@ async fn github_changes(gh: &str, name: &str, pair: &Pair) -> Res<Found> {
     if from == to {
         return Ok(Found::default());
     }
-    let compare = |a: &str, b: &str| {
-        let route = format!("repos/{name}/compare/{a}...{b}?per_page=250");
+    let forth = compare(gh, name, from, to).await?;
+    let behind = forth.answer.get("behind_by").and_then(Value::as_u64);
+    let back = match behind.unwrap_or(0) > 0 {
+        true => compare(gh, name, to, from).await?,
+        false => Compared::default(),
+    };
+    // GitHub lists 300 files at most.
+    let many = |c: &Compared| list(&c.answer, "files").len() >= 300;
+    Ok(Found {
+        cut: forth.cut || back.cut || many(&forth) || many(&back),
+        files: differ(list(&forth.answer, "files"), list(&back.answer, "files")),
+        commits: forth.commits,
+        undone: back.commits,
+    })
+}
+
+/// What GitHub tells of a commit's own since it parted from another.
+#[derive(Default)]
+struct Compared {
+    /// The first page, which has the files.
+    answer: Value,
+    /// The newest of them, that one first.
+    commits: Vec<VersionCommit>,
+    /// There are more.
+    cut: bool,
+}
+
+/// GitHub lists the oldest commits first, `PAGE` at a time: the newest are on the last pages.
+async fn compare(gh: &str, name: &str, from: &str, to: &str) -> Res<Compared> {
+    const PAGE: usize = 100;
+    let page = |n: usize| {
+        let mut route = format!("repos/{name}/compare/{from}...{to}?per_page={PAGE}");
+        if n > 1 {
+            route.push_str(&format!("&page={n}"));
+        }
         async move {
             let done = gh_api(gh, &route, "application/vnd.github+json", 16 << 20).await?;
             if !done.ok() {
@@ -760,70 +794,112 @@ async fn github_changes(gh: &str, name: &str, pair: &Pair) -> Res<Found> {
             serde_json::from_slice::<Value>(&done.stdout).map_err(|_| gh_failed(&done))
         }
     };
-    let forth = compare(from, to).await?;
-    let behind = forth.get("behind_by").and_then(Value::as_u64).unwrap_or(0) > 0;
-    let back = if behind {
-        Some(compare(to, from).await?)
-    } else {
-        None
+    let answer = page(1).await?;
+    let total = answer.get("total_commits").and_then(Value::as_u64);
+    let total = usize::try_from(total.unwrap_or(0)).unwrap_or(usize::MAX);
+    let first = total.saturating_sub(COMMITS) / PAGE + 1;
+    let later = (first.max(2)..=total.div_ceil(PAGE)).map(page);
+    let mut commits = match first {
+        1 => github_commits(&answer),
+        _ => Vec::new(),
     };
-    let commits = |answer: &Value| -> Vec<VersionCommit> {
-        let mut all: Vec<VersionCommit> = list(answer, "commits")
-            .iter()
-            .filter_map(|c| {
-                let text = |p: &str| c.pointer(p).and_then(Value::as_str).map(str::to_owned);
-                Some(VersionCommit {
-                    sha: text("/sha").filter(|s| full_sha(s))?,
-                    message: text("/commit/message")
-                        .unwrap_or_default()
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string(),
-                    author: text("/commit/author/name"),
-                    at: text("/commit/committer/date"),
-                })
-            })
-            .collect();
-        // GitHub lists the oldest first.
-        all.reverse();
-        all
+    for page in futures_util::future::try_join_all(later).await? {
+        commits.extend(github_commits(&page));
+    }
+    commits.reverse();
+    commits.truncate(COMMITS);
+    Ok(Compared {
+        cut: total > commits.len(),
+        commits,
+        answer,
+    })
+}
+
+fn github_commits(answer: &Value) -> Vec<VersionCommit> {
+    let commit = |c: &Value| {
+        let text = |p: &str| c.pointer(p).and_then(Value::as_str).map(str::to_owned);
+        let message = text("/commit/message").unwrap_or_default();
+        Some(VersionCommit {
+            sha: text("/sha").filter(|s| full_sha(s))?,
+            message: message.lines().next().unwrap_or("").to_string(),
+            author: text("/commit/author/name"),
+            at: text("/commit/committer/date"),
+        })
     };
-    let total = |answer: &Value| {
-        answer
-            .get("total_commits")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize
-    };
-    let mut found = Found {
-        commits: commits(&forth),
-        undone: back.as_ref().map(commits).unwrap_or_default(),
-        ..Found::default()
-    };
-    let mut files: BTreeMap<String, VersionFile> = BTreeMap::new();
-    for (answer, undo) in [(Some(&forth), false), (back.as_ref(), true)] {
-        let Some(answer) = answer else { continue };
-        let listed = list(answer, "files");
-        // GitHub lists 300 files at most.
-        found.cut |= listed.len() >= 300 || total(answer) > list(answer, "commits").len();
-        for file in listed {
-            let Some(file) = github_file(file, undo) else {
-                continue;
-            };
-            files
-                .entry(file.path.clone())
-                .and_modify(|known| {
-                    // Changed on both sides: the lines of both.
-                    let sum = |a: Option<u64>, b: Option<u64>| Some(a? + b?);
-                    known.added = sum(known.added, file.added);
-                    known.removed = sum(known.removed, file.removed);
-                    known.status = FileStatus::Changed;
-                })
-                .or_insert(file);
+    list(answer, "commits").iter().filter_map(commit).collect()
+}
+
+/// What was done to a path since the two parted.
+#[derive(Default)]
+struct Touched<'v> {
+    /// It was there then.
+    was: bool,
+    /// The blob it has now, none when it is gone.
+    now: Option<&'v str>,
+}
+
+fn touched(files: &[Value]) -> HashMap<&str, Touched<'_>> {
+    let mut all: HashMap<&str, Touched> = HashMap::new();
+    for file in files {
+        let text = |k: &str| file.get(k).and_then(Value::as_str);
+        let Some(path) = text("filename") else {
+            continue;
+        };
+        let status = text("status").unwrap_or("");
+        let here = all.entry(path).or_default();
+        here.was |= !matches!(status, "added" | "renamed" | "copied");
+        if status != "removed" {
+            here.now = Some(text("sha").unwrap_or(""));
+        }
+        if let Some(old) = text("previous_filename").filter(|_| status == "renamed") {
+            all.entry(old).or_default().was = true;
         }
     }
-    found.files = files.into_values().collect();
-    Ok(found)
+    all
+}
+
+/// The files that differ between two commits, from what each changed since they parted: `forth` is of the one gone
+/// to, `back` of the other. A file only one of them touched differs by that. One that both did is told by what each
+/// has now, and isn't where that is the same; how many of its lines differ isn't known.
+fn differ(forth: &[Value], back: &[Value]) -> Vec<VersionFile> {
+    let (ours, theirs) = (touched(forth), touched(back));
+    let mut files: BTreeMap<String, VersionFile> = BTreeMap::new();
+    for (listed, undo, other) in [(forth, false, &theirs), (back, true, &ours)] {
+        for file in listed {
+            let paths = ["filename", "previous_filename"].map(|k| file.get(k)?.as_str());
+            let paths: Vec<&str> = paths.into_iter().flatten().collect();
+            if !paths.iter().any(|p| other.contains_key(p)) {
+                files.extend(github_file(file, undo).map(|f| (f.path.clone(), f)));
+                continue;
+            }
+            for path in paths {
+                let (to, from) = (ours.get(path), theirs.get(path));
+                // Untouched, it is as it was.
+                let has = |this: Option<&Touched>, that: Option<&Touched>| match this {
+                    Some(this) => this.now.map(str::to_owned),
+                    None => that.is_some_and(|that| that.was).then(String::new),
+                };
+                let status = match (has(from, to), has(to, from)) {
+                    (None, None) => continue,
+                    (Some(a), Some(b)) if a == b && !a.is_empty() => continue,
+                    (None, _) => FileStatus::Added,
+                    (_, None) => FileStatus::Removed,
+                    _ => FileStatus::Changed,
+                };
+                let file = VersionFile {
+                    path: path.to_string(),
+                    from_path: None,
+                    status,
+                    added: None,
+                    removed: None,
+                    secret: holds_secrets(path),
+                    workers: Vec::new(),
+                };
+                files.insert(file.path.clone(), file);
+            }
+        }
+    }
+    files.into_values().collect()
 }
 
 fn list<'v>(answer: &'v Value, key: &str) -> &'v [Value] {
@@ -838,11 +914,12 @@ fn github_file(file: &Value, undo: bool) -> Option<VersionFile> {
     let count = |k: &str| file.get(k).and_then(Value::as_u64);
     let (mut path, mut from_path) = (text("filename")?, text("previous_filename"));
     let mut status = match text("status").as_deref() {
-        Some("added") => FileStatus::Added,
+        Some("added" | "copied") => FileStatus::Added,
         Some("removed") => FileStatus::Removed,
         Some("renamed") => FileStatus::Moved,
         _ => FileStatus::Changed,
     };
+    from_path = from_path.filter(|_| status == FileStatus::Moved);
     let (mut added, mut removed) = (count("additions"), count("deletions"));
     if undo {
         (added, removed) = (removed, added);
@@ -1400,21 +1477,18 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
         return Ok(only(FileState::Binary));
     }
     let text = String::from_utf8_lossy(&bytes);
-    // What it says already isn't counted.
-    let marks = |text: &str| text.matches(HIDDEN).count();
-    let mut text = pair.secrets.hide(&crate::veil::veil(path, &text));
+    let mut told = pair.secrets.hide(&crate::veil::veil(path, &text));
     if more {
         // Its end may be the beginning of a secret, or the half of a character.
-        let end = text.len().saturating_sub(past);
-        text.truncate(text.floor_char_boundary(end));
+        let end = told.len().saturating_sub(past);
+        told.truncate(told.floor_char_boundary(end));
     }
-    let cut = more || text.len() > max;
-    text.truncate(text.floor_char_boundary(max));
-    let written = marks(&String::from_utf8_lossy(&bytes));
+    let cut = more || told.len() > max;
+    told.truncate(told.floor_char_boundary(max));
     Ok(FileText {
         state: FileState::Text,
-        hidden: marks(&text).saturating_sub(written) as u64,
-        text: Some(text),
+        hidden: hidden(&text, &told) as u64,
+        text: Some(told),
         cut,
     })
 }

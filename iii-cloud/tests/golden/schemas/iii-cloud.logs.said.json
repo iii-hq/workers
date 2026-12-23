@@ -263,7 +263,6 @@
         "required": [
           "distinct",
           "kind",
-          "new",
           "values"
         ],
         "type": "object"

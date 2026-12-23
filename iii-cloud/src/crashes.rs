@@ -242,8 +242,11 @@ impl Book {
         let sheet = &mut self.sheets[at].1;
         sheet.used = used;
         let closed = window.to.min(now - LATE).max(window.from);
-        sheet.lines.retain(|l| !window.holds(l.at));
-        for part in minus(vec![window], gaps) {
+        let parts = minus(vec![window], gaps);
+        // What was known of a part that wasn't answered now stays known.
+        let again = |l: &Line| parts.iter().any(|p| p.holds(l.at));
+        sheet.lines.retain(|l| !again(l));
+        for part in parts.iter().copied() {
             add(
                 &mut sheet.read,
                 Window {
@@ -271,14 +274,21 @@ impl Book {
                 left.into_iter().map(move |w| (w, stop.clone(), until))
             })
             .collect();
-        for gap in gaps.iter().filter(|g| !g.is_empty()) {
+        for gap in gaps {
             let stop = stop.clone().unwrap_or_else(|| Stop::lines(gap.to));
-            let again = (!stop.full()).then(|| Instant::now() + REST);
-            sheet.left.push((*gap, stop, again));
+            let later = (!stop.full()).then(|| Instant::now() + REST);
+            let left = minus(vec![*gap], &sheet.read).into_iter();
+            sheet
+                .left
+                .extend(left.map(|gap| (gap, stop.clone(), later)));
         }
-        sheet
-            .lines
-            .extend(lines.into_iter().filter(|l| window.holds(l.at)));
+        let told = |l: &Line| {
+            let same = |k: &Line| k.at == l.at && k.worker == l.worker && k.text == l.text;
+            sheet.lines.iter().any(same)
+        };
+        let mut lines = lines;
+        lines.retain(|l| window.holds(l.at) && (again(l) || !told(l)));
+        sheet.lines.append(&mut lines);
         group::in_order(&mut sheet.lines);
         sheet.trim();
         let over = sheet.read.len().saturating_sub(PARTS);
@@ -624,6 +634,45 @@ mod tests {
         assert!(!book.rests(now));
         book.rest(now);
         assert!(book.rests(now) && !book.rests(later));
+    }
+
+    /// Read again and not answered: what was known of it stays, and is told once.
+    #[test]
+    fn a_reading_that_fails_forgets_nothing() {
+        let mut book = Book::default();
+        let (now, key) = (1_000 * SECOND, key("Error"));
+        let texts = |lines: Vec<Line>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+        let a = || line(150, "a".into());
+        book.note(&key, w(100, 200), vec![a()], &[], None, now);
+        let failed = || Some(Stop::late(300 * SECOND));
+        book.note(&key, w(0, 300), vec![], &[w(0, 300)], failed(), now);
+        assert_eq!(texts(book.lines(&key, w(0, 300))), ["a"]);
+        assert_eq!(whole(book.unread(&key, w(0, 300))), [(200, 300), (0, 100)]);
+        // What is known isn't told as what couldn't be read.
+        assert!(book.stopped(&key, w(100, 200)).is_none());
+        assert!(book.stopped(&key, w(0, 200)).is_some());
+        // Half of it is answered: what is there now is what was read there, and a line of the rest is told once.
+        let found = vec![a(), line(160, "b".into()), line(250, "c".into())];
+        book.note(&key, w(0, 300), found, &[w(0, 155)], failed(), now);
+        assert_eq!(texts(book.lines(&key, w(0, 300))), ["a", "b", "c"]);
+        book.note(&key, w(0, 300), vec![], &[w(0, 155)], failed(), now);
+        assert_eq!(texts(book.lines(&key, w(0, 300))), ["a"]);
+    }
+
+    /// The times of a log are of today, far from where numbers begin.
+    #[test]
+    fn what_is_too_much_is_forgotten_at_any_time() {
+        const TODAY: i64 = 1_766_484_303;
+        let mut book = Book::default();
+        let key = key("Error");
+        let many = LINES as i64 + 500;
+        let lines = (0..many).map(|n| line(TODAY + n, "a".into())).collect();
+        let all = w(TODAY, TODAY + many);
+        book.note(&key, all, lines, &[], None, i64::MAX);
+        assert_eq!(book.lines(&key, all).len(), LINES);
+        assert_eq!(whole(book.unread(&key, all)), [(TODAY, TODAY + 499)]);
+        let read = &book.sheets[0].1.read;
+        assert_eq!((read.len(), read[0].to), (1, all.to), "{read:?}");
     }
 
     #[test]

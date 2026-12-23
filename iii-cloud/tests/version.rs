@@ -568,7 +568,7 @@ async fn without_the_folder_github_tells_through_gh() {
     let one = |sha: char, message: &str| json!({"sha": sha.to_string().repeat(40), "commit": {"message": format!("{message}\n\nbody"), "author": {"name": "Ana"}, "committer": {"date": "2026-12-23T10:00:00Z"}}});
     // The two went apart: `to` has two commits of its own, `from` one.
     put(
-        &format!("repos/acme/courier/compare/{a}...{b}?per_page=250"),
+        &format!("repos/acme/courier/compare/{a}...{b}?per_page=100"),
         &json!({"status": "diverged", "ahead_by": 2, "behind_by": 1, "total_commits": 2, "commits": [one('1', "First"), one('b', "Second")], "files": [
             {"filename": "courier/a b.ts", "status": "added", "additions": 5, "deletions": 0, "patch": "@@"},
             {"filename": "shop/new.ts", "previous_filename": "shop/old.ts", "status": "renamed", "additions": 1, "deletions": 1, "patch": "@@"},
@@ -578,7 +578,7 @@ async fn without_the_folder_github_tells_through_gh() {
         .to_string(),
     );
     put(
-        &format!("repos/acme/courier/compare/{b}...{a}?per_page=250"),
+        &format!("repos/acme/courier/compare/{b}...{a}?per_page=100"),
         &json!({"status": "diverged", "ahead_by": 1, "behind_by": 2, "total_commits": 1, "commits": [one('a', "Only before")], "files": [
             {"filename": "README.md", "status": "modified", "additions": 3, "deletions": 1, "patch": "@@"},
             {"filename": "gone.ts", "status": "added", "additions": 7, "deletions": 0, "patch": "@@"}
@@ -607,7 +607,7 @@ async fn without_the_folder_github_tells_through_gh() {
     assert_eq!(
         files,
         [
-            ("README.md", FileStatus::Changed, Some(2), Some(3)),
+            ("README.md", FileStatus::Changed, None, None),
             ("courier/a b.ts", FileStatus::Added, Some(5), Some(0)),
             ("gone.ts", FileStatus::Removed, Some(0), Some(7)),
             ("shop/logo.png", FileStatus::Changed, None, None),
@@ -647,6 +647,115 @@ async fn without_the_folder_github_tells_through_gh() {
     assert!(e.fix.unwrap().contains("HTTP 404"));
 }
 
+/// GitHub lists the oldest commits first, a hundred a page: the newest are told, whatever how many there are.
+#[tokio::test]
+async fn the_newest_commits_of_a_long_comparison_are_told() {
+    let w = world().await;
+    let gh = FakeGh::of(&w).await;
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    w.versions(&a, &b).await;
+    let one = |n: usize| json!({"sha": format!("{n:040x}"), "commit": {"message": format!("Commit {n}"), "author": {"name": "Ana"}, "committer": {"date": "2026-12-23T10:00:00Z"}}});
+    gh.file(&a, "worker-compose.yaml", PLAIN, COMPOSE);
+    gh.file(&b, "worker-compose.yaml", PLAIN, COMPOSE);
+    for (total, cut) in [
+        (100, false),
+        (101, false),
+        (200, false),
+        (201, true),
+        (730, true),
+    ] {
+        let route = format!("repos/acme/courier/compare/{a}...{b}?per_page=100");
+        for (n, page) in (1..=total).collect::<Vec<usize>>().chunks(100).enumerate() {
+            let commits: Vec<_> = page.iter().map(|n| one(*n)).collect();
+            let files = match n {
+                0 => {
+                    json!([{"filename": "README.md", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@"}])
+                }
+                _ => json!([]),
+            };
+            let answer =
+                json!({"behind_by": 0, "total_commits": total, "commits": commits, "files": files});
+            let route = match n {
+                0 => route.clone(),
+                _ => format!("{route}&page={}", n + 1),
+            };
+            gh.put(&route, answer.to_string());
+        }
+        let told = w.changes(A, B).await.unwrap();
+        assert_eq!(told.cut, cut, "{total}");
+        assert_eq!(told.files.len(), 1);
+        let messages: Vec<_> = told.commits.iter().map(|c| c.message.clone()).collect();
+        let newest = (1..=total).rev().take(200);
+        let want: Vec<_> = newest.map(|n| format!("Commit {n}")).collect();
+        assert_eq!(messages, want, "{total}");
+    }
+}
+
+/// What both versions changed since they parted is told by what each has now, not by the two changes.
+#[tokio::test]
+async fn a_file_both_versions_changed_is_compared_as_each_has_it() {
+    let w = world().await;
+    let gh = FakeGh::of(&w).await;
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    w.versions(&a, &b).await;
+    let file = |path: &str, status: &str, sha: &str, from: Option<&str>| json!({"filename": path, "status": status, "sha": sha, "previous_filename": from, "additions": 3, "deletions": 1, "patch": "@@"});
+    let put = |from: &str, to: &str, files: Vec<Value>| {
+        let route = format!("repos/acme/courier/compare/{from}...{to}?per_page=100");
+        let answer = json!({"behind_by": 1, "total_commits": 0, "commits": [], "files": files});
+        gh.put(&route, answer.to_string());
+    };
+    put(
+        &a,
+        &b,
+        vec![
+            file("both-the-same.ts", "modified", "1", None),
+            file("both-new-the-same.ts", "added", "1", None),
+            file("both-gone.ts", "removed", "1", None),
+            file("both-moved.ts", "renamed", "1", Some("moved-from.ts")),
+            file("apart.ts", "modified", "1", None),
+            file("gone-here.ts", "removed", "1", None),
+            file("gone-there.ts", "modified", "1", None),
+            file("moved-here.ts", "renamed", "1", Some("changed-there.ts")),
+            file("only-here.ts", "added", "1", None),
+        ],
+    );
+    put(
+        &b,
+        &a,
+        vec![
+            file("both-the-same.ts", "modified", "1", None),
+            file("both-new-the-same.ts", "added", "1", None),
+            file("both-gone.ts", "removed", "1", None),
+            file("both-moved.ts", "renamed", "1", Some("moved-from.ts")),
+            file("apart.ts", "modified", "2", None),
+            file("gone-here.ts", "modified", "2", None),
+            file("gone-there.ts", "removed", "2", None),
+            file("changed-there.ts", "modified", "2", None),
+            file("only-there.ts", "added", "2", None),
+        ],
+    );
+    gh.file(&a, "worker-compose.yaml", PLAIN, COMPOSE);
+    gh.file(&b, "worker-compose.yaml", PLAIN, COMPOSE);
+    let told = w.changes(A, B).await.unwrap();
+    let files: Vec<_> = told
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status, f.added, f.removed))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("apart.ts", FileStatus::Changed, None, None),
+            ("changed-there.ts", FileStatus::Removed, None, None),
+            ("gone-here.ts", FileStatus::Removed, None, None),
+            ("gone-there.ts", FileStatus::Added, None, None),
+            ("moved-here.ts", FileStatus::Added, None, None),
+            ("only-here.ts", FileStatus::Added, Some(3), Some(1)),
+            ("only-there.ts", FileStatus::Removed, Some(1), Some(3)),
+        ]
+    );
+}
+
 /// A folder cloned in part tells less than what changed, so GitHub is asked.
 #[tokio::test]
 async fn a_shallow_folder_is_not_trusted() {
@@ -667,7 +776,7 @@ async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
     let (a, b) = ("a".repeat(40), "b".repeat(40));
     w.versions(&a, &b).await;
     gh.put(
-        &format!("repos/acme/courier/compare/{a}...{b}?per_page=250"),
+        &format!("repos/acme/courier/compare/{a}...{b}?per_page=100"),
         json!({"behind_by": 0, "total_commits": 0, "commits": [], "files": []}).to_string(),
     );
     for commit in [&a, &b] {
@@ -1017,6 +1126,54 @@ async fn a_secret_in_a_commit_is_hidden_by_its_look() {
             "{}",
             commits[0].message
         );
+    }
+}
+
+/// How many were hidden is told of what is answered: not of what is after it, nor of what the file says already.
+#[tokio::test]
+async fn what_is_hidden_is_counted_where_it_is_shown() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let secret = "const apiKey = \"Zx81qmLeRcPa57Vb\";\n";
+    let own = "// api_key=[redacted] here\n";
+    let fill = |to: usize| "// the van\n".repeat(to / 11);
+    let key = "const k = `-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----`;\n";
+    let files = [
+        (
+            "after.ts",
+            format!("{secret}{}{}", fill(200 << 10), own.repeat(9)),
+            1,
+        ),
+        (
+            "own.ts",
+            format!("{own}{secret}{own}{secret}{}", fill(100)),
+            2,
+        ),
+        (
+            "both.ts",
+            format!("{own}{key}{own}{}{}", fill(200 << 10), secret.repeat(9)),
+            1,
+        ),
+        ("none.ts", format!("{own}{own}{}{own}", fill(200 << 10)), 0),
+    ];
+    files
+        .iter()
+        .for_each(|(name, ..)| write(root, name, "one\n"));
+    let a = commit(root, "a");
+    files
+        .iter()
+        .for_each(|(name, text, _)| write(root, name, text));
+    let b = commit(root, "b");
+    w.versions(&a, &b).await;
+    for (name, text, hidden) in &files {
+        let told = w.file(name).await.unwrap().to;
+        assert_eq!(
+            told.hidden,
+            *hidden,
+            "{name}: {}",
+            &told.text.unwrap()[..80]
+        );
+        assert_eq!(told.cut, text.len() > 200 << 10, "{name}");
     }
 }
 

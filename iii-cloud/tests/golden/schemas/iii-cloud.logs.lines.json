@@ -199,7 +199,7 @@
             "type": "null"
           }
         ],
-        "description": "Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there."
+        "description": "Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there. Without one, what is older can't be looked through."
       },
       "cursor": {
         "description": "Set when there may be older ones: send it for them.",
