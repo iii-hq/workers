@@ -43,6 +43,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const AS_JSON: &str = "(it, most) => { const text = JSON.stringify(it) ?? 'null'; \
      return new TextEncoder().encode(text).length > most ? null : text }";
 
+/// How the error of a command that Chromium refused starts, and how long the
+/// event that says why (the page went elsewhere, or crashed) may take.
+const REFUSED: &str = "drawing the page failed: ";
+const GRACE: Duration = Duration::from_secs(1);
 /// How much of a picture's base64 is read for its size.
 const HEAD_CHARS: usize = 64 * 1024;
 /// Name of the world the worker's scripts run in.
@@ -81,7 +85,7 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
         life: watch::Sender::new(Life::Waiting),
     };
     let life = page.life.subscribe();
-    let work = work(browser, context, &session, job, life);
+    let work = work(browser, context, target, &session, job, life);
     tokio::pin!(work);
     let drawn = loop {
         tokio::select! {
@@ -97,11 +101,16 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
             drawn = &mut work => break drawn,
         }
     };
-    // What the page said until then: an error of its script, or that it went,
-    // which is why the work failed.
+    // What the page said until then: an error of its script, say. Chromium
+    // refuses a command to a page that went before it tells that it did.
+    let more = match &drawn {
+        Err(why) if why.starts_with(REFUSED) => GRACE,
+        _ => Duration::ZERO,
+    };
+    let until = tokio::time::Instant::now() + more;
     for _ in 0..MAX_LATE_EVENTS {
-        match events.recv().now_or_never() {
-            Some(Ok(event)) => page.hear(event)?,
+        match tokio::time::timeout_at(until, events.recv()).await {
+            Ok(Ok(event)) => page.hear(event)?,
             _ => break,
         }
     }
@@ -148,8 +157,6 @@ impl Page<'_> {
                 }
                 if self.served {
                     self.life.send_replace(Life::Arrived);
-                    // Nowhere to go back to: it came from an empty page.
-                    self.say("Page.resetNavigationHistory", json!({}))?;
                 }
             }
             "Inspector.targetCrashed" => {
@@ -252,7 +259,7 @@ fn failed(error: CdpError) -> String {
         {
             too_heavy()
         }
-        error => format!("drawing the page failed: {error}"),
+        error => format!("{REFUSED}{error}"),
     }
 }
 
@@ -266,6 +273,7 @@ fn too_heavy() -> String {
 async fn work(
     browser: &Sealed,
     context: &str,
+    target: &str,
     session: &CdpSession,
     job: &Job,
     mut life: watch::Receiver<Life>,
@@ -326,17 +334,21 @@ async fn work(
         ),
     )?;
 
-    let gone = call("Page.navigate", json!({ "url": PAGE_URL })).await?;
-    if let Some(why) = gone["errorText"].as_str().filter(|why| !why.is_empty()) {
-        return Err(format!("drawing the page failed: {why}"));
-    }
+    // In the empty page's place, not after it: the document has nowhere to go
+    // back to.
+    call(
+        "Runtime.evaluate",
+        json!({ "expression": format!("location.replace('{PAGE_URL}')") }),
+    )
+    .await?;
     life.wait_for(|life| *life == Life::Arrived)
         .await
         .map_err(|_| failed(CdpError::Closed))?;
 
     let world = call(
         "Page.createIsolatedWorld",
-        json!({ "frameId": gone["frameId"], "worldName": WORLD }),
+        // The main frame has its target's id.
+        json!({ "frameId": target, "worldName": WORLD }),
     )
     .await?["executionContextId"]
         .clone();
@@ -354,21 +366,21 @@ async fn work(
                 }),
             )
             .await?;
-            match thrown(&answer) {
+            Ok::<_, String>(match thrown(&answer) {
                 Some(why) => Err(why),
                 None => Ok(answer["result"]["value"].clone()),
-            }
+            })
         }
     };
     run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
-        .await
-        .map_err(|why| format!("drawing the page failed: {why}"))?;
+        .await?
+        .map_err(|why| format!("{REFUSED}{why}"))?;
     if job.wait_ms > 0 {
         tokio::time::sleep(Duration::from_millis(job.wait_ms)).await;
     }
     run(SETTLE, json!([]))
-        .await
-        .map_err(|why| format!("drawing the page failed: {why}"))?;
+        .await?
+        .map_err(|why| format!("{REFUSED}{why}"))?;
 
     let measured = match &job.measure {
         None => None,
@@ -388,7 +400,7 @@ async fn work(
                 None => json!({ "value": found["value"] }),
             };
             let text = run(AS_JSON, json!([it, { "value": MAX_MEASURED_BYTES }]))
-                .await
+                .await?
                 .map_err(|why| format!("measure_failed: {why}"))?;
             let text = text.as_str().ok_or_else(|| {
                 format!(

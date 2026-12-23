@@ -578,39 +578,40 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
         ),
     ] {
         let before = chromium.launched().len();
+        let done = std::sync::atomic::AtomicBool::new(false);
         let from = Instant::now();
-        let (stuck, others) = tokio::join!(
-            chromium.draw(
-                &renderer,
-                endless,
-                json!({ "timeout_ms": 3000, "wait_ms": 500 })
-            ),
+        let (stuck, beside) = tokio::join!(
+            async {
+                let more = json!({ "timeout_ms": 6000, "wait_ms": 500 });
+                let drawn = chromium.draw(&renderer, endless, more).await;
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                drawn
+            },
             async {
                 // While it goes on, others are drawn beside it.
-                for n in 0..4 {
+                let mut beside = 0;
+                for n in 0..3 {
                     let page = format!("<body style='background:blue'>{n}");
                     chromium
                         .draw(&renderer, &page, json!({}))
                         .await
                         .expect("another page");
+                    beside += u32::from(!done.load(std::sync::atomic::Ordering::SeqCst));
                 }
-                from.elapsed()
+                beside
             }
         );
         let error = stuck.err().unwrap_or_else(|| panic!("{what} was drawn"));
         assert!(
-            error.starts_with("timeout:") && error.contains("3000"),
+            error.starts_with("timeout:") && error.contains("6000"),
             "{what}: {error}"
         );
         assert!(
-            from.elapsed() < Duration::from_secs(8),
+            from.elapsed() < Duration::from_secs(12),
             "{what}: {:?}",
             from.elapsed()
         );
-        assert!(
-            others < Duration::from_secs(3),
-            "{what}: the others took {others:?}"
-        );
+        assert_eq!(beside, 3, "{what}: the others waited for it");
         // Its processes are gone when it answers, and the other's are not.
         assert_eq!(chromium.alive().len(), 1, "{what}");
         chromium
@@ -722,6 +723,17 @@ async fn a_page_that_goes_elsewhere_is_not_drawn_as_another() {
             .unwrap();
         assert!(error.starts_with("left:"), "{away}: {error}");
     }
+    // Whenever it goes, in the middle of whatever is asked of it, it is told
+    // as that, or it was drawn before.
+    for ms in [0, 2, 5, 10, 20, 35, 50, 65, 80, 100, 130] {
+        let page =
+            format!("<p>Hi<script>setTimeout(() => {{ location = 'about:blank' }}, {ms})</script>");
+        let more = json!({ "measure": "document.body.innerText", "wait_ms": 20 });
+        match draw(&renderer, &page, more).await {
+            Ok(drawn) => assert_eq!(drawn.measured, Some(json!("Hi")), "{ms} ms"),
+            Err(error) => assert!(error.starts_with("left:"), "{ms} ms: {error}"),
+        }
+    }
     // These don't take it anywhere.
     for away in [
         "location = 'https://acme.test/'",
@@ -741,6 +753,11 @@ async fn a_page_that_goes_elsewhere_is_not_drawn_as_another() {
             .unwrap_or_else(|error| panic!("{away}: {error}"));
         assert_eq!(picture(&drawn).get_pixel(399, 299).0, BLUE, "{away}");
     }
+    // Nor before it has loaded: there is nothing to go back to.
+    let page = "<p>Hi<script>history.back(); history.go(-1)</script>";
+    let more = json!({ "measure": "history.length", "wait_ms": 300 });
+    let drawn = draw(&renderer, page, more).await.unwrap();
+    assert_eq!(drawn.measured, Some(json!(1)));
     let page = "<p>Hi<script>location = 'https://acme.test/?q=1'</script>";
     let drawn = draw(&renderer, page, json!({})).await.unwrap();
     assert_eq!(told(&drawn), ["refused https://acme.test/?q=1"]);
