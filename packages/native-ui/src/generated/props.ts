@@ -38,10 +38,13 @@ import type {
   Axis,
   BadgeVariant,
   BarStack,
+  BlocksSize,
   BoxAlign,
   ButtonKind,
+  CanvasMode,
   ChartKind,
   ChipTone,
+  CompareMode,
   CountdownKind,
   CrossAlign,
   Curve,
@@ -58,6 +61,7 @@ import type {
   MainArrange,
   Overflow,
   PickerKind,
+  PinState,
   RemoteMode,
   SnapAlign,
   StatChart,
@@ -702,6 +706,16 @@ export interface WaveformProps extends CommonProps {
   onSelect?: (fraction: number) => void
 }
 
+/** Blocks (79). Catalogue 7: a block for each thing, done, being done and to come: the screens of a round, a drawing as it goes. In one row, in the array's order from the start side, with corners of 2 dp (line) or 4 dp (tile). It takes no touch: put it in a Card or a row. Good in a widget and in a List template. */
+export interface BlocksProps extends CommonProps {
+  /** Required: what a screen reader says for all of it (3 of 6 screens are drawn). */
+  label?: Prop<string>
+  /** [{state?, w?, hue?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the muted ink. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays muted. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. */
+  items?: Prop<JsonValue>
+  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. */
+  size?: Prop<BlocksSize>
+}
+
 /** Countdown (80). Catalogue 5: the time left until a moment, counted by the host (timeAndData.clock). left = max(0, until - now), in whole seconds rounded up, so it shows zero exactly when the moment comes, and stays there. A screen reader says the time left in words (3 minutes 12 seconds) when it gets to the node, and never announces each second. */
 export interface CountdownProps extends CommonProps {
   /** The moment, in epoch ms; null draws nothing and takes no space (as Timestamp.at). */
@@ -838,6 +852,16 @@ export interface FlowProps extends CommonProps {
   onSelect?: (id: string) => void
 }
 
+/** Pin (88). Catalogue 7: a note's number as a Canvas draws it (surface.pin), beside the note's words in a list: 24 dp across. It takes no touch: the row does. A screen reader says the number and the state in words, or a11yLabel. */
+export interface PinProps extends CommonProps {
+  /** The number, 1 to 999; null = none. */
+  n?: Prop<number>
+  /** draft: a ring, a note not sent. waiting: a dashed ring. doing: an arc that goes round. done: full, with a check. */
+  state?: Prop<PinState>
+  /** Not none: this colour in place of the ink. */
+  hue?: Prop<Hue>
+}
+
 /** Page (40). */
 export interface PageProps extends CommonProps {
   title?: Prop<string>
@@ -946,7 +970,7 @@ export interface VideoProps extends CommonProps {
   onReady?: (item?: any) => void
 }
 
-/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed), where on some devices the person can tap and not type. It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. How many live at once in the whole app: six in view (one more shows its label and Show, and a press on that gives it the room of the one that has been in view longest) and up to two out of view, the last two seen: a third gives back the first of them, a host may let them go after a minute, and one let go of opens again as new. So a page keeps nothing that matters only in itself. Out of sight it is silent, whatever its script starts, Web Audio too, and what sounded goes on when it is back; there is no speechSynthesis on any device, and on an iPhone or an iPad a frame inside the page has no Web Audio at all. Its history is its own: pushState and replaceState keep their state, also with an address that changes the query or the place in the page (?tab=2, #costs; another path isn't promised), and back and forward go along them and those places. On an iPhone or an iPad location stays about:blank all the same: a page reads where it is from history.state. */
+/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed), where on some devices the person can tap and not type. It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. How many live at once in the whole app: six in view (one more shows its label and Show, and a press on that gives it the room of the one that has been in view longest) and up to two out of view, the last two seen: a third gives back the first of them, a host may let them go after a minute, and one let go of opens again as new. So a page keeps nothing that matters only in itself. Out of sight it is silent, whatever its script starts, Web Audio too, and what sounded goes on when it is back; there is no speechSynthesis on any device, and on an iPhone or an iPad a frame inside the page has no Web Audio at all. Its history is its own: pushState and replaceState keep their state, also with an address that changes the query or the place in the page (?tab=2, #costs; another path isn't promised), and back and forward go along them and those places. On an iPhone or an iPad location stays about:blank all the same: a page reads where it is from history.state. Catalogue 7: page gives it a width of its own, whatever the box's. */
 export interface HtmlViewProps extends CommonProps {
   /** The page, whole, at most limits.maxHtmlChars, counted as JavaScript's length; more is too_big. A new value loads it again. */
   html?: Prop<string>
@@ -954,7 +978,84 @@ export interface HtmlViewProps extends CommonProps {
   src?: Prop<HostFile>
   /** Required: what it is, for a screen reader. */
   label?: Prop<string>
+  /** Catalogue 7: {w, h?, radius?}: the size the page is laid out at, in dp, whatever the box's; it is drawn as large as lets all of it be in the box, never larger than its size (surface.page). null = as wide as the box. */
+  page?: Prop<JsonValue>
+  /** Catalogue 7: {min, max, stops?: [{w, h?, label}]}: a handle at each side of the page, with which the person changes its width (surface.resize). Ignored without page and in a widget. */
+  resize?: Prop<JsonValue>
+  /** Catalogue 7, with page: where a foldable bends, a soft shadow down the page's middle, 24 dp wide, black at 9 % in its middle and nothing at its sides; it takes no touch. A host that can't draw over its web view draws in its place two lines, 2 dp wide and 8 tall, in the faint tone, right over the page and right under it, at its middle. */
+  fold?: Prop<boolean>
+  /** Catalogue 7: a picture of the page (media.file), drawn in its place until its first frame: as wide as the page is drawn, from its top, cut at its bottom. A cover that fails, or a page that does, leaves the box as without one. */
+  cover?: Prop<JsonValue>
   onLink?: (href: string) => void
   onError?: (message: string) => void
   onReady?: (item?: any) => void
+  onFrame?: (w: number, h: number, scale: number) => void
+  onEnd?: (w: number, h: number) => void
+}
+
+/** Canvas (67). Catalogue 7: a surface with pictures at their places, that the person moves and enlarges: the screens an agent draws, a library of them, a table to pick from. The script gives the boards and hears what was tapped; the camera, the gestures, which file of a picture is fetched and when, and the page that plays are the host's (surface). It takes the size its parent gives (weight, height; 400 dp with neither) and draws no ground of its own: the page's shows. For a screen reader: surface.reader. In a widget and in a List template: its label, nothing else. */
+export interface CanvasProps extends CommonProps {
+  /** Required: what the surface holds, for a screen reader (Checkout, 8 screens). */
+  label?: Prop<string>
+  /** [{id, x, y, w, h, title?, playable?, files?, state?, dim?, radius?, a11y?}], at most limits.maxCanvasBoards. x, y, w, h: its place and size in units (surface.world). title: over it (surface.words). playable: true draws a small play sign before the title. files: [{w, fn, payload?, key?}], its picture at several widths in px, from which the host takes the one it needs (surface.pictures). state: a name of enums.boardState, missing or unknown = ready. ready: its picture. planned: a dashed outline, for one not drawn yet, or not there at the time shown, or without the words looked for. drawing: diagonal lines that move over the picture it has, or over nothing. dim: true draws it at a quarter of its ink. radius: its corners, in units (default 24), never more than 10 dp on the screen. All these: surface.look. a11y: what a screen reader says for it; missing = the title. */
+  boards?: Prop<JsonValue>
+  /** [{id, x, y, text, detail?, role?, hue?, place?, minZoom?}], at most limits.maxCanvasLabels: words at a place in the world, always at their own size on the screen (surface.words): the name of a section over its boards, a canvas's name under them. */
+  labels?: Prop<JsonValue>
+  /** [{id, board, x, y, n?, state?, hue?, active?, a11y?}], at most limits.maxCanvasPins: a note's number at a place of a board (x and y fractions of it), always at its own size on the screen (surface.pin). state: a name of enums.pinState. */
+  pins?: Prop<JsonValue>
+  /** A board's id, or an array of ids: the outline (surface.look), and what bar stands by. Several share one outline, as a canvas of a library does. Ids that aren't there are ignored; null, or none there = none. */
+  selected?: Prop<JsonValue>
+  /** browse. point: to say where: a crosshair for a pointer, and every tap at once, with no double tap; everything still moves (surface.press). still: a table that doesn't move, for a few boards in a page that scrolls: taps and keys as ever, no drag, wheel, pinch, double tap nor map (surface.moving). */
+  mode?: Prop<CanvasMode>
+  /** Where to go: {all: true}, {boards: [ids]}, {x, y, w, h} in units, each with pad? in dp, or {by: n}, n times larger around the middle (surface.view). Every set is a request, also one with the value it had. null asks for nothing; a new node with none shows all. */
+  view?: Prop<JsonValue>
+  /** {top?, end?, bottom?, start?} in dp, missing or not above 0 = 0: the room at each side that something the script draws over the surface takes. What is left is the free area, in which everything is placed (surface.camera). The boards are drawn under it all the same. */
+  inset?: Prop<JsonValue>
+  /** {board, src, page?}: the live page of a board, in its place while the surface rests (surface.playing). src as HtmlView.src, page as HtmlView.page without radius. null = none, and the page is gone. */
+  playing?: Prop<JsonValue>
+  /** {board, x?, y?, label}: the agent at work, at a place of a board (fractions of it, missing = 0.5): an arrow 22 dp tall with its tip there, in the ink with an edge of the ground's colour, and label (its name, at most 40 characters) beside its foot on a small chip, the ink as its fill. Always at that size. A new place: it slides there in 600 ms, starting and ending slowly; with reduced motion it jumps. It takes no tap. Not drawn when the board isn't there, or plays. */
+  cursor?: Prop<JsonValue>
+  /** The small copy of the whole surface at the bottom, while not all of it is in view (surface.map). */
+  map?: Prop<boolean>
+  onPress?: (board: string | null, x: number, y: number) => void
+  onLongPress?: (board: string | null, x: number, y: number) => void
+  onSelect?: (id: string) => void
+  onOpen?: (pin: string) => void
+  onRegion?: (x: number, y: number, w: number, h: number, zoom: number) => void
+  onLink?: (href: string) => void
+  onDismiss?: (item?: any) => void
+  onReady?: (item?: any) => void
+  onError?: (message: string) => void
+  /** What can be done with the selected board, in one row of small buttons that the host keeps by it (surface.bar). */
+  bar?: JSX.Element
+  /** Slot 0 (`bar`). */
+  children?: JSX.Element
+}
+
+/** Compare (68). Catalogue 7: before and after of one picture, in one frame. Each is as wide as the frame, from its top; what goes past the frame's bottom is cut, and under a shorter one the ground shows. The frame has the shape of the after once it is known, else of the before, else aspect; it is as wide as its box and as tall as that shape asks, or, with a height given too, by fit. Each picture is a media.file (at most limits.maxPictureBytes and 8,192 px a side), with a still box in the faint fill until it is there and media.failure in its place when it can't be shown; when one changes the old one stays until the new one is there. In a widget: the after with its label, whatever mode says. In a List template: the after alone. A screen reader: in wipe a slider named label, whose value is the two labels with what is seen of each (Before 50 %, Now 50 %; missing = before and now, in env.locale); in side and fold two pictures, each with label and its own name; in hold the after, with an action that shows the before and one that goes back. */
+export interface CompareProps extends CommonProps {
+  /** Required: what the two pictures show, for a screen reader. */
+  label?: Prop<string>
+  /** The picture as it was (media.file). */
+  before?: Prop<JsonValue>
+  /** The picture as it is (media.file). */
+  after?: Prop<JsonValue>
+  /** The before's name (Before, round 3). wipe and hold: on a small chip at the bottom of its side, 12 dp from the edges, #0A0A0A with white words in both themes, not drawn while its side is narrower than the chip and 24 dp. side and fold: in small over the picture, 10 dp from it, muted. */
+  beforeLabel?: Prop<string>
+  /** The after's name: as beforeLabel, over the picture in the ink. */
+  afterLabel?: Prop<string>
+  /** Width over height, for the room it takes before a picture is there; null = 1. The pictures' own always wins. */
+  aspect?: Prop<number>
+  /** wipe: one over the other, cut at a line: the before on its start side, the after on its end side. The line is 2 dp of #0A0A0A with a round 44 dp knob in its middle, of the same with a white ring and two arrows, whole inside the frame. A drag sideways from anywhere in the frame moves it, and a tap brings it there in 200 ms; a drag up or down belongs to what holds the Compare. side: one beside the other, the before first, 48 dp apart (16 in a box under 600 dp wide), each in half of what is left. hold: only the after, and the before while it is pressed: at once with a mouse, after 150 ms with a finger, so that a drag still scrolls; Space or Enter held too. */
+  mode?: Prop<CompareMode>
+  /** wipe: where the line is, 0..1 of the frame from the start side. A new value brings it there in 200 ms; until one comes, where the person left it stays. The arrow keys move it by 0.05, Home and End to the sides. */
+  at?: Prop<number>
+  /** True: while env.posture is book and the hinge (env.hinge) is inside the Compare's width, the hinge is the line, whatever mode says: the before alone on the page at the start, the after alone on the one at the end, each as in side in the middle of its page, 16 dp from the hinge at least. In any other posture, mode. */
+  fold?: Prop<boolean>
+  /** With a height given: contain: the frame as large as fits the box, in its middle. cover: the frame is the box itself, the pictures as wide as it and cut at the bottom (or, where they would end before it, as tall as it and cut evenly at the sides): the top of a phone's screen in a low frame. */
+  fit?: Prop<ImageFit>
+  /** The corners of the frame, or of each picture where they stand apart. */
+  radius?: Prop<number>
+  /** [{x, y, n?, state?, hue?, active?, side?}], at most limits.maxCanvasPins: the notes that asked for the change, at their places in fractions of a picture, as a Canvas draws them (surface.pin). side: before (missing too) or after. They are cut with their picture, are no buttons, and a screen reader skips them. */
+  pins?: Prop<JsonValue>
 }
