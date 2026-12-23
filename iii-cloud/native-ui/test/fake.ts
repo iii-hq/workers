@@ -48,6 +48,9 @@ afterEach(() => {
   expect([...new Set(wrong.splice(0))]).toEqual([])
 })
 
+/** An export's link, and what a resource holds: all of `data` but what it is made of. */
+const PERSONS_DATA =
+  /\/resources\/[^/]+\/(exports\/[^/]+\/download|data\/(?!(session|tables|table|topics|topic)$)[^/]+)/
 const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
 export const FOLD = { windowClass: 'wide', width: 851, height: 900 } as const
 export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
@@ -106,6 +109,11 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
           const schema = golden(fn)
           const sent = JSON.parse(JSON.stringify(payload ?? {}))
           if (schema) wrong.push(...misfits(sent, schema.request_schema, true).map((m) => `${fn} is asked: ${m}`))
+          // As the worker does: an agent reads here too, so what people keep is not for this function.
+          if (fn === 'iii-cloud::api' && PERSONS_DATA.test(String(sent.path))) {
+            wrong.push(`${fn} is asked for people’s data: ${sent.path}`)
+            throw new HostError('PERSONS_DATA', 'A person opens it on the iii cloud screen.')
+          }
           const said = (w.more[fn] ?? say)(payload as Json, host)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'The engine didn’t answer in time')
           if (said instanceof Promise) return said
