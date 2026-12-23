@@ -34,6 +34,7 @@ import {
   TextField,
   Timestamp,
   type Tone,
+  untrack,
 } from '@iii-dev/native-ui'
 import {
   answerKey,
@@ -340,11 +341,19 @@ interface Answering {
   own: Accessor<readonly string[]>
   setOwn: Setter<readonly string[]>
 }
-export type Answers = (id: string, questions: readonly Question[]) => Answering
+export interface Answers {
+  (id: string, questions: readonly Question[]): Answering
+  /** The question that is being answered in words of one's own, where these are typed at the foot of the page. */
+  writing: Accessor<{ id: string; i: number } | null>
+  write: (one: { id: string; i: number } | null) => void
+}
+/** The keyboard takes half of a phone: what is typed stands right over it, at the foot of the page, and not in what scrolls. */
+export const atFoot = () => room() === 'phone' && !low()
 /** As `useDraft` for a value: the page's, so that an answer is still there when the page is turned. It goes with the page. */
 export function useAnswers(): Answers {
   const all = new Map<string, Answering>()
-  return (id, questions) => {
+  const [writing, setWriting] = createSignal<{ id: string; i: number } | null>(null)
+  const of = (id: string, questions: readonly Question[]): Answering => {
     const had = all.get(id)
     if (had) return had
     const [picked, setPicked] = createSignal<readonly (readonly string[])[]>(
@@ -357,6 +366,34 @@ export function useAnswers(): Answers {
     all.set(id, one)
     return one
   }
+  return Object.assign(of, { writing, write: (one: { id: string; i: number } | null) => void setWriting(one) })
+}
+
+const OWN = 'In your own words'
+/** An answer in words of one's own, at the foot of its page. What is sent, and what comes of it, stands in the card. */
+export function OwnWords(props: { answers: Answers }) {
+  const at = () => props.answers.writing()
+  const draft = () => props.answers(at()?.id ?? '', [])
+  return (
+    <Show when={at()}>
+      {(one) => (
+        <Column gap={10} padding={[12, 16]} testTag="own-words">
+          <TextField
+            testTag={`own:${one().i}`}
+            placeholder={OWN}
+            a11yLabel={OWN}
+            autofocus
+            lines={3}
+            value={draft().own()[one().i] ?? ''}
+            onChange={(text: string) => draft().setOwn((all) => all.map((x, k) => (k === one().i ? text : x)))}
+          />
+          <Button testTag="own-done" kind="outline" width={-1} onPress={() => props.answers.write(null)}>
+            Done
+          </Button>
+        </Column>
+      )}
+    </Show>
+  )
 }
 
 /** The card of its question. On its own page the question is over it, and here is only the answer. */
@@ -417,6 +454,7 @@ export function Ask(props: {
             brief={props.brief}
             onPicked={props.onPicked}
             draft={props.answers(id, ask()?.questions ?? [])}
+            answers={props.answers}
           />
         )}
       </Show>
@@ -434,7 +472,10 @@ function Questions(props: {
   brief?: boolean
   onPicked?: (label: string | null) => void
   draft: Answering
+  answers: Answers
 }) {
+  // Words for a question that is answered already go nowhere.
+  if (untrack(props.answers.writing)?.id !== props.id) props.answers.write(null)
   const { questions, picked, setPicked, own, setOwn } = props.draft
   const put = <T,>(all: readonly T[], i: number, v: T): T[] => all.map((x, k) => (k === i ? v : x))
   const toggle = (i: number, label: string, on: boolean) => {
@@ -520,13 +561,31 @@ function Questions(props: {
                 </Text>
               </Show>
               <Show when={!props.brief || !q.choices.length}>
-                <TextField
-                  testTag={`own:${i()}`}
-                  placeholder={q.choices.length ? 'Or in your own words' : 'In your own words'}
-                  lines={2}
-                  value={own()[i()]}
-                  onChange={(text: string) => setOwn((all) => put(all, i(), text))}
-                />
+                <Show
+                  when={!props.brief && atFoot()}
+                  fallback={
+                    <TextField
+                      testTag={`own:${i()}`}
+                      placeholder={q.choices.length ? 'Or in your own words' : OWN}
+                      lines={2}
+                      value={own()[i()]}
+                      onChange={(text: string) => setOwn((all) => put(all, i(), text))}
+                    />
+                  }
+                >
+                  <Text visible={!!own()[i()].trim()} testTag={`own-said:${i()}`}>
+                    {own()[i()].trim()}
+                  </Text>
+                  <Button
+                    testTag={`write:${i()}`}
+                    kind="outline"
+                    icon="pencil"
+                    width={-1}
+                    onPress={() => props.answers.write({ id: props.id, i: i() })}
+                  >
+                    {own()[i()].trim() ? 'Change your words' : q.choices.length ? 'Or in your own words' : OWN}
+                  </Button>
+                </Show>
               </Show>
             </Column>
           )

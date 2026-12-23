@@ -63,6 +63,12 @@ const there = (tag: string) => tagged(host, tag).length > 0
 const hold = (tag: string, ms?: number) => press(host, tag, ms)
 const said = () => host.toasts.map((t) => t.text)
 /** The options that look chosen. */
+/** An answer in words of one's own, as they are typed on a phone. */
+const own = async (i: number, text: string) => {
+  await host.press(`write:${i}`)
+  await host.type(`own:${i}`, text)
+  await host.press('own-done')
+}
 const chosen = () =>
   [0, 1, 2, 3, 4, 5].flatMap((k) =>
     host.prop(`choice:0:${k}`, 'selected') ? [host.prop(`choice:0:${k}`, 'text')] : [],
@@ -236,6 +242,7 @@ describe('its question', () => {
       '437 MiB at most, of 1,024 MiB',
       ...['6 h', '12 h', '1 day', '2 days', '3 days', '7 days'],
       '806 of the 812 routes people opened today are there.',
+      'Or in your own words',
       'Answer 1 day',
       'Then it deploys',
     ])
@@ -256,16 +263,18 @@ describe('its question', () => {
   it('shows no option as chosen once it is answered in one’s own words', async () => {
     await question()
     expect(chosen()).toEqual(['1 day'])
-    await host.type('own:0', 'Keep them for two days')
+    await own(0, 'Keep them for two days')
     expect(chosen()).toEqual([])
+    expect(read(host, 'own-said:0')).toEqual(['Keep them for two days'])
     expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
     await host.press('choice:0:1')
-    expect([chosen().length, host.prop('own:0', 'value')]).toEqual([1, ''])
+    expect([chosen().length, read(host, 'write:0')]).toEqual([1, ['Or in your own words']])
   })
   it('keeps what was answered so far, chosen or in one’s own words, whatever the page is turned into', async () => {
     await question({}, {}, { env: PHONE })
     await host.press('choice:0:4')
     await throughEvery(host, () => [chosen(), read(host, 'send-answer')])
+    await host.press('write:0')
     await host.type('own:0', 'Keep them for two days')
     await throughEvery(host, () => [chosen(), host.prop('own:0', 'value'), read(host, 'send-answer')])
     expect(chosen()).toEqual([])
@@ -334,7 +343,7 @@ describe('its question', () => {
   })
   it('takes my own words in place of the options', async () => {
     await question()
-    await host.type('own:0', '  36 hours ')
+    await own(0, '  36 hours ')
     expect(read(host, 'send-answer')).toEqual(['Answer in your words'])
     await host.press('send-answer')
     await host.tick(100)
@@ -359,7 +368,7 @@ describe('its question', () => {
     expect([host.prop('send-answer', 'enabled'), read(host, 'send-answer')]).toEqual([false, ['Answer']])
     await host.toggle('choice:1:0')
     await host.toggle('choice:1:1')
-    await host.type('own:2', 'Nobody knows')
+    await own(2, 'Nobody knows')
     expect([host.prop('send-answer', 'enabled') ?? true, read(host, 'send-answer')]).toEqual([
       true,
       ['Send your 3 answers'],
@@ -383,9 +392,33 @@ describe('its question', () => {
   })
   it('keeps what I typed while it is read again', async () => {
     await question()
+    await host.press('write:0')
     await host.type('own:0', '36 hours')
     await host.tick(12_000)
     expect(host.prop('own:0', 'value')).toBe('36 hours')
+  })
+  it('has the words I type right over the keyboard of a phone, at the foot of the page and in nothing that scrolls', async () => {
+    await question({}, {}, { env: PHONE })
+    expect([there('own:0'), there('foot')]).toEqual([false, true])
+    await host.press('write:0')
+    const inside = (n: Json, scrolled = false): boolean[] => {
+      const kids = Object.values((n.slots ?? {}) as Record<string, Json[]>).flat()
+      const here = (n.props as Json | undefined)?.testTag === 'own:0' ? [scrolled] : []
+      return [...here, ...kids.flatMap((k) => inside(k, scrolled || n.type === 'Scroll'))]
+    }
+    expect([host.tree()].flat().flatMap((n) => inside(n as unknown as Json))).toEqual([false])
+    expect([host.prop('own:0', 'autofocus'), there('foot')]).toEqual([true, false])
+    await host.type('own:0', '36 hours')
+    await host.press('own-done')
+    // What stops it is back, and what is sent stands in the card with what comes of it.
+    expect([there('own:0'), there('foot'), read(host, 'own-said:0')]).toEqual([false, true, ['36 hours']])
+    expect(read(host, 'write:0')).toEqual(['Change your words'])
+    await host.press('write:0')
+    expect(host.prop('own:0', 'value')).toBe('36 hours')
+    await host.press('own-done')
+    await host.press('send-answer')
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::agent::answer')[0].answers).toEqual([{ header: 'Routes', other: '36 hours' }])
   })
   it('leads to its chat where it can’t be read or answered here', async () => {
     const w = withHands(worker(mended(false)), () => [asking()])

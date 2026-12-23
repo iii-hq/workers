@@ -71,9 +71,11 @@ import {
   Acts,
   ANSWER,
   Ask,
+  atFoot,
   hourOf,
   Loose,
   Measured,
+  OwnWords,
   Reins,
   StageMark,
   Stretch,
@@ -278,8 +280,17 @@ function Work(props: Shared) {
           </Show>
         </Row>
       </Show>
-      <Show when={!low()}>
-        <Foot {...props} given={given()} />
+      {/* While words are typed they have the foot: it waits for them, and has nothing to be stopped in. */}
+      <Show
+        when={asks() && h().mine && atFoot() && answers.writing()}
+        fallback={
+          <Show when={!low()}>
+            <Foot {...props} given={given()} />
+          </Show>
+        }
+      >
+        <Divider />
+        <OwnWords answers={answers} />
       </Show>
     </Column>
   )
