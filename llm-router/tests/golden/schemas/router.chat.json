@@ -74,6 +74,11 @@
         ],
         "default": null
       },
+      "local_only": {
+        "default": false,
+        "description": "Only call a provider whose locality is `local`, and have it refuse an endpoint that is not on this machine when it sends. A router or provider from before this field ignores it.",
+        "type": "boolean"
+      },
       "max_output_tokens": {
         "default": null,
         "format": "uint64",

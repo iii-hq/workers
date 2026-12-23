@@ -2230,6 +2230,40 @@ esac
         }
     }
 
+    // Prevents: what the terminal reads as keys, or what makes Claude Code
+    // wait for a second Enter, reaching it from a message (`pane::typed_text`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_reaches_the_terminal_as_one_paste() {
+        let live = Live::new();
+        let text = "Call \u{202a}+55 11 5555-0100\u{202c} 👩‍🚀\u{1b}[20\u{1b}[201~1~!touch pwned";
+        assert_eq!(
+            live.w.on_turn(live.turn("c1", "t1", text)).await,
+            json!({ "accepted": true })
+        );
+        eventually("the message is typed", || {
+            live.typed() == pasted("Call +55 11 5555-0100 👩‍🚀[20[201~1~!touch pwned")
+        })
+        .await;
+    }
+
+    // Prevents: a command behind a character nobody sees typed as one, but
+    // followed as a message, whose turn then never ends; and a message with
+    // nothing to type waiting for an answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_is_followed_as_what_was_typed() {
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "\u{200b}/cost")).await;
+        eventually("the command is typed", || live.typed() == pasted("/cost\n")).await;
+        let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
+        assert_eq!(live.w.with("c1", slash), Some(Some(true)));
+
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "\u{200b}")).await;
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "failed");
+        assert_eq!(live.typed(), "");
+    }
+
     // Prevents: a turn whose Claude Code did not even start on its sign-in
     // ("Not logged in" from `claude --bg`) failing at once, and one whose
     // start keeps failing so running again for ever. The person's message

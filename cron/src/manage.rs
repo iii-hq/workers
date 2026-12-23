@@ -20,6 +20,7 @@ use crate::keeper::{
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
 use crate::reader::{self, SESSION_STAMP};
 use crate::schedules::{self, Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
+use crate::titles;
 use chrono_tz::Tz;
 
 pub const GET_FN: &str = "cron::schedules::get";
@@ -782,6 +783,7 @@ where
         id,
         RegisterFunction::new(|event: Event| Ok::<_, Error>(event))
             .description(description)
+            .metadata(titles::metadata(id))
             .private(),
     )
 }

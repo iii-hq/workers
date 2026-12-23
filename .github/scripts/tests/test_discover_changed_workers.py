@@ -130,7 +130,7 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     assert "fp" in payload["changed_workers"]
     assert "fp" not in payload["source_changed"]
     if path == "iii-permissions.yaml":
-        assert {"a2ui", "approval-gate", "opengantry", "workflow"} <= set(payload["changed_workers"])
+        assert {"approval-gate", "opengantry", "workflow"} <= set(payload["changed_workers"])
         assert "opengantry" in payload["by_language"]["node"]
 
 

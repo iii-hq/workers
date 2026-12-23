@@ -9,6 +9,7 @@ pub mod configuration;
 pub mod deadline;
 pub mod events;
 pub mod functions;
+pub mod html_render;
 pub mod judge;
 pub mod live;
 pub mod logging;

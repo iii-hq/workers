@@ -2,7 +2,7 @@
 
 [package]
 name = "tailscale"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 publish = false
 description = "Tailscale worker for iii — the tailscale CLI as tailscale::* functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, accounts, updates) and the tailnet's admin API, with an injected Console page"
@@ -16,6 +16,8 @@ name = "tailscale"
 path = "src/main.rs"
 
 [dependencies]
+# The token that lets a new key name other readers.
+iii-secrets-manager = { path = "../crates/secrets-manager" }
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 arc-swap = "1"

@@ -94,6 +94,23 @@ fn nothing_started(stack: &Stack) {
     assert!(stack.calls("cc::harness::turn").is_empty());
 }
 
+/// Another harness runs its own tools under the person's permissions: a
+/// session held to its folder starts no sub-agent there, approved or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_delegates_to_no_other_harness() {
+    let stack = stack().await;
+    let mut parent = parent("/work");
+    parent.options.metadata =
+        Some(json!({ "fs_scope": { "root": "/work", "boundary": "workspace" } }));
+    let args = task(json!({}));
+    let result =
+        crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &args, true).await;
+    let text = refusal(result);
+    assert!(text.contains("held to its folder"), "{text}");
+    assert!(text.contains("open a new chat"), "{text}");
+    nothing_started(&stack);
+}
+
 fn task(extra: Value) -> Value {
     let mut args = json!({
         "task": "fix the failing test", "harness": "cc", "model": "haiku",

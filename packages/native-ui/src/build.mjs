@@ -7,9 +7,9 @@
  *   (babel-preset-solid in universal mode against
  *   @iii-dev/native-ui/renderer, then @babel/preset-typescript);
  *   then the size limits of catalog.json (warn above 128 KiB, fail above
- *   256 KiB) and a smoke run in the test harness: the bundle evaluates
- *   without a DOM, sends `ready` with a `root` page within the load budget,
- *   and mounts `root` without an error.
+ *   256 KiB, or above the app's own `failBytes`) and a smoke run in the test
+ *   harness: the bundle evaluates without a DOM, sends `ready` with a `root`
+ *   page within the load budget, and mounts `root` without an error.
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -82,17 +82,37 @@ function esbuildOptions({ entry, ns, minify }) {
   }
 }
 
+/** Where a build fails: at the usual limit, or at the one a bigger app asks for, up to what the iii app takes. */
+function failLimit(failBytes = catalog.limits.bundleFailBytes) {
+  if (!Number.isInteger(failBytes) || failBytes <= 0) {
+    throw new Error(`failBytes must be a whole number of bytes above 0, got ${JSON.stringify(failBytes)}`)
+  }
+  if (failBytes > catalog.limits.maxBundleBytes) {
+    throw new Error(
+      `failBytes is ${kib(failBytes)}, above the ${kib(catalog.limits.maxBundleBytes)} the iii app takes (catalog.json limits.maxBundleBytes)`,
+    )
+  }
+  return failBytes
+}
+
 /** Size limits and the smoke run; throws with the reason when the bundle must not ship. */
-export async function checkBundle(source, { ns, smoke = true } = {}) {
+export async function checkBundle(source, { ns, smoke = true, failBytes } = {}) {
   const bytes = Buffer.byteLength(source, 'utf8')
   const warnings = []
-  if (bytes > catalog.limits.bundleFailBytes) {
+  const usual = catalog.limits.bundleFailBytes
+  const limit = failLimit(failBytes)
+  if (bytes > limit) {
     throw new Error(
-      `the bundle is ${kib(bytes)}, above the ${kib(catalog.limits.bundleFailBytes)} limit (catalog.json limits.bundleFailBytes)`,
+      `the bundle is ${kib(bytes)}, above the ${kib(limit)} limit (${failBytes === undefined ? 'catalog.json limits.bundleFailBytes' : "the build's failBytes"})`,
     )
   }
   if (bytes > catalog.limits.bundleWarnBytes) {
     warnings.push(`the bundle is ${kib(bytes)}, above ${kib(catalog.limits.bundleWarnBytes)} (limits.bundleWarnBytes)`)
+  }
+  if (bytes > usual) {
+    warnings.push(
+      `the bundle is ${kib(bytes)}, ${kib(bytes - usual)} over the usual ${kib(usual)} limit; this app's own is ${kib(limit)} (failBytes)`,
+    )
   }
   let ready = null
   if (smoke) {
@@ -133,7 +153,8 @@ export function widgetsFileOf(outfile) {
 }
 
 /**
- * Builds `entry` into `outfile`. Resolves with
+ * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
+ * really bigger than `limits.bundleFailBytes`. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
@@ -141,20 +162,30 @@ export function widgetsFileOf(outfile) {
  * the worker's descriptor (`NativeUi::widgets` in the Rust crate); without
  * widgets that file is removed.
  */
-export async function buildNativeUi({ entry, outfile, ns, minify = true, smoke = true, watch = false, log = console }) {
+export async function buildNativeUi({
+  entry,
+  outfile,
+  ns,
+  minify = true,
+  smoke = true,
+  failBytes,
+  watch = false,
+  log = console,
+}) {
   if (!entry || !outfile) throw new Error('buildNativeUi needs entry and outfile')
   if (typeof ns !== 'string' || !NS_PATTERN.test(ns)) {
     throw new Error(
       `buildNativeUi: ns must match ${NS_PATTERN} (the worker's function prefix), got ${JSON.stringify(ns)}`,
     )
   }
+  failLimit(failBytes)
   const target = resolve(outfile)
   const options = esbuildOptions({ entry: resolve(entry), ns, minify })
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
     const source = result.outputFiles[0].text
-    const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke })
+    const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes })
     await writeAtomic(target, source)
     const widgets = ready?.widgets ?? []
     let widgetsFile = null

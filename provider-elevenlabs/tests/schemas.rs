@@ -40,7 +40,10 @@ fn catalog_lists_all_functions_in_registration_order() {
         ids,
         vec![
             "provider::elevenlabs::transcribe",
+            "provider::elevenlabs::transcribe_live",
             "provider::elevenlabs::speak",
+            "provider::elevenlabs::voices",
+            "provider::elevenlabs::check",
             "provider::elevenlabs::refresh_models",
             "provider::elevenlabs::on_router_ready",
         ]

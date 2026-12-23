@@ -110,6 +110,7 @@ fn model_from_live(row: &Value) -> Option<Model> {
         // Subscription billing: no per-token pricing.
         pricing: None,
         speeds: curated::speed_tiers(id),
+        inputs: None,
         speech: None,
     })
 }

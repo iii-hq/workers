@@ -5,8 +5,8 @@ Formerly the `mcp` worker; renamed so its job is clear from its name.
 Model Context Protocol (MCP) server for the [iii engine](https://iii.dev), as a
 single Rust binary worker. It serves MCP 2025-06-18 over **Streamable HTTP**
 (`POST`, `GET` and `DELETE` on `/mcp`, through the `http` worker) and gives
-any MCP client (Claude Code, Codex, OpenCode, Cursor, ...) the whole engine
-through twelve tools:
+MCP clients (Claude Code, Codex, OpenCode, Cursor, ...) access to the engine
+through nine gateway tools by default:
 
 - **`iii_call`** calls any function by id;
 - **`iii_secret_store`** stores a credential in the
@@ -309,7 +309,7 @@ filters them itself (the iii Claude plugin does). Skills are also MCP resources 
 `iii://<id>`. Only loading a profile keeps a tool, because `activate` changes
 this server's session.
 
-The `initialize` instructions tell the agent, in this order, to:
+With all tools enabled, the `initialize` instructions tell the agent to:
 
 1. load the default profile with `iii_get_agent { activate: true }` (no id; it reads
    `directory::agents::get {"id": "default"}` from iii-directory) and
@@ -434,6 +434,35 @@ max_sessions: 16
 max_observers_per_session: 100
 max_buffered_observations: 500
 ```
+
+To offer only synchronous calls and server status, add these settings and
+restart the worker.
+
+```yaml
+tools: [iii_call, iii_status]
+allow_void: false
+```
+
+Omitting `tools` enables all nine tools. An empty list disables all gateway
+tools. Only enabled names appear in `tools/list` and the initial instructions.
+Calling a disabled tool returns the same error as calling an unknown one.
+By default `allow_void` is true. When false, the gateway omits `void` from
+the `iii_call` schema and rejects any top-level `void` argument before
+calling the engine. A field named `void` inside `payload` still belongs to
+the target function.
+
+If you enable observers, include `iii_unobserve` so clients can remove
+individual observers before the session ends. Include `iii_observations_poll`
+to read observations buffered by `iii_observe` without a target.
+
+Tool selection does not change MCP resources or function permissions.
+Keep rbac-proxy rules for the functions `iii_call` can reach, including
+calls that other tools would have made on the client's behalf.
+
+Unknown configuration keys and unknown or duplicate tool names stop startup.
+When upgrading, remove obsolete keys such as `hidden_prefixes`,
+`require_expose` and `max_buffered_events`. Replace `tools: functions` with
+an explicit list of gateway tool names or omit it to use the defaults.
 
 | Environment | Meaning |
 |---|---|

@@ -794,4 +794,14 @@ mod tests {
             Some("context prefix changed at wire row 2/3 (tool c1): orphan_replaced")
         );
     }
+
+    /// What the stream function declares it maps is what the wire carries:
+    /// text only, since an image becomes a marker (see
+    /// `llm_router::provider_scaffold::inputs`).
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages(), ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &wire, &[]);
+    }
 }

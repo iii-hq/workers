@@ -18,13 +18,14 @@ import {
   COMMON_PROPS,
   ENUMS,
   type EnumName,
-  LIMITS,
   OP,
   type PropSpec,
   SINCE,
   TYPES,
   type TypeSpec,
 } from '../generated/catalog'
+import { EVENT_PROPS } from '../generated/events'
+import * as LIMITS from '../generated/limits'
 import type { NodeRef } from '../types'
 import { dropLastEntry, ids, lastEntry, onFlush, push, schedule } from './wire'
 
@@ -61,8 +62,8 @@ export interface ListData {
   snapshot(): readonly unknown[]
   get(key: unknown): unknown
   detach(node: ElementNode): void
-  /** DataGrid: the rows as the host reads them (a List's depend on its templates). */
-  wire?(items: readonly unknown[]): unknown[]
+  /** DataGrid: sends its own rows, in place of the items. */
+  splice?(start: number, deleteCount: number, added: readonly unknown[]): void
 }
 
 export class ElementNode implements NodeRef {
@@ -177,7 +178,7 @@ export function slotContainer(node: ElementNode, slot: number): Container {
   return s
 }
 
-function ownerOf(container: Container): ElementNode {
+export function ownerOf(container: Container): ElementNode {
   return container.kind === SLOT ? container.owner : container
 }
 
@@ -244,10 +245,12 @@ export function insertChild(container: Container, child: Child, anchor?: Child |
 }
 
 function moveChild(container: Container, child: Child, anchor?: Child | null): void {
+  // Before itself is where it is, as in the DOM: Solid asks for it when two neighbours swap places.
+  if (anchor === child) return
   const list = container.children
   const from = wireIndex(list, child)
   list.splice(list.indexOf(child), 1)
-  let at = anchor && anchor !== child ? list.indexOf(anchor) : -1
+  let at = anchor ? list.indexOf(anchor) : -1
   if (at < 0) at = list.length
   list.splice(at, 0, child)
   if (child.kind !== ELEMENT) return
@@ -289,8 +292,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3])
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3])
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -482,7 +485,8 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
     case 'icon':
       return String(value)
     case 'strings':
-      return Array.isArray(value) ? value.map(String) : undefined
+      // An entry that is null (`Meter.tones`) is no name; "null" would be a word.
+      return Array.isArray(value) ? value.map((v) => String(v ?? '')) : undefined
     case 'padding':
       if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
       if (Array.isArray(value) && (value.length === 2 || value.length === 4)) return value.map((v) => Number(v) || 0)
@@ -508,8 +512,8 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     setProp(node, spec[0], encodeProp(spec, value, `${node.typeName}.${name}`))
     return
   }
-  const event = node.spec.events[name]
-  if (event !== undefined) {
+  const event = EVENT_PROPS[name]
+  if (event !== undefined && node.spec.events & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }

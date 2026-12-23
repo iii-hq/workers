@@ -184,11 +184,16 @@ impl Worker {
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
             s.delegated = saved.delegated;
-            s.steers = saved.steers;
+            s.steers = saved
+                .steers
+                .into_iter()
+                .map(crate::cli::steer::restored)
+                .collect();
             s.background = saved.background;
             s.background.restore(now_ms());
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
+            s.behind = saved.behind;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -384,6 +389,7 @@ impl Worker {
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
+                behind: crate::cli::behind::saved(s),
             });
         }
         SavedState { sessions }
@@ -732,6 +738,7 @@ impl Worker {
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
+                    config.engine_url.as_deref(),
                 )
             })
             // An agent's sub-agents start on their own copy (`delegated.rs`).
@@ -1084,6 +1091,20 @@ fn register_permissions(worker: &Arc<Worker>) {
 
 fn register_background(worker: &Arc<Worker>) {
     let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINAL_NEEDS_ID,
+        typed(
+            RegisterFunction::new(move |payload: Value| {
+                let request: surface::NeedsRequest = serde_json::from_value(payload)
+                    .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                Ok::<Value, Error>(w.needs_list(&request))
+            }),
+            surface::TERMINAL_NEEDS_ID,
+        )
+        .metadata(internal()),
+    );
+
     iii.register_function(
         surface::BACKGROUND_ON_CHANGED_ID,
         typed(
@@ -1214,6 +1235,7 @@ pub(crate) mod tests_support {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1224,7 +1246,9 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
-    /// (an answer with `__error` fails the call with it).
+    /// (an answer with `__error` fails the call with it; one with
+    /// `__wait_ms` comes that much later, and is then recorded as a call to
+    /// `<function>#answered`).
     pub fn reply(
         w: &Worker,
         function: &str,
@@ -1336,7 +1360,8 @@ mod tests {
         s.offset = before.len() as u64;
         for (entry, text) in [
             ("e1", Some("end with BANANA")),
-            ("e2", Some("taken while away")),
+            // With a joiner, as a version before this one saved it.
+            ("e2", Some("taken while away 👩\u{200d}🚀")),
             ("e3", None),
         ] {
             s.steers.push(crate::cli::sess::Steer {
@@ -1350,7 +1375,7 @@ mod tests {
         w.save_pending.store(true, Ordering::SeqCst);
         w.write_state();
         // While the worker is away, Claude Code takes one of them.
-        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away\",\"commandMode\":\"prompt\"}}\n";
+        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away 👩\u{200d}🚀\",\"commandMode\":\"prompt\"}}\n";
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
@@ -1384,6 +1409,22 @@ mod tests {
         });
         assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
         assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_settings_file_carries_the_engine_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            stream: false,
+            engine_url: Some("ws://127.0.0.1:2".into()),
+            ..worker(dir.path()).config.clone()
+        };
+        let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);
+        super::tests_support::record_calls(&w);
+        w.boot().await.unwrap();
+        let settings = std::fs::read(w.config.settings_file()).unwrap();
+        let settings: Value = serde_json::from_slice(&settings).unwrap();
+        assert_eq!(settings["env"]["III_URL"], "ws://127.0.0.1:2");
     }
 
     fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {

@@ -153,6 +153,16 @@ Remove only the `revision` key from the stored configuration before
 restarting, in the source that manages it (a compose file or
 `configuration::set`); saving any change in the form also drops it.
 
+## Privacy
+
+What the worker is asked about is the caller's content. It stays out of the
+engine's traces, whatever the worker's environment says: spans have names,
+times and errors, and neither the input nor the answer. The worker's log
+doesn't repeat it either; at `RUST_LOG=debug`, routing names an evaluation by
+its `id`, so keep private text out of ids. Spans recorded by the calling
+workers still include the content, unless they set
+`III_DISABLE_TRACE_PAYLOADS=1`.
+
 ## Routing (laya 0.4.35 `Router`)
 
 Routing is opt-in: preload `laya-multilingual` and turn on `auto_route`. It is

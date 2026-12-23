@@ -74,7 +74,8 @@ pub struct AppState {
     pub namespace: Option<String>,
     pub ui: Option<Arc<UiRegistry>>,
     /// Engine client used by `POST /probe` to resolve the HTTP worker's
-    /// address. `None` in unit tests, which do not mount `/probe`.
+    /// address, and by the `/ws` proxy to find the secrets worker's manager
+    /// token. `None` in unit tests, which do not mount `/probe`.
     pub iii: Option<Arc<IIIClient>>,
 }
 
@@ -100,6 +101,7 @@ impl FromRef<AppState> for proxy::ProxyConfig {
         Self {
             engine_url: state.engine_url.clone(),
             namespace: state.namespace.clone(),
+            iii: state.iii.clone(),
         }
     }
 }
@@ -158,6 +160,12 @@ pub fn router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
+        ))
+        // A browser may look up the host of every link on a page before
+        // anyone clicks it; a reply's link could spell out what it knows there.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::HeaderName::from_static("x-dns-prefetch-control"),
+            HeaderValue::from_static("off"),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_FRAME_OPTIONS,
@@ -733,6 +741,10 @@ mod tests {
             assert_eq!(
                 response.headers().get("referrer-policy"),
                 Some(&HeaderValue::from_static("no-referrer"))
+            );
+            assert_eq!(
+                response.headers().get("x-dns-prefetch-control"),
+                Some(&HeaderValue::from_static("off"))
             );
             assert_eq!(
                 response.headers().get("cross-origin-resource-policy"),

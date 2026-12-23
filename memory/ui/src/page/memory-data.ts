@@ -71,6 +71,62 @@ const recallSchema = z.object({
     .default([]),
 })
 
+const featureStatusSchema = z.object({
+  state: z.string(),
+  detail: z.string().optional(),
+  last_error: z.string().optional(),
+  backfill_error: z.string().optional(),
+})
+const providersSchema = z.object({
+  extraction: featureStatusSchema,
+  embeddings: featureStatusSchema,
+})
+
+/** What of memory does not run now, and why. `null`: everything does. */
+export interface MemoryNotice {
+  headline: string
+  detail: string
+}
+
+/**
+ * One notice for the page out of `memory::providers`. A feature turned off is
+ * the operator's choice and is not told.
+ */
+export function noticeFrom(reply: unknown): MemoryNotice | null {
+  const parsed = providersSchema.safeParse(reply)
+  if (!parsed.success) return null
+  const { extraction, embeddings } = parsed.data
+  const problem = (feature: z.infer<typeof featureStatusSchema>) =>
+    feature.state === 'blocked' || feature.state === 'unavailable'
+      ? (feature.detail ?? feature.state)
+      : feature.state === 'ready'
+        ? feature.last_error
+        : undefined
+  const capture = problem(extraction)
+  const meaning = problem(embeddings)
+  if (capture === undefined && meaning === undefined) {
+    const waiting = embeddings.state === 'ready' ? embeddings.backfill_error : undefined
+    return waiting === undefined ? null : { headline: 'Some memories are recalled by words only', detail: waiting }
+  }
+  const blocked = extraction.state === 'blocked' || embeddings.state === 'blocked'
+  return {
+    headline:
+      capture === undefined
+        ? 'Recall matches words only'
+        : meaning === undefined
+          ? 'New chats are not remembered'
+          : 'New chats are not remembered, and recall matches words only',
+    detail: [...new Set([capture, meaning])]
+      .filter((why) => why !== undefined)
+      .concat(blocked ? ['Memory settings show what each provider would receive before you allow it.'] : [])
+      .join('. '),
+  }
+}
+
+export async function readNotice(host: Host): Promise<MemoryNotice | null> {
+  return noticeFrom(await host.iii.call('memory::providers', {}))
+}
+
 export interface RecalledMemory {
   memory: MemoryItem
   score: number

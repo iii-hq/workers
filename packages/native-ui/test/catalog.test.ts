@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { generate, staleFiles } from '../scripts/gen-catalog.mjs'
-import { pkg } from './helpers'
+import { LIMITS, TYPES, type TypeSpec } from '../src/generated/catalog'
+import { createNode, setNamedProp } from '../src/runtime/tree'
+import { fixture, pkg } from './helpers'
 
 const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
 
@@ -18,7 +20,6 @@ describe('the generated catalog', () => {
     for (const name of Object.keys(catalog.enums)) expect(ts).toContain(`  ${name}: [`)
     for (const op of catalog.protocol.vmToHost) expect(ts).toContain(`  ${op.name}: ${op.code},`)
     for (const r of catalog.protocol.requests) expect(ts).toContain(`  ${r.name}: ${r.method},`)
-    expect(ts).toContain(`maxMessageBytes: ${catalog.limits.maxMessageBytes},`)
     const props = files['src/generated/props.ts']
     // List and DataGrid have props of their own over the generated ones (list.ts).
     const base = (name: string) => (['List', 'DataGrid'].includes(name) ? `${name}Base` : name)
@@ -26,6 +27,49 @@ describe('the generated catalog', () => {
     expect(props).toContain('onLongPress?: (x: number, y: number) => void')
     expect(props).toContain('onChange?: (checked: boolean) => void')
     expect(props).toContain('onEdit?: (path: ValuePath, value: JsonValue) => void')
+  })
+
+  it('gives an app every limit, and a bundle only the ones it reads', async () => {
+    expect({ ...LIMITS }).toEqual(catalog.limits)
+    expect(await fixture('tree')).not.toContain('maxGridSummaryParts')
+  })
+
+  it('says the same of every type in the short table each bundle carries', () => {
+    const tagOf = new Map<string, number>(catalog.events.map((e: { name: string; tag: number }) => [e.name, e.tag]))
+    const read = Object.entries(TYPES as unknown as Record<string, TypeSpec>).map(([name, t]) => ({
+      name,
+      tag: t.tag,
+      props: Object.entries(t.props).map(([n, [tag, type, e, d]]) => ({ n, tag, type, e: e ?? null, d: d ?? null })),
+      events: [...tagOf].filter(([, tag]) => t.events & (1 << tag)).map(([n]) => n),
+      slots: Object.entries(t.slots).map(([n, [slot, many, template]]) => ({ n, slot, many, template: !!template })),
+    }))
+    const said = catalog.types.map((t: any) => ({
+      name: t.name,
+      tag: t.tag,
+      props: t.props.map((p: any) => ({
+        n: p.name,
+        tag: p.tag,
+        type: p.type,
+        e: p.type === 'enum' ? p.enum : null,
+        d: p.default ?? null,
+      })),
+      events: [...tagOf.keys()].filter((n) => t.events.includes(n)),
+      slots: t.slots.map((s: any) => ({ n: s.name, slot: s.slot, many: s.many, template: !!s.template })),
+    }))
+    expect(read).toEqual(said)
+    // One bit per event: past 31 of them a number has no room for more.
+    expect(Math.max(...tagOf.values())).toBeLessThan(31)
+  })
+
+  it('subscribes only the events a type has', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const node = createNode('Button')
+    setNamedProp(node, 'onPress', () => {})
+    setNamedProp(node, 'onScrub', () => {})
+    setNamedProp(node, 'onTime', () => {})
+    expect([...(node.handlers?.keys() ?? [])]).toEqual([1])
+    expect(warn.mock.calls.flat().join('\n')).toContain('Button has no onTime event')
+    warn.mockRestore()
   })
 
   it('keeps tags unique and in their groups', () => {

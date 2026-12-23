@@ -75,6 +75,14 @@ impl AgentRow {
         self.pid.is_some() || self.status.is_some()
     }
 
+    /// Whether the session waits on a question it asks before its process
+    /// starts (a project's MCP server): Claude Code draws it in the client
+    /// that attaches, and with none left lists the session `blocked`, with
+    /// no process. Attaching shows the question again.
+    pub fn asks_to_start(&self) -> bool {
+        !self.running() && self.state.as_deref() == Some("blocked")
+    }
+
     /// Whether Claude Code is busy in the session, for a restart that would
     /// cut what it does: any status but `idle` and [`SHELL`] (2.1.347 lists
     /// `busy` while a turn runs, older ones `working`; `waiting` on the
@@ -268,6 +276,15 @@ pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
         .await?
         .into_iter()
         .find(|r| r.id == id && r.running()))
+}
+
+/// Whether the background session `id` runs, or asks to start
+/// ([`AgentRow::asks_to_start`]).
+pub async fn runs_or_asks(config: &Config, id: &str) -> Result<bool> {
+    Ok(agents(config, false)
+        .await?
+        .iter()
+        .any(|r| r.id == id && (r.running() || r.asks_to_start())))
 }
 
 /// [`find`], for a decision that drops what the session holds (a removed
@@ -895,6 +912,20 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
 mod tests {
     use super::*;
 
+    // Prevents: a session that asks about a project's MCP server before its
+    // process starts taken for one that ended once no client is attached.
+    #[test]
+    fn a_session_that_asks_before_it_starts_did_not_end() {
+        let row = |v: serde_json::Value| serde_json::from_value::<AgentRow>(v).unwrap();
+        let asks =
+            row(serde_json::json!({ "id": "9ed25986", "kind": "background", "state": "blocked" }));
+        assert!(!asks.running());
+        assert!(asks.asks_to_start());
+        let ended =
+            row(serde_json::json!({ "id": "9ed25986", "kind": "background", "state": "done" }));
+        assert!(!ended.asks_to_start());
+    }
+
     #[test]
     fn the_short_id_comes_from_the_backgrounded_line() {
         let out = "note: background session af2c552c keeps its own saved options, so the flags you passed started a copy as 00075732. Without flags, the same command continues af2c552c itself.\nbackgrounded · 00075732 (idle — send a prompt to start)\n  claude agents             list sessions\n";
@@ -1363,6 +1394,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         (dir, config)
     }

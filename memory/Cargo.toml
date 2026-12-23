@@ -2,7 +2,7 @@
 
 [package]
 name = "memory"
-version = "0.3.34"
+version = "0.3.35"
 edition = "2024"
 publish = false
 
@@ -24,9 +24,13 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct path link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# The native app for the iii app (src/native_ui.rs).
+iii-native-ui = { path = "../crates/native-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Names the field in an error that does not quote its value (src/request.rs).
+serde_path_to_error = "0.1"
 serde_yaml_ng = "0.10"
 anyhow = "1"
 thiserror = "2"
@@ -35,6 +39,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 # Local-time dates for extraction excerpts and injected memories.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The IANA timezones, for the days of `memory::journal`.
+chrono-tz = "0.10"
 regex = "1"
 # Bounded concurrent session reads (`memory::conversations`); iii-sdk already builds it.
 futures-util = "0.3"
@@ -43,6 +49,7 @@ futures-util = "0.3"
 schemars = "0.8"
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 tempfile = "3"
 # In-process SDK transport for hook tests; never a live engine.
 tokio-tungstenite = "0.28"

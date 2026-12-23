@@ -2,7 +2,7 @@
 
 [package]
 name = "mcp-server"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2024"
 publish = false
 
@@ -15,6 +15,8 @@ name = "iii_mcp_server"
 path = "src/lib.rs"
 
 [dependencies]
+# The token that lets iii_secret_store write for the person.
+iii-secrets-manager = { path = "../crates/secrets-manager" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 sha2 = "0.10"
 subtle = "2"

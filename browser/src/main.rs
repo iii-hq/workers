@@ -181,6 +181,7 @@ async fn run() -> Result<()> {
     events::register_event_functions(&iii);
     let emitter = Arc::new(Emitter::for_iii(iii.clone()));
 
+    tokio::spawn(browser::html_render::sweep());
     let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
     functions::register_all(&iii, &sessions);
 

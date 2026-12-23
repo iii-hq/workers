@@ -1,0 +1,29 @@
+{
+  "description": "Say which version of the github worker runs and whether it checks the repository of a call. Runs no gh.",
+  "function_id": "github::info",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Takes nothing.",
+    "title": "InfoRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "repo_boundary": {
+        "description": "True: no text in a call chooses the server. Every function reaches the host gh itself uses, or one that a person listed in `allowed_hosts` of the configuration. A worker that has no `github::info` passes any host on to gh. It does not cover `github::exec` and `github::api`, which reach any host.",
+        "type": "boolean"
+      },
+      "version": {
+        "description": "The worker's version.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo_boundary",
+      "version"
+    ],
+    "title": "InfoResponse",
+    "type": "object"
+  }
+}

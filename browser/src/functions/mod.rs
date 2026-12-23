@@ -26,6 +26,7 @@ pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
+pub mod render_html;
 pub mod render_pdf_page;
 pub mod resize;
 pub mod run;
@@ -284,6 +285,16 @@ pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 b
      browser::screenshot. Uses a separate Chromium context without a session or file URL. \
      Page numbers start at 1. A page past the end draws the last page again. SDK traces may \
      include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
+pub const RENDER_HTML_ID: &str = "browser::render-html";
+pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and return the picture as base64. The page is alone in \
+     a browser of its own: its scripts run, and nothing in it reaches the network, a file or \
+     another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
+     styles in <style>. measure runs a script beside the page's and returns what it found; \
+     errors tells what the page's script threw and the addresses it didn't get, or only their \
+     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
+     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
+     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
@@ -441,6 +452,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             RENDER_PDF_PAGE_ID,
             RENDER_PDF_PAGE_DESC,
         ),
+        spec::<render_html::RenderHtmlInput, render_html::RenderHtmlOutput>(
+            RENDER_HTML_ID,
+            RENDER_HTML_DESC,
+        ),
         spec::<history_list::HistoryListInput, history_list::HistoryListOutput>(
             HISTORY_LIST_ID,
             HISTORY_LIST_DESC,
@@ -519,6 +534,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_zoom(iii, sessions);
     register_pdf(iii, sessions);
     register_render_pdf_page(iii, sessions);
+    register_render_html(iii, sessions);
     register_history_list(iii, sessions);
     register_clear_data(iii, sessions);
     register_clear_browser_data(iii, sessions);
@@ -2814,6 +2830,39 @@ fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(RENDER_PDF_PAGE_DESC),
+    );
+}
+
+fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_HTML_ID,
+        RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
+            let sx = sx.clone();
+            async move {
+                let job = render_html::Job::check(req).map_err(handler_err)?;
+                let config = sx.config.load_full();
+                let drawn = sx
+                    .html_renderer
+                    .render(&config, &job)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(render_html::RenderHtmlOutput {
+                    data: drawn.data,
+                    mime: job.format.mime().to_string(),
+                    width: drawn.width,
+                    height: drawn.height,
+                    page: drawn.page,
+                    measured: drawn.measured,
+                    errors: drawn.errors,
+                })
+            }
+        })
+        .description(RENDER_HTML_DESC)
+        // The document and its picture are somebody's work in progress.
+        .observable(false)
+        // What the iii app and the registry show a person.
+        .metadata(json!({ "title": "Draw a page as a picture" })),
     );
 }
 

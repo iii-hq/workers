@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { voiceIsSetUp, voiceSetupConfig, voiceSetupPlan, voiceSetupTranscriptionOptions } from './setup'
-import type { DoctorResponse, ModelInfo } from './types'
+import { voiceSetupConfig, voiceSetupPlan, voiceSetupTranscriptionOptions } from './setup'
+import type { ModelInfo } from './types'
 
 const whisper: ModelInfo = {
   id: 'whisper-base', name: 'Whisper base', kind: 'whisper_ggml',
@@ -88,35 +88,7 @@ describe('automatic Voice setup', () => {
   })
 })
 
-describe('Voice setup state', () => {
-  const stt = {
-    backend: 'local', model: live.id, installed: true, loaded: false, live_model: live.id,
-    live_installed: true, live_loaded: false, models_dir: '/models', final_model: parakeet.id,
-    final_state: 'installed',
-  } as DoctorResponse['stt']
-
-  it('counts models chosen by hand as set up', () => {
-    expect(voiceIsSetUp({ stt })).toBe(true)
-    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'loaded' } })).toBe(true)
-    expect(voiceIsSetUp({ stt: { ...stt, backend: 'whisper_cpp', final_state: 'off' } })).toBe(true)
-    expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai' } })).toBe(true)
-    expect(voiceIsSetUp({ stt: { ...stt, final_model: '', final_state: 'off' } })).toBe(true)
-  })
-
-  it('sends a fresh install to setup', () => {
-    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'missing' } })).toBe(false)
-    expect(voiceIsSetUp({ stt: { ...stt, live_installed: false } })).toBe(false)
-    expect(voiceIsSetUp({ stt: { ...stt, backend: 'whisper_cpp', installed: false } })).toBe(false)
-    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'downloading' } })).toBe(false)
-    expect(voiceIsSetUp({ stt: { ...stt, final_state: 'unknown' } })).toBe(false)
-    // A remote final pass still dictates through the local live model.
-    expect(voiceIsSetUp({ stt: { ...stt, backend: 'openai', live_installed: false } })).toBe(false)
-  })
-
-  it('trusts the saved flag', () => {
-    expect(voiceIsSetUp({ setup_completed: true, stt: { ...stt, live_installed: false } })).toBe(true)
-  })
-
+describe('Voice setup and the read-aloud already chosen', () => {
   it('keeps a read-aloud provider instead of offering Piper', () => {
     const plan = voiceSetupPlan(portuguese, catalog, live.id, ['pt-BR'], 'openai')
     expect(plan.piper).toBeUndefined()

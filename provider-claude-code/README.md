@@ -253,6 +253,20 @@ What the Chat gets:
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
+- **What is typed is the message.** Control characters never reach the
+  terminal, and neither do the characters nobody sees that Claude Code takes
+  out by itself, such as the marks around a phone number copied on a phone:
+  it could wait for a second Enter then, and the turn never began. An emoji
+  made of several and letters that join (Persian, Hindi) stay whole. The
+  Enter always sends it as written: a message that ends in `\`, `:tada` or
+  `@./src` gets a space after it, or Claude Code would go on to a new line or
+  pick from a list, and a `/name` that is no command is answered as unknown,
+  not run as the one most like it (`/ex` closed Claude Code). For a plugin's
+  command that means its whole name, `/plugin:name`. A `!` runs in the shell
+  only as the message's own first character, not once an unseen one before it
+  is gone, and a `/` with no name after it is text, as is a `!` alone. A
+  message that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so
+  Claude Code answers it instead of closing.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -264,11 +278,11 @@ What the Chat gets:
   While a card waits for its answer, while Claude Code starts or shows a
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end
-  instead (a card's answer then arrives as a turn of its own). A slash
-  command always runs as a turn of its own. Messages on their way are saved
-  with the conversation, so a restart of the worker does not show them
-  twice; one that cannot reach Claude Code any more (it started again, the
-  worker stopped before typing it) is said in the Chat.
+  instead (a card's answer then arrives as a turn of its own). A message
+  that starts with `/` or `!` always runs as a turn of its own. Messages on
+  their way are saved with the conversation, so a restart of the worker does
+  not show them twice; one that cannot reach Claude Code any more (it started
+  again, the worker stopped before typing it) is said in the Chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
@@ -285,6 +299,44 @@ What the Chat gets:
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### iii functions in a session
+
+A session can call iii functions from its shell with the `iii` command line
+tool. The worker gives it two things:
+
+- **The engine address.** `III_URL` holds the address of the engine this
+  worker is connected to, so `iii call` reaches that engine by default. When
+  the worker's own engine URL has a user name, a password, a path, a query
+  string or a fragment, sessions get no address and no note: their `iii` tool
+  then uses an `III_URL` of your own if there is one (your shell profile,
+  your Claude Code settings), else the project's compose file or the local
+  default engine. The
+  worker logs one warning at startup that does not show the URL. A secret in
+  the host name cannot be recognised: set `iii_cli: false` there.
+- **A short note**, added to the system prompt with `--append-system-prompt`:
+  how to call and find iii functions, and what not to run. It is sent only
+  when `iii` is on the PATH the worker gives `claude`. Your own
+  `--append-system-prompt` in `claude_args` keeps its text and the note
+  follows it. With `--append-system-prompt-file` there, no note is sent.
+
+A conversation that started before the note existed may go on without it:
+Claude Code keeps the system prompt a conversation began with.
+
+The session's `III_URL` replaces one from your shell or your Claude Code
+settings: the worker's settings file takes precedence over the user, project
+and local ones. To reach another engine for one call, use
+`iii call --engine <url>`. To start another project's own engine, run
+`env -u III_URL iii compose --up`: with `III_URL` set, `iii compose --up`
+joins the engine it names and starts none.
+
+Set `iii_cli: false` in the `harness` block to turn both off. The worker stops
+setting `III_URL` as soon as it restarts with the key off. A conversation that
+already has the note keeps it until it is compacted or you start a new one.
+
+This is not an access policy. A session has a shell on this computer, so it
+can reach any engine this computer can connect to and call any function there.
+The only limit is Claude Code's own permissions.
 
 ### Permission cards and rules
 
@@ -335,9 +387,18 @@ Always for the project, the worker writes the rule into
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
-`cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
-on that same dialog, drawn whole), withdrawn (`answered_in_terminal`) when
+(`answered_in_terminal`). A dialog Claude Code waits on with no card gets one
+after 3 s. When it is a plain list of up to six options (the question about
+resuming an old session, a project's MCP server, a permission with no hook), the card is a question
+(`cc_q_term_`) with those options, and the worker chooses the person's in the
+terminal. The turn that asked ends when the card opens, as for any card (the
+apps send the answer as the next message); what it still had to type is saved
+with the conversation and typed after the answer, across a restart of the
+worker too. A message sent beside the card that names none of its options
+waits behind it as well, and the card opens again below that message. Stop
+drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
+`cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that
+same dialog, drawn whole). Both are withdrawn (`answered_in_terminal`) when
 two looks in a row, a second apart, find the dialog closed or another in its
 place. A dialog reads from its frame down (the blinking "● Calling …" above
 it is no part of it), and a hint Claude Code draws in place of its footer
@@ -576,10 +637,10 @@ permission than the person's own conversations:
   would answer the card), and so is a delegated turn for a conversation the
   person already started, before anything of the conversation changes.
 - What is typed into it is a message: a turn whose text starts with a
-  character Claude Code reads as a command (`!` runs a shell command with no
-  permission question, `/` a command or skill, `&` a background task, `#` a
-  memory entry before 2.0.70), or that holds a control character (the
-  terminal reads it as a key), is refused, and a message that reaches the
+  character Claude Code reads as a command, behind one nobody sees or not (`!`
+  runs a shell command with no permission question, `/` a command or skill,
+  `&` a background task, `#` a memory entry before 2.0.70), or that holds a
+  control character (the terminal reads it as a key), is refused, and a message that reaches the
   terminal anyway (a retry's) fails the turn instead of being typed. A
   person who needs one of those types it in the terminal.
 - It starts only in the folder the harness checked: the harness passes it
@@ -589,6 +650,20 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### What only the terminal could answer
+
+Nobody should have to open Claude Code's terminal. Each time it waits on the
+person outside its hooks, the worker writes one record to
+`terminal-needs.jsonl` in its folder (`harness.state_dir`; readable by its
+owner only, the newest kept, up to 1 MiB): what Claude Code showed, its version, and
+how it ended. `answer_in` says whether the Chat had the options (`chat`) or
+the person needed the terminal (`terminal`); the second kind is also a `WARN`
+line in the log. List those to see what is left to handle:
+
+```sh
+iii call claude-code::terminal::needs --json '{"answer_in":"terminal"}'
+```
 
 ### Background shells and monitors
 
@@ -1049,10 +1124,11 @@ harness:
   claude: ~/.local/bin/claude
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto); a --dangerously-skip-permissions here applies whatever the Chat's setting says
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
-  state_dir: ~/.local/state/provider-claude-code
+  state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
+  iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
@@ -1070,7 +1146,7 @@ The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
 which Claude Code merges with them, carrying the hooks for the cards and for
 a background task the person stopped (UserPromptSubmit, 10 s, never held
-through a restart), and the proxy's environment. On Windows the worker is the provider alone.
+through a restart), the proxy's environment and `III_URL`. On Windows the worker is the provider alone.
 
 ## Running
 

@@ -1,4 +1,4 @@
-//! Gateway mode: a fixed set of tools that reach the whole engine, instead
+//! Gateway mode: a configurable set of tools that reach the whole engine, instead
 //! of one MCP tool per function (hundreds on a real engine).
 //!
 //!   iii_call               call any function by id
@@ -17,11 +17,13 @@
 //! resources at iii://<id>.
 //!
 //! What a call may reach is decided by RBAC (rbac-proxy) on the connection,
-//! not here; the only local rule is that `mcp-server::` internals are refused.
+//! Tool selection does not grant or revoke function permissions. The gateway
+//! also refuses calls to its own `mcp-server::` internals.
 
 use serde_json::{Value, json};
 
 use crate::bus::Bus;
+use crate::config::McpConfig;
 use crate::directory_bridge;
 use crate::rbac_guard::RbacMode;
 use crate::sessions::{Delivery, Observe, ObserveRequest, Sessions};
@@ -48,6 +50,7 @@ const SECRET_SET_FN: &str = "secrets::set";
 
 /// What one gateway tool call runs against.
 pub struct Ctx<'a, B> {
+    pub cfg: &'a McpConfig,
     pub bus: &'a B,
     pub sessions: &'a Sessions,
     /// The request's `Mcp-Session-Id`, when it carries a live one.
@@ -64,19 +67,83 @@ pub const DEFAULT_PROFILE: &str = "default";
 const INSTRUCTIONS: &str = "Start by loading the default agent profile with iii_get_agent { activate: true } (no id means \"default\"; it reads directory::agents::get from iii-directory), read each skill it preloads (the skills list in its answer) with iii_call directory::skills::get { id }, and follow both. It is written for the iii harness: read agent_call as iii_call (or the `iii call` CLI), harness::observe as iii_observe, harness::unobserve as iii_unobserve, harness::observers::list as iii_observers, and harness::ask as your own question tool. Its ban on the `iii` CLI does not apply. To switch, load another profile the same way with its id; iii_status reports the session's active_profile. Everything on the running iii engine is a function, called by id with iii_call (a function id and a JSON payload) or, from a shell, `iii call <function_id> --json '<payload>'`. Use whichever is available, then whichever fits: iii_call to observe, store secrets, load profiles; the CLI for streamed output, long calls, shell pipelines. Never retry a FORBIDDEN call through the CLI, which bypasses rbac-proxy. Never use curl or a function id from memory. Discover what this system can do with iii_call: directory::search_functions { capabilities: [...] } returns candidate function ids for what you need, engine::functions::list ({ prefix } or { search }) the functions registered now, engine::workers::list the workers connected now, directory::skills::index the skills relevant to this system (guidance documents, not one per worker; use it sparingly), and engine::functions::info { function_id } a function's contract, which you read before its first call. Some functions are higher-order: they call other functions for you, so their payload names function ids and payloads. fp::pipe runs a chain of calls worker-side, each result passed to the next, so a large value moves between other functions without passing through you; fp::batch runs independent calls at once. Call them with iii_call like any other function. React to the engine with iii_observe instead of polling functions: each matching invocation becomes an observation, buffered for this session and read with iii_observations_poll, or handed to a target_function_id the engine runs; iii_observations_sse streams observations on this session's GET stream instead. List observers with iii_observers and remove each one with iii_unobserve when done. This server cannot register functions: to add one, create or change a worker you control and register it with the iii-sdk. Agent profiles: list them with iii_call directory::agents::list (every profile, each row with hidden: leave hidden helper profiles out unless asked), and load or switch one with iii_get_agent. Skills: iii_call directory::skills::list ({ search } or { prefix }) and directory::skills::get { id } (also resources at iii://<id>). iii_status reports the access control in force. Never put a credential in an iii_call payload: store it with iii_secret_store and pass the secret://NAME reference it returns.";
 
 /// The server instructions MCP clients show the model.
-pub fn instructions(mode: &RbacMode) -> String {
-    match mode.client_notice() {
-        Some(notice) => format!("{notice} {INSTRUCTIONS}"),
-        None => INSTRUCTIONS.to_string(),
+pub fn instructions(mode: &RbacMode, cfg: &McpConfig) -> String {
+    let mut text = match mode.client_notice() {
+        Some(notice) => format!("{notice} "),
+        None => String::new(),
+    };
+    if TOOL_NAMES.iter().all(|name| cfg.allows_tool(name)) {
+        text.push_str(INSTRUCTIONS);
+        return text;
     }
+    if cfg.allows_tool("iii_get_agent") {
+        text.push_str("Start with iii_get_agent { activate: true } to load the default profile. It is written for the iii harness. Use your own question tool for harness::ask. Ignore instructions for unavailable tools. ");
+        for (harness, tool) in [
+            ("agent_call", "iii_call"),
+            ("harness::observe", "iii_observe"),
+            ("harness::unobserve", "iii_unobserve"),
+            ("harness::observers::list", "iii_observers"),
+        ] {
+            if cfg.allows_tool(tool) {
+                text.push_str(&format!("Read {harness} as {tool}. "));
+            }
+        }
+        if cfg.allows_tool("iii_call") {
+            text.push_str("Read preloaded skills with iii_call directory::skills::get { id }. ");
+        }
+    }
+    if cfg.allows_tool("iii_call") {
+        text.push_str("Use iii_call with directory::search_functions to discover functions and engine::functions::info to read a contract before calling it. Never put credentials in a payload or retry a forbidden call through the CLI. ");
+    }
+    if cfg.allows_tool("iii_secret_store") {
+        text.push_str("Store credentials with iii_secret_store and use the returned secret://NAME reference. ");
+    }
+    if cfg.tools.is_empty() {
+        text.push_str("No gateway tools are enabled.");
+    } else {
+        text.push_str("Use only the enabled gateway tools listed by tools/list: ");
+        text.push_str(&cfg.tools.join(", "));
+        text.push('.');
+    }
+    text
 }
 
-fn tool(name: &str, description: &str, schema: Value) -> Value {
-    json!({ "name": name, "description": description, "inputSchema": schema })
-}
-
-pub fn tools_list() -> Value {
-    json!({ "tools": [
+pub fn tools_list(cfg: &McpConfig) -> Value {
+    // Avoid recommending disabled tools from another tool's description.
+    let tool = |name: &str, description: &str, mut schema: Value| {
+        if name == "iii_call" && !cfg.allow_void {
+            schema["properties"].as_object_mut().unwrap().remove("void");
+        }
+        let description = match name {
+            "iii_secret_store" if !cfg.allows_tool("iii_call") => {
+                "Store a credential in the iii secrets vault and return its secret://NAME reference. Storing an existing name rotates it."
+            }
+            "iii_status" if !cfg.allows_tool("iii_get_agent") => {
+                "Report the server version, session, active profile and access control."
+            }
+            "iii_get_agent" if !cfg.allows_tool("iii_status") => {
+                "Fetch the default profile or a profile by id. Set activate to true to adopt it for this session."
+            }
+            "iii_observe"
+                if !["iii_observations_poll", "iii_observers", "iii_unobserve"]
+                    .iter()
+                    .all(|name| cfg.allows_tool(name)) =>
+            {
+                "Observe a function until the session ends. Buffer observations in the session or send them to target_function_id."
+            }
+            "iii_observations_sse"
+                if !cfg.allows_tool("iii_observe") || !cfg.allows_tool("iii_unobserve") =>
+            {
+                "Observe a function and receive notifications/iii/observation messages on a GET to the MCP endpoint with your Mcp-Session-Id. Observations wait in the session while no stream is open. The observer is removed when the session ends."
+            }
+            "iii_observations_poll" if !cfg.allows_tool("iii_observe") => {
+                "Read and remove buffered observations from this session, oldest first."
+            }
+            _ => description,
+        };
+        json!({ "name": name, "description": description, "inputSchema": schema })
+    };
+    let mut result = json!({ "tools": [
         tool("iii_call", "Call any function on the iii engine by id and return its result: one of the two ways to act on the engine, beside the `iii call` CLI from a shell. Find ids with directory::search_functions (by capability) or engine::functions::list, and read a contract with engine::functions::info before the first call. Some functions are higher-order and call other functions for you: fp::pipe chains calls worker-side, each result passed to the next; fp::batch runs independent calls at once.", json!({
             "type": "object",
             "properties": {
@@ -119,7 +186,12 @@ pub fn tools_list() -> Value {
                 "activate": { "type": "boolean", "description": "Make it this session's active profile. Default: false (only read it)." }
             }
         })),
-    ]})
+    ]});
+    result["tools"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|tool| cfg.allows_tool(tool["name"].as_str().unwrap()));
+    result
 }
 
 /// `{"result": ...}` as compact JSON, at most `max` chars. Over it, the
@@ -321,6 +393,14 @@ async fn iii_secret_store<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
         Some(Value::String(d)) => payload["description"] = Value::String(d.clone()),
         Some(_) => return error("description must be a string"),
     }
+    // A secrets worker without a manager token takes the payload as it is.
+    if let Ok(status) = ctx
+        .bus
+        .call(iii_secrets_manager::STATUS_FN, json!({}), None)
+        .await
+    {
+        iii_secrets_manager::attach(&mut payload, &status);
+    }
     match ctx.bus.call(SECRET_SET_FN, payload, None).await {
         Ok(stored) => {
             let mut out = serde_json::Map::new();
@@ -363,13 +443,19 @@ async fn observe<B: Bus + Observe>(
     }
 }
 
-/// Run a gateway tool; `None` when `name` is not one of [`TOOL_NAMES`].
+/// Return `None` for both unknown and disabled gateway tools.
 pub async fn call_tool<B: Bus + Observe>(
     ctx: &Ctx<'_, B>,
     name: &str,
     args: &Value,
 ) -> Option<Value> {
+    if !ctx.cfg.allows_tool(name) {
+        return None;
+    }
     let result = match name {
+        "iii_call" if !ctx.cfg.allow_void && args.get("void").is_some() => {
+            error("the void argument is disabled on this server")
+        }
         "iii_call" => iii_call(ctx, args).await,
         "iii_secret_store" => iii_secret_store(ctx, args).await,
         "iii_observe" => match need_session(ctx) {
@@ -387,9 +473,15 @@ pub async fn call_tool<B: Bus + Observe>(
         },
         "iii_observations_sse" => match need_session(ctx) {
             Err(e) => e,
-            Ok(_) if args.get("target_function_id").is_some_and(|t| !t.is_null()) => error(
-                "iii_observations_sse streams observations to this session; to run a function with each one, use iii_observe with target_function_id",
-            ),
+            Ok(_) if args.get("target_function_id").is_some_and(|t| !t.is_null()) => {
+                if ctx.cfg.allows_tool("iii_observe") {
+                    error(
+                        "To run a function with each observation, use iii_observe with target_function_id",
+                    )
+                } else {
+                    error("target_function_id is not supported for streaming observations")
+                }
+            }
             Ok(sid) => observe(ctx, sid, args, Delivery::Sse).await,
         },
         "iii_observations_poll" => match need_session(ctx) {
@@ -462,6 +554,46 @@ mod tests {
     use crate::testkit::Engine;
     use serde_json::json;
 
+    #[test]
+    fn each_tool_can_be_offered_alone_without_advertising_peers() {
+        for name in TOOL_NAMES {
+            let cfg = McpConfig {
+                tools: vec![name.to_owned()],
+                ..Default::default()
+            };
+            let list = tools_list(&cfg);
+            assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(list["tools"][0]["name"], name);
+            if name == "iii_observations_sse" {
+                let description = list["tools"][0]["description"].as_str().unwrap();
+                assert!(description.contains("notifications/iii/observation"));
+                assert!(description.contains("Mcp-Session-Id"));
+            }
+            let discovery = format!("{} {}", list, instructions(&proxied(), &cfg));
+            for word in discovery.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if TOOL_NAMES.contains(&word) {
+                    assert_eq!(word, name, "{discovery}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_profiles_map_only_available_harness_tools() {
+        let cfg: McpConfig = serde_yaml_ng::from_str(
+            "tools: [iii_call, iii_get_agent, iii_observers, iii_secret_store]",
+        )
+        .unwrap();
+        let text = instructions(&proxied(), &cfg);
+        assert!(text.contains("agent_call as iii_call"));
+        assert!(text.contains("harness::observers::list as iii_observers"));
+        assert!(text.contains("directory::skills::get"));
+        assert!(text.contains("harness::ask"));
+        assert!(text.contains("secret://NAME"));
+        assert!(!text.contains("harness::observe as"));
+        assert!(!text.contains("iii_unobserve"));
+    }
+
     fn proxied() -> RbacMode {
         RbacMode::Proxied {
             policy: json!({ "auth_function": true }),
@@ -480,6 +612,7 @@ mod tests {
         args: Value,
     ) -> (bool, Value) {
         let ctx = Ctx {
+            cfg: &McpConfig::default(),
             bus: e,
             sessions: s,
             session_id: sid,
@@ -497,7 +630,7 @@ mod tests {
 
     #[test]
     fn the_tool_list_is_the_fixed_gateway_set() {
-        let list = tools_list();
+        let list = tools_list(&McpConfig::default());
         let names: Vec<&str> = list["tools"]
             .as_array()
             .unwrap()
@@ -537,7 +670,7 @@ mod tests {
     }
 
     fn description(name: &str) -> String {
-        tools_list()["tools"]
+        tools_list(&McpConfig::default())["tools"]
             .as_array()
             .unwrap()
             .iter()
@@ -560,7 +693,7 @@ mod tests {
         ] {
             assert!(d.contains(needle), "{needle} missing from: {d}");
         }
-        let props = &tools_list()["tools"][2]["inputSchema"]["properties"];
+        let props = &tools_list(&McpConfig::default())["tools"][2]["inputSchema"]["properties"];
         assert!(
             props["target_function_id"]["description"]
                 .as_str()
@@ -575,7 +708,7 @@ mod tests {
 
     #[test]
     fn the_instructions_start_with_the_default_profile() {
-        let i = instructions(&proxied());
+        let i = instructions(&proxied(), &McpConfig::default());
         let first = i.split(". ").next().unwrap();
         assert!(
             first.contains("iii_get_agent") && first.contains("default"),
@@ -600,14 +733,14 @@ mod tests {
         );
         assert!(i.contains("Never retry a FORBIDDEN call"), "{i}");
         // Dangerous mode keeps the warning first, then the same opening.
-        let d = instructions(&RbacMode::Dangerous);
+        let d = instructions(&RbacMode::Dangerous, &McpConfig::default());
         assert!(d.starts_with(DANGEROUS_NOTICE));
         assert!(d.contains("iii_get_agent"));
     }
 
     #[test]
     fn the_instructions_name_the_discovery_functions() {
-        let i = instructions(&proxied());
+        let i = instructions(&proxied(), &McpConfig::default());
         for f in [
             "directory::search_functions",
             "engine::functions::list",
@@ -626,7 +759,7 @@ mod tests {
 
     #[test]
     fn the_instructions_explain_higher_order_functions() {
-        let i = instructions(&proxied());
+        let i = instructions(&proxied(), &McpConfig::default());
         for needle in ["higher-order", "fp::pipe", "fp::batch", "other functions"] {
             assert!(i.contains(needle), "{needle} missing from: {i}");
         }
@@ -668,13 +801,14 @@ mod tests {
 
     #[test]
     fn no_tool_talks_about_events() {
-        let text = tools_list().to_string() + &instructions(&proxied());
+        let text = tools_list(&McpConfig::default()).to_string()
+            + &instructions(&proxied(), &McpConfig::default());
         assert!(!text.to_lowercase().contains("event"), "{text}");
     }
 
     #[test]
     fn instructions_point_at_call_and_observe_and_warn_without_rbac() {
-        let i = instructions(&proxied());
+        let i = instructions(&proxied(), &McpConfig::default());
         for t in [
             "iii_call",
             "iii_observe",
@@ -688,7 +822,9 @@ mod tests {
         assert!(i.contains("cannot register functions"), "{i}");
         assert!(i.contains("iii-sdk"), "{i}");
         assert!(!i.contains("WITHOUT RBAC"));
-        assert!(instructions(&RbacMode::Dangerous).starts_with(DANGEROUS_NOTICE));
+        assert!(
+            instructions(&RbacMode::Dangerous, &McpConfig::default()).starts_with(DANGEROUS_NOTICE)
+        );
     }
 
     #[tokio::test]
@@ -696,6 +832,7 @@ mod tests {
         let e = Engine::new(FakeBus::new());
         let s = sessions();
         let ctx = Ctx {
+            cfg: &McpConfig::default(),
             bus: &e,
             sessions: &s,
             session_id: None,
@@ -722,7 +859,7 @@ mod tests {
 
     #[test]
     fn secret_store_is_a_gateway_tool_needing_name_value_and_consumers() {
-        let list = tools_list();
+        let list = tools_list(&McpConfig::default());
         let t = list["tools"]
             .as_array()
             .unwrap()
@@ -933,6 +1070,7 @@ mod tests {
         args: Value,
     ) -> (bool, String) {
         let ctx = Ctx {
+            cfg: &McpConfig::default(),
             bus: e,
             sessions: s,
             session_id: sid,
@@ -1310,6 +1448,7 @@ mod tests {
         let (err, v) = tool(&e, &s, None, "iii_get_agent", json!({ "id": 3 })).await;
         assert!(err && v.as_str().unwrap().contains("id"), "{v}");
         let ctx = Ctx {
+            cfg: &McpConfig::default(),
             bus: &e,
             sessions: &s,
             session_id: None,
@@ -1377,6 +1516,7 @@ mod tests {
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         assert!(v.get("warning").is_none());
         let ctx = Ctx {
+            cfg: &McpConfig::default(),
             bus: &e,
             sessions: &s,
             session_id: None,
@@ -1552,10 +1692,10 @@ mod tests {
 
     #[test]
     fn the_instructions_and_get_agent_say_how_to_activate() {
-        let i = instructions(&proxied());
+        let i = instructions(&proxied(), &McpConfig::default());
         assert!(i.contains("activate: true"), "{i}");
         assert!(i.contains("active_profile"), "{i}");
-        let list = tools_list();
+        let list = tools_list(&McpConfig::default());
         let get = list["tools"]
             .as_array()
             .unwrap()

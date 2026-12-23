@@ -78,16 +78,20 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # The engine's port is inside Linux's ephemeral range: any outgoing
-        # connection may be holding it. Keep it for the engine (not
-        # possible, nor needed, in a job container's own network).
-        sudo sysctl -qw net.ipv4.ip_local_reserved_ports=49134 || true
         printf 'workers: []\n' > config.yaml
+        # Read now: a closed connection still holds the port for a minute
+        # (TIME-WAIT), and would be gone when the wait below ends.
+        holders=$(sudo ss -Htanp 'sport = :49134' 2>&1 || true)
         iii --config config.yaml --no-update-check > iii-engine.log 2>&1 &
         echo "$!" > iii-engine.pid
 
         deadline=$((SECONDS + 60))
         while (( SECONDS < deadline )); do
+          # The engine logs this and keeps running, without its port.
+          if grep -qs ':49134 is already in use' iii-engine.log; then
+            echo "::error::Port 49134 is already in use, held by: ${holders:-nothing that ss shows}"
+            exit 1
+          fi
           if ! kill -0 "$(cat iii-engine.pid)" 2>/dev/null; then
             echo "::error::iii engine exited before becoming ready"
             cat iii-engine.log
@@ -99,7 +103,7 @@ runs:
           sleep 1
         done
 
-        echo "::error::iii engine did not become ready"
+        echo "::error::iii engine did not become ready${holders:+. Port 49134 was held by: $holders}"
         cat iii-engine.log || true
         exit 1
 

@@ -29,15 +29,34 @@ impl IiiCallFwd {
 /// names its own namespace through `III_SANDBOX_FS_NAMESPACE`; create, exec
 /// and stop always reach the real daemon.
 static SANDBOX_FS_NAMESPACE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    std::env::var("III_SANDBOX_FS_NAMESPACE")
-        .ok()
-        .map(|namespace| namespace.trim().to_string())
-        .filter(|namespace| !namespace.is_empty())
-        .unwrap_or_else(|| "default".to_string())
+    nonempty_env("III_SANDBOX_FS_NAMESPACE").unwrap_or_else(|| "default".to_string())
 });
 
+/// Where Compose runs this worker. `compose::*` exists only in the daemon's
+/// namespace, which can differ from this worker's, and one daemon can hold
+/// several projects, so a call needs both. Empty when Compose did not start us.
+#[derive(Default)]
+struct ComposeScope {
+    namespace: Option<String>,
+    file: Option<String>,
+}
+
+static COMPOSE_SCOPE: std::sync::LazyLock<ComposeScope> =
+    std::sync::LazyLock::new(|| ComposeScope {
+        namespace: nonempty_env("III_COMPOSE_NAMESPACE"),
+        file: nonempty_env("III_COMPOSE_FILE"),
+    });
+
+fn nonempty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// `sandbox::fs::*` goes to `fs_namespace`, the rest of `sandbox::*` to
-/// `default`; everything else (`compose::*` included) keeps the SDK's routing.
+/// `default`; everything else keeps the SDK's routing (`forward` routes
+/// `compose::*`).
 fn forward_namespace<'a>(function_id: &str, fs_namespace: &'a str) -> Option<&'a str> {
     if function_id.starts_with("sandbox::fs::") {
         Some(fs_namespace)
@@ -68,11 +87,32 @@ fn call_request(function_id: &str, payload: Value) -> CallRequest {
     }
 }
 
+/// What `IiiCallFwd::call` sends, and the namespace it goes to (`None` keeps
+/// the SDK's).
+fn forward<'a>(
+    function_id: &str,
+    mut payload: Value,
+    fs_namespace: &'a str,
+    compose: &'a ComposeScope,
+) -> (CallRequest, Option<&'a str>) {
+    let namespace = if function_id.starts_with("compose::") {
+        if let (Some(file), Some(args)) = (&compose.file, payload.as_object_mut()) {
+            // Never overwritten: compose::validate names its own private copy.
+            args.entry("file").or_insert_with(|| file.as_str().into());
+        }
+        compose.namespace.as_deref()
+    } else {
+        forward_namespace(function_id, fs_namespace)
+    };
+    (call_request(function_id, payload), namespace)
+}
+
 #[async_trait]
 impl CallFwd for IiiCallFwd {
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
-        let request = call_request(function_id, payload);
-        match forward_namespace(function_id, &SANDBOX_FS_NAMESPACE) {
+        let (request, namespace) =
+            forward(function_id, payload, &SANDBOX_FS_NAMESPACE, &COMPOSE_SCOPE);
+        match namespace {
             Some(namespace) => self.iii.call(request.namespace(namespace)).await,
             None => self.iii.call(request).await,
         }
@@ -102,17 +142,62 @@ mod tests {
             forward_namespace("sandbox::fs::ls", "ide-e2e"),
             Some("ide-e2e")
         );
-        for function_id in [
-            "compose::add",
-            "compose::status",
-            "sandbox-code-runner::run",
-        ] {
+        assert_eq!(
+            forward_namespace("sandbox-code-runner::run", "default"),
+            None
+        );
+    }
+
+    fn compose_scope() -> ComposeScope {
+        ComposeScope {
+            namespace: Some("compose-host".into()),
+            file: Some("/p/worker-compose.yaml".into()),
+        }
+    }
+
+    #[test]
+    fn compose_calls_reach_the_daemon_that_started_this_worker() {
+        let scope = compose_scope();
+        for function_id in ["compose::add", "compose::status", "compose::validate"] {
+            let (_, namespace) = forward(function_id, json!({}), "default", &scope);
+            assert_eq!(namespace, Some("compose-host"), "{function_id}");
+        }
+    }
+
+    #[test]
+    fn compose_calls_name_this_workers_project_unless_they_name_a_file() {
+        let scope = compose_scope();
+        for function_id in ["compose::add", "compose::status", "compose::validate"] {
+            let (request, _) = forward(function_id, json!({"workers": []}), "default", &scope);
             assert_eq!(
-                forward_namespace(function_id, "default"),
-                None,
+                request.payload,
+                json!({"workers": [], "file": "/p/worker-compose.yaml"}),
                 "{function_id}"
             );
         }
+        // compose::validate reads a private copy: the project's file must not replace it.
+        let copy = json!({"file": "/tmp/copy"});
+        let (request, _) = forward("compose::validate", copy.clone(), "default", &scope);
+        assert_eq!(request.payload, copy);
+    }
+
+    #[test]
+    fn only_compose_calls_use_the_compose_scope() {
+        let scope = compose_scope();
+        for (function_id, expected) in [
+            ("sandbox::exec", Some("default")),
+            ("sandbox::fs::ls", Some("ide-e2e")),
+            ("sandbox-code-runner::run", None),
+        ] {
+            let (request, namespace) = forward(function_id, json!({}), "ide-e2e", &scope);
+            assert_eq!(namespace, expected, "{function_id}");
+            assert_eq!(request.payload, json!({}), "{function_id}");
+        }
+        // Not started by Compose: the call goes out as it came.
+        let unset = ComposeScope::default();
+        let (request, namespace) = forward("compose::status", json!({}), "default", &unset);
+        assert_eq!(namespace, None);
+        assert_eq!(request.payload, json!({}));
     }
 
     #[test]
