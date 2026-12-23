@@ -27,9 +27,11 @@ describe('what the press of a fix allows', () => {
   it('is said in plain words', () => {
     for (const said of [
       'copy of your code',
+      'runs it on this machine',
       'branch of its own',
       'pull request',
       'without asking',
+      'Your CI runs on that push',
       'Nothing goes live',
     ])
       expect(PRESS_ALLOWS).toContain(said)

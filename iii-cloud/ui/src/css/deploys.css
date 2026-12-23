@@ -211,7 +211,7 @@
 }
 /* The notice's words come first: what the press allows wraps under its button instead of squeezing them. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dnotice-acts > .iii-cloud-pressnote {
-  max-width: 320px;
+  max-width: 420px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dfilters {
   display: flex;

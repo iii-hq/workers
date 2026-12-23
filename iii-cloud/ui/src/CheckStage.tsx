@@ -92,7 +92,6 @@ import {
   noteOnlyFix,
   openProblems,
   opensToPublic,
-  PRESS_ALLOWS,
   plainDetail,
   plainMessage,
   planHeld,
@@ -1852,7 +1851,7 @@ export function CheckStage(props: CheckStageProps) {
             {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
               : ''}
-            {agentRun && agentActs.length && !agentAsks(s) && host.chat?.compose ? ` ${PRESS_ALLOWS}` : ''}
+            {agentRun && agentActs.length && !agentAsks(s) ? <PressNote host={host} /> : null}
           </>
         ),
         // The agent's to fix: its hand-off first; running again repeats the failure. Another failure: Run again, and

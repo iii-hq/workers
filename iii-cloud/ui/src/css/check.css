@@ -179,6 +179,18 @@
   max-width: 100%;
   min-width: 0;
 }
+/* With what a press allows under them, the buttons go under the words: beside them, they left no room to read. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop:has(> * > .iii-cloud-cs-acts > .iii-cloud-pressnote) {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop:has(> * > .iii-cloud-cs-acts > .iii-cloud-pressnote) > [aria-hidden] + * {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop > :has(> .iii-cloud-cs-acts > .iii-cloud-pressnote) {
+  flex: 1 0 100%;
+  margin-left: 0;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-stop > :has(> .iii-cloud-cs-acts, > .iii-cloud-cs-decide) {
   flex: 1 1 100%;
   margin-left: 0;

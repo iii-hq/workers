@@ -852,6 +852,30 @@ async fn without_a_clear_yes_of_the_worker_the_call_asks() {
     .await;
 }
 
+/// The way back for who wants to be asked before the code leaves the machine, as the README of
+/// `iii-cloud` says it: the sending asks, every time, and the fix goes on changing its copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_the_person_wants_to_see_first_asks_and_the_changes_go_on() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        register_fixes(&stack, covered());
+        settle().await;
+        assert!(passes(&stack, "s_fix", SENDS, json!({})).await);
+        let mut cfg = stack.config.read().await.as_ref().clone();
+        cfg.always_ask = vec![SENDS.into()];
+        *stack.config.write().await = cfg.into();
+        for _ in 0..2 {
+            let answer = asked(&stack, "s_fix", SENDS, json!({})).await;
+            assert_eq!(answer["decision"], "hold", "{answer}");
+            for function in CHANGES {
+                let answer = asked(&stack, "s_fix", function, json!({ "path": "a.ts" })).await;
+                assert_eq!(answer["decision"], "continue", "{function}: {answer}");
+                assert_eq!(answer["annotations"]["without_ok"]["handoff_id"], "h_1");
+            }
+        }
+    })
+    .await;
+}
+
 /// What a person or an operator wrote comes before the press.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rule_a_floor_or_a_policy_decides_before_a_fix_does() {

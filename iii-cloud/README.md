@@ -230,8 +230,26 @@ until the person presses again. While the control plane does not answer, it asks
 - words other than the button's own ("Fix #41 in production.") are the person's, so the sending asks;
 - commits that never left the person's folder (`ready`) are not what that button fixes, so everything asks.
 
-The code reaches GitHub before the person reads it, on a branch of its own, and what the repository runs for a push runs
-then.
+**What sending runs.** What the agent wrote runs before the person reads it, in two places:
+
+- **On this machine**, as your user and outside any container. The commit and the push run the repository's git hooks.
+  Then, when nothing blocks the fix, the run here installs the dependencies with their install scripts, builds the app
+  and starts it. All of it can read and change what you can.
+- **In your CI.** The push starts the workflows the repository has for one, with the secrets it gives them. GitHub takes
+  the workflows from the branch, so one the fix changed runs as the fix has it.
+
+A fix that changes a workflow, a git hook or an install script is sent the same way, without asking.
+
+**To be asked before each sending again**, add `iii-cloud::handoff::push` to `always_ask` in this machine's
+`approval-gate` configuration. The console's form has no field for it yet: read the entry with `configuration::get` and
+`raw: true`, add the line and write the whole value back with `configuration::set`. It counts from the next call on:
+
+```json
+"always_ask": ["iii-cloud::handoff::push"]
+```
+
+The card then says the repository, the branch and the files, and the sending runs nothing until you answer. "Always" on
+that card stops the asking for the rest of that chat. The fix goes on changing its copy without asking.
 
 ## The agent sends its fix in one call
 

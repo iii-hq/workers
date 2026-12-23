@@ -933,7 +933,7 @@ export function followUp(s: Status, kind: HandoffKind): boolean {
 }
 /** What the press of a fix lets it do, said beside the button (`PressNote`). */
 export const PRESS_ALLOWS =
-  'Your agent edits a copy of your code, pushes it to a branch of its own and opens the pull request, without asking. Nothing goes live.'
+  'Your agent edits a copy of your code, runs it on this machine, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. Nothing goes live.'
 
 export const sendLabel = (s: Status, kind: HandoffKind, normal: string) =>
   followUp(s, kind) ? 'Send to your agent' : normal
