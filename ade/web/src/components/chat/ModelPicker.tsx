@@ -13,6 +13,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -210,6 +211,50 @@ export function pickMenuSide(trigger: HTMLElement | null): 'top' | 'bottom' {
   return rect.top >= MENU_MIN_ROOM_ABOVE || rect.top >= below ? 'top' : 'bottom'
 }
 
+/**
+ * The trigger as the open menu's anchor, without its label's changes. The
+ * label grows and shrinks with the effort and the speed picked in the menu,
+ * and a menu lined up with the trigger's right edge slid along where the left
+ * one is held. So the picker measures the trigger right before it changes the
+ * label and right after, and only that difference is taken out: the menu
+ * still follows a trigger that the layout moves or resizes.
+ */
+export function steadyAnchor(trigger: RefObject<HTMLElement | null>) {
+  let before: { element: HTMLElement; rect: DOMRect } | null = null
+  let shifted: { element: HTMLElement; by: number } | null = null
+  return {
+    get contextElement() {
+      return trigger.current ?? undefined
+    },
+    getBoundingClientRect: () => {
+      const element = trigger.current
+      if (!element) return new DOMRect()
+      const rect = element.getBoundingClientRect()
+      // The phone sheet and the desktop menu each have their own trigger.
+      const by = shifted?.element === element ? shifted.by : 0
+      return new DOMRect(rect.x + by, rect.y, rect.width, rect.height)
+    },
+    /** Call before a change that reaches the label. */
+    labelWillChange: () => {
+      const element = trigger.current
+      before = element && { element, rect: element.getBoundingClientRect() }
+    },
+    /** Call once the new label is laid out. */
+    labelChanged: () => {
+      if (!before || before.element !== trigger.current) return
+      const { element, rect: old } = before
+      before = null
+      const rect = element.getBoundingClientRect()
+      // Right edge held, as in the composer: there is nothing to take out.
+      if (Math.abs(rect.left - old.left) > Math.abs(rect.right - old.right)) {
+        return
+      }
+      const was = shifted?.element === element ? shifted.by : 0
+      shifted = { element, by: was - (rect.right - old.right) }
+    },
+  }
+}
+
 function stopMenuTabPropagation(event: KeyboardEvent<HTMLElement>) {
   if (event.key === 'Tab') event.stopPropagation()
 }
@@ -384,6 +429,7 @@ export function ModelPicker({
   // The library dialog behind Manage models: every model, the five slots.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
+  const [menuAnchor, setMenuAnchor] = useState(() => steadyAnchor(triggerRef))
   // An add on the Add a provider page waiting to open the new provider's
   // settings holds the page's back button meanwhile.
   const [addProviderBusy, setAddProviderBusy] = useState(false)
@@ -421,6 +467,7 @@ export function ModelPicker({
   const handleSpeedChange = onSpeedChange
     ? (next: SpeedLevel) => {
         playUiSound('tick')
+        menuAnchor.labelWillChange()
         onSpeedChange(next)
       }
     : undefined
@@ -476,6 +523,13 @@ export function ModelPicker({
           ? placeholder
           : 'No models'
 
+  // Both ways in place the menu: the trigger, and a request from elsewhere.
+  const openMenu = useCallback(() => {
+    setMenuSide(pickMenuSide(triggerRef.current))
+    setMenuAnchor(steadyAnchor(triggerRef))
+    setOpen(true)
+  }, [])
+
   useEffect(() => {
     if (
       openRequest === undefined ||
@@ -489,8 +543,13 @@ export function ModelPicker({
     }
     setConfigurationProvider(null)
     setAddProviderOpen(false)
-    setOpen(true)
-  }, [openRequest, pickerDisabled])
+    openMenu()
+  }, [openRequest, pickerDisabled, openMenu])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the effort and the speed are the trigger: they are what the label shows
+  useLayoutEffect(() => {
+    menuAnchor.labelChanged()
+  }, [menuAnchor, thinkingLevel, shownSpeed])
 
   useEffect(() => {
     if (pickerDisabled && open) setOpen(false)
@@ -555,8 +614,7 @@ export function ModelPicker({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       playUiSound('tick')
-      setMenuSide(pickMenuSide(triggerRef.current))
-      setOpen(true)
+      openMenu()
       return
     }
     configurationGuard.tryNavigate(() => {
@@ -772,6 +830,7 @@ export function ModelPicker({
       }}
       onThinkingLevelChange={(next) => {
         playUiSound('tick')
+        menuAnchor.labelWillChange()
         onThinkingLevelChange(next)
         if (safeValue) {
           effortByModel.current.set(safeValue, next)
@@ -928,6 +987,7 @@ export function ModelPicker({
             />
 
             <DropdownMenuContent
+              anchor={menuAnchor}
               // The side is chosen once, when the picker opens (above the
               // trigger unless there is too little room there, as for a
               // quick-edit card near the top of the editor), and held while it

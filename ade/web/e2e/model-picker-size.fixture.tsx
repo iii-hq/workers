@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
 import { ModelPicker } from '../src/components/chat/ModelPicker'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
-import type { ModelOption, ThinkingLevel } from '../src/types/chat'
+import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 import '../src/index.css'
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort }))
@@ -22,6 +23,7 @@ const options: ModelOption[] = PROVIDERS.flatMap(([id, name, count]) =>
     ...(index % 3 === 2
       ? { supportsThinking: false }
       : { supportsThinking: true, reasoningEfforts: EFFORTS }),
+    speeds: [{ speed: 'fast' }],
   })),
 )
 
@@ -47,11 +49,29 @@ const providers = [
 function Fixture() {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
-  // `?at=top` puts the trigger near the top, where the picker opens below it.
-  const top = new URLSearchParams(window.location.search).get('at') === 'top'
+  const [speed, setSpeed] = useState<SpeedLevel>('standard')
+  // `?at=top` puts the trigger near the top, where the picker opens below it;
+  // `?at=left` holds its left edge, so a longer label moves its right one;
+  // `?at=wide` lets it fill the row, as a form field does.
+  const at = new URLSearchParams(window.location.search).get('at')
+  if (at === 'sheet') {
+    return (
+      <ChatSettingsSheet
+        open
+        onOpenChange={() => {}}
+        model={value}
+        modelOptions={options}
+        permissionMode="manual"
+        thinkingLevel={effort}
+        onModelChange={setValue}
+        onThinkingLevelChange={setEffort}
+        onPermissionModeChange={() => {}}
+      />
+    )
+  }
   return (
     <main
-      className={`flex h-dvh justify-end p-4 ${top ? 'items-start' : 'items-end'}`}
+      className={`flex h-dvh p-4 ${at === 'top' ? 'items-start' : 'items-end'} ${at === 'left' ? 'pl-120' : 'justify-end'}`}
     >
       <ModelPicker
         value={value}
@@ -60,8 +80,11 @@ function Fixture() {
         thinkingLevel={effort}
         onChange={setValue}
         onThinkingLevelChange={setEffort}
+        speed={speed}
+        onSpeedChange={setSpeed}
         showRefresh={false}
-        triggerAppearance="subtle"
+        triggerAppearance={at === 'wide' ? 'default' : 'subtle'}
+        className={at === 'wide' ? 'w-full' : undefined}
       />
     </main>
   )

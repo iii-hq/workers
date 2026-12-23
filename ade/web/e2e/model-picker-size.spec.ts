@@ -62,7 +62,7 @@ const TYPES: Record<string, string> = {
   svg: 'image/svg+xml',
 }
 
-async function openPicker(page: Page, query = '') {
+async function openPage(page: Page, query: string) {
   page.on('pageerror', (error) => {
     throw error
   })
@@ -77,6 +77,10 @@ async function openPicker(page: Page, query = '') {
     })
   })
   await page.goto(`${ADE}/${query}`)
+}
+
+async function openPicker(page: Page, query = '') {
+  await openPage(page, query)
   await page.locator('button[aria-label^="model"]').click()
   await expect(page.getByLabel('filter models')).toBeVisible()
 }
@@ -137,7 +141,7 @@ async function frameOf(page: Page) {
 const search = (page: Page, text: string) => () =>
   page.getByLabel('filter models').fill(text)
 const back = (page: Page) => () =>
-  page.getByRole('button', { name: 'back to models' }).click()
+  page.getByRole('button', { name: /^back to models$/i }).click()
 
 for (const [name, size, query] of [
   ['above the trigger', { width: 1280, height: 900 }, ''],
@@ -175,7 +179,9 @@ for (const [name, size, query] of [
   })
 }
 
-test('opening All models scrolls the list, not the picker', async ({ page }) => {
+test('opening All models scrolls the list, not the picker', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await openPicker(page)
   await boxOf(page, DESKTOP_BOX)
@@ -209,6 +215,138 @@ test('the picker opens at one size whatever effort the model takes', async ({
     y: withSlider.y,
     height: withSlider.height,
   })
+})
+
+for (const at of ['left', 'right']) {
+  test(`a longer label does not move the picker: trigger on the ${at}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await openPicker(page, `?at=${at}`)
+    const trigger = page.locator('button[aria-label^="model"]')
+    const label = await trigger.boundingBox()
+    const effort = (name: string) => () =>
+      page.getByRole('button', { name: `${name} reasoning effort` }).click()
+    await walk(page, DESKTOP_BOX, [
+      ['the default effort', effort('Default')],
+      ['the longest effort', effort('Xhigh')],
+      ['fast', () => page.getByRole('switch').click()],
+    ])
+    // The label did change its size, or this would prove nothing.
+    expect((await trigger.boundingBox())?.width).not.toBe(label?.width)
+  })
+}
+
+/** How far the menu's right edge and foot are from its trigger. */
+async function gapOf(page: Page) {
+  const menu = await boxOf(page, DESKTOP_BOX)
+  const trigger = await page
+    .locator('button[aria-label^="model"]')
+    .boundingBox()
+  if (!trigger) throw new Error('no trigger')
+  return [
+    Math.round(trigger.x + trigger.width - menu.x - menu.width),
+    Math.round(trigger.y - menu.y - menu.height),
+    menu.height > 300 ? 'open' : 'collapsed',
+  ]
+}
+
+test('the picker stays beside a trigger that gets narrower', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?at=wide')
+  const gap = () => gapOf(page)
+  expect(await gap()).toEqual([0, 6, 'open'])
+  // A panel opened beside the chat takes the width from the trigger.
+  await page.locator('main').evaluate((main) => {
+    main.style.marginRight = '400px'
+  })
+  await expect.poll(gap).toEqual([0, 6, 'open'])
+  // An effort picked there still moves nothing, and neither does the way back.
+  await page.getByRole('button', { name: 'Xhigh reasoning effort' }).click()
+  await expect.poll(gap).toEqual([0, 6, 'open'])
+  await page.locator('main').evaluate((main) => {
+    main.style.marginRight = '0'
+  })
+  await expect.poll(gap).toEqual([0, 6, 'open'])
+})
+
+test('the picker stays beside its trigger when the layout moves', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 1100 })
+  await openPicker(page)
+  const gap = () => gapOf(page)
+  // A tablet turned on its side: the sheet gives way to the menu.
+  // It mounts while the page is still turning, and settles within a second.
+  await page.setViewportSize({ width: 1100, height: 760 })
+  await expect.poll(gap).toEqual([0, 6, 'open'])
+  // A panel opened beside the chat: the window keeps its size.
+  await page.locator('main').evaluate((main) => {
+    main.style.marginRight = '300px'
+  })
+  await expect.poll(gap).toEqual([0, 6, 'open'])
+})
+
+test('a long provider form scrolls in the chat settings sheet', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 500 })
+  await openPage(page, '?at=sheet')
+  await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await page
+    .locator('[data-provider-group="acme"]')
+    .getByRole('button', { name: 'Configure' })
+    .click()
+  const panel = page.locator('.configuration-surface')
+  await expect(panel).toBeVisible()
+  const sheet = await boxOf(page, PHONE_BOX)
+  // A real form is longer than this one, without an engine only an error.
+  await panel.evaluate((el) => {
+    const form = document.createElement('div')
+    form.className = 'min-h-0 flex-1 overflow-y-auto'
+    form.dataset.longForm = ''
+    form.innerHTML = '<div style="height:900px"></div><button>Save</button>'
+    el.replaceChildren(form)
+  })
+  // With the wheel, as a person does: a script could scroll what they cannot.
+  await panel.hover({ position: { x: 40, y: 40 } })
+  await page.mouse.wheel(0, 2_000)
+  const save = page.locator('[data-long-form] button')
+  await expect
+    .poll(async () => {
+      const end = await save.boundingBox()
+      return (end?.y ?? 0) + (end?.height ?? 0)
+    })
+    .toBeLessThanOrEqual(sheet.y + sheet.height)
+})
+
+test('the chat settings sheet keeps its box on the model pages', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPage(page, '?at=sheet')
+  await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await expect(page.getByLabel('filter models')).toBeVisible()
+  await walk(page, PHONE_BOX, [
+    ['a search with one match', search(page, 'cobalt model 3')],
+    ['a search with none', search(page, 'nothing here')],
+    ['the search cleared', search(page, '')],
+    [
+      'add a provider',
+      () => page.getByRole('button', { name: 'Add a provider' }).click(),
+    ],
+    ['back from it', back(page)],
+    [
+      "a provider's settings",
+      () =>
+        page
+          .locator('[data-provider-group="acme"]')
+          .getByRole('button', { name: 'Configure' })
+          .click(),
+    ],
+  ])
 })
 
 test('the phone sheet keeps its box on every page', async ({ page }) => {

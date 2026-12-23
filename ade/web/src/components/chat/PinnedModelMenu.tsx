@@ -227,8 +227,8 @@ interface NavRow {
  * current model, and a footer with Manage models (the library dialog,
  * where the five favorites are pinned and arranged) and Add provider (the
  * registry page). All models opens collapsed under the favorites and
- * expanded when there are none, so the menu stays short without hiding
- * the catalog. Typing searches the whole catalog: the list becomes every
+ * expanded when there are none, so the favorites come first and the catalog
+ * is one click away. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
  */
 export function PinnedModelMenu({
@@ -900,8 +900,8 @@ export function PinnedModelMenu({
             )}
 
             {/* All models: the whole catalog, grouped by provider, folded
- under the favorites so the menu stays short; a model is a
- click away without leaving the menu. The wrapper is
+ under the favorites; a model is a click away without leaving
+ the menu. The wrapper is
                 `display: contents` so the header is a direct child of the
  scrolling list and can stick to either edge: at the bottom
  while folded (visible even when the favorites overflow a
