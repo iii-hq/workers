@@ -5892,6 +5892,31 @@ mod tests {
         assert!(renders.can_close(Some(&deadline)));
     }
 
+    /// Removes the profile of a Chromium that exited. Its helpers outlive the
+    /// main process by some milliseconds and may still write there, so this
+    /// waits until no process names the profile. The removal is tried again
+    /// for one that doesn't name it.
+    async fn remove_profile(profile: PathBuf) {
+        let path = profile.to_string_lossy();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let in_use = std::process::Command::new("ps")
+                .args(["-Awwo", "args="])
+                .output()
+                .is_ok_and(|ps| String::from_utf8_lossy(&ps.stdout).contains(&*path));
+            let left = if in_use {
+                "a process still uses it".to_string()
+            } else {
+                match std::fs::remove_dir_all(&profile) {
+                    Ok(()) => return,
+                    Err(error) => error.to_string(),
+                }
+            };
+            assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
         let cfg = WorkerConfig::default();
@@ -5925,7 +5950,6 @@ mod tests {
                 shared.close().await;
             }
             pump.abort();
-            std::fs::remove_dir_all(profile).unwrap();
             assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
             assert!(std::net::TcpListener::bind(address).is_ok());
             assert!(stale.browser.lock().await.try_wait().unwrap().is_some());
@@ -5936,6 +5960,7 @@ mod tests {
                 .unwrap()
                 .disposed(late, Err("lost".into()));
             assert!(futures::poll!(std::pin::pin!(slots.acquire())).is_ready());
+            remove_profile(profile).await;
         }
     }
 
