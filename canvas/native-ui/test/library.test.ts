@@ -76,6 +76,18 @@ describe('on a phone', () => {
     await host.press('see')
     expect(pushed()).toEqual(['canvas', { id: 'checkout' }])
   })
+  it('has a shelf for each project, the last ones too, and a line for each past the twelfth', async () => {
+    const w = world()
+    await library(w)
+    const shelves = () =>
+      ['acme/shop', 'acme/mobile', 'Brand', 'acme/billing', 'acme/site', 'Sent to you'].map((p) => has(`shelf-${p}`))
+    expect(shelves()).toEqual([true, true, true, true, true, true])
+    for (const [i, c] of w.canvases.entries()) c.project = `acme/p${i % 20}`
+    await changed(host, 'checkout')
+    expect(words(host)).toContain('acme/p19')
+    expect(has('shelf-acme/p11')).toBe(true)
+    expect(has('shelf-acme/p12')).toBe(false)
+  })
   it('is only shelves on a day with nothing new', async () => {
     await library(world({ canvases: acme('calm').filter((c) => c.id !== 'courier') }))
     expect(has('news')).toBe(false)
