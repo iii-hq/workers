@@ -2,7 +2,7 @@
   "args_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
-    "description": "The args of `computer::on-frame-changed`. `session_id` is required: a viewer follows one desktop; the engine refuses unknown keys.",
+    "description": "The args of `computer::on-frame-changed` and `computer::on-frame-event`. `session_id` is required: a viewer follows one desktop; the engine refuses unknown keys.",
     "properties": {
       "session_id": {
         "description": "The computer session whose frames to follow.",
@@ -53,7 +53,7 @@
         "$ref": "#/definitions/FrameChangeKind"
       },
       "epoch": {
-        "description": "Identifies this incarnation of the session in this worker process (ms when it was created or restored). `frame_seq` restarts at 1 when `epoch` changes; compare `(epoch, frame_seq)` to order frames.",
+        "description": "Identifies this incarnation of the session in this worker process (ms when it was created or restored). `frame_seq` counts up from it, so no number comes back; compare `(epoch, frame_seq)` to order frames.",
         "format": "int64",
         "type": "integer"
       },

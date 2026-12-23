@@ -1,0 +1,63 @@
+{
+  "args_format": null,
+  "description": "Something about a computer changed that computer::sessions::list tells: `what` is `hold` (a person took the wheel, or gave it back), `run` (a computer::run began, asks for a text, or ended), `name` or `screen` (its size). No args; filter on input.session_id.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "What": {
+        "description": "What changed about a session.",
+        "oneOf": [
+          {
+            "enum": [
+              "name"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A person took the wheel, or gave it back.",
+            "enum": [
+              "hold"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A run began, asks for a text, or ended.",
+            "enum": [
+              "run"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The screen has another size.",
+            "enum": [
+              "screen"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "What `computer::on-session-changed` returns: read `computer::sessions::list` again.",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "what": {
+        "$ref": "#/definitions/What"
+      }
+    },
+    "required": [
+      "session_id",
+      "timestamp",
+      "what"
+    ],
+    "title": "SessionChangedEvent",
+    "type": "object"
+  },
+  "function_id": "computer::on-session-changed",
+  "private": true
+}

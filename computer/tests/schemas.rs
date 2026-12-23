@@ -1,4 +1,4 @@
-//! Wire-schema snapshots for the twelve `computer::*` functions.
+//! Wire-schema snapshots for the `computer::*` functions.
 //!
 //! `computer::functions::catalog()` is the single source of truth for each
 //! function's id, registration description, and schemars-derived
@@ -31,7 +31,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the twelve registered functions, in
+/// The catalog must cover exactly the registered functions, in
 /// registration order (kept in lockstep with `register_all`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -42,15 +42,24 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::sessions::start",
             "computer::sessions::list",
             "computer::sessions::stop",
+            "computer::sessions::hold",
+            "computer::resize",
+            "computer::sessions::rename",
             "computer::displays",
             "computer::screenshot",
             "computer::observe",
             "computer::find",
             "computer::act",
             "computer::run",
+            "computer::run::status",
+            "computer::run::stop",
             "computer::screencast::start",
             "computer::screencast::stop",
             "computer::frame",
+            "computer::look",
+            "computer::journal::list",
+            "computer::journal::picture",
+            "computer::journal::keep",
         ]
     );
 }
@@ -93,16 +102,22 @@ fn every_function_has_typed_request_and_response_schemas() {
     }
 }
 
-/// The four observable functions this worker provides (the console
+/// The observable functions this worker provides (the console
 /// observes them): each one's args (`null`: it takes none) and the event its handler
 /// returns, which observers observe, are wire surface too.
 #[test]
 fn event_functions_match_golden() {
     use computer::events::{
-        ACTIVITY_DESC, ActivityEvent, ON_ACTIVITY_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN,
-        SESSION_STARTED_DESC, SESSION_STOPPED_DESC, SessionStartedEvent, SessionStoppedEvent,
+        ACTED_DESC, ACTIVITY_DESC, ActivityEvent, ON_ACTED_FN, ON_ACTIVITY_FN, ON_POINTER_FN,
+        ON_SESSION_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, POINTER_DESC,
+        PointerEvent, SESSION_CHANGED_DESC, SESSION_STARTED_DESC, SESSION_STOPPED_DESC,
+        SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent,
     };
-    use computer::frames::{FrameArgs, FrameChange, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN};
+    use computer::frames::{
+        FrameArgs, FrameChange, FrameEvent, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN,
+        ON_FRAME_EVENT_DESC, ON_FRAME_EVENT_FN,
+    };
+    use computer::journal::Act;
 
     fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
         let generator = schemars::r#gen::SchemaSettings::draft07().into_generator();
@@ -127,6 +142,30 @@ fn event_functions_match_golden() {
             ACTIVITY_DESC,
             serde_json::Value::Null,
             schema::<ActivityEvent>(),
+        ),
+        (
+            ON_ACTED_FN,
+            ACTED_DESC,
+            serde_json::Value::Null,
+            schema::<Act>(),
+        ),
+        (
+            ON_SESSION_CHANGED_FN,
+            SESSION_CHANGED_DESC,
+            serde_json::Value::Null,
+            schema::<SessionChangedEvent>(),
+        ),
+        (
+            ON_POINTER_FN,
+            POINTER_DESC,
+            serde_json::Value::Null,
+            schema::<PointerEvent>(),
+        ),
+        (
+            ON_FRAME_EVENT_FN,
+            ON_FRAME_EVENT_DESC,
+            schema::<FrameArgs>(),
+            schema::<FrameEvent>(),
         ),
         (
             ON_FRAME_CHANGED_FN,
