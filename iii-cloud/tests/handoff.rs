@@ -2803,6 +2803,15 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     assert_eq!(first.branch, "iii-cloud/ready-production");
     assert_eq!(first.merged_from.as_deref(), Some("main"));
     assert_eq!(first.conflict, None);
+    // What it changes from here on is told: its copy has the person's commits on top of what it started from.
+    let asked = iii_cloud::copy::HandoffChangesRequest {
+        handoff_id: id.clone(),
+    };
+    let copy = iii_cloud::copy::changes(&h.ctx, asked).await.unwrap();
+    assert_eq!(
+        (&copy.branch, Some(&copy.base)),
+        (&first.branch, first.base.as_ref().map(|b| &b.sha))
+    );
     assert_eq!(
         git(&wt, &["log", "-1", "--format=%s"]),
         "Merge main into main for the check"

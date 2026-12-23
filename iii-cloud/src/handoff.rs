@@ -256,6 +256,7 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
         let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
         x.workspace_path = wt.path.clone();
         x.branch = wt.branch.clone();
+        x.live.base = wt.base.as_ref().map(|b| b.sha.clone());
         x.worktree_note = wt.conflict.clone();
         Some(x.agent.clone())
     });

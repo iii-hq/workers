@@ -86,6 +86,12 @@ async fn what_the_agent_changed_before_it_is_a_version() {
     let one = w.file("orders.js").await.unwrap();
     assert_eq!(one.to.text.as_deref(), Some("pool(10)\nretry(3)\n"));
     assert!(one.from.text.is_some_and(|t| t != "pool(10)\nretry(3)\n"));
+
+    // It took back what it started from: that is told too.
+    git(&w.ws, &["reset", "-q", "--hard", &w.s.v1]);
+    let told = w.changes().await.unwrap();
+    assert_eq!((told.commits.len(), told.undone.len()), (0, 1));
+    assert_eq!(told.undone[0].sha, w.s.v2);
     let e = w.file("../.env").await.unwrap_err();
     assert_eq!(e.code, "INVALID_REQUEST");
 }
