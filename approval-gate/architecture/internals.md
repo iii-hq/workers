@@ -197,24 +197,29 @@ function. That function may then fail on a folder it needs while resolve still
 cleans up: `Deps.handover` makes the watch's write of the new record and
 resolve's check-and-delete take turns, so the new request is never removed
 with the old one. A later `approval::gate` observer of the released call finds
-no record; the harness tells it `call.released`. An `allow` the floor refuses asks the harness to deny the call;
-when the harness answers `resolved: false` (it no longer holds the call),
-resolve answers `resolved: false` too, and still removes a record that
-describes that hold and emits its event with outcome `aborted` (the call
-ended some other way, which this decision cannot know), exactly once
-(`resolve::settle_leftover`), after waiting `SETTLE_GRACE` (1 s) so the
-resolve that settled the call, which says how it ended, normally cleans up
-first; a settling call slower than that has its event reported as
-`aborted`. The removal is one `state::compare-and-set`
+no record; the harness tells it `call.released`. An `allow` the floor refuses asks the harness to deny the call.
+
+The harness has the last word on which decision counted: it keeps the first
+one with the call, under the hold's `pending_at`, and says it (`answer`) when
+another comes. The gate keeps nothing of its own. When the harness answers
+`resolved: false`, resolve answers with that decision (`standing`), and still
+removes a record that describes that hold and emits its events, exactly once
+(`resolve::settle_leftover`): with the outcome of the decision that stands,
+or `aborted` when the harness does not know one (the call ended some other
+way). It waits `SETTLE_GRACE` (1 s) first, so the resolve that settled the
+call normally cleans up; a record still there is one whose reply was lost, or
+whose delete failed. The removal is one `state::compare-and-set`
 from the value read to `null`, so a record written in between (a new hold
-under the same key) stays, of two refused allows only one removes and
-emits, and a retry after a failed delete cleans up. A record another resolve
+under the same key) stays, of two such answers only one removes and
+emits, and a retry after a failed delete cleans up. When no record is left to
+settle, resolve asks the harness with `action: "read"`, which decides nothing;
+turn and session cleanup ask it too before they say `aborted`. A record another resolve
 has marked approved is left to that resolve. The `null` stays: a later
 delete could remove a record written after it, and readers skip it. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
-hold replaced it), resolve writes nothing, emits nothing and answers
-`resolved: false`. A mark has a single owner: an `allow` that reads a
+hold replaced it), resolve writes nothing, emits nothing and answers what
+stands. A mark has a single owner: an `allow` that reads a
 record already marked by another resolve stops the same way, so only the
 resolve that wrote the mark resumes the call, unmarks it or deletes it. A
 failed `harness::function::resolve` removes the mark with a
@@ -229,7 +234,9 @@ Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
 turn/session cleanup collects it; a decision is never lost: a harness that
 dies after its answer carries it out when it is back. An error from
-`harness::function::resolve` means it did not take the decision.
+`harness::function::resolve` leaves the record to decide again. Out of time,
+the harness may have taken the decision: the next answer is told which one
+stands.
 
 ## Settings: lazy seeding
 

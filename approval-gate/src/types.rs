@@ -266,6 +266,17 @@ pub enum ResolvedOutcome {
     Aborted,
 }
 
+impl ResolvedOutcome {
+    /// How a hold that no decision of this gate settled ended.
+    pub fn of(standing: Option<Standing>) -> Self {
+        match standing.map(Standing::decision) {
+            Some(ResolveDecision::Allow) => Self::Allow,
+            Some(ResolveDecision::Deny) => Self::Deny,
+            None => Self::Aborted,
+        }
+    }
+}
+
 /// Event of `approval::on-pending-resolved` — a pending call left the
 /// inbox. Called exactly once per record (gated on the record delete).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -479,11 +490,36 @@ pub struct ResolveRequest {
     pub pending_at: Option<i64>,
 }
 
+/// The decision that stands for a hold: the first one the harness took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// Allowed. Nothing says that the function ran.
+    Approved,
+    /// Allowed, and the function ran.
+    Ran,
+    Denied,
+}
+
+impl Standing {
+    pub fn decision(self) -> ResolveDecision {
+        match self {
+            Standing::Approved | Standing::Ran => ResolveDecision::Allow,
+            Standing::Denied => ResolveDecision::Deny,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ResolveResponse {
-    /// true: the decision was taken, and an allowed function runs after this
-    /// answer. false: unknown/already-resolved pending call.
+    /// true: this is the decision that counts, and an allowed function runs
+    /// after this answer or already did. false: it decided nothing, because
+    /// the call is unknown or was already resolved.
     pub resolved: bool,
+    /// The decision that stands, when another answer came first: what to tell
+    /// the person whose own did not count. Absent when it is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
     /// Passthrough from harness::function::resolve: whether the turn goes on
     /// without another decision.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -346,6 +346,21 @@ pub struct BootOpts {
     /// When true, the fake `harness::function::resolve` answers
     /// `resolved: false`, as the harness does for a call already settled.
     pub function_resolve_settled: bool,
+    /// The fake `harness::function::resolve` keeps the first answer to a call,
+    /// as the harness does.
+    pub first_answer: Option<FirstAnswer>,
+}
+
+/// What the fake harness does with the first answer to a call, and so what it
+/// says to the next ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstAnswer {
+    /// Took it, and has not carried it out yet.
+    OnRecord,
+    /// Carried it out: an allowed call ran.
+    CarriedOut,
+    /// Carried it out, and is too old to say which answer it was.
+    Untold,
 }
 
 impl Default for BootOpts {
@@ -363,6 +378,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -374,6 +390,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -385,6 +402,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -396,6 +414,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -407,6 +426,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -418,6 +438,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -429,6 +450,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            first_answer: None,
         }
     }
 
@@ -440,6 +462,12 @@ impl BootOpts {
     /// The fake `harness::function::resolve` fails every call.
     pub fn failing_function_resolve(mut self) -> Self {
         self.function_resolve_fails = true;
+        self
+    }
+
+    /// The fake `harness::function::resolve` keeps the first answer.
+    pub fn keeping_the_first_answer(mut self, kept: FirstAnswer) -> Self {
+        self.first_answer = Some(kept);
         self
     }
 
@@ -462,6 +490,9 @@ pub struct TestStack {
     /// The pending record of each call's key, as stored when the fake
     /// `harness::function::resolve` received the call.
     pub pending_at_resolve: CallLog,
+    /// How many of its next replies the fake `harness::function::resolve`
+    /// loses, after it did what it was asked.
+    pub lost_replies: Arc<AtomicU64>,
     /// `approval::on-pending-created` events, delivered as output.
     pub created: CallLog,
     /// `approval::on-pending-resolved` events, delivered as output.
@@ -530,6 +561,34 @@ pub fn log_snapshot(log: &CallLog) -> Vec<Value> {
     log.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// The answers the fake harness keeps: of each call, the hold and the action.
+type Answers = Arc<Mutex<Vec<(String, Value, Value)>>>;
+
+/// `harness::function::resolve` as the harness answers it (its `decisions`).
+fn keep_first(kept: FirstAnswer, answers: &Answers, key: &str, req: &Value) -> Value {
+    let mut answers = answers.lock().unwrap_or_else(|p| p.into_inner());
+    let (hold, action) = (&req["hold"], &req["action"]);
+    let first = answers
+        .iter()
+        .find(|(call, of, _)| call == key && of == hold);
+    let Some((_, _, first)) = first else {
+        let asks = action == "read";
+        if !asks {
+            answers.push((key.into(), hold.clone(), action.clone()));
+        }
+        return json!({ "resolved": !asks, "turn_resumed": !asks });
+    };
+    let same = kept == FirstAnswer::OnRecord && first == action;
+    let mut reply = json!({ "resolved": same, "turn_resumed": same });
+    match (kept, first == "execute") {
+        (FirstAnswer::Untold, _) => {}
+        (_, false) => reply["answer"] = json!("delivered"),
+        (FirstAnswer::OnRecord, true) => reply["answer"] = json!("released"),
+        (FirstAnswer::CarriedOut, true) => reply["answer"] = json!("ran"),
+    }
+    reply
+}
+
 /// Register the production surface + fakes + event recorders on one
 /// worker connection against the engine.
 pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
@@ -567,6 +626,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
 
     let harness_calls: CallLog = Arc::default();
     let pending_at_resolve: CallLog = Arc::default();
+    let lost_replies: Arc<AtomicU64> = Arc::default();
     if !opts.real_harness {
         let log = harness_calls.clone();
         let seen = pending_at_resolve.clone();
@@ -574,6 +634,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         let replacement = opts.function_resolve_replacement.clone();
         let fails = opts.function_resolve_fails;
         let settled = opts.function_resolve_settled;
+        let kept = opts.first_answer.map(|kept| (kept, Arc::default()));
+        let lost = lost_replies.clone();
         iii.register_function(
             "harness::function::resolve",
             RegisterFunction::new_async(move |req: Value| {
@@ -581,6 +643,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                 let seen = seen.clone();
                 let iii = iii_for_resolve.clone();
                 let replacement = replacement.clone();
+                let kept = kept.clone();
+                let lost = lost.clone();
                 async move {
                     log_push(&log, req.clone());
                     let key = format!(
@@ -594,6 +658,14 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                     );
                     if fails {
                         return Err(iii_sdk::errors::Error::Handler("boom".into()));
+                    }
+                    if let Some((kept, answers)) = &kept {
+                        let reply = keep_first(*kept, answers, &key, &req);
+                        let left = |left: u64| left.checked_sub(1);
+                        return match lost.fetch_update(Ordering::SeqCst, Ordering::SeqCst, left) {
+                            Ok(_) => Err(iii_sdk::errors::Error::Timeout),
+                            Err(_) => Ok(reply),
+                        };
                     }
                     let has_replacement = replacement.is_some();
                     if let Some(replacement) = replacement {
@@ -758,6 +830,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         config,
         harness_calls,
         pending_at_resolve,
+        lost_replies,
         created,
         resolved,
         answered,

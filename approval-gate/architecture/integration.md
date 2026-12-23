@@ -14,7 +14,7 @@ operational contract).
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
 | `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. `pending_at` echoes the record the person read: the same call can be held again under the same ids, for something else, and a decision on the earlier hold answers `resolved: false`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, standing?, turn_resumed? }`. `pending_at` echoes the record the person read: the same call can be held again under the same ids, for something else, and a decision on the earlier hold decides nothing. `standing` says which decision came first, see below. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
@@ -28,6 +28,22 @@ Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/state_unavailable`, `approval/harness_unavailable`. An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly).
+
+The first decision the harness took on a hold is the only one, and an answer
+that comes after it says which one that was, to whoever sent the hold's
+`pending_at`:
+
+| Answered before | The same decision again | The other decision |
+|---|---|---|
+| allowed, and the function ran | `resolved: true, standing: "ran"` | `resolved: false, standing: "ran"` |
+| allowed (it did not run yet, it failed, or nobody knows) | `resolved: true, standing: "approved"` | `resolved: false, standing: "approved"` |
+| denied | `resolved: true, standing: "denied"` | `resolved: false, standing: "denied"` |
+| not known: the hold ended some other way, the conversation is in a later turn, an older harness | `resolved: false` | `resolved: false` |
+
+So a person whose approval timed out, and who then denies, reads "It was
+already approved, and it ran.", and two people who decide at once are told the
+same. A surface that reads `resolved` alone keeps working: false still means
+that this answer decided nothing, and that no rule is to be saved for it.
 `session_id` / `function_call_id` must not contain `/`.
 
 ## Event functions
@@ -65,7 +81,8 @@ a command or a path, and is for the person who decides, on this machine or seale
 
 A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
-`outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
+`outcome: "allow" | "deny" | "aborted"` (`aborted`: it ended with no decision
+that the harness knows of), operator `reason` (deny
 only), `session_metadata`, `resolved_at`. `pending_at` tells which hold
 ended: the same call can be held again under the same ids, and since events
 are unordered, the end of the first can be heard after the second began.
@@ -145,7 +162,11 @@ by the test suites when the harness binary is not available:
   held call) and `{ ..., action: "deliver", is_error, content, details }`
   (settle with a result), idempotent on the deterministic entry id,
   returning `{ resolved, turn_resumed }` once the answer is on record, without
-  waiting for the released function. An error means it was not taken.
+  waiting for the released function. Out of time, it may have been taken. The
+  gate names the hold in `hold` (its `pending_at`): the reply to an answer that
+  came second, and to `{ ..., action: "read", hold }`, which decides nothing,
+  then carries `answer`, the one that stands (`released`, `ran` or
+  `delivered`). A harness that does not know it leaves it out.
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

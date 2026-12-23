@@ -107,8 +107,11 @@ async fn harness_held_call_survives_sweep_pending() {
     .await;
 }
 
+/// A call made straight to `harness::function::call` is held on no turn, so
+/// nothing releases it: the harness takes no answer to it, and whoever allows
+/// it is not told that they did.
 #[tokio::test(flavor = "multi_thread")]
-async fn harness_pre_call_hold_then_resolve_allow() {
+async fn harness_pre_call_hold_on_no_turn_takes_no_answer() {
     with_harness_stack(BootOpts::needs_approval_with_harness(), |stack| async move {
         let iii = &stack.iii;
         call(iii, "session::ensure", json!({"session_id":"s_1"}))
@@ -154,7 +157,7 @@ async fn harness_pre_call_hold_then_resolve_allow() {
         )
         .await
         .expect("resolve");
-        assert_eq!(res["resolved"], json!(true));
+        assert_eq!(res["resolved"], json!(false));
     })
     .await;
 }
@@ -306,6 +309,84 @@ async fn an_approval_does_not_wait_for_the_approved_function() {
             until_done(iii, "s_slow", "c_slow").await;
             assert_eq!(started.load(Ordering::SeqCst), 1);
             assert_eq!(ended.load(Ordering::SeqCst), 1);
+        },
+    )
+    .await;
+}
+
+/// The approval counted and its reply was lost: the person denies it next, and
+/// is told by the harness itself what stands. So are two people who answer at
+/// once, whichever of them the harness heard first.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_answers_second_is_told_what_the_harness_did() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id":"s_two"}))
+                .await
+                .expect("ensure session");
+            let ran = Arc::new(AtomicUsize::new(0));
+            let runs = ran.clone();
+            iii.register_function(
+                "shell::run",
+                RegisterFunction::new_async(move |_req: Value| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    async { Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true })) }
+                }),
+            );
+            // `c_other` keeps the turn parked after the rest: no model runs.
+            let held = json!({"state": "pending", "function_id": "shell::run",
+                "held_by": "approval::gate"});
+            let calls = json!({"c_ran": held, "c_denied": held, "c_both": held, "c_other": held});
+            let turn = turn_record("s_two", "awaiting_functions", calls);
+            state_set(iii, "harness_turn", "s_two", turn).await;
+            let hold = async |call_id: &str| {
+                let input = hook_input("s_two", call_id, "shell::run");
+                let gate = call(iii, "approval::gate", input).await.expect("gate");
+                assert_eq!(gate["decision"], json!("hold"));
+                let id = json!({"session_id": "s_two", "function_call_id": call_id});
+                let record = call(iii, "approval::get-pending", id).await.expect("read");
+                let since = record["pending"]["pending_at"].clone();
+                assert!(since.is_i64(), "{record}");
+                since
+            };
+            let answer = async |call_id: &str, pending_at: &Value, decision: &str| {
+                let request = json!({"session_id": "s_two", "function_call_id": call_id,
+                    "decision": decision, "pending_at": pending_at});
+                let answer = call(iii, "approval::resolve", request).await;
+                let answer = answer.expect("resolve");
+                (
+                    answer["resolved"] == json!(true),
+                    answer["standing"].clone(),
+                )
+            };
+
+            for (call_id, first, other, stands) in [
+                ("c_ran", "allow", "deny", "ran"),
+                ("c_denied", "deny", "allow", "denied"),
+            ] {
+                let at = hold(call_id).await;
+                assert_eq!(answer(call_id, &at, first).await, (true, Value::Null));
+                until_done(iii, "s_two", call_id).await;
+                assert_eq!(answer(call_id, &at, other).await, (false, json!(stands)));
+                assert_eq!(answer(call_id, &at, first).await, (true, json!(stands)));
+            }
+            assert_eq!(ran.load(Ordering::SeqCst), 1, "only the approved one ran");
+
+            let at = hold("c_both").await;
+            let (allow, deny) = tokio::join!(
+                answer("c_both", &at, "allow"),
+                answer("c_both", &at, "deny")
+            );
+            until_done(iii, "s_two", "c_both").await;
+            assert_ne!(allow.0, deny.0, "one of them counted: {allow:?} {deny:?}");
+            let approved = ran.load(Ordering::SeqCst) == 2;
+            assert_eq!(allow.0, approved, "it ran for the one who allowed it");
+            match approved {
+                true => assert!(deny.1 == "approved" || deny.1 == "ran", "{deny:?}"),
+                false => assert_eq!(allow.1, "denied"),
+            }
         },
     )
     .await;

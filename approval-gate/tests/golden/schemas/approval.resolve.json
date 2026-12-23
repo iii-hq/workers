@@ -96,10 +96,48 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Standing": {
+        "description": "The decision that stands for a hold: the first one the harness took.",
+        "oneOf": [
+          {
+            "enum": [
+              "denied"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Allowed. Nothing says that the function ran.",
+            "enum": [
+              "approved"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Allowed, and the function ran.",
+            "enum": [
+              "ran"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
       "resolved": {
-        "description": "true: the decision was taken, and an allowed function runs after this answer. false: unknown/already-resolved pending call.",
+        "description": "true: this is the decision that counts, and an allowed function runs after this answer or already did. false: it decided nothing, because the call is unknown or was already resolved.",
         "type": "boolean"
+      },
+      "standing": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Standing"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The decision that stands, when another answer came first: what to tell the person whose own did not count. Absent when it is not known."
       },
       "turn_resumed": {
         "description": "Passthrough from harness::function::resolve: whether the turn goes on without another decision.",
