@@ -55,7 +55,7 @@ export function RoundStrip(props: { desk: Desk }) {
         <Show
           when={many() > SIDE_BY_SIDE}
           fallback={
-            <Row gap={6} padding={[6, 8]} align="stretch">
+            <Row gap={6} padding={[6, 8]} align="start">
               {cells()}
               <Column weight={SIDE_BY_SIDE - many()} visible={many() < SIDE_BY_SIDE} />
             </Row>

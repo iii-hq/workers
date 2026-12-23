@@ -295,7 +295,7 @@ function NewsHero(props: { canvas: Canvas }) {
   })
   return (
     <>
-      <Row gap={14} padding={16} align="stretch" testTag="news">
+      <Row gap={14} padding={16} align="start" testTag="news">
         <Row gap={10} align="start">
           <For each={pictures()}>
             {(picture) => (
