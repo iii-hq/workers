@@ -661,7 +661,8 @@ export function formatJson(value, indent = '') {
   return JSON.stringify(value)
 }
 
-const isFlat = (a) => a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) && isFlat(v)))
+const isFlat = (a) =>
+  a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) ? isFlat(v) : !Object.keys(v).length))
 const oneLine = (v) => (Array.isArray(v) ? `[${v.map(oneLine).join(', ')}]` : JSON.stringify(v))
 
 async function buildApps(names) {
