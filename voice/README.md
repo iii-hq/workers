@@ -609,6 +609,12 @@ it off. Replacements can change text typed into any focused app, including
 a terminal. In a voice call they can change what the agent receives
 without an edit step. Recogniser hints can send words to a remote provider.
 
+Before rolling back to a Voice version without dictionary support, clear
+the field and save. Remove `dictionary` from any seed file too. Older
+versions reject the key even if the producer has stopped. If the old
+worker already fails to start, restore a compatible configuration or
+run the newer Voice version to clear the field before retrying.
+
 Only the operator should grant or change this trust. Anyone who can write
 the Voice configuration can choose this worker. The repository's
 [`iii-permissions.yaml`](../iii-permissions.yaml) denies agents the four
@@ -651,6 +657,11 @@ and respellings over 512 bytes are skipped.
   (before the clean-up pass) carry it: whole words, ignoring case, the
   longest match first, once, from every active entry whatever its language.
   Matching uses Unicode simple case folding, one character at a time.
+  For a recording, a match across timed segments puts the corrected word
+  in the first segment. Later segments keep their times and can become
+  empty. If the provider gives different words for the recording and its
+  segments, Voice returns a corrected recording as one segment spanning
+  the original intervals. Without a match the provider's text stays intact.
 - **Pronunciation.** `voice::speak` replaces each word that has a
   `say.respell` with the respelling before synthesis, unless that would
   take the text past `tts.max_speak_chars`. Entries without a language

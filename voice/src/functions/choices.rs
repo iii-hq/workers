@@ -423,9 +423,7 @@ async fn write(
         *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
     }
     configuration::store(&state.iii, stored).await?;
-    let cfg = configuration::fetch_config(&state.iii).await?;
-    configuration::apply_config(&state.cfg, cfg).await;
-    Ok(state.cfg.read().await.clone())
+    configuration::reload(&state.iii, &state.cfg).await
 }
 
 /// The settings were read: when the worker `begins`, or another screen changed

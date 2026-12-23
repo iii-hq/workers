@@ -1225,9 +1225,9 @@ impl Sessions {
         tokio::spawn(async move {
             let index = job.index;
             let pass = job.run().await;
-            let setting = handle.lock().await.dictionary.clone();
-            let dictionary = crate::dictionary::for_request(setting.as_ref()).await;
             let mut session = handle.lock().await;
+            // A reload can revoke this session's dictionary while it waits.
+            let dictionary = crate::dictionary::for_request(session.dictionary.as_ref()).await;
             let output = session.output_function_id.clone();
             for event in session.settle(index, pass, &dictionary) {
                 deliver(&emitter, &output, &event).await;

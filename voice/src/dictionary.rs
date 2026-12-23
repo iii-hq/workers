@@ -24,6 +24,7 @@ use serde_json::Value;
 mod matching;
 mod reply;
 mod source;
+mod transcript;
 use matching::substitute;
 pub(crate) use source::for_request;
 pub use source::{current, install};
@@ -135,12 +136,13 @@ impl Entry {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Dictionary {
     entries: Vec<Entry>,
+    replacements: matching::Matcher,
 }
 
 impl Dictionary {
     pub fn new(entries: Vec<Entry>) -> Self {
         let mut remaining = MAX_FORMS;
-        let entries = entries
+        let entries: Vec<_> = entries
             .into_iter()
             .take(MAX_ENTRIES)
             .filter(|entry| entry.active() && entry.word.len() <= MAX_TERM_BYTES)
@@ -161,7 +163,14 @@ impl Dictionary {
                 entry
             })
             .collect();
-        Self { entries }
+        let replacements =
+            matching::Matcher::new(entries.iter().enumerate().flat_map(|(id, entry)| {
+                entry.replaces.iter().map(move |form| (form.as_str(), id))
+            }));
+        Self {
+            entries,
+            replacements,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -206,12 +215,8 @@ impl Dictionary {
     /// Fix what a recogniser misheard: every `replaces` form becomes its
     /// word. Applies to every active entry, whatever its language.
     pub fn replace(&self, text: &str) -> String {
-        let pairs: Vec<(&str, &str)> = self
-            .entries
-            .iter()
-            .flat_map(|e| e.replaces.iter().map(move |r| (r.as_str(), e.word.trim())))
-            .collect();
-        substitute(text, &pairs)
+        self.replacements
+            .replace(text, |id| self.entries[id].word.trim())
     }
 
     /// Respell words for a voice: every word with a `say.respell` becomes

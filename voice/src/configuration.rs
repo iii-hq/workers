@@ -167,6 +167,26 @@ pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
         .map_err(|_| "the settings of voice could not be saved".to_string())
 }
 
+pub(crate) async fn reload(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+) -> Result<Arc<WorkerConfig>, String> {
+    reload_with(cell, fetch_config(iii)).await
+}
+
+async fn reload_with(
+    cell: &ConfigCell,
+    fetch: impl Future<Output = Result<WorkerConfig, String>>,
+) -> Result<Arc<WorkerConfig>, String> {
+    // One deployment per Voice process. Serialize reads through publication
+    // so a delayed read cannot restore a revoked dictionary. Readers still
+    // have the previous snapshot while the engine answers.
+    static RELOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = RELOADING.lock().await;
+    apply_config(cell, fetch.await?).await;
+    Ok(cell.read().await.clone())
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, mut cfg: WorkerConfig) {
     // A running session keeps the dictionary identity of its recognizer.
@@ -246,7 +266,7 @@ fn config_update_filters(id: &str) -> Value {
 /// `voice::on-config-change` is a bus function, so trusting a `new_value` in
 /// the payload would let any caller repoint the transcription endpoint.
 async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<WorkerConfig>> {
-    let cfg = match fetch_config(iii).await {
+    let cfg = match reload(iii, cell).await {
         Ok(cfg) => cfg,
         Err(e) => {
             tracing::error!(
@@ -256,9 +276,8 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<Work
             return None;
         }
     };
-    apply_config(cell, cfg).await;
     tracing::info!("voice configuration reloaded");
-    Some(cell.read().await.clone())
+    Some(cfg)
 }
 
 /// `true` for the one error that is an answer rather than a failure: the entry
@@ -370,6 +389,25 @@ mod tests {
         assert!(!is_not_found(
             "remote error (OTHER): remote error (NOT_FOUND): nested"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_delayed_read_cannot_restore_a_disabled_dictionary() {
+        let cell: ConfigCell = Arc::default();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let old = reload_with(&cell, async {
+            wait.await.unwrap();
+            WorkerConfig::from_yaml("dictionary: { worker: words }")
+        });
+        let disable = reload_with(&cell, async { Ok(WorkerConfig::default()) });
+        tokio::pin!(old, disable);
+        assert!(futures::poll!(&mut old).is_pending());
+        assert!(cell.try_read().is_ok());
+        assert!(futures::poll!(&mut disable).is_pending());
+        release.send(()).unwrap();
+        assert!(old.await.unwrap().dictionary.is_some());
+        assert!(disable.await.unwrap().dictionary.is_none());
+        assert!(cell.read().await.dictionary.is_none());
     }
 
     #[tokio::test]

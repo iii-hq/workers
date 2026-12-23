@@ -111,7 +111,9 @@ async function checkTranscripts(caller, prompts, events, trusted) {
     audio_base64: wav.toString("base64"), language: "en",
   });
   assert.deepEqual(prompts, [hint]);
-  checkText(file);
+  assert.equal(file.text, expected);
+  assert.deepEqual(file.segments.map((s) => s.text), trusted ? ["iii", ""] : ["triple", "i"]);
+  assert.deepEqual(file.segments.map((s) => [s.start_secs, s.end_secs]), [[0, 0.5], [0.5, 1]]);
 
   const stopped = await dictate(caller, events, pcm, expected);
   assert.deepEqual(prompts, [hint, hint]);
@@ -183,7 +185,13 @@ dictionary: {worker: words}
       providers.push(provider);
       models.push(model ?? null);
       prompts.push(prompt ?? null);
-      return { provider: "test", model: "listener", text: "triple i" };
+      return {
+        provider: "test", model: "listener", text: "triple i",
+        segments: [
+          { text: "triple", start_secs: 0, end_secs: 0.5 },
+          { text: "i", start_secs: 0.5, end_secs: 1 },
+        ],
+      };
     });
     const caller = await connect(url);
     sockets.push(caller);
