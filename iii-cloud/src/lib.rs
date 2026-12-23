@@ -33,6 +33,7 @@ pub mod measure;
 pub mod minichat;
 pub mod moment;
 pub mod native_ui;
+pub mod options;
 pub mod place;
 pub mod power;
 pub mod preview;

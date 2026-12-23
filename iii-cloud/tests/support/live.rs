@@ -65,6 +65,8 @@ pub struct Cloud {
     pub page: usize,
     /// Routes (their last word) that do not answer.
     pub down: HashSet<&'static str>,
+    /// The log search finds no text.
+    pub blind: bool,
     /// Every write: `POST /deployments/<id>/rollback`, and its body.
     pub writes: Vec<(String, Value)>,
     /// The next id a deployment gets.
@@ -156,7 +158,7 @@ impl Cloud {
                     .filter(|l| from.is_none_or(|f| told(l) >= f))
                     .filter(|l| to.is_none_or(|t| told(l) < t))
                     .filter(|l| query("worker").is_none_or(|w| w == l.worker))
-                    .filter(|l| query("q").is_none_or(|t| l.message.contains(&t)))
+                    .filter(|l| query("q").is_none_or(|t| !self.blind && l.message.contains(&t)))
                     .filter(|l| {
                         query("level").as_deref() != Some("warn")
                             || matches!(l.level, "warn" | "error")
@@ -165,7 +167,8 @@ impl Cloud {
                 lines.sort_by_key(|l| std::cmp::Reverse(l.at));
                 // A page after the first is asked for up to a nanosecond after a line; a window ends at a millisecond.
                 let older = to.is_some_and(|t| t.timestamp_subsec_nanos() % 1_000_000 != 0);
-                if self.down.contains("older logs") && older {
+                let search = self.down.contains("search") && query("q").is_some();
+                if self.down.contains("older logs") && older || search {
                     return ResponseTemplate::new(503)
                         .set_body_json(json!({"code": "DOWN", "message": "down"}));
                 }
@@ -453,6 +456,7 @@ pub async fn setup() -> Setup {
             },
         ],
         down: HashSet::new(),
+        blind: false,
         writes: vec![],
         next: 0,
         refuse: None,
