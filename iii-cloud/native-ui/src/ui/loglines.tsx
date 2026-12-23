@@ -539,6 +539,7 @@ export function useRows(
       return next
     })
   createEffect(() => {
+    p.names()
     const { search, problems } = p.filter()
     const opts = { folded: !search, open: open(), holes: holes(), whole: !problems && !thinned() }
     const all = lines()
