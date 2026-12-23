@@ -1580,23 +1580,24 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     with_waiting_runs(&h, &ws).await;
     // Pushed, so the cloud's plan is read (and takes its 2.2 s).
     git(&ws, &["push", "-q", "origin", "HEAD:main"]);
-    let begun = std::time::Instant::now();
     let c = check(&h.ctx, run_req()).await.unwrap();
-    // The run says who it waits on 0.6 s after it starts (about 2.8 s in), after the
-    // deadline: the call ends at the deadline with the run still going.
-    assert!(
-        begun.elapsed() < std::time::Duration::from_millis(2650),
-        "{:?}",
-        begun.elapsed()
-    );
+    // The run says who it waits on 0.6 s after it starts, and a call with time left waits
+    // for that. This one had none: it ended first. No clock here, a slow machine is late too.
     let run = running(c.run.as_ref());
     assert_eq!(run.status, RunStatus::Running);
-    assert!(
-        run.waiting_on.is_none(),
-        "{:?} {:?}",
-        begun.elapsed(),
-        run.waiting_on
-    );
+    assert!(run.waiting_on.is_none(), "{:?}", run.waiting_on);
+    // And the run does say it, once the call is gone.
+    let said = async {
+        while h.ctx.store.read(|s| {
+            let run = s.find_check(&c.id).and_then(|c| c.run.as_ref());
+            running(run).waiting_on.is_none()
+        }) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), said)
+        .await
+        .expect("the run says who it waits on");
 }
 
 /// A stopped run that is still stopping at the deadline is not this call's run: the
