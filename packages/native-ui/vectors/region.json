@@ -1,0 +1,387 @@
+[
+  {
+    "name": "the whole picture, wide in a tall box",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0, 0, 1, 1],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "the whole picture, tall in a wide box",
+    "box": [640, 360],
+    "picture": [390, 844],
+    "region": [0, 0, 1, 1],
+    "scale": 0.426540284,
+    "x": 236.82464455,
+    "y": 0,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "the whole picture, the same shape",
+    "box": [320, 200],
+    "picture": [1440, 900],
+    "region": [0, 0, 1, 1],
+    "scale": 0.222222222,
+    "x": 0,
+    "y": 0,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "the whole picture, smaller than the box",
+    "box": [600, 600],
+    "picture": [100, 50],
+    "region": [0, 0, 1, 1],
+    "scale": 6,
+    "x": 0,
+    "y": 150,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "a quarter in the middle, landscape",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.25, 0.25, 0.5, 0.5],
+    "scale": 0.5,
+    "x": -180,
+    "y": -112.5,
+    "view": [0.25, 0.25, 0.5, 0.5]
+  },
+  {
+    "name": "a quarter in the middle, portrait box",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.25, 0.25, 0.5, 0.5],
+    "scale": 0.5,
+    "x": -180,
+    "y": 95,
+    "view": [0.25, 0, 0.5, 1]
+  },
+  {
+    "name": "a quarter in the middle, portrait picture",
+    "box": [360, 200],
+    "picture": [390, 844],
+    "region": [0.25, 0.25, 0.5, 0.5],
+    "scale": 0.473933649,
+    "x": 87.582938389,
+    "y": -100,
+    "view": [0, 0.25, 1, 0.5]
+  },
+  {
+    "name": "a wide stretch: more shows above and below",
+    "box": [300, 300],
+    "picture": [1440, 900],
+    "region": [0.2, 0.45, 0.6, 0.1],
+    "scale": 0.347222222,
+    "x": -100,
+    "y": -6.25,
+    "view": [0.2, 0.02, 0.6, 0.96]
+  },
+  {
+    "name": "a tall stretch: more shows on both sides",
+    "box": [300, 300],
+    "picture": [1440, 900],
+    "region": [0.45, 0.1, 0.1, 0.8],
+    "scale": 0.416666667,
+    "x": -150,
+    "y": -37.5,
+    "view": [0.25, 0.1, 0.5, 0.8]
+  },
+  {
+    "name": "the top left corner",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0, 0, 0.3, 0.3],
+    "scale": 0.833333333,
+    "x": 0,
+    "y": 0,
+    "view": [0, 0, 0.3, 0.3]
+  },
+  {
+    "name": "the bottom right corner",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.7, 0.7, 0.3, 0.3],
+    "scale": 0.833333333,
+    "x": -840,
+    "y": -525,
+    "view": [0.7, 0.7, 0.3, 0.3]
+  },
+  {
+    "name": "near the left edge: the picture stops at the edge",
+    "box": [360, 360],
+    "picture": [1440, 900],
+    "region": [0.02, 0.4, 0.1, 0.3],
+    "scale": 1.333333333,
+    "x": 0,
+    "y": -480,
+    "view": [0, 0.4, 0.1875, 0.3]
+  },
+  {
+    "name": "near the bottom edge: the picture stops at the edge",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.4, 0.93, 0.2, 0.05],
+    "scale": 1.25,
+    "x": -720,
+    "y": -900,
+    "view": [0.4, 0.8, 0.2, 0.2]
+  },
+  {
+    "name": "a strip as tall as the picture",
+    "box": [200, 400],
+    "picture": [1440, 900],
+    "region": [0.6, 0, 0.1, 1],
+    "scale": 0.444444444,
+    "x": -316,
+    "y": 0,
+    "view": [0.49375, 0, 0.3125, 1]
+  },
+  {
+    "name": "a strip as wide as the picture: smaller than the box one way",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0, 0.6, 1, 0.2],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "enlarged, and still smaller than the box one way",
+    "box": [360, 640],
+    "picture": [1600, 400],
+    "region": [0.1, 0.2, 0.5, 0.5],
+    "scale": 0.45,
+    "x": -72,
+    "y": 230,
+    "view": [0.1, 0, 0.5, 1]
+  },
+  {
+    "name": "past the left and the top: cut",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [-0.1, -0.2, 0.4, 0.5],
+    "scale": 0.833333333,
+    "x": 0,
+    "y": 0,
+    "view": [0, 0, 0.3, 0.3]
+  },
+  {
+    "name": "past the right and the bottom: cut",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.8, 0.9, 0.5, 0.4],
+    "scale": 1.25,
+    "x": -1440,
+    "y": -900,
+    "view": [0.8, 0.8, 0.2, 0.2]
+  },
+  {
+    "name": "larger than the picture: all of it",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [-0.5, -0.5, 2, 2],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "wider than the picture: cut on both sides",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [-1, 0.4, 3, 0.2],
+    "scale": 0.25,
+    "x": 0,
+    "y": 0,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "tiny: no further than maxZoom",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.5, 0.5, 0.01, 0.01],
+    "scale": 2,
+    "x": -1274.4,
+    "y": -796.5,
+    "view": [0.4425, 0.4425, 0.125, 0.125]
+  },
+  {
+    "name": "tiny in a corner",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.995, 0, 0.005, 0.005],
+    "scale": 2,
+    "x": -2520,
+    "y": 0,
+    "view": [0.875, 0, 0.125, 0.125]
+  },
+  {
+    "name": "tiny, a tall box",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.3, 0.7, 0.001, 0.002],
+    "scale": 2,
+    "x": -685.44,
+    "y": -941.8,
+    "view": [0.238, 0.523222222, 0.125, 0.355555556]
+  },
+  {
+    "name": "exactly maxZoom",
+    "box": [320, 200],
+    "picture": [1440, 900],
+    "region": [0.25, 0.5, 0.125, 0.125],
+    "scale": 1.777777778,
+    "x": -640,
+    "y": -800,
+    "view": [0.25, 0.5, 0.125, 0.125]
+  },
+  {
+    "name": "flat: how wide it is decides",
+    "box": [360, 225],
+    "picture": [1440, 900],
+    "region": [0.1, 0.5, 0.8, 0.0001],
+    "scale": 0.3125,
+    "x": -45,
+    "y": -28.1390625,
+    "view": [0.1, 0.10005, 0.8, 0.8]
+  },
+  {
+    "name": "the click of the Computer board",
+    "box": [360, 270],
+    "picture": [1440, 900],
+    "region": [0.0125, 0.42, 0.36, 0.42],
+    "scale": 0.694444444,
+    "x": -12.5,
+    "y": -258.75,
+    "view": [0.0125, 0.414, 0.36, 0.432]
+  },
+  {
+    "name": "a very wide picture",
+    "box": [360, 120],
+    "picture": [4000, 100],
+    "region": [0.5, 0, 0.1, 1],
+    "scale": 0.72,
+    "x": -1404,
+    "y": 24,
+    "view": [0.4875, 0, 0.125, 1]
+  },
+  {
+    "name": "a very tall picture",
+    "box": [200, 400],
+    "picture": [100, 8000],
+    "region": [0, 0.9, 1, 0.05],
+    "scale": 0.4,
+    "x": 80,
+    "y": -2760,
+    "view": [0, 0.8625, 1, 0.125]
+  },
+  {
+    "name": "a tiny box",
+    "box": [1, 1],
+    "picture": [1440, 900],
+    "region": [0.5, 0.5, 0.25, 0.25],
+    "scale": 0.002777778,
+    "x": -2,
+    "y": -1.0625,
+    "view": [0.5, 0.425, 0.25, 0.4]
+  },
+  {
+    "name": "a box and a picture in halves",
+    "box": [359.5, 224.25],
+    "picture": [1366, 768],
+    "region": [0.333333, 0.1, 0.4, 0.25],
+    "scale": 0.657942899,
+    "x": -299.58303375,
+    "y": -1.567532943,
+    "view": [0.333333, 0.003102182, 0.4, 0.443795636]
+  },
+  {
+    "name": "bad: null",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": null,
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: no width",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.2, 0.2, 0, 0.3],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: a negative height",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.2, 0.2, 0.3, -0.1],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: three numbers",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.2, 0.2, 0.3],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: a string among them",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [0.2, 0.2, "0.3", 0.3],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: an object",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": {
+      "x": 0.2,
+      "y": 0.2,
+      "w": 0.3,
+      "h": 0.3
+    },
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: a string",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": "0.2,0.2,0.3,0.3",
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  },
+  {
+    "name": "bad: outside the picture, nothing left of it",
+    "box": [360, 640],
+    "picture": [1440, 900],
+    "region": [1.2, 0.2, 0.3, 0.3],
+    "scale": 0.25,
+    "x": 0,
+    "y": 207.5,
+    "view": [0, 0, 1, 1]
+  }
+]

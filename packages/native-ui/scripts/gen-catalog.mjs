@@ -34,6 +34,7 @@ const EVENT_ARGS = {
     TimePicker: 'value: string',
     Dial: 'minute: number',
   },
+  press: { Image: 'x: number, y: number' },
   submit: { '*': 'text: string' },
   select: {
     CodeView: 'line: number',
@@ -59,8 +60,16 @@ const EVENT_ARGS = {
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
   filter: { '*': 'column: string, value: JsonValue' },
-  open: { '*': 'id: string' },
+  open: { Markdown: 'href: string', '*': 'id: string' },
+  hold: { '*': 'phase: HoldPhase' },
+  shortcut: { '*': 'id: string' },
+  region: { '*': 'x: number, y: number, w: number, h: number' },
+  check: { '*': 'keys: (string | number)[]' },
+  time: { '*': 'seconds: number, playing: boolean' },
 }
+
+/** Enums only an event names. */
+const EVENT_ENUMS = ['holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -126,13 +135,54 @@ const ADDED = {
     'Meter.selected',
     'Meter.onSelect',
   ],
+  6: [
+    'Video',
+    'HtmlView',
+    'Image.file',
+    'Image.aspect',
+    'Image.region',
+    'Image.point',
+    'Image.zoom',
+    'Image.anchor',
+    'Image.onPress',
+    'Image.onRegion',
+    'Image.onError',
+    'RemoteScreen.zoom',
+    'RemoteScreen.region',
+    'RemoteScreen.point',
+    'RemoteScreen.onRegion',
+    'Scroll.snap',
+    'Scroll.at',
+    'Scroll.onSelect',
+    'Markdown.images',
+    'Markdown.onOpen',
+    'Text.size',
+    'TextField.role',
+    'ListRow.subtitleTone',
+    'ListRow.titleLines',
+    'CodeView.numbers',
+    'Timestamp.size',
+    'DataGrid.checked',
+    'DataGrid.onCheck',
+    'Diff.role',
+    'Chart.ahead',
+    'Chart.zeros',
+    'Meter.tones',
+    'Timeline.nowLabel',
+    'Waveform.source',
+    'Button.onHold',
+    'Button.keys',
+    'IconButton.onHold',
+    'Page.shortcuts',
+    'Page.onShortcut',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
 const HAND_TYPED = {
   TextField: { value: 'string | null' },
   List: { keyField: null, kindField: null },
-  CodeView: { highlight: 'Prop<LineMarks>' },
+  CodeView: { highlight: 'Prop<LineMarks>', numbers: 'Prop<readonly (number | null)[]>' },
   Stat: { series: 'Prop<readonly (number | null)[]>' },
   Chart: {
     series: 'Prop<ChartSeries>',
@@ -140,14 +190,24 @@ const HAND_TYPED = {
     thresholds: 'Prop<readonly ChartThreshold[]>',
     tones: 'Prop<ChartTones>',
     live: 'Prop<ChartLive>',
+    ahead: 'Prop<ChartSeries>',
   },
   Gauge: { thresholds: 'Prop<readonly number[]>' },
-  Meter: { values: 'Prop<readonly number[]>', hues: 'Prop<readonly Hue[]>' },
+  Meter: {
+    values: 'Prop<readonly number[]>',
+    hues: 'Prop<readonly Hue[]>',
+    tones: 'Prop<readonly (Tone | null)[]>',
+  },
   Steps: { items: 'Prop<readonly StepItem[]>' },
   Waveform: { peaks: 'Prop<readonly number[]>', markers: 'Prop<readonly number[]>' },
   Slider: { marks: 'Prop<readonly number[]>' },
   Sentence: { parts: 'Prop<readonly SentencePart[]>' },
-  DataGrid: { columns: null, sort: 'Prop<GridSort>', selected: 'Prop<string | number>' },
+  DataGrid: {
+    columns: null,
+    sort: 'Prop<GridSort>',
+    selected: 'Prop<string | number>',
+    checked: 'Prop<readonly (string | number)[]>',
+  },
   Timeline: {
     tracks: 'Prop<readonly TimelineTrack[]>',
     highlights: 'Prop<readonly TimelineHighlight[]>',
@@ -158,6 +218,12 @@ const HAND_TYPED = {
   Diff: { path: 'Prop<ValuePath>' },
   Treemap: { items: 'Prop<readonly TreemapItem[]>' },
   Flow: { columns: 'Prop<readonly (readonly FlowNode[])[]>', links: 'Prop<readonly FlowLink[]>' },
+  Image: { file: 'Prop<HostFile>', region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  Markdown: { images: 'Prop<MarkdownImages>' },
+  Video: { src: 'Prop<HostFile>', marks: 'Prop<readonly VideoMark[]>' },
+  HtmlView: { src: 'Prop<HostFile>' },
+  Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
 }
 
 /** The types of ../types the hand-typed props name. */
@@ -171,7 +237,12 @@ const HAND_IMPORTS = [
   'FlowNode',
   'GridSort',
   'HeatCell',
+  'HostFile',
   'LineMarks',
+  'MarkdownImages',
+  'PageShortcut',
+  'PicturePoint',
+  'PictureRegion',
   'SentencePart',
   'StepItem',
   'TimelineHighlight',
@@ -180,6 +251,7 @@ const HAND_IMPORTS = [
   'ValueHint',
   'ValuePath',
   'ValueProp',
+  'VideoMark',
 ]
 
 /** Types whose component has props of its own over the generated ones (list.ts): they are generated as `<Type>BaseProps`. */
@@ -231,9 +303,13 @@ function literal(value) {
   return JSON.stringify(value ?? null)
 }
 
+/** The table travels in every bundle: nulls at the end of a spec are left out. */
 function propSpec(prop) {
-  const enumName = prop.type === 'enum' ? q(prop.enum) : 'null'
-  return `[${prop.tag}, ${q(prop.type)}, ${enumName}, ${literal(prop.default ?? null)}]`
+  const spec = [String(prop.tag), q(prop.type)]
+  const fallback = prop.default ?? null
+  if (prop.type === 'enum' || fallback !== null) spec.push(prop.type === 'enum' ? q(prop.enum) : 'null')
+  if (fallback !== null) spec.push(literal(fallback))
+  return `[${spec.join(', ')}]`
 }
 
 /** `head[a, b]tail` on one line, or one item per line when it would pass biome's 120 columns. */
@@ -262,9 +338,7 @@ function genCatalog(catalog) {
   const out = [HEADER]
   out.push(`export const CATALOG_VERSION = ${catalog.catalogVersion}\n`)
   out.push(...list('export const FEATURES = [', catalog.features.map(q), '] as const'), '')
-  out.push('export const LIMITS = {')
-  for (const [k, v] of Object.entries(catalog.limits)) out.push(`  ${k}: ${v},`)
-  out.push('} as const\n')
+  out.push("export * as LIMITS from './limits'\n")
   out.push(`export const BINDING_KEY = ${q(catalog.binding.key)}\n`)
   out.push('/** The Lucide icons every host of this catalogue bundles (icon props take these names). */')
   out.push(...list('export const ICONS = [', catalog.icons.names.map(q), '] as const'), '')
@@ -292,15 +366,15 @@ function genCatalog(catalog) {
   out.push(`export const ROOT_PAGE = ${q(catalog.protocol.rootPage)}\n`)
 
   out.push(...union('export type ValueType =', Object.keys(catalog.valueTypes).map(q)), '')
-  out.push('/** [tag, value type, enum name or null, the default]. */')
-  out.push('export type PropSpec = readonly [number, ValueType, EnumName | null, unknown]\n')
-  out.push('/** [slot index, takes many children, is a List template]. */')
-  out.push('export type SlotSpec = readonly [number, boolean, boolean]\n')
+  out.push('/** [tag, value type, enum name or null, the default]; not there = null. */')
+  out.push('export type PropSpec = readonly [number, ValueType, (EnumName | null)?, unknown?]\n')
+  out.push('/** [slot index, takes many children, is a List template (not there = no)]. */')
+  out.push('export type SlotSpec = readonly [number, boolean, boolean?]\n')
   out.push('export interface TypeSpec {')
   out.push('  readonly tag: number')
   out.push('  readonly props: Readonly<Record<string, PropSpec>>')
-  out.push('  /** Handler prop name (onPress) → event tag. */')
-  out.push('  readonly events: Readonly<Record<string, number>>')
+  out.push('  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */')
+  out.push('  readonly events: number')
   out.push('  readonly slots: Readonly<Record<string, SlotSpec>>')
   out.push('}\n')
 
@@ -316,20 +390,25 @@ function genCatalog(catalog) {
     out.push('    props: {')
     for (const p of t.props) out.push(`      ${p.name}: ${propSpec(p)},`)
     out.push('    },')
-    const events = t.events.map((e) => `${handlerName(e)}: ${eventTag(catalog, e)}`)
-    out.push(...object('events: ', events, ',', '    '))
-    const slots = t.slots.map((s) => `${s.name}: [${s.slot}, ${s.many}, ${Boolean(s.template)}]`)
+    const events = t.events.reduce((mask, e) => mask | (1 << eventTag(catalog, e)), 0)
+    out.push(`    events: ${events},${t.events.length ? ` // ${t.events.join(', ')}` : ''}`)
+    const slots = t.slots.map((s) => `${s.name}: [${s.slot}, ${s.many}${s.template ? ', true' : ''}]`)
     out.push(...object('slots: ', slots, ',', '    '))
     out.push('  },')
   }
   out.push('} as const satisfies Record<string, TypeSpec>\n')
   out.push('export type TypeName = keyof typeof TYPES\n')
-  out.push('/** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */')
-  out.push('export const SINCE: Readonly<Record<string, number>> = {')
+  out.push('/** What each catalogue version added, names in one string: it travels in every bundle. */')
+  out.push('const ADDED: Readonly<Record<number, string>> = {')
   for (const [version, names] of Object.entries(ADDED)) {
-    for (const name of names)
-      out.push(`  ${/^\w+$/.test(name) ? name : q(name)}: ${checkAdded(catalog, Number(version), name)},`)
+    for (const name of names) checkAdded(catalog, Number(version), name)
+    out.push(`  ${version}: ${q(names.join(' '))},`)
   }
+  out.push('}\n')
+  out.push('/** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */')
+  out.push('export const SINCE: Readonly<Record<string, number>> = {}')
+  out.push('for (const version in ADDED) {')
+  out.push("  for (const name of ADDED[version].split(' ')) (SINCE as Record<string, number>)[name] = Number(version)")
   out.push('}')
   return `${out.join('\n')}\n`
 }
@@ -339,7 +418,7 @@ function tsProp(prop) {
   return prop.type === 'value' ? 'ValueProp' : `Prop<${tsValueType(prop)}>`
 }
 
-/** `name` of ADDED exists in the catalogue, at a version it already has; returns the version. */
+/** Throws unless `name` of ADDED exists in the catalogue, at a version it already has. */
 function checkAdded(catalog, version, name) {
   if (!(version > 1 && version <= catalog.catalogVersion)) {
     throw new Error(`catalog: ADDED[${version}] is not a version between 2 and ${catalog.catalogVersion}`)
@@ -353,7 +432,6 @@ function checkAdded(catalog, version, name) {
       type.slots.some((s) => s.name === member) ||
       type.events.some((e) => handlerName(e) === member))
   if (!found) throw new Error(`catalog: ADDED names ${name}, which catalog.json does not have`)
-  return version
 }
 
 function eventTag(catalog, name) {
@@ -384,6 +462,7 @@ function genProps(catalog) {
   const used = new Set(
     [...catalog.commonProps, ...catalog.types.flatMap((t) => t.props)].map((p) => p.enum).filter(Boolean),
   )
+  for (const name of EVENT_ENUMS) used.add(name)
   const enums = Object.keys(catalog.enums)
     .filter((name) => used.has(name))
     .map(pascal)
@@ -442,10 +521,17 @@ function genProps(catalog) {
   return `${out.join('\n').trimEnd()}\n`
 }
 
+/** A module of its own: read through `import * as LIMITS`, a bundle holds the numbers it uses and nothing else. */
+function genLimits(catalog) {
+  const limits = Object.entries(catalog.limits).map(([k, v]) => `export const ${k} = ${v}`)
+  return `${[HEADER, ...limits].join('\n')}\n`
+}
+
 export function generate(catalog = JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8'))) {
   return {
     'src/generated/catalog.ts': genCatalog(catalog),
     'src/generated/events.ts': genEvents(catalog),
+    'src/generated/limits.ts': genLimits(catalog),
     'src/generated/props.ts': genProps(catalog),
   }
 }

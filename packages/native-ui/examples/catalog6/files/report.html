@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders lost with a slow warehouse</title>
+<style>
+  :root { --ink: #1c1b19; --mid: #6b675d; --paper: #fbfaf7; --line: #dcd8cd; --lost: #b8502c; --kept: #1f5c46 }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #efece4; --mid: #a39e92; --paper: #171613; --line: #3a3730; --lost: #e08058; --kept: #58b08c }
+  }
+  * { box-sizing: border-box; margin: 0 }
+  body { font: 15px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper); padding: 24px 20px; max-width: 720px }
+  h1, h2 { font-family: Georgia, serif; font-weight: 400; line-height: 1.2 }
+  h1 { font-size: 27px } h2 { font-size: 20px; margin: 32px 0 10px }
+  p, li { color: var(--mid) } p { margin: 8px 0 }
+  label { display: flex; justify-content: space-between; margin-top: 24px; color: var(--ink) }
+  input { width: 100%; accent-color: var(--kept); height: 32px }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 14px 0 }
+  .two b { font-size: 34px; margin-right: 6px }
+  .dots { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; margin-top: 8px }
+  .dots i { aspect-ratio: 1; border-radius: 50%; background: var(--line) }
+  .bar { display: grid; grid-template-columns: 74px 1fr 32px; align-items: center; gap: 10px; margin: 6px 0; font-size: 13px }
+  .bar i { height: 12px; background: var(--kept); border-radius: 2px }
+  a { color: var(--kept) } hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0 }
+</style>
+</head>
+<body>
+<h1>Orders lost with a slow warehouse</h1>
+<p>120 orders came in one minute. At a second you pick, the warehouse stops answering.</p>
+<label for="off">It stays off for <b id="seconds">14 s</b></label>
+<input id="off" type="range" min="0" max="40" value="14">
+<div class="two">
+  <div><b id="before" style="color:var(--lost)">28</b>lost before<div class="dots" id="dots-before"></div></div>
+  <div><b id="after" style="color:var(--kept)">0</b>lost with 5 tries<div class="dots" id="dots-after"></div></div>
+</div>
+<p>One dot is two orders. Up to 15 seconds nobody loses one.</p>
+<h2 id="waited">How long they waited</h2>
+<div id="bars"></div>
+<hr>
+<p>Read more: <a id="link-out" href="https://acme.test/shop/pull/482?tab=files&amp;w=1">the pull request</a>,
+<a id="link-relative" href="runs/9f2c1ab">the run</a>, <a id="link-in" href="#waited">how long they waited</a>,
+<a id="link-script" href="javascript:void document.getElementById('off').focus()">back to the slider</a>.</p>
+<script>
+  const at = (id) => document.getElementById(id)
+  for (const id of ['dots-before', 'dots-after']) for (let i = 0; i < 60; i++) at(id).append(document.createElement('i'))
+  function paint(id, lost, color) {
+    for (const [i, dot] of [...at(id).children].entries())
+      dot.style.background = i < Math.round(lost / 2) ? `var(--${color})` : ''
+  }
+  function show() {
+    const off = Number(at('off').value)
+    const before = off * 2
+    const after = Math.max(0, off - 15) * 2
+    at('seconds').textContent = `${off} s`
+    at('before').textContent = before
+    at('after').textContent = after
+    paint('dots-before', before, 'lost')
+    paint('dots-after', after, 'lost')
+    at('bars').innerHTML = [1, 2, 4, 8, 15].map((s, i) => {
+      const n = Math.max(0, Math.round(off * 2 * [0.5, 0.25, 0.14, 0.08, 0.03][i]))
+      return `<div class="bar">up to ${s} s<i style="width:${Math.min(100, n * 2.4)}%"></i>${n}</div>`
+    }).join('')
+  }
+  at('off').addEventListener('input', show)
+  show()
+</script>
+</body>
+</html>

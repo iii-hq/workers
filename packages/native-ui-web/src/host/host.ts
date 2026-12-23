@@ -217,6 +217,8 @@ export const HOST_VERSION = '0.1.0'
 export const HOST_CATALOG = 4
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const URL_SCHEMES = /^(https?|mailto):/i
+/** The requests that ask the person something: Home draws none, so no widget may (catalog.json › confirm). */
+const QUESTIONS = new Set(['actionMenu', 'confirm', 'prompt', 'openUrl', 'share', 'saveFile'])
 const TOAST_MS = 4000
 const TOAST_ACTION_MS = 6000
 
@@ -738,6 +740,10 @@ export class WebHost {
     const name = requestsByMethod.get(method)?.name
     this.pending.set(reqId, { method: name ?? String(method), args })
     const ns = this.ns
+    if (name && QUESTIONS.has(name) && !this.state.deck.length) {
+      this.error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
+      return
+    }
     switch (name) {
       case 'call': {
         if (!this.allowed(args.fn)) {

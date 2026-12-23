@@ -1,9 +1,12 @@
 import {
   createEffect,
   createList,
+  createSignal,
   defineApp,
   defineWidget,
   For,
+  type IiiError,
+  iii,
   List,
   Page,
   param,
@@ -73,14 +76,35 @@ const notes = defineWidget({
     createEffect(() =>
       source.set(Array.from({ length: w.params().count }, (_, i) => ({ key: `n${i}`, title: `Note ${i}` }))),
     )
+    const [answers, setAnswers] = createSignal('')
+    iii.on('demo::on-ask', {}, async () => {
+      const asked: Promise<unknown>[] = [
+        iii.ui.confirm({ title: 'Delete the notes?', confirm: 'Delete', destructive: true }),
+        iii.ui.actionMenu(null, { actions: [{ label: 'Delete' }] }),
+        iii.ui.prompt({ title: 'A name', confirm: 'Save' }),
+        iii.openUrl('https://acme.test/notes'),
+        iii.share({ text: 'Milk' }),
+        iii.saveFile({ data: 'TWlsaw==', mime: 'text/plain', filename: 'notes.txt' }),
+      ]
+      const said = asked.map((answer) => answer.then(String, (err: IiiError) => err.code))
+      setAnswers((await Promise.all(said)).join(', '))
+    })
     return (
-      <Widget title={w.params().pinned ? 'Pinned' : undefined} tone="attention">
+      <Widget title={w.params().pinned ? 'Pinned' : undefined} subtitle={answers()} tone="attention" testTag="pad">
         <Scroll>
           <List source={source} fit testTag="notes" templates={[(row) => <Text>{row.title}</Text>]} />
         </Scroll>
       </Widget>
     )
   },
+})
+
+/** Asks whatever is drawn, and copies the answer. */
+iii.on('demo::on-late', {}, () => {
+  iii.ui
+    .confirm({ title: 'Keep the notes?', confirm: 'Keep' })
+    .then(String, (err: IiiError) => err.code)
+    .then(iii.clipboard.writeText)
 })
 
 /** A view whose root is not a Widget: warned. */
