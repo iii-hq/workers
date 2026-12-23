@@ -896,7 +896,7 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
             .handoffs
             .iter()
             .find(|h| h.environment_id == env_id && h.live.home.is_some())
-            .and_then(|h| crate::place::origin(st, h));
+            .and_then(|h| crate::home::origin(st, h));
         if let Some(o) = own {
             return (o.team_slug, o.project_slug);
         }
@@ -985,7 +985,7 @@ pub(crate) async fn made(
     };
     let id = s(body, "id").ok_or_else(unread)?;
     let sel = &permit.sel;
-    crate::place::keep_origin(ctx, Some(&permit.handoff.id), &id);
+    crate::home::keep_origin(ctx, Some(&permit.handoff.id), &id);
     let n = names_for(ctx, &id);
     let cfg = ctx.config().await;
     let mut deploy = to_deploy(
@@ -1015,7 +1015,7 @@ pub(crate) async fn made(
 
 /// `iii-cloud::watch`.
 pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
-    let sel = crate::place::to_read(ctx, request.handoff_id.as_deref()).await?;
+    let sel = crate::home::to_read(ctx, request.handoff_id.as_deref()).await?;
     let cfg = ctx.config().await;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -1043,7 +1043,7 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
         .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
     let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
     // A hand-off's deployment is of its own project, whatever is selected.
-    crate::place::keep_origin(ctx, request.handoff_id.as_deref(), &id);
+    crate::home::keep_origin(ctx, request.handoff_id.as_deref(), &id);
     let n = names_for(ctx, &id);
     let mut deploy = to_deploy(
         &cfg.cloud_url,

@@ -92,6 +92,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
         done.truncate(20);
         open.extend(done);
         Status {
+            can: crate::functions::can(),
             auto_fix: cfg.auto_fix,
             worker: WorkerInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),

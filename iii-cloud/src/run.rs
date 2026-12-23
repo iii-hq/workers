@@ -1342,7 +1342,7 @@ impl Exec {
         let mut run_env = crate::local::worktree_env(&self.workspace, &manifest);
         // What the run's `.env` lacks, from the person's folder's env files:
         // into the run's environment only, and known to redaction.
-        let checkout = crate::place::folder_of(&self.ctx, &self.workspace)
+        let checkout = crate::home::checkout_of(&self.ctx, &self.workspace)
             .unwrap_or_else(|| self.workspace.clone());
         // The same plan the check read, saved with it: what iii cloud will resolve.
         let plan = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))

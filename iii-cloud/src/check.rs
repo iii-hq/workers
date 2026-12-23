@@ -988,7 +988,7 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
         // It knows its own project, and that project's code is not here: never the selection's.
         if let Some(home) = &h.live.home {
-            return Err(crate::place::no_folder(home));
+            return Err(crate::home::no_folder(home));
         }
         // A hand-off made before it recorded its worktree: the global selection.
         return selected(ctx);
@@ -1481,7 +1481,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The names the run here fills from the person's env files count as set
     // (`LOCAL_VARIABLE_UNSET` is what is left after the fill); their values are dropped here.
     let checkout =
-        crate::place::folder_of(ctx, &sel.workspace).unwrap_or_else(|| sel.workspace.clone());
+        crate::home::checkout_of(ctx, &sel.workspace).unwrap_or_else(|| sel.workspace.clone());
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
     let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
@@ -1671,7 +1671,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
     // After the split (which clears the mark once the worktree is clean).
     let interrupted = crate::run::unrecorded(ctx, &sel.workspace);
-    let folder = crate::place::folder_of(ctx, &sel.workspace);
+    let folder = crate::home::checkout_of(ctx, &sel.workspace);
     let copies = match &folder {
         Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await

@@ -497,7 +497,7 @@ async fn a_run_of_its_copy_takes_values_from_its_own_projects_folder() {
     let made = s.start(fix()).await;
     let ws = s.handoff(&made.id).workspace_path;
     assert_eq!(
-        iii_cloud::place::folder_of(&s.h.ctx, std::path::Path::new(&ws)),
+        iii_cloud::home::checkout_of(&s.h.ctx, std::path::Path::new(&ws)),
         Some(s.checkout.clone())
     );
 }

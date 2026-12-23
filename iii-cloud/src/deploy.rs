@@ -827,7 +827,7 @@ async fn send(
             "The checked commit does not contain the base it was checked against. Check again.",
         ));
     }
-    let repo = crate::place::repository(ctx, request.handoff_id.as_deref())
+    let repo = crate::home::repository(ctx, request.handoff_id.as_deref())
         .ok_or_else(CloudError::no_project)?;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -1557,11 +1557,11 @@ async fn send(
     // 7. Record and follow.
     let release = !plan.pointer("/settings/release").is_none_or(Value::is_null);
     if let Some(id) = created.get("id").and_then(Value::as_str) {
-        crate::place::keep_origin(ctx, request.handoff_id.as_deref(), id);
+        crate::home::keep_origin(ctx, request.handoff_id.as_deref(), id);
     }
     let own = request.handoff_id.as_deref().and_then(|id| {
         ctx.store
-            .read(|s| crate::place::origin(s, s.handoffs.iter().find(|h| h.is(id))?))
+            .read(|s| crate::home::origin(s, s.handoffs.iter().find(|h| h.is(id))?))
     });
     let (team, project) = ctx.store.read(|s| {
         // Its own project's names, whatever is selected.

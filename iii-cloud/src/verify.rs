@@ -343,7 +343,7 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: &str) {
     let going = |h: &Handoff| h.agent.state != AgentPhase::Stopped && !h.live.withdrawn;
     if let (Some(m), Ok(place)) = (
         &h.live.moment,
-        crate::place::of(ctx, Some(&h.environment_id)).await,
+        crate::home::of(ctx, Some(&h.environment_id)).await,
     ) {
         let again = Moment {
             from: v.since.clone(),

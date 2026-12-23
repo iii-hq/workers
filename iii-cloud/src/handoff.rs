@@ -151,7 +151,7 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         s.handoffs
             .iter()
             .filter(|h| h.live.home.is_some())
-            .flat_map(crate::place::env_dirs)
+            .flat_map(crate::home::env_dirs)
             .collect::<Vec<_>>()
     }) {
         if !dirs.contains(&dir) {
@@ -219,7 +219,7 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
             Some(home) => PathBuf::from(
                 home.checkout
                     .clone()
-                    .ok_or_else(|| crate::place::no_folder(home))?,
+                    .ok_or_else(|| crate::home::no_folder(home))?,
             ),
             None => PathBuf::from(project_path.ok_or_else(CloudError::no_project)?),
         },
@@ -491,11 +491,11 @@ async fn join_active(
 }
 
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
-    let place = crate::place::of(ctx, request.environment_id.as_deref()).await?;
+    let place = crate::home::of(ctx, request.environment_id.as_deref()).await?;
     let sel = &place;
-    let secrets = crate::place::secrets(
+    let secrets = crate::home::secrets(
         ctx,
-        &crate::place::dirs_of(&[sel.home.checkout.as_deref()], sel.env.manifest.as_deref()),
+        &crate::home::dirs_of(&[sel.home.checkout.as_deref()], sel.env.manifest.as_deref()),
     );
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
@@ -535,7 +535,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let asks = request.kind == HandoffKind::Ask;
     let live_fix = request.kind == HandoffKind::LiveFix;
     if !asks && request.kind != HandoffKind::Import && sel.home.checkout.is_none() {
-        return Err(crate::place::no_folder(&sel.home));
+        return Err(crate::home::no_folder(&sel.home));
     }
     let reach = crate::power::asked(&request)?;
     if reach == Some(crate::power::Reach::Look) {
@@ -1656,7 +1656,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 35] = [
+const DENY: [&str; 36] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1670,6 +1670,7 @@ const DENY: [&str; 35] = [
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
     "iii-cloud::project::forget",
+    "iii-cloud::clone",
     "iii-cloud::project::create",
     "iii-cloud::project::create_environment",
     "iii-cloud::check::cancel",

@@ -441,8 +441,8 @@ pub(crate) struct Serving {
 
 pub(crate) async fn serving(ctx: &Ctx, sel: &Selected) -> Res<Serving> {
     let base = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
-    let down = |_: CloudError| crate::place::unreadable("what it serves");
-    let lost = || crate::place::unreadable("what it serves");
+    let down = |_: CloudError| crate::home::unreadable("what it serves");
+    let lost = || crate::home::unreadable("what it serves");
     let body = ctx
         .call(&Req::get(format!("{base}/deployments")))
         .await
@@ -464,7 +464,7 @@ pub(crate) async fn serving(ctx: &Ctx, sel: &Selected) -> Res<Serving> {
         if let Some(id) = machines
             .get("current_deployment_id")
             .and_then(Value::as_str)
-            .filter(|id| crate::place::plain_id(id))
+            .filter(|id| crate::place::plain(id))
         {
             raw = Some(
                 ctx.call(&Req::get(format!("{base}/deployments/{id}")))

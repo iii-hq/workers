@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::history::Changed;
+use crate::home::{Home, Site};
 use crate::measure::Measure;
 use crate::moment::{Evidence, Moment};
-use crate::place::{Home, Place};
 use crate::power::{Acted, Reach};
 use crate::types::*;
 use crate::verify::Verify;
@@ -200,7 +200,7 @@ pub async fn clear(ctx: &Arc<Ctx>, id: String) -> Res<()> {
 }
 
 /// The first words of a live fix the person started with a click.
-pub fn first_words(place: &Place) -> String {
+pub fn first_words(place: &Site) -> String {
     let project = place.home.project.as_deref().unwrap_or("the project");
     format!(
         "Something is wrong in {project}, {}. Find out why, and fix it.",

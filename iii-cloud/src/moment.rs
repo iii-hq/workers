@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, cut};
-use crate::place::Place;
+use crate::home::Site;
 use crate::types::*;
 
 /// What a brief carries of the evidence, as JSON.
@@ -538,7 +538,7 @@ pub(crate) async fn read_lines(
         let list = body
             .get("lines")
             .and_then(Value::as_array)
-            .ok_or_else(|| crate::place::unreadable("the logs"))?;
+            .ok_or_else(|| crate::home::unreadable("the logs"))?;
         out.extend(list.iter().filter_map(line_of));
         cursor = text(&body, "/next_cursor");
         if cursor.is_none() {
@@ -579,7 +579,7 @@ fn number(v: &Value, k: &str) -> u64 {
 fn list<'a>(v: &'a Value, k: &str) -> Res<&'a Vec<Value>> {
     v.get(k)
         .and_then(Value::as_array)
-        .ok_or_else(|| crate::place::unreadable(k))
+        .ok_or_else(|| crate::home::unreadable(k))
 }
 
 /// A commit as iii cloud names one: it is handed to `git`.
@@ -619,7 +619,7 @@ fn why(e: &CloudError) -> String {
 async fn within<T>(read: impl Future<Output = Res<T>>) -> Res<T> {
     tokio::time::timeout(READ_FOR, read)
         .await
-        .unwrap_or_else(|_| Err(crate::place::unreadable("it")))
+        .unwrap_or_else(|_| Err(crate::home::unreadable("it")))
 }
 
 struct Versions {
@@ -978,7 +978,7 @@ async fn log(
 }
 
 /// Everything iii cloud and the project's folder say about the moment. It never fails: what can't be read is said.
-pub async fn gather(ctx: &Ctx, place: &Place, m: &Moment, secrets: &[String]) -> Evidence {
+pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> Evidence {
     let base = format!("/teams/{}/environments/{}", place.team_id, place.env.id);
     let window = m.span();
     let around = (window.0 - (window.1 - window.0), window.1);

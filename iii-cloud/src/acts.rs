@@ -45,7 +45,7 @@ fn base(sel: &Selected) -> String {
 
 async fn deployment(ctx: &Ctx, sel: &Selected, id: &str) -> Res<Value> {
     // It goes into the request's path.
-    if !crate::place::plain_id(id) {
+    if !crate::place::plain(id) {
         return Err(CloudError::invalid(
             "deployment_id is not a deployment's id",
         ));
@@ -57,11 +57,11 @@ async fn deployment(ctx: &Ctx, sel: &Selected, id: &str) -> Res<Value> {
             Some(404) => {
                 CloudError::invalid(format!("{} has no deployment with that id", sel.env.name))
             }
-            _ => crate::place::unreadable("the deployment"),
+            _ => crate::home::unreadable("the deployment"),
         })?;
     let own = |k: &str, v: &str| body.get(k).and_then(Value::as_str).is_none_or(|x| x == v);
     if !own("id", id) || !own("environment_id", &sel.env.id) {
-        return Err(crate::place::unreadable("the deployment"));
+        return Err(crate::home::unreadable("the deployment"));
     }
     Ok(body)
 }
@@ -135,7 +135,7 @@ async fn runs(ctx: &Ctx, sel: &Selected, d: &Value) -> Res<u64> {
             None => return Ok(number(&d)),
         }
     }
-    Err(crate::place::unreadable("which version it went back to"))
+    Err(crate::home::unreadable("which version it went back to"))
 }
 
 /// It went live once. One that a newer deployment took the place of before it ran did not.
@@ -278,7 +278,7 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
             let machines = ctx
                 .call(&Req::get(format!("{}/machines", base(&sel))))
                 .await
-                .map_err(|_| crate::place::unreadable("the machines"))?;
+                .map_err(|_| crate::home::unreadable("the machines"))?;
             let groups: Vec<&str> = machines
                 .get("groups")
                 .and_then(Value::as_array)
@@ -287,7 +287,7 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
                 // iii cloud's own pods have no restart.
                 .filter(|g| g.get("platform").and_then(Value::as_bool) != Some(true))
                 .filter_map(|g| g.get("name").and_then(Value::as_str))
-                .filter(|g| crate::place::plain_id(g))
+                .filter(|g| crate::place::plain(g))
                 .collect();
             if !groups.contains(&group.as_str()) {
                 return Err(CloudError::invalid(format!(
@@ -385,7 +385,7 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
     }
     let stored = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
         .await
-        .ok_or_else(|| crate::place::unreadable("its variables"))?;
+        .ok_or_else(|| crate::home::unreadable("its variables"))?;
     let before = stored.get(name);
     if before.is_some_and(|s| s.kind != "variable") {
         return Err(secret());

@@ -114,6 +114,44 @@ async fn the_token_stays_in_the_vault_and_the_events_reach_an_observer() {
     ] {
         engine.function(&probe, id).await;
     }
+    // The screens' own: registered, and a refusal keeps its code through the engine.
+    for (id, payload, code) in [
+        (
+            "logs::said",
+            json!({"environment_id": "a/b", "from": "x", "to": "y"}),
+            "INVALID_REQUEST",
+        ),
+        (
+            "logs::lines",
+            json!({"environment_id": "e"}),
+            "INVALID_REQUEST",
+        ),
+        (
+            "version::changes",
+            json!({"environment_id": "e", "from": "../a", "to": "b"}),
+            "INVALID_REQUEST",
+        ),
+        (
+            "version::file",
+            json!({"environment_id": "e", "path": "/etc/hostname", "from": "a", "to": "b"}),
+            "INVALID_REQUEST",
+        ),
+        (
+            "secret::generate",
+            json!({"environment_id": "e", "name": "III_KEY"}),
+            "NAME_NOT_ALLOWED",
+        ),
+        (
+            "clone",
+            json!({"repository": "acme", "path": "x"}),
+            "INVALID_REQUEST",
+        ),
+    ] {
+        let id = format!("iii-cloud::{id}");
+        engine.function(&probe, &id).await;
+        let refused = call(&probe, &id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), code, "{id}");
+    }
     // Hidden functions are marked for the traces page and refuse observers.
     for id in ["iii-cloud::secret::provide", "iii-cloud::values::save"] {
         let info = engine.function(&probe, id).await;

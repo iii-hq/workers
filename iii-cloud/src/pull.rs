@@ -27,7 +27,7 @@ struct Pull {
 pub(crate) async fn number_for(ctx: &Ctx, permit: &Permit, commit: &str) -> Res<Option<u64>> {
     let (h, env) = (&permit.handoff, &permit.sel.env);
     let ws = permit.sel.workspace.as_path();
-    let repo = crate::place::repository(ctx, Some(&h.id)).ok_or_else(CloudError::no_project)?;
+    let repo = crate::home::repository(ctx, Some(&h.id)).ok_or_else(CloudError::no_project)?;
     // Arguments of `gh` and `git`: never an option.
     if [&h.branch, &env.branch]
         .iter()
