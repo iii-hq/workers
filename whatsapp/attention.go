@@ -1210,6 +1210,9 @@ func attentionRefusal(reason string) string {
 		return "That answer does not fit this item. Nothing was changed."
 	case "not_destination":
 		return attentionCannotAnswer
+	case "no_answer":
+		// Its worker did not say (iii_activity::channel::NO_ANSWER): neither yes nor no.
+		return "The machine did not respond in time: your answer may or may not have counted. Answer again to be sure."
 	}
 	return "That could not be applied. Try again."
 }

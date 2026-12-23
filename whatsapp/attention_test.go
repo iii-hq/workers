@@ -333,6 +333,7 @@ func TestARefusalSaysWhyWithoutNamingTheItem(t *testing.T) {
 		"item_closed":   "This was already resolved.",
 		"invalid_input": "That answer does not fit this item. Nothing was changed.",
 		"failed":        "That could not be applied. Try again.",
+		"no_answer":     "The machine did not respond in time: your answer may or may not have counted. Answer again to be sure.",
 	} {
 		f := newAttentionFixture(false, true)
 		f.link.reason = reason
