@@ -511,6 +511,10 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
@@ -826,6 +830,19 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind its native UI; that UI's writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.

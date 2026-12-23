@@ -45,6 +45,7 @@ packages:
   - security-scan/ui
   - sentinel/ui
   - github/ui
+  - github/native-ui
   - iii-cloud/ui
   - llm-router/ui
   - provider-openai-codex/ui

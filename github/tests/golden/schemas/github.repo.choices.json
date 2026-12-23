@@ -1,0 +1,152 @@
+{
+  "description": "Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to, its open milestones, and the ways it merges.",
+  "function_id": "github::repo::choices",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo"
+    ],
+    "title": "ChoicesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "LabelChoice": {
+        "description": "A label with what it is for.",
+        "properties": {
+          "color": {
+            "description": "Six hexadecimal digits, without `#`.",
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "color",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Milestone": {
+        "description": "A milestone and how much of it is done.",
+        "properties": {
+          "closed": {
+            "description": "The ones that are closed or merged.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "open": {
+            "description": "Issues and pull requests in it that are open.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "closed",
+          "number",
+          "open",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Person": {
+        "description": "Somebody on GitHub.",
+        "properties": {
+          "bot": {
+            "description": "True for an app's account, such as an agent's.",
+            "type": "boolean"
+          },
+          "login": {
+            "description": "Login; `ghost` for a deleted account.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name on the profile, when it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bot",
+          "login"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::repo::choices` response.",
+    "properties": {
+      "labels": {
+        "description": "The first 100 labels, by name.",
+        "items": {
+          "$ref": "#/definitions/LabelChoice"
+        },
+        "type": "array"
+      },
+      "milestones": {
+        "items": {
+          "$ref": "#/definitions/Milestone"
+        },
+        "type": "array"
+      },
+      "more_labels": {
+        "description": "How many labels and people there are beyond those.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "more_people": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "people": {
+        "description": "The first 100 people it can be assigned to.",
+        "items": {
+          "$ref": "#/definitions/Person"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "labels",
+      "milestones",
+      "more_labels",
+      "more_people",
+      "people"
+    ],
+    "title": "ChoicesResponse",
+    "type": "object"
+  }
+}

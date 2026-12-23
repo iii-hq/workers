@@ -1,0 +1,70 @@
+query($asked: String!, $mine: String!, $given: String!, $issues: String!, $named: String!) {
+  viewer { ...Who url repositoriesContributedTo(first: 8, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW], orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { isArchived ...Counts } } }
+  rateLimit { limit remaining resetAt }
+  asked: search(query: $asked, type: ISSUE, first: 30) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
+  mine: search(query: $mine, type: ISSUE, first: 30) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
+  given: search(query: $given, type: ISSUE, first: 30) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
+  issues: search(query: $issues, type: ISSUE, first: 30) { issueCount nodes { ...IssueCard ... on Issue { repository { ...Counts } } } }
+  named: search(query: $named, type: ISSUE, first: 30) { issueCount nodes { ...IssueCard ... on Issue { repository { ...Counts } } } }
+}
+
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}
+
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Labels on LabelConnection { nodes { name color } }
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        databaseId name status conclusion startedAt completedAt detailsUrl
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state targetUrl createdAt }
+    }
+  }
+}
+fragment PullCard on PullRequest {
+  __typename number title url state isDraft createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  additions deletions changedFiles
+  mergeable mergeStateStatus reviewDecision
+  autoMergeRequest { mergeMethod }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  reviewRequests(first: 10) { nodes { requestedReviewer {
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
+  } } }
+  latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
+  reviewThreads(last: 15) { nodes {
+    isResolved isOutdated path line diffSide
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
+  } }
+  closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
+  asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
+    ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
+  } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
+}
+fragment IssueCard on Issue {
+  __typename number title url issueState: state stateReason createdAt updatedAt body
+  repository { nameWithOwner }
+  author { ...Who }
+  assignees(first: 10) { nodes { login name } }
+  labels(first: 20) { ...Labels }
+  milestone { number title }
+  comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
+  closers: closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes {
+    number title state isDraft repository { nameWithOwner }
+  } }
+}
