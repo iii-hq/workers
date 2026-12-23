@@ -44,12 +44,17 @@ pub fn scope_of(file: str) -> Option<str> {
     try { .Some(out.into_str()?) } catch { _ => .None }
 }
 
-/// Reads every scope file. A file that cannot be read stays on disk and is reported in skipped.
+/// Reads every scope file. A file that cannot be read, or a directory in its place, stays on disk and is
+/// reported in skipped.
 pub fn load(dir: str) -> Loaded needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = Loaded { scopes: [], skipped: [] }
     if !std.sys.Fs.exists(dir)? { return out }
     for entry in std.sys.Fs.list(dir)? {
-        if entry.kind is .Dir || !entry.name.ends_with(SUFFIX) { continue }
+        if !entry.name.ends_with(SUFFIX) { continue }
+        if entry.kind is .Dir {
+            out.skipped.push(entry.name.clone())
+            continue
+        }
         let scope = scope_of(entry.name)
         let value = read_scope("$dir/${entry.name}")
         match (move scope, move value) {

@@ -19,8 +19,9 @@ pub struct Outcome { pub reply: state_blood.canon.Json, pub change: Option<Chang
 /// without watched there is none.
 pub struct Rules { pub max_value_bytes: Option<u64>, pub watched: bool = true }
 
-/// What state::claim-namespace did. new_namespace: the prefix needs its functions now.
-pub struct Granted { pub reply: state_blood.canon.Json, pub new_namespace: bool }
+/// What state::claim-namespace did. claimed: it reserved something. new_namespace: the prefix needs its
+/// functions now.
+pub struct Granted { pub reply: state_blood.canon.Json, pub claimed: bool, pub new_namespace: bool }
 
 /// Runs one function. What it writes stays written even when its reply is too long to send, as in
 /// the Rust worker. state::claim-namespace is not here: see claim_request and claim.
@@ -108,7 +109,7 @@ pub fn claim(
     put(mut out, "claimed", state_blood.canon.Json { text: "$claimed" })
     put(mut out, "functions", state_blood.canon.Json.of(texts([f.id.clone() for f in state_blood.specs.accessors(r.prefix)])))
     put(mut out, "scopes", state_blood.canon.Json.of(texts(scopes)))
-    Granted { reply: closed(move out), new_namespace }
+    Granted { reply: closed(move out), claimed, new_namespace }
 }
 
 /// The error of a durable call whose save failed. What the call wrote stays in memory.

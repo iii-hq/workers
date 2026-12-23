@@ -569,10 +569,17 @@ test('restores claims before serving', async () => {
   const tenant = client(engine.url, 'tenant-a')
   const own = (verb, payload) => tenant.call('tenant-a::state::' + verb, { scope: 'ledger', key: 'k', ...payload }, 'blood')
   try {
-    await withWorker({ dataDir }, async () => {
-      const { claimed } = await tenant.call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes: ['ledger'] }, 'blood')
-      assert.equal(claimed, true)
+    await withWorker({ dataDir }, async (worker) => {
+      const claim = (...scopes) => tenant.call('state::claim-namespace', { functions_prefix: 'tenant-a', scopes }, 'blood')
+      assert.equal((await claim('ledger')).claimed, true)
       assert.deepEqual(await own('compare-and-set', { value: 7 }), { durable: false, swapped: true })
+      // The log says what each claim closes, also a later one that closes public data.
+      await call('set', { scope: 'a public one', key: 'k', value: 1 })
+      assert.equal((await claim('ledger')).claimed, false)
+      assert.equal((await claim('a public one')).claimed, true)
+      const lines = () => worker.logs.match(/tenant-a has the private scopes .*/g)
+      await waitFor(() => lines()?.length >= 2, 5000)
+      assert.deepEqual(lines(), ['tenant-a has the private scopes "ledger"', 'tenant-a has the private scopes "a public one", "ledger"'])
     })
     await withWorker({ dataDir }, async () => {
       // The public functions answer, so these do too.
@@ -590,6 +597,7 @@ test('restores claims before serving', async () => {
 test('skips a damaged claim', async () => {
   const records = {
     bad: { functions_prefix: 1 },
+    half: { functions_prefix: 'half', scopes: ['read', 1] },
     good: { functions_prefix: 'good', scopes: ['ledger'] },
     late: { functions_prefix: 'late', scopes: ['own', 'ledger'] },
     list: ['list', ['listed']],
@@ -612,24 +620,32 @@ test('skips a damaged claim', async () => {
   }
   assert.deepEqual(offers[1], offers[0])
   await withWorker({ dataDir: storedClaims(records) }, async (worker) => {
-    assert.match(worker.logs, /skipped the private namespace in bad, which is damaged: /)
-    assert.match(worker.logs, /skipped the private namespace of late: scope `ledger` is already claimed by namespace `good`/)
+    assert.match(worker.logs, /skipped the private namespace in bad, which is damaged: .*; it keeps no scope closed/)
+    assert.match(worker.logs, /skipped the private namespace in half, which is damaged: .*; these scopes stay closed: "read"; only half can claim them again/)
+    assert.match(worker.logs, /skipped the private namespace of late: scope `ledger` is already claimed by namespace `good`; these scopes stay closed: "own"; only late can claim them again, without "ledger"/)
     assert.equal(await c.call('good::state::get', { scope: 'ledger', key: 'k' }, 'blood'), null)
     // The Rust worker opens the other scopes of a claim that it skips.
-    for (const scope of ['ledger', 'own', 'listed']) await assert.rejects(call('get', { scope, key: 'k' }), /RESERVED_SCOPE/)
+    for (const scope of ['ledger', 'own', 'read', 'listed']) await assert.rejects(call('get', { scope, key: 'k' }), /RESERVED_SCOPE/)
   })
 })
 
 test('does not start when it cannot know what is private', async () => {
-  const dataDir = storedClaims('this was a file with claims')
-  const worker = startBlood({ url: engine.url, dataDir, configName: entryOf(dataDir) })
-  try {
-    await waitFor(() => worker.proc.exitCode === 1, 5000)
-  } finally {
-    await worker.stop()
+  const damaged = storedClaims('this was a file with claims')
+  const directory = join(tempDir(), 'data')
+  mkdirSync(join(directory, LEDGER + '.bin'), { recursive: true })
+  for (const dataDir of [damaged, directory]) {
+    const worker = startBlood({ url: engine.url, dataDir, configName: entryOf(dataDir) })
+    try {
+      await waitFor(() => worker.proc.exitCode === 1, 5000)
+    } finally {
+      await worker.stop()
+    }
+    assert.match(
+      worker.logs,
+      /cannot read the private namespaces in .*__state_private_namespaces\.bin; restore it from a backup: without it, all private scopes are public/,
+    )
   }
-  assert.match(worker.logs, /cannot read the private namespaces in .*__state_private_namespaces\.bin/)
-  assert.equal(readFileSync(join(dataDir, LEDGER + '.bin'), 'utf8'), 'this was a file with claims')
+  assert.equal(readFileSync(join(damaged, LEDGER + '.bin'), 'utf8'), 'this was a file with claims')
 })
 
 /** An engine with the workers w1 and w2, named one and two. While held is true it does not say so. */

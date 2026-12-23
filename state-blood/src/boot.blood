@@ -206,7 +206,9 @@ priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
     for file in loaded.skipped {
         // Without this one, what is private would be open to everybody, and the next claim would replace it.
         if disk.scope_of(file) == .Some(claims.SCOPE) {
-            fail CannotStart { why: "cannot read the private namespaces in ${kv.dir}/$file" }
+            fail CannotStart {
+                why: "cannot read the private namespaces in ${kv.dir}/$file; restore it from a backup: without it, all private scopes are public"
+            }
         }
         note("skipped a file it cannot read: ${kv.dir}/$file")
     }

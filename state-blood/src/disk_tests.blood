@@ -34,16 +34,18 @@ test "loads what it saved" {
     }
 }
 
-test "skips a damaged file and keeps it" {
+test "skips a damaged file, or a directory in its place, and keeps it" {
     provide { std.sys.MemFs } {
         disk.save("/d", "good", "{\"k\":1}")?
         std.sys.Fs.write("/d/bad.bin", b"lixo")?
         std.sys.Fs.write("/d/list.bin", rkyv.encode(b"[1]"))?
         std.sys.Fs.write("/d/notes.txt", b"not ours")?
+        std.sys.Fs.make_dir_all("/d/folder.bin")?
+        std.sys.Fs.make_dir_all("/d/notes")?
         let got = disk.load("/d")?
         assert got.scopes.len() == 1 && got.scopes[0].0 == "good"
         got.skipped.sort()
-        assert got.skipped == ["bad.bin", "list.bin"]
+        assert got.skipped == ["bad.bin", "folder.bin", "list.bin"]
         assert std.sys.Fs.exists("/d/bad.bin")?
     }
 }

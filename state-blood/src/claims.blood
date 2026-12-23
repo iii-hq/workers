@@ -23,6 +23,9 @@ pub enum Claimed {
 /// scope can have an owner that is not served: see restore.
 pub struct Claims { priv owners: Vec<(str, str)>, priv served: Vec<str> }
 
+/// A stored claim that does not hold, and what the log says of it.
+priv struct Skipped { line: str, prefix: str, scopes: Vec<str> }
+
 /// A claim that is in order, but for the name of the worker that makes it.
 pub struct Request { pub prefix: str, pub scopes: Vec<str>, pub worker_id: str }
 
@@ -82,30 +85,42 @@ pub fn Claims.owner_of(c: Claims, function_id: str) -> Option<(str, str)> {
 pub fn Claims.prefixes(c: Claims) -> Vec<str> { c.served.clone() }
 
 /// The claims in the store, and a line for each one that is skipped. The scopes of a skipped claim stay
-/// closed if it can be read. The Rust worker opens them to everybody.
+/// closed, as far as they can be read. The Rust worker opens them to everybody.
 pub fn restore(s: state_blood.store.Store) -> (Claims, Vec<str>) {
     let c = Claims.new()
-    let skipped: Vec<str> = []
-    let refused: Vec<(str, Vec<str>)> = []
+    let skipped: Vec<Skipped> = []
     for key in s.keys(SCOPE) {
-        let (prefix, scopes) = try { read_stored(s.get(SCOPE, key))? } catch {
+        let record = match s.get(SCOPE, key) {
+            .Some(json) => json.value(),
+            .None => std.json.Value.Null,
+        }
+        let (prefix, scopes) = try { read_stored(record.clone())? } catch {
             e => {
-                skipped.push("skipped the private namespace in $key, which is damaged: ${e.why}")
+                let line = "skipped the private namespace in $key, which is damaged: ${e.why}; a scope that cannot be read from it is public"
+                let (prefix, scopes) = readable(record, key)
+                skipped.push(Skipped { line, prefix: move prefix, scopes: move scopes })
                 continue
             },
         }
         if c.claim(prefix, scopes) is .Conflict { why } {
-            skipped.push("skipped the private namespace of $prefix: $why")
-            refused.push((move prefix, move scopes))
+            let line = "skipped the private namespace of $prefix: $why"
+            skipped.push(Skipped { line, prefix: move prefix, scopes: move scopes })
         } else if !c.served.contains(prefix) {
             // A stored claim gives functions also when it has no scopes.
             c.served.push(move prefix)
         }
     }
+    let lines: Vec<str> = []
     // Last: they must take nothing from a claim that holds. Only their prefix can claim them again.
-    for claim in refused { c.give(claim.0, claim.1) }
-    (move c, move skipped)
+    for claim in skipped {
+        c.give(claim.prefix, claim.scopes)
+        lines.push("${claim.line}; ${c.left_closed(claim.prefix, claim.scopes)}")
+    }
+    (move c, move lines)
 }
+
+/// These scopes, for the log.
+pub fn listed(scopes: [str]) -> str { std.text.join([std.json.encode(scope) for scope in scopes], ", ") }
 
 /// What the store keeps of a prefix.
 pub fn stored(prefix: str, scopes: Vec<str>) -> state_blood.canon.Json {
@@ -157,6 +172,18 @@ pub fn name_of(worker_id: str, workers: state_blood.wire.Reply) -> str fails { B
     }
 }
 
+/// What became of the scopes of a skipped claim, and how its worker gets them back.
+priv fn Claims.left_closed(c: Claims, prefix: str, scopes: [str]) -> str {
+    let all = [scope.clone() for scope in scopes]
+    all.sort()
+    all.dedup()
+    let closed = [scope.clone() for scope in all if c.owns(prefix, scope)]
+    if closed.is_empty() { return "it keeps no scope closed" }
+    let others = [scope.clone() for scope in all if !c.owns(prefix, scope)]
+    let without = if others.is_empty() { "" } else { ", without ${listed(others)}" }
+    "these scopes stay closed: ${listed(closed)}; only $prefix can claim them again$without"
+}
+
 /// Gives the prefix those of these scopes that nobody has.
 priv fn Claims.give(mut c: Claims, prefix: str, scopes: [str]) {
     let new: Vec<(str, str)> = [(scope.clone(), prefix.clone()) for scope in scopes if !c.is_reserved(scope)]
@@ -189,15 +216,31 @@ priv fn is_before(a: str, b: str) -> bool {
     a.len() < b.len()
 }
 
-priv fn read_stored(record: Option<state_blood.canon.Json>) -> (str, Vec<str>) fails { state_blood.input.BadInput } {
+priv fn read_stored(move record: std.json.Value) -> (str, Vec<str>) fails { state_blood.input.BadInput } {
     let fields = [state_blood.input.required("functions_prefix", .Text), state_blood.input.required("scopes", .Texts)]
-    let value = match record {
-        .Some(json) => json.value(),
-        .None => std.json.Value.Null,
-    }
-    let slots = state_blood.input.read(move value, "PrivateNamespace", fields)?
+    let slots = state_blood.input.read(move record, "PrivateNamespace", fields)?
     let prefix = state_blood.input.text(taken(mut slots, 0))?
     (move prefix, state_blood.input.texts(taken(mut slots, 1))?)
+}
+
+/// What a damaged record still says: its prefix, which is also its key, and each scope that is a text.
+priv fn readable(record: std.json.Value, key: str) -> (str, Vec<str>) {
+    let prefix = part(record, "functions_prefix", 0).as_str() ?? key.clone()
+    let scopes: Vec<str> = []
+    let stored = part(record, "scopes", 1)
+    if stored.as_str() is .Some(scope) { scopes.push(scope) }
+    if stored is .List { items } {
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(scope) { scopes.push(scope) }
+        }
+    }
+    (move prefix, move scopes)
+}
+
+/// A field of a record, which can be an object or a list.
+priv fn part(record: std.json.Value, name: str, at: u64) -> std.json.Value {
+    if record is .List { items } { return if at < items.len() { items[at].clone() } else { std.json.Value.Null } }
+    if record.get_view(name) is .Some(value) { value.to_owned() } else { std.json.Value.Null }
 }
 
 /// Whether the scope is one of the worker itself.

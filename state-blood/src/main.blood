@@ -211,11 +211,11 @@ priv fn finish(mut w: Worker, mut link: session.Session, move why: calls.Why, go
     let id = invoke.invocation_id ?? ""
     let text = try {
         let granted = handlers.claim(mut w.store, mut w.claims, request, got)?
-        if granted.new_namespace {
-            note("${request.prefix} has private scopes")
-            // Before the reply: who gets it can call them.
-            link.register(specs.accessors(request.prefix))
+        if granted.claimed {
+            note("${request.prefix} has the private scopes ${claims.listed(w.claims.owned(request.prefix))}")
         }
+        // Before the reply: who gets it can call them.
+        if granted.new_namespace { link.register(specs.accessors(request.prefix)) }
         wire.result_ok(id, invoke.function_id, granted.reply, link.v2())
     } catch {
         e => wire.result_err(id, invoke.function_id, e.code, e.message),

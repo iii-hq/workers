@@ -149,19 +149,32 @@ test "stored claims come back in their order" {
     assert none.prefixes().is_empty()
 }
 
-test "a damaged claim does not stop the others" {
+test "a damaged claim does not stop the others, and what it still says stays closed" {
     let (c, skipped) = restored([
         ("bad", r#"{"functions_prefix":1}"#),
         ("worse", "null"),
+        ("half", r#"{"functions_prefix":"half","scopes":["a",1,"ledger","state_barrier","a2"]}"#),
         ("acme", r#"{"functions_prefix":"acme","scopes":["ledger"]}"#),
-        ("half", r#"{"functions_prefix":"half","scopes":["a",1]}"#),
+        ("named", r#"{"functions_prefix":1,"scopes":["b"]}"#),
+        ("list", r#"["listed",["c"],3]"#),
+        ("text", r#"{"functions_prefix":"text","scopes":"d"}"#),
     ])?
-    assert c.prefixes() == ["acme"] && c.is_reserved("ledger") && !c.is_reserved("a")
+    let damaged = "which is damaged: invalid type: integer `1`, expected a string; a scope that cannot be read from it is public"
     assert skipped == [
-        "skipped the private namespace in bad, which is damaged: invalid type: integer `1`, expected a string",
-        "skipped the private namespace in worse, which is damaged: invalid type: null, expected struct PrivateNamespace",
-        "skipped the private namespace in half, which is damaged: invalid type: integer `1`, expected a string",
+        "skipped the private namespace in bad, $damaged; it keeps no scope closed",
+        "skipped the private namespace in worse, which is damaged: invalid type: null, expected struct PrivateNamespace; a scope that cannot be read from it is public; it keeps no scope closed",
+        "skipped the private namespace in half, $damaged; these scopes stay closed: \"a\", \"a2\"; only half can claim them again, without \"ledger\", \"state_barrier\"",
+        "skipped the private namespace in named, $damaged; these scopes stay closed: \"b\"; only named can claim them again",
+        "skipped the private namespace in list, which is damaged: invalid length 3, expected fewer elements in array; a scope that cannot be read from it is public; these scopes stay closed: \"c\"; only listed can claim them again",
+        "skipped the private namespace in text, which is damaged: invalid type: string \"d\", expected a sequence; a scope that cannot be read from it is public; these scopes stay closed: \"d\"; only text can claim them again",
     ]
+    // Without functions, and closed also to every other claim.
+    assert c.prefixes() == ["acme"] && c.owned("acme") == ["ledger"]
+    for scope in ["a", "a2", "b", "c", "d"] { assert c.is_reserved(scope) }
+    assert claimed(mut c, "acme", ["a"]) == "scope `a` is already claimed by namespace `half`"
+    // The way out that the line gives.
+    assert claimed(mut c, "half", ["a", "a2"]) == "new a a2"
+    assert claimed(mut c, "named", ["b"]) == "new b"
 }
 
 test "the scopes of a claim that conflicts stay closed" {
@@ -170,10 +183,12 @@ test "the scopes of a claim that conflicts stay closed" {
         ("two", r#"{"functions_prefix":"two","scopes":["own","later","shared"]}"#),
         ("three", r#"{"functions_prefix":"three","scopes":["state_barrier","own3"]}"#),
         ("four", r#"{"functions_prefix":"four","scopes":["later"]}"#),
+        ("five", r#"{"functions_prefix":"five","scopes":["shared"]}"#),
     ])?
     assert skipped == [
-        "skipped the private namespace of two: scope `shared` is already claimed by namespace `one`",
-        "skipped the private namespace of three: scope `state_barrier` is reserved by the state worker",
+        "skipped the private namespace of two: scope `shared` is already claimed by namespace `one`; these scopes stay closed: \"own\"; only two can claim them again, without \"later\", \"shared\"",
+        "skipped the private namespace of three: scope `state_barrier` is reserved by the state worker; these scopes stay closed: \"own3\"; only three can claim them again, without \"state_barrier\"",
+        "skipped the private namespace of five: scope `shared` is already claimed by namespace `one`; it keeps no scope closed",
     ]
     // It takes nothing from a claim that holds, also not from a later one.
     assert c.prefixes() == ["one", "four"] && c.owned("one") == ["shared"] && c.owned("four") == ["later"]
