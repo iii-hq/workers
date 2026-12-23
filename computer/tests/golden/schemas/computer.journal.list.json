@@ -1,0 +1,476 @@
+{
+  "description": "What was done on the computers, the newest first: the action, where, for which conversation, whether the screen changed, and the ids of the pictures before and after it (computer::journal::picture). Of what was typed, only how many characters. Read-only.",
+  "function_id": "computer::journal::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "after": {
+        "default": null,
+        "description": "The other way: the acts made right after this one. Their newest comes first here too, and `more` says that newer ones are left.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "before": {
+        "default": null,
+        "description": "The page after this act: the last `id` of the page before.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "computer": {
+        "default": null,
+        "description": "Only those of this computer (`computer` of an act): a `session_id` can come back for another one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "default": null,
+        "description": "Most acts to answer (default 100, at most 500).",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Only those of this session.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "since": {
+        "default": null,
+        "description": "Acts made at or after this moment (ms since the epoch).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "until": {
+        "default": null,
+        "description": "Acts made before this moment.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "within_ms": {
+        "default": null,
+        "description": "Acts of the last this many ms, by this worker's clock: for a caller whose own clock may be another one. With `since`, the later of the two.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "ListInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Act": {
+        "description": "One action on a computer.",
+        "properties": {
+          "action": {
+            "description": "`click`, `right_click`, `double_click`, `move`, `drag`, `scroll`, `type`, `press`, `invoke`, `set_value`, `toggle` or `select`.",
+            "type": "string"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Picture"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Picture"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "description": "Whether the screen changed. Absent while it settles (`settled` is false), when there was no picture to compare with, and when it can't be told (`unsure` says why). What moved by itself before is left out.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "characters": {
+            "description": "How many characters were typed. Which ones is never told.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "computer": {
+            "description": "Which computer it was: `computers` of `computer::journal::list` says more about it. A `session_id` can come back for another computer.",
+            "type": "string"
+          },
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation it was made for; absent when no conversation did it."
+          },
+          "function": {
+            "description": "`computer::act`, or `computer::run` for one step of a run.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Orders the acts of this worker; the same act keeps its id.",
+            "type": "string"
+          },
+          "keys": {
+            "description": "The keys of a shortcut or a named key. A character is never named: see `characters`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ok": {
+            "description": "False when the computer refused it.",
+            "type": "boolean"
+          },
+          "run": {
+            "description": "The run this step belongs to, and the app it drives.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scroll_x": {
+            "description": "Wheel notches of a scroll: positive goes down, and right.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scroll_y": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "settled": {
+            "description": "An act is told twice, with the same id: as it lands, and once the screen settled.",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Target"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timestamp": {
+            "description": "When it was made; of a gesture in many calls, the last one.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "to_x": {
+            "description": "Where a drag ended.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to_y": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unsure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Unsure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x": {
+            "description": "Where, in the pixels of the picture.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "y": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "computer",
+          "function",
+          "id",
+          "ok",
+          "session_id",
+          "settled",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "Computer": {
+        "description": "A computer the journal speaks of, open or not.",
+        "properties": {
+          "computer": {
+            "description": "What [`Act::computer`] holds.",
+            "type": "string"
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name somebody gave it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "os": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "computer",
+          "created_ms",
+          "endpoint",
+          "height",
+          "os",
+          "session_id",
+          "width"
+        ],
+        "type": "object"
+      },
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Keeps": {
+        "description": "What the journal keeps, and for how long.",
+        "properties": {
+          "days": {
+            "description": "Days the acts are kept.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "False when nothing is kept.",
+            "type": "boolean"
+          },
+          "picture_days": {
+            "description": "Days the pictures are kept on disk; 0 keeps them in memory only, until the worker stops or newer ones take their place.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "picture_mb": {
+            "description": "The most the pictures take on disk (MB).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days",
+          "enabled",
+          "picture_days",
+          "picture_mb"
+        ],
+        "type": "object"
+      },
+      "Picture": {
+        "description": "A picture of a screen. Its bytes come from `computer::journal::picture` while it is kept.",
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The same id is the same picture, always.",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "id",
+          "timestamp",
+          "width"
+        ],
+        "type": "object"
+      },
+      "Target": {
+        "description": "The element an action by ref was made on, as it may be told to others.",
+        "properties": {
+          "name": {
+            "description": "Its name, as the app gives it. Never its value.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "description": "`button`, `text_field`, ...",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "Unsure": {
+        "description": "Why nobody can say whether an act changed the screen.",
+        "oneOf": [
+          {
+            "description": "Another one came before the screen could show it.",
+            "enum": [
+              "next_act"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too much of the screen moves by itself, or the place it was made on.",
+            "enum": [
+              "moving"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "acts": {
+        "description": "The newest first.",
+        "items": {
+          "$ref": "#/definitions/Act"
+        },
+        "type": "array"
+      },
+      "computers": {
+        "description": "The computers those acts were made on, open or not.",
+        "items": {
+          "$ref": "#/definitions/Computer"
+        },
+        "type": "array"
+      },
+      "keeps": {
+        "$ref": "#/definitions/Keeps"
+      },
+      "more": {
+        "description": "Older ones are left: ask again with `before`. With `after`, newer ones.",
+        "type": "boolean"
+      },
+      "now_ms": {
+        "description": "This worker's clock as it answers: what `timestamp` is counted by.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "acts",
+      "computers",
+      "keeps",
+      "more",
+      "now_ms"
+    ],
+    "title": "ListOutput",
+    "type": "object"
+  }
+}
