@@ -510,7 +510,7 @@ mod tests {
     fn deps() -> Deps {
         Deps {
             config: SkillsConfig::default().into_shared(),
-            catalog: Arc::new(tokio::sync::RwLock::new(Arc::new(vec![tool("a::b")]))),
+            catalog: crate::functions::search::CatalogCell::new(vec![tool("a::b")]),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::from_millis(0)),
             semantic: crate::functions::search_semantic::SemanticSearch::default(),

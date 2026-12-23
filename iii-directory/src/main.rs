@@ -204,8 +204,7 @@ async fn main() -> Result<()> {
     // hook/preview/listener, load the engine-catalog snapshot in the background
     // (best effort — the engine::on-functions-changed observer refreshes it),
     // and reconcile the pre-generate hint observer with the inject_hint knob.
-    let search_catalog: functions::search::CatalogCell =
-        Arc::new(tokio::sync::RwLock::new(Arc::new(Vec::new())));
+    let search_catalog = functions::search::CatalogCell::default();
     let semantic =
         functions::search_semantic::SemanticSearch::new(function_search_model_path.clone());
     // Keep an installed model ready for the judge's Hybrid fallback as well.

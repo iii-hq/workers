@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use iii_sdk::errors::Error;
@@ -147,7 +148,29 @@ static CATALOG_ROUNDS: CatalogRounds = CatalogRounds::new();
 /// The live catalog: one row per distinct copy of an id, the rows of one id
 /// naming disjoint namespaces. A search ranks one row per id
 /// ([`search_copies`]).
-pub type CatalogCell = Arc<RwLock<Arc<Vec<ToolSchema>>>>;
+#[derive(Clone, Default)]
+pub struct CatalogCell {
+    tools: Arc<RwLock<Arc<Vec<ToolSchema>>>>,
+    /// The last refresh failed; the rows are those of the one before it.
+    failed: Arc<AtomicBool>,
+}
+
+impl CatalogCell {
+    pub fn new(tools: Vec<ToolSchema>) -> Self {
+        Self {
+            tools: Arc::new(RwLock::new(Arc::new(tools))),
+            failed: Arc::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for CatalogCell {
+    type Target = RwLock<Arc<Vec<ToolSchema>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tools
+    }
+}
 
 /// Shared dependencies for the search handler and the hint hook. The
 /// registry search runs in-process through [`registry::worker_list`] /
@@ -362,6 +385,12 @@ const SEARCH_LOADING_GUIDANCE: &str = "The function catalog is still loading, so
 searched: this result does NOT mean that no function matches, and says nothing about what is \
 installed. Call directory::search_functions again with the same `capabilities` in a few seconds. \
 If it is still loading then, use engine::functions::list.";
+
+/// The whole answer when no catalog was ever read and the last try failed.
+const SEARCH_FAILED_GUIDANCE: &str = "Loading the function catalog failed, so nothing was \
+searched: this result does NOT mean that no function matches, and says nothing about what is \
+installed. Use engine::functions::list now. Loading is tried again when a function of the engine \
+changes.";
 
 const SEARCH_INSTALL_GUIDANCE: &str = "No INSTALLED function matched these capabilities. The \
 `installable` entries are registry workers whose functions WOULD match, \
@@ -1410,7 +1439,10 @@ pub async fn search_functions(
     let tools = deps.catalog.read().await.clone();
     if !catalog_loaded(&tools) {
         return Ok(SearchFunctionsResponse {
-            guidance: SEARCH_LOADING_GUIDANCE.to_string(),
+            guidance: match deps.catalog.failed.load(Ordering::Relaxed) {
+                true => SEARCH_FAILED_GUIDANCE.to_string(),
+                false => SEARCH_LOADING_GUIDANCE.to_string(),
+            },
             workers: Vec::new(),
             installable: Vec::new(),
             skills: Vec::new(),
@@ -2655,6 +2687,17 @@ async fn activate_catalog(
     true
 }
 
+/// Activate what a refresh fetched, or keep the rows and note that it failed.
+async fn settle_catalog(
+    cell: &CatalogCell,
+    semantic: &SemanticSearch,
+    fetched: Result<Vec<ToolSchema>, String>,
+) -> Result<bool, String> {
+    cell.failed.store(fetched.is_err(), Ordering::Relaxed);
+    let tools = fetched.map_err(|_| "catalog_fetch_failed".to_string())?;
+    Ok(activate_catalog(cell, semantic, tools).await)
+}
+
 /// Fetch the catalog and activate it; `true` = changed. Calls during a running
 /// refresh share the one after it ([`CatalogRounds`]).
 pub async fn refresh_catalog(
@@ -2667,10 +2710,8 @@ pub async fn refresh_catalog(
     let semantic = semantic.clone();
     CATALOG_ROUNDS
         .refresh(async move {
-            let tools = fetch_catalog(&iii)
-                .await
-                .map_err(|_| "catalog_fetch_failed".to_string())?;
-            Ok(activate_catalog(&cell, &semantic, tools).await)
+            let fetched = fetch_catalog(&iii).await;
+            settle_catalog(&cell, &semantic, fetched).await
         })
         .await
 }
@@ -3071,7 +3112,7 @@ mod tests {
         };
         Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -3413,6 +3454,34 @@ mod tests {
         assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
     }
 
+    #[tokio::test]
+    async fn a_search_says_that_the_first_load_failed_until_one_succeeds() {
+        let deps = search_deps(Vec::new());
+        let settle = |fetched| settle_catalog(&deps.catalog, &deps.semantic, fetched);
+        let search = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap()
+        };
+        assert_eq!(search().await.guidance, SEARCH_LOADING_GUIDANCE);
+        assert!(settle(Err("no answer".into())).await.is_err());
+        assert_eq!(search().await.guidance, SEARCH_FAILED_GUIDANCE);
+
+        let tools = vec![ToolSchema {
+            description: "Read a stored state value".into(),
+            ..namespaced("state::get", &["default"])
+        }];
+        assert_eq!(settle(Ok(tools)).await, Ok(true));
+        assert!(search().await.guidance.starts_with(SEARCH_GUIDANCE));
+        // A later failure says nothing about the catalog that is there.
+        assert!(settle(Err("no answer".into())).await.is_err());
+        let loaded = search().await;
+        assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
+        assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+    }
+
     /// The rounds of the process are the ones [`refresh_catalog`] uses.
     #[tokio::test(start_paused = true)]
     async fn refresh_catalog_shares_the_rounds_of_the_process() {
@@ -3423,9 +3492,13 @@ mod tests {
         }));
         tokio::task::yield_now().await;
         // This client never connects: the round this one brings fails.
-        let refresh = tokio::spawn(async {
-            let iii = IIIClient::new("ws://127.0.0.1:1");
-            refresh_catalog(&iii, &CatalogCell::default(), &SemanticSearch::default()).await
+        let cell = CatalogCell::default();
+        let refresh = tokio::spawn({
+            let cell = cell.clone();
+            async move {
+                let iii = IIIClient::new("ws://127.0.0.1:1");
+                refresh_catalog(&iii, &cell, &SemanticSearch::default()).await
+            }
         });
         tokio::task::yield_now().await;
         let sharing = tokio::spawn(CATALOG_ROUNDS.refresh(async { Ok(false) }));
@@ -3436,6 +3509,7 @@ mod tests {
         assert_eq!(refresh.await.unwrap(), failed);
         // Answered by the round of `refresh_catalog`, not by its own.
         assert_eq!(sharing.await.unwrap(), failed);
+        assert!(cell.failed.load(Ordering::Relaxed));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4384,7 +4458,7 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -4602,12 +4676,12 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(vec![ToolSchema {
+            catalog: CatalogCell::new(vec![ToolSchema {
                 name: "mail::send".into(),
                 description: "Send an email message.".into(),
                 parameters: json!({ "type": "object" }),
                 namespaces: Vec::new(),
-            }]))),
+            }]),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),

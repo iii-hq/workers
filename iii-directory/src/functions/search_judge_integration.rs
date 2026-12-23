@@ -91,7 +91,7 @@ fn deps(judge: JudgeSearch) -> Deps {
 fn deps_with_skill_root(judge: JudgeSearch, root: &std::path::Path) -> Deps {
     Deps {
         config: skill_roots(root).into_shared(),
-        catalog: Arc::new(RwLock::new(Arc::new(tools()))),
+        catalog: CatalogCell::new(tools()),
         sessions: Arc::default(),
         registry_cache: RegistryCache::new(std::time::Duration::ZERO),
         semantic: SemanticSearch::default(),
@@ -205,7 +205,7 @@ async fn search_never_calls_a_judge_held_only_in_another_namespace() {
         })
         .collect();
     let deps = Deps {
-        catalog: Arc::new(RwLock::new(Arc::new(catalog))),
+        catalog: CatalogCell::new(catalog),
         ..deps(judge)
     };
     // The caller's namespace; the judge route comes from this worker's own.
