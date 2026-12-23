@@ -167,14 +167,18 @@ async fn it_waits_for_pictures_and_scripts() {
         .unwrap();
     assert_eq!(picture(&drawn).get_pixel(200, 6150).0, BLUE);
 
-    // One that a script adds, while the page is still loading.
-    let added = format!(
-        "<!DOCTYPE html><style>body{{margin:0}}</style><script>addEventListener('load', () => {{\
-         const it = new Image(); it.src = 'data:image/png;base64,{blue}'; it.width = 400;\
-         document.body.append(it) }})</script>"
-    );
-    let drawn = draw(&renderer, &added, json!({})).await.unwrap();
-    assert_eq!(picture(&drawn).get_pixel(200, 150).0, BLUE);
+    // One that a script adds when the page has loaded: a BMP of 77 MiB, whose
+    // first line is the last to come.
+    let added = "<!DOCTYPE html><style>body{margin:0}</style><script>addEventListener('load', () => {\
+         const [w, h] = [6000, 4500]; const bytes = new Uint8Array(54 + w * h * 3).fill(0);\
+         for (let i = 54; i < bytes.length; i += 3) bytes[i] = 255;\
+         const head = new DataView(bytes.buffer); head.setUint16(0, 0x424d); head.setUint32(2, bytes.length, true);\
+         head.setUint32(10, 54, true); head.setUint32(14, 40, true); head.setInt32(18, w, true); head.setInt32(22, h, true);\
+         head.setUint16(26, 1, true); head.setUint16(28, 24, true);\
+         const it = new Image(); it.width = 400; it.src = URL.createObjectURL(new Blob([bytes]));\
+         document.body.append(it) })</script>";
+    let drawn = draw(&renderer, added, json!({})).await.unwrap();
+    assert_eq!(picture(&drawn).get_pixel(200, 1).0, BLUE);
 
     let late = "<!DOCTYPE html><style>body{margin:0}</style><script>\
         setTimeout(() => { document.body.style.background = 'blue' }, 400)</script>";
@@ -190,6 +194,29 @@ async fn it_waits_for_pictures_and_scripts() {
         "<!DOCTYPE html><script>onload = () => { document.write('<body bgcolor=blue>') }</script>";
     let drawn = draw(&renderer, open, json!({})).await.unwrap();
     assert_eq!(picture(&drawn).get_pixel(9, 9).0, BLUE);
+}
+
+/// A font of 560 bytes whose one letter, `A`, is a square as big as the text.
+const SQUARES: &str = "AAEAAAAKAIAAAwAgT1MvMmH9YqoAAACsAAAAYGNtYXAADAB0AAABDAAAACxnbHlmDb8NvgAAATgAAABEaGVhZGL+RM0AAAF8AAAANmhoZWEH0QPrAAABtAAAACRobXR4B9AAAAAAAdgAAAAIbG9jYQAiABEAAAHgAAAABm1heHAABAAGAAAB6AAAACBuYW1lAAYAAAAAAggAAAAGcG9zdAADAAAAAAIQAAAAIAAEA+gBkAAFAAAB9AH0AAAAAAH0AfQAAAAAADIA+gAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABURVNUAEAAQQBBA+gAAAAAA+gAAAAAAAEAAAAAAfQD6AAAACAAAQAAAAEAAwABAAAADAAEACAAAAAEAAQAAQAAAEH//wAAAEH////AAAEAAAAAAAEAAAAAA+gD6AADAAABAQEBAAAAAAPoAAAAAAPoAAD8GAABAAAAAAPoA+gAAwAAAQEBAQAAAAAD6AAAAAAD6AAA/BgAAQAAAAEAAOBrKH9fDzz1AAMD6AAAAAAAAAAAAAAAAAAAAAAAAAAAA+gD6AAAAAgAAgAAAAAAAAABAAAD6AAAAAAD6AAAAAAD6AABAAAAAAAAAAAAAAAAAAAAAgPoAAAD6AAAAAAAEQAiAAAAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAABgAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+#[tokio::test]
+async fn it_waits_for_the_fonts() {
+    if !chromium_present() {
+        return;
+    }
+    // Asked for only when the page has loaded.
+    let page = format!(
+        "<!DOCTYPE html><style>\
+         @font-face{{font-family:Squares;src:url(data:font/ttf;base64,{SQUARES})}}\
+         body{{margin:0;font:100px/1 Squares}}</style>\
+         <script>onload = () => document.body.append('A')</script>"
+    );
+    let drawn = draw(&Renderer::default(), &page, json!({})).await.unwrap();
+    assert_eq!(told(&drawn), [""; 0]);
+    let pixels = picture(&drawn);
+    assert_eq!(pixels.get_pixel(2, 2).0, BLACK);
+    assert_eq!(pixels.get_pixel(97, 97).0, BLACK);
+    assert_eq!(pixels.get_pixel(103, 50).0, WHITE);
 }
 
 #[tokio::test]

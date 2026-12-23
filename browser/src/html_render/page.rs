@@ -460,3 +460,23 @@ fn thrown(answer: &Value) -> Option<String> {
         500,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_policy_is_the_apps_sealed_pages() {
+        let catalog = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../packages/native-ui/catalog.json"
+        );
+        let catalog = std::fs::read_to_string(catalog).expect("the catalogue");
+        let catalog: Value = serde_json::from_str(&catalog).expect("the catalogue is JSON");
+        let sealed = catalog["media"]["sealed"].as_str().expect("media.sealed");
+        assert!(
+            sealed.contains(&format!("in its header: {POLICY}. ")),
+            "the catalogue's policy is another: {sealed}"
+        );
+    }
+}

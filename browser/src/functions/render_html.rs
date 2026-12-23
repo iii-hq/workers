@@ -511,9 +511,10 @@ mod tests {
     fn a_page_too_tall_is_cut_at_the_bound() {
         for (more, most) in [
             (
-                json!({ "full_page": true, "scale": 2 }),
+                json!({ "full_page": true }),
                 u64::from(PictureFormat::Png.max_side()),
             ),
+            (json!({ "full_page": true, "scale": 2 }), MAX_PIXELS / 780),
             (
                 json!({ "full_page": true, "scale": 2, "format": "webp" }),
                 16_383,

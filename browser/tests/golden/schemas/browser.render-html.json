@@ -205,7 +205,7 @@
             "$ref": "#/definitions/PageErrorKind"
           },
           "line": {
-            "description": "Where in the document, when it is known. The first line is 1.",
+            "description": "Where a script's error is in the document, when it is known. The first line is 1.",
             "type": [
               "integer",
               "null"
