@@ -4374,8 +4374,11 @@ async fn complete_items(
         .still_allowed(request.payload["model"].as_str().unwrap_or_default())
         .await?;
     if calls.local_only {
-        // A retry inside the router would reach the provider's endpoint of
-        // that moment, unchecked. The queue retries the pass instead.
+        // The provider refuses an endpoint that is not on this machine when it
+        // sends. One from before that field ignores it, and a retry inside the
+        // router would reach the endpoint of that moment unchecked: the queue
+        // retries the pass instead.
+        request.payload["local_only"] = json!(true);
         request.payload["retry_max"] = json!(0);
     }
     tally.calls += 1;

@@ -18,13 +18,14 @@ use iii_sdk::Error;
 use serde_json::{Value, json};
 
 use crate::cli::cards::{
-    InFlight, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL, WITHDRAW_TURN_STOPPED,
+    InFlight, TERM_CHOICE_PREFIX, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL,
+    WITHDRAW_TURN_STOPPED,
 };
 use crate::cli::config::NS;
 use crate::cli::owner::{DOWN, DRAW_MS, UP, choose};
 use crate::cli::pane::{self, Pane};
 use crate::cli::permission::Decision;
-use crate::cli::sess::FailedRelay;
+use crate::cli::sess::{Asked, FailedRelay, OpenCall};
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::Worker;
 
@@ -38,6 +39,8 @@ pub const TERM_AFTER_MS: u64 = if cfg!(test) { 300 } else { 3_000 };
 const WATCH_MS: u64 = if cfg!(test) { 100 } else { 400 };
 /// The most a relay's `attach` takes (harness H28).
 pub const ATTACH_MAX: usize = 512;
+/// Permissions asked for kept per conversation ([`Asked`]).
+const ASKED_KEPT: usize = 256;
 /// Failed relays kept per conversation.
 const FAILED_KEPT: usize = 8;
 /// A relay outcome the harness did not take is reported again after this
@@ -92,6 +95,27 @@ fn terminal_outcome(screen: &str) -> &'static str {
 /// The permission dialog `pane` shows, as its identity.
 fn shown_identity(pane: &Pane) -> Option<String> {
     pane::permission_dialog(&pane.screen()).map(|d| pane::dialog_identity(&d))
+}
+
+/// Whether the person did not give the same answer (allow, or deny) to every
+/// one of these calls: a dialog that may be about any of them gets none.
+fn split(about: &[Asked]) -> bool {
+    let mut answers = about
+        .iter()
+        .map(|a| a.answer.as_ref().map(|(decision, _)| decision.allows()));
+    match answers.next() {
+        None => false,
+        Some(None) => true,
+        Some(first) => answers.any(|a| a != first),
+    }
+}
+
+/// What came of an answer given in the terminal ([`Worker::answer_dialog`]).
+enum Typed {
+    Given,
+    /// Another dialog, or none, or one it may not be given to.
+    Gone,
+    Failed(String),
 }
 
 impl Worker {
@@ -236,14 +260,210 @@ impl Worker {
             .await
     }
 
-    /// The identity of the permission dialog about `tool` the terminal
-    /// shows now: when a card's answer comes, before the hook gives it to
-    /// Claude Code, the dialog that raised the card.
-    pub fn raised_dialog(&self, id: &str, tool: &str) -> Option<String> {
-        let screen = self.pane(id)?.screen();
-        pane::permission_dialog(&screen)
-            .filter(|d| pane::dialog_names_tool(d, tool))
-            .map(|d| pane::dialog_identity(&d))
+    /// The identity of the permission dialog about the call of `tool` with
+    /// `input` the terminal shows now: when a card's answer comes, before
+    /// the hook gives it to Claude Code, the dialog that raised the card.
+    /// None when it may be another call's that the person did not answer the
+    /// same way ([`Self::asked_about`]).
+    pub fn raised_dialog(&self, id: &str, tool: &str, input: &Value) -> Option<String> {
+        let dialog = pane::permission_dialog(&self.pane(id)?.screen())?;
+        (self.may_be_about(id, &dialog, tool, input) && !split(&self.asked_about(id, &dialog)))
+            .then(|| pane::dialog_identity(&dialog))
+    }
+
+    /// Whether `dialog` may be about the call of `tool` with `input`: not
+    /// when it shows other calls asked for, and not this one.
+    fn may_be_about(&self, id: &str, dialog: &str, tool: &str, input: &Value) -> bool {
+        let about = self.asked_about(id, dialog);
+        let own = about.is_empty() || about.iter().any(|a| a.tool == tool && a.input == *input);
+        own && pane::dialog_asks(dialog, tool, input)
+    }
+
+    /// Whether a permission card waits whose call is not among those kept: a
+    /// dialog may then be about a call the worker cannot tell it from.
+    fn untold_waits(&self, id: &str) -> bool {
+        self.with(id, |s| {
+            s.asks
+                .iter()
+                .any(|(q, _)| q.starts_with("cc_p_") && !s.asked.iter().any(|a| a.question == *q))
+        })
+        .unwrap_or(false)
+    }
+
+    /// Keeps that Claude Code asks for the call of `tool` with `input` in
+    /// the card `question` (`label`: its plain line).
+    pub fn note_asked(&self, id: &str, question: &str, tool: &str, input: &Value, label: &str) {
+        self.with(id, |s| {
+            s.asked.retain(|a| a.question != question);
+            s.asked.push(Asked {
+                question: question.to_string(),
+                tool: tool.to_string(),
+                input: input.clone(),
+                label: label.to_string(),
+                answer: None,
+            });
+            if s.asked.len() > ASKED_KEPT {
+                s.asked.remove(0);
+            }
+        });
+    }
+
+    /// Keeps the person's `decision` on the card `question`.
+    pub fn note_answered(&self, id: &str, question: &str, decision: &Decision) {
+        self.with(id, |s| {
+            if let Some(a) = s.asked.iter_mut().find(|a| a.question == question) {
+                a.answer = Some((decision.clone(), now_ms()));
+            }
+        });
+    }
+
+    /// The calls asked for that `dialog` may be about: those it shows, else
+    /// those of the tool it names. Claude Code asks for several at once and
+    /// shows one dialog at a time, and two tools of a server called with the
+    /// same arguments can read the same: more than one is no error.
+    fn asked_about(&self, id: &str, dialog: &str) -> Vec<Asked> {
+        self.with(id, |s| {
+            let by = |fits: &dyn Fn(&Asked) -> bool| -> Vec<Asked> {
+                s.asked.iter().filter(|a| fits(a)).cloned().collect()
+            };
+            let shown = by(&|a| pane::dialog_shows_call(dialog, &a.tool, &a.input));
+            if shown.is_empty() {
+                by(&|a| pane::dialog_names_tool(dialog, &a.tool))
+            } else {
+                shown
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// The call `dialog` shows whose answer the person gave in the Chat:
+    /// None when it may be another's too that waits, that they answered the
+    /// other way, or that they were not asked about.
+    fn answered_call(&self, id: &str, dialog: &str) -> Option<Asked> {
+        let about = self.asked_about(id, dialog);
+        let first = about.first()?.clone();
+        (pane::dialog_shows_call(dialog, &first.tool, &first.input)
+            && !split(&about)
+            && !self.unasked_call(id, dialog))
+        .then_some(first)
+    }
+
+    /// Whether `dialog` may show an open call with no card known here: its
+    /// hook comes late, or never does. An answer is for one call only.
+    fn unasked_call(&self, id: &str, dialog: &str) -> bool {
+        self.with(id, |s| {
+            let shown: Vec<&OpenCall> = s
+                .open_calls
+                .iter()
+                .filter(|c| pane::dialog_shows_call(dialog, &c.tool, &c.input))
+                .collect();
+            shown.iter().any(|c| {
+                let same = |tool: &str, input: &Value| tool == c.tool && *input == c.input;
+                let open = shown.iter().filter(|o| same(&o.tool, &o.input)).count();
+                let asked = s.asked.iter().filter(|a| same(&a.tool, &a.input)).count();
+                let given = s.given.iter().filter(|(t, i)| same(t, i)).count();
+                open > asked + given
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// The conversation whose terminal asks for the calls of `id`: itself,
+    /// or the one its sub-agent works for.
+    fn asks_in(&self, id: &str) -> String {
+        let w = self.world();
+        let mut id = id;
+        // As deep as sub-agents go, and never around in a circle.
+        for _ in 0..16 {
+            match w.sessions.get(id).and_then(|s| s.parent.as_deref()) {
+                Some(parent) => id = parent,
+                None => break,
+            }
+        }
+        id.to_string()
+    }
+
+    /// Claude Code made the call `call` in the conversation `id`.
+    pub fn call_began(&self, id: &str, call: &str, tool: &str, input: &Value) {
+        // Only an MCP call is known by what its dialog shows.
+        if !tool.starts_with("mcp__") {
+            return;
+        }
+        self.with(&self.asks_in(id), |s| {
+            if s.open_calls.iter().any(|c| c.id == call) {
+                return;
+            }
+            s.open_calls.push(OpenCall {
+                id: call.to_string(),
+                tool: tool.to_string(),
+                input: input.clone(),
+            });
+            if s.open_calls.len() > ASKED_KEPT {
+                let gone = s.open_calls.remove(0);
+                if let Some(at) = s
+                    .given
+                    .iter()
+                    .position(|(t, i)| *t == gone.tool && *i == gone.input)
+                {
+                    s.given.remove(at);
+                }
+            }
+        });
+    }
+
+    /// The call `call` ended: the answer it had is no other's.
+    pub fn call_ended(&self, id: &str, call: &str) {
+        self.with(&self.asks_in(id), |s| {
+            let Some(at) = s.open_calls.iter().position(|c| c.id == call) else {
+                return;
+            };
+            let ended = s.open_calls.remove(at);
+            let same = |tool: &str, input: &Value| tool == ended.tool && *input == ended.input;
+            // Which of the equal calls ended is not known: answered in
+            // different ways, no answer kept is surely another's.
+            let mut answers = s
+                .asked
+                .iter()
+                .filter(|a| same(&a.tool, &a.input))
+                .filter_map(|a| a.answer.as_ref().map(|(decision, _)| decision.choice()));
+            let first = answers.next();
+            if answers.any(|a| Some(a) != first) {
+                s.asked
+                    .retain(|a| !same(&a.tool, &a.input) || a.answer.is_none());
+                s.given.retain(|(t, i)| !same(t, i));
+                return;
+            }
+            if let Some(at) = s.given.iter().position(|(t, i)| same(t, i)) {
+                s.given.remove(at);
+                return;
+            }
+            let waits = |question: &str| s.asks.iter().any(|(q, _)| q == question);
+            if let Some(at) = s
+                .asked
+                .iter()
+                .position(|a| same(&a.tool, &a.input) && !waits(&a.question))
+            {
+                s.asked.remove(at);
+            }
+        });
+    }
+
+    /// Keeps that the open call of the card `question` gets its answer in
+    /// its dialog (`given`), or that it did not after all.
+    fn note_given(&self, id: &str, question: &str, given: bool) {
+        self.with(id, |s| {
+            let Some(a) = s.asked.iter().find(|a| a.question == question) else {
+                return;
+            };
+            let same = |tool: &str, input: &Value| tool == a.tool && *input == a.input;
+            if !given {
+                if let Some(at) = s.given.iter().position(|(t, i)| same(t, i)) {
+                    s.given.remove(at);
+                }
+            } else if s.open_calls.iter().any(|c| same(&c.tool, &c.input)) {
+                s.given.push((a.tool.clone(), a.input.clone()));
+            }
+        });
     }
 
     /// [`Self::relay_permission`]; `retry`: Ok, the earlier relay of this
@@ -333,7 +553,15 @@ impl Worker {
         let Some(pane) = self.pane(id) else {
             return (taken(), None);
         };
-        let Some(dialog) = self.still_asked(id, &pane, tool).await else {
+        // Only the dialog the answer was for (the one that raised the card,
+        // or the one a failed relay was about): another (the next call of
+        // the same tool) waits for an answer of its own, and none seen then
+        // is never answered blind.
+        let expected = match &retry {
+            Ok(failed) => failed.dialog.as_deref(),
+            Err(raised) => raised.as_deref(),
+        };
+        let Some(dialog) = self.still_asked(id, question, &pane, tool, expected).await else {
             // A first relay's dialog another took the place of meanwhile
             // (not gone): what the terminal shows, never the answer.
             let screen = pane.screen();
@@ -349,14 +577,6 @@ impl Worker {
             return (taken(), None);
         };
         let identity = pane::dialog_identity(&dialog);
-        // Only the dialog the answer was for (the one that raised the card,
-        // or the one a failed relay was about): another (the next call of
-        // the same tool) waits for an answer of its own, and none seen then
-        // is never answered blind.
-        let expected = match retry {
-            Ok(failed) => failed.dialog.as_deref(),
-            Err(ref raised) => raised.as_deref(),
-        };
         match expected {
             Some(expected) if expected == identity => {}
             // A first relay's dialog was replaced: what the terminal shows,
@@ -375,44 +595,81 @@ impl Worker {
                 );
             }
         }
-        let failed = |why: &str| (Relayed::Failed(why.to_string()), Some(identity.clone()));
+        match self
+            .answer_dialog(id, question, tool, label, decision, &pane, &dialog)
+            .await
+        {
+            // The worker gave the answer: what it did, on a retry too.
+            Typed::Given => (Relayed::Applied(decision.detail().to_string()), None),
+            Typed::Gone => (
+                Relayed::Applied(terminal_outcome(&pane.screen()).to_string()),
+                None,
+            ),
+            Typed::Failed(why) => (Relayed::Failed(why), Some(identity)),
+        }
+    }
+
+    /// Chooses the person's `decision` on the card `question` in `dialog`,
+    /// which the terminal shows, and says so in the Chat.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_dialog(
+        self: &Arc<Self>,
+        id: &str,
+        question: &str,
+        tool: &str,
+        label: &str,
+        decision: &Decision,
+        pane: &Pane,
+        dialog: &str,
+    ) -> Typed {
+        let identity = pane::dialog_identity(dialog);
+        let allow = decision.allows();
+        // The same dialog, whole, and not one another call may have raised
+        // that the person did not answer so: never an answer for one given
+        // to another.
+        let same = |screen: &str| {
+            pane::permission_dialog(screen).is_some_and(|d| {
+                pane::dialog_identity(&d) == identity
+                    && !self.untold_waits(id)
+                    && self.asked_about(id, &d).iter().all(|a| {
+                        a.answer
+                            .as_ref()
+                            .is_some_and(|(given, _)| given.allows() == allow)
+                    })
+            })
+        };
         let Some(launching) = self.with(id, |s| s.launching.clone()) else {
-            return failed("the conversation is gone");
+            return Typed::Failed("the conversation is gone".into());
         };
         let Ok(_launching) =
             tokio::time::timeout(Duration::from_millis(LOCK_MS), launching.lock_owned()).await
         else {
-            return failed("the session was busy");
+            return Typed::Failed("the session was busy".into());
         };
-        // The same dialog, whole, after the wait for the lock: never an
-        // answer for one dialog given to another.
-        if shown_identity(&pane).as_deref() != Some(identity.as_str()) {
-            return (
-                Relayed::Applied(terminal_outcome(&pane.screen()).to_string()),
-                None,
-            );
+        if !same(&pane.screen()) {
+            return Typed::Gone;
         }
         tracing::info!(session = %id, %tool, "Claude Code did not take the Chat's permission answer from its hook; answering its dialog");
-        let allow = decision.allows();
+        // Before the keys: the call may end before its dialog is seen to go.
+        self.note_given(id, question, true);
         // Each key from a screen that still shows this dialog.
-        let same = |screen: &str| {
-            pane::permission_dialog(screen).is_some_and(|d| pane::dialog_identity(&d) == identity)
-        };
         let answered = if allow {
-            choose(&pane, "Yes", |o| o == "Yes", UP, same).await
+            choose(pane, "Yes", |o| o == "Yes", UP, same).await
         } else {
-            choose(&pane, "No", |o| o.starts_with("No"), DOWN, same).await
+            choose(pane, "No", |o| o.starts_with("No"), DOWN, same).await
         };
-        let closed = answered.is_ok() && closes(&pane, &dialog).await;
+        let closed = answered.is_ok() && closes(pane, dialog).await;
         drop(_launching);
         if !closed {
-            return failed(
-                &answered
+            self.note_given(id, question, false);
+            return Typed::Failed(
+                answered
                     .err()
                     .map(|e| e.to_string())
                     .unwrap_or_else(|| "its dialog did not close".into()),
             );
         }
+        self.with(id, |s| s.asked.retain(|a| a.question != question));
         let what = decision.detail();
         // The terminal's Yes allows this call only: what the Always choice
         // promised is kept by the worker (D111).
@@ -470,8 +727,7 @@ impl Worker {
                 tracing::warn!(%error, session = %id, "sending the words of a denial failed");
             }
         }
-        // The worker gave the answer: what it did, on a retry too.
-        (Relayed::Applied(what.to_string()), None)
+        Typed::Given
     }
 
     /// `claude-code::permissions::retry-relay`: gives a failed answer in
@@ -517,23 +773,46 @@ impl Worker {
             )
             .await;
         let state = match outcome {
-            Relayed::Applied(_) => "applied",
+            Relayed::Applied(detail) => {
+                let outcome = match detail.as_str() {
+                    CLOSED_IN_TERMINAL => "closed_in_terminal",
+                    WITHDRAW_TURN_STOPPED => "stopped",
+                    _ => "chosen_in_chat",
+                };
+                self.need_ended(question, outcome, None);
+                "applied"
+            }
             Relayed::Failed(_) => "failed",
         };
         Ok(json!({ "state": state }))
     }
 
-    /// The permission dialog about `tool` the terminal still shows once
-    /// Claude Code had time to take the hook's answer: the same all along,
-    /// with no card waiting (a dialog drawn after has a card of its own).
-    async fn still_asked(&self, id: &str, pane: &Pane, tool: &str) -> Option<String> {
+    /// The permission dialog about `tool`, or the `expected` one (known by
+    /// its call when it does not name the tool, [`pane::dialog_asks`]), the
+    /// terminal still shows once Claude Code had time to take the hook's
+    /// answer: the same all along, with no card waiting that it may be about
+    /// (a dialog drawn after has a card of its own), and not one that shows
+    /// another call asked for than the card `question`'s (its own answer
+    /// goes to it, [`Self::terminal_tick`]).
+    async fn still_asked(
+        &self,
+        id: &str,
+        question: &str,
+        pane: &Pane,
+        tool: &str,
+        expected: Option<&str>,
+    ) -> Option<String> {
         let since = now_ms();
         let mut first: Option<String> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let dialog = pane::permission_dialog(&pane.screen())?;
-            if !pane::dialog_names_tool(&dialog, tool) {
-                return None;
+            if expected != Some(pane::dialog_identity(&dialog).as_str()) {
+                let about = self.asked_about(id, &dialog);
+                let anothers = !about.is_empty() && about.iter().all(|a| a.question != question);
+                if anothers || !pane::dialog_names_tool(&dialog, tool) {
+                    return None;
+                }
             }
             match &first {
                 None => first = Some(dialog),
@@ -542,7 +821,16 @@ impl Worker {
                 }
                 Some(_) => {}
             }
-            if self.with(id, |s| s.asks.is_empty()) != Some(true) {
+            // Another card waits, and Claude Code asks for several calls at
+            // once: this dialog is known as the one answered.
+            let own = || {
+                first.as_deref().is_some_and(|d| {
+                    expected == Some(pane::dialog_identity(d).as_str())
+                        && self.answered_call(id, d).is_some()
+                        && !self.untold_waits(id)
+                })
+            };
+            if self.with(id, |s| s.asks.is_empty()) != Some(true) && !own() {
                 return None;
             }
             if now_ms().saturating_sub(since) >= TAKEN_MS {
@@ -551,11 +839,17 @@ impl Worker {
         }
     }
 
-    /// While a permission card about `tool` waits: answers once the person
-    /// answered Claude Code's own dialog in the terminal (it showed, then
-    /// closed on two looks in a row; a hint in place of its footer is no
-    /// close), with what the terminal shows after. Pends for good otherwise.
-    pub async fn answered_in_terminal(&self, id: &str, tool: &str) -> Option<&'static str> {
+    /// While a permission card about the call of `tool` with `input` waits:
+    /// answers once the person answered Claude Code's own dialog in the
+    /// terminal (it showed, then closed on two looks in a row; a hint in
+    /// place of its footer is no close), with what the terminal shows after.
+    /// Pends for good otherwise.
+    pub async fn answered_in_terminal(
+        &self,
+        id: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Option<&'static str> {
         let mut seen: Option<String> = None;
         let mut gone = 0;
         loop {
@@ -566,7 +860,7 @@ impl Worker {
             };
             let screen = pane.screen();
             match pane::permission_dialog(&screen) {
-                Some(dialog) if pane::dialog_names_tool(&dialog, tool) => {
+                Some(dialog) if self.may_be_about(id, &dialog, tool, input) => {
                     seen = Some(dialog);
                     gone = 0;
                 }
@@ -599,6 +893,13 @@ impl Worker {
     ) {
         let attach = attach.unwrap_or("claude attach");
         tracing::warn!(session = %id, %why, "Claude Code still asks for permission in its terminal");
+        self.need_opened(
+            id,
+            question,
+            "answer_not_taken",
+            &format!("{label}{why}"),
+            Vec::new(),
+        );
         self.notice_about(
             id,
             &format!(
@@ -611,7 +912,8 @@ impl Worker {
 
     /// Terminal cards (D18), once a second: a dialog Claude Code shows with
     /// no card about it (no hook waits, no card, no launch, no account
-    /// question), the same for [`TERM_AFTER_MS`], opens a `cc_term_` card;
+    /// question), the same for [`TERM_AFTER_MS`], gets the answer the person
+    /// gave its call in the Chat, or else opens a `cc_term_` card;
     /// the dialog closing withdraws it (`answered_in_terminal`). Failed
     /// relays whose dialog closed are reported answered in the terminal.
     pub async fn terminal_tick(self: &Arc<Self>) {
@@ -625,6 +927,7 @@ impl Worker {
         };
         for id in ids {
             self.report_closed_relays(&id);
+            self.behind_tick(&id).await;
             let Some(pane) = self.pane(&id) else {
                 continue;
             };
@@ -635,6 +938,21 @@ impl Worker {
             }
             let screen = pane.screen();
             let dialog = pane::open_dialog(&screen);
+            // Claude Code's prompt and no dialog: it asks for none of the
+            // calls answered any more (the last answer had time to reach it).
+            // One whose hook is in flight may not have its card yet, and a
+            // dialog with a hint in place of its footer still waits.
+            if dialog.is_none() && pane::shows_prompt(&screen) && !pane::points_at_option(&screen) {
+                let now = now_ms();
+                self.with(&id, |s| {
+                    let asking = s.hooks_in_flight > 0;
+                    let waiting: Vec<&String> = s.asks.iter().map(|(q, _)| q).collect();
+                    s.asked.retain(|a| match &a.answer {
+                        Some((_, at)) => now.saturating_sub(*at) < TERM_AFTER_MS,
+                        None => asking || waiting.contains(&&a.question),
+                    });
+                });
+            }
             // Failed relays whose dialog went meanwhile (none shows, or
             // another; a hint in place of its footer is neither): answered
             // in the terminal (what it shows after, never "allowed"), or
@@ -660,6 +978,7 @@ impl Worker {
                 .unwrap_or_default();
             for failed in gone {
                 let detail = self.closed_since(&id, failed.at_ms);
+                self.need_ended(&failed.question, need_outcome(detail), None);
                 self.with(&id, |s| {
                     if let Some(f) = s
                         .failed_relays
@@ -695,6 +1014,16 @@ impl Worker {
                         s.dialog_since = None;
                     });
                     if self.settle_terminal(&id, &question) {
+                        let stopped = self.stopped_lately(&id);
+                        self.need_ended(
+                            &question,
+                            if stopped {
+                                "stopped"
+                            } else {
+                                "closed_in_terminal"
+                            },
+                            None,
+                        );
                         tracing::info!(%question, replaced = dialog.is_some(), "the terminal dialog went: terminal card withdrawn");
                         self.withdraw_card(&id, &question, WITHDRAW_IN_TERMINAL, None);
                         self.wake_after_terminal(&id);
@@ -711,7 +1040,13 @@ impl Worker {
                 .filter(|seen| pane::still_shows(&screen, seen))
             });
             let Some(dialog) = dialog else {
-                self.with(&id, |s| s.dialog_since = None);
+                self.with(&id, |s| {
+                    s.dialog_since = None;
+                    // Gone for good, not a redraw caught halfway.
+                    if pane::shows_prompt(&screen) && !pane::points_at_option(&screen) {
+                        s.term_by_hand = None;
+                    }
+                });
                 continue;
             };
             let now = now_ms();
@@ -743,7 +1078,41 @@ impl Worker {
             if !due {
                 continue;
             }
-            let question = format!("{TERM_PREFIX}{}", random_hex(6));
+            // The dialog of a call the person answered in the Chat already
+            // (Claude Code asked for several at once, and shows them one by
+            // one): that answer, not a card that sends them to the terminal.
+            if let Some(dialog) = pane::permission_dialog(&screen)
+                && let Some(asked) = self.answered_call(&id, &dialog)
+                && let Some((decision, _)) = asked.answer.clone()
+            {
+                self.with(&id, |s| s.dialog_since = None);
+                let (me, flight) = (self.clone(), InFlight::new(self, &id));
+                tokio::spawn(async move {
+                    let _flight = flight;
+                    let (question, tool) = (&asked.question, &asked.tool);
+                    if let Typed::Failed(why) = me
+                        .answer_dialog(&id, question, tool, &asked.label, &decision, &pane, &dialog)
+                        .await
+                    {
+                        tracing::warn!(session = %id, %question, %why, "an answer from the Chat could not be given to its dialog");
+                        // A terminal card is next.
+                        me.with(&id, |s| s.asked.retain(|a| a.question != *question));
+                    }
+                });
+                continue;
+            }
+            // Its own options on the card, unless the Chat could not choose
+            // among them before: then the terminal is all there is.
+            let by_hand = self
+                .with(&id, |s| s.term_by_hand.clone())
+                .flatten()
+                .is_some_and(|seen| seen == pane::dialog_identity(&dialog));
+            let select = (!by_hand).then(|| pane::select(&screen)).flatten();
+            let prefix = match select {
+                Some(_) => TERM_CHOICE_PREFIX,
+                None => TERM_PREFIX,
+            };
+            let question = format!("{prefix}{}", random_hex(6));
             let reason = if pane::permission_dialog(&dialog).is_some() {
                 "permission prompt"
             } else {
@@ -792,11 +1161,32 @@ impl Worker {
                 tracing::info!(question = %orphan, "withdrawing a card whose hook is gone");
                 self.withdraw_card(&id, &orphan, WITHDRAW_HOOK_GONE, None);
             }
-            let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
-            let me = self.clone();
-            tokio::spawn(
-                async move { me.run_terminal_card(&id, &question, request, &dialog).await },
+            self.need_opened(
+                &id,
+                &question,
+                &reason.replace(' ', "_"),
+                &dialog,
+                select
+                    .iter()
+                    .flat_map(|s| s.options.iter().map(|o| o.label.clone()))
+                    .collect(),
             );
+            let me = self.clone();
+            match select {
+                Some(select) => {
+                    let request = choice_card(&select);
+                    tokio::spawn(async move {
+                        me.run_choice_card(&id, &question, request, &dialog, &select)
+                            .await
+                    });
+                }
+                None => {
+                    let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
+                    tokio::spawn(async move {
+                        me.run_terminal_card(&id, &question, request, &dialog).await
+                    });
+                }
+            }
         }
     }
 
@@ -849,6 +1239,146 @@ impl Worker {
             .unwrap_or(WITHDRAW_TURN_STOPPED)
     }
 
+    /// The card `question` with the options of `dialog`: the one the person
+    /// chooses is chosen in the terminal. One that cannot be, or an answer
+    /// that is none of them (words of their own, the card turned down),
+    /// leaves the dialog to the terminal card the next tick opens.
+    async fn run_choice_card(
+        self: Arc<Self>,
+        id: &str,
+        question: &str,
+        request: Value,
+        dialog: &str,
+        select: &pane::Select,
+    ) {
+        let answer = self
+            .open_card(id, question, request, crate::cli::hooks::Abort::default())
+            .await;
+        // No other card for this dialog while its answer goes in.
+        let _flight = InFlight::new(&self, id);
+        let held = self.with(id, |s| {
+            let held = s.term_card.as_ref().is_some_and(|(q, _)| q == question);
+            if held {
+                s.term_card = None;
+            }
+            held
+        });
+        let Some(answer) = answer else {
+            // The tick lets go of a card whose dialog closed; one it still
+            // held never opened: the harness took no such card.
+            if held == Some(true) {
+                self.need_ended(question, "failed", None);
+                self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+            }
+            return;
+        };
+        if answer.cancelled {
+            self.need_ended(question, "stopped", None);
+            return;
+        }
+        let answer = crate::cli::turns::card_answer_json(&answer);
+        let chosen = crate::cli::ask::chosen(&answer)
+            .and_then(|label| select.options.iter().find(|o| o.label == label));
+        let Some(choice) = chosen else {
+            tracing::info!(session = %id, %question, "none of the dialog's options was chosen; the terminal is left");
+            self.need_ended(question, "turned_down", None);
+            self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+            if !crate::cli::js::truthy(answer.get("dismissed")) {
+                self.notice(
+                    id,
+                    "Claude Code's question takes only one of its options, so nothing was typed. Choose one in its terminal, or stop the turn.",
+                )
+                .await;
+            }
+            return;
+        };
+        match self.choose_option(id, dialog, choice).await {
+            Typed::Given => {
+                tracing::info!(session = %id, %question, "the option chosen in the Chat was chosen in the terminal");
+                self.need_ended(question, "chosen_in_chat", Some(&choice.label));
+            }
+            Typed::Gone => {
+                self.need_ended(question, "closed_in_terminal", None);
+                self.notice(
+                    id,
+                    &format!(
+                        "Claude Code's question closed before \"{}\" arrived, so nothing was chosen.",
+                        choice.label
+                    ),
+                )
+                .await;
+            }
+            Typed::Failed(why) => {
+                tracing::warn!(session = %id, %question, %why, "an option chosen in the Chat could not be chosen in the terminal");
+                self.need_ended(question, "failed", Some(&choice.label));
+                self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+                self.notice(
+                    id,
+                    &format!(
+                        "\"{}\" could not be chosen in Claude Code's terminal ({why}). Choose it there: {}",
+                        choice.label,
+                        self.attach_of(id).as_deref().unwrap_or("claude attach")
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Chooses `choice` in `dialog`, only while the terminal shows it whole.
+    async fn choose_option(&self, id: &str, dialog: &str, choice: &pane::Choice) -> Typed {
+        let Some(pane) = self.pane(id) else {
+            return Typed::Failed("no terminal is attached".into());
+        };
+        // A launch that waits for the prompt holds the lock, and types
+        // nothing until this dialog is gone.
+        let until = now_ms() + LOCK_MS;
+        let _launching = loop {
+            match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
+                None => return Typed::Failed("the conversation is gone".into()),
+                Some((true, _)) => break None,
+                Some((false, lock)) => {
+                    // Looked at again: it may come to wait for the prompt.
+                    let look = Duration::from_millis(WATCH_MS);
+                    match tokio::time::timeout(look, lock.lock_owned()).await {
+                        Ok(held) => break Some(held),
+                        Err(_) if now_ms() >= until => {
+                            return Typed::Failed("the session was busy".into());
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        };
+        let identity = pane::dialog_identity(dialog);
+        let same = |screen: &str| {
+            pane::open_dialog(screen).is_some_and(|d| pane::dialog_identity(&d) == identity)
+        };
+        // A redraw caught halfway, or a hint over its footer, hides it a while.
+        let until = now_ms() + DRAW_MS;
+        while !same(&pane.screen()) {
+            if now_ms() >= until {
+                return if pane::still_shows(&pane.screen(), dialog) {
+                    Typed::Failed("its dialog could not be read whole".into())
+                } else {
+                    Typed::Gone
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Err(why) = choose(&pane, &choice.label, |o| o == choice.drawn, DOWN, same).await {
+            return Typed::Failed(why);
+        }
+        let until = now_ms() + DRAW_MS;
+        while pane::still_shows(&pane.screen(), dialog) {
+            if now_ms() >= until {
+                return Typed::Failed("its dialog did not close".into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Typed::Given
+    }
+
     async fn run_terminal_card(
         self: Arc<Self>,
         id: &str,
@@ -869,7 +1399,11 @@ impl Worker {
         };
         let chosen = crate::cli::ask::chosen(&crate::cli::turns::card_answer_json(&answer))
             .map(str::to_string);
+        if chosen.as_deref() == Some(TERM_DONE) {
+            self.need_ended(question, "answered_in_terminal", None);
+        }
         if chosen.as_deref() == Some(TERM_STOP) {
+            self.need_ended(question, "stopped", None);
             let Some(pane) = self.pane(id) else {
                 return;
             };
@@ -894,9 +1428,13 @@ impl Worker {
                     // A launch that still owes the Chat's message (the card
                     // opened while it waited for the prompt) types nothing:
                     // marked before Escape, which may show the prompt.
+                    let dropped = self.forget_behind(id, "stopped");
                     let owed = self
                         .with(id, |s| {
-                            let turn = s.turn.as_mut().filter(|t| t.untyped && !t.stopping)?;
+                            let turn = s
+                                .turn
+                                .as_mut()
+                                .filter(|t| !t.stopping && (t.untyped || dropped > 0))?;
                             turn.stopping = true;
                             s.stopped_ms = now_ms();
                             Some(turn.id.clone())
@@ -908,6 +1446,9 @@ impl Worker {
                     if let Some(turn) = owed {
                         self.end_turn_of(id, Some(&turn), "cancelled", json!({}), false)
                             .await;
+                    }
+                    if dropped > 0 {
+                        self.notice(id, crate::cli::behind::STOPPED).await;
                     }
                     if let Err(error) = pressed {
                         tracing::warn!(%error, "pressing Escape for a terminal card failed");
@@ -950,6 +1491,50 @@ impl Worker {
 
 pub const TERM_DONE: &str = "Done";
 pub const TERM_STOP: &str = "Stop the turn";
+
+/// The card for a dialog Claude Code waits on with no card, with the
+/// dialog's own options: a question every app can answer.
+pub fn choice_card(select: &pane::Select) -> Value {
+    let clean = |text: &str, multiline| crate::cli::labels::sanitize(text, multiline);
+    // Its rules are drawing; a hint at the right end of its header is about
+    // the terminal's keys.
+    let lines: Vec<String> = select
+        .text
+        .lines()
+        .map(|l| clean(l, false))
+        .map(|l| match l.split_once("    ") {
+            Some((words, hint)) if hint.contains("ctrl+") => words.trim_end().to_string(),
+            _ => l,
+        })
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .collect();
+    let options: Vec<Value> = select
+        .options
+        .iter()
+        .map(|o| match &o.description {
+            Some(all) => json!({ "label": o.label, "description": clean(all, false) }),
+            None => json!({ "label": o.label }),
+        })
+        .collect();
+    json!({
+        "questions": [{
+            "header": "Claude Code",
+            "question": lines.join("\n"),
+            "multi_select": false,
+            "options": options,
+        }],
+        "about": { "class": "security", "why": crate::cli::js::clip(lines.first().map(String::as_str).unwrap_or("A dialog"), 200) },
+    })
+}
+
+/// How a failed relay whose dialog closed ended, as its need says it.
+fn need_outcome(detail: &str) -> &'static str {
+    if detail == WITHDRAW_TURN_STOPPED {
+        "stopped"
+    } else {
+        "closed_in_terminal"
+    }
+}
 
 /// The card for a dialog Claude Code waits on with no card (contract §3).
 pub fn terminal_card(reason: &str, attach: Option<&str>, dialog: &str) -> Value {
@@ -1040,7 +1625,7 @@ case "$1" in
 agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"waiting","waitingFor":"permission prompt","state":"blocked"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null
-  prompt() {{ printf '\033[2J\033[H⏺ done\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; }}
+  prompt() {{ printf '\033[2J\033[H⏺ done\r\n'; [ -e '{root}/busy' ] && printf '✻ Working… (3s)\r\n'; printf '────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; }}
   if [ ! -e '{root}/held' ]; then prompt; sleep 5; exit 0; fi
   if [ -e '{root}/three' ]; then n=3; else n=2; fi
   tool=$(cat '{root}/held')
@@ -1083,7 +1668,14 @@ attach)
       if [ -e '{root}/stuck' ]; then echo "ignored $(opt $sel)" >> '{calls}'; draw $sel; continue; fi
       echo "chose $(opt $sel)" >> '{calls}'; rm -f '{root}/held'; o=$(opt $sel); prompt
       case "$o" in No*) printf '  ⎿  Interrupted · What should Claude do instead?\r\n' ;; esac
-      sleep 5; exit 0
+      said=''
+      while IFS= read -rsn1 -t 8 k; do
+        if [ -n "$k" ] && [ "$k" != $'\r' ]; then said="$said$k"; continue; fi
+        # A line break inside a paste (`pane::typed_text`) is no Enter.
+        case "$said" in *'[201~'*) ;; *'[200~'*) continue ;; esac
+        said=${{said#*200~}}; echo "typed ${{said%$'\033'*}}" >> '{calls}'; said=''
+      done
+      exit 0
     fi
     draw $sel
   done
@@ -1158,7 +1750,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1190,6 +1782,399 @@ esac
         w.stop();
     }
 
+    // Prevents: "Allow once" said to be applied while Claude Code 2.1.356
+    // still asked, and a terminal card sending the person there: its dialog
+    // had the tool's title ("Read this artifact"), not its name
+    // (read_shared_artifact, 2026-12-22).
+    #[tokio::test]
+    async fn a_dialog_under_the_tool_s_title_gets_the_answer_of_its_call_only() {
+        let rule = "\u{254C}".repeat(40);
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for (slug, chosen) in [("0000-demo", vec!["chose Yes"]), ("1111-other", vec![])] {
+            std::fs::write(
+                root.join("held"),
+                format!(
+                    "Claude Artifacts — Read this artifact Tool: (MCP)\r\n{rule}\r\n slug: \"{slug}\"\r\n limit: 60\r\n{rule}\r\n About the Claude Artifacts — Read this artifact Tool:"
+                ),
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(root.join("calls"));
+            let w = worker(root);
+            attached(&w).await;
+            let input = json!({ "slug": "0000-demo", "limit": 60 });
+            w.relay_permission(
+                "c1",
+                "cc_p_1",
+                SHARED,
+                "Read shared artifact",
+                Decision::AllowOnce,
+                w.raised_dialog("c1", SHARED, &input),
+            )
+            .await;
+            assert_eq!(chose(root), chosen, "{slug}");
+            w.stop();
+        }
+    }
+
+    const SHARED: &str = "mcp__claude-artifacts__read_shared_artifact";
+
+    /// What Claude Code 2.1.356 draws for [`SHARED`], or another tool of the
+    /// server with a title, called with `slug`.
+    fn titled(slug: &str) -> String {
+        let rule = "\u{254C}".repeat(40);
+        format!(
+            "Claude Artifacts — Read this artifact Tool: (MCP)\r\n{rule}\r\n slug: \"{slug}\"\r\n{rule}\r\n About the Claude Artifacts — Read this artifact Tool:"
+        )
+    }
+
+    /// Claude Code asked for `tool` with `slug` in the card `question`, which
+    /// got `answer`, or waits.
+    fn asked(w: &Worker, question: &str, tool: &str, slug: &str, answer: Option<Decision>) {
+        w.note_asked("c1", question, tool, &json!({ "slug": slug }), "Read it");
+        if let Some(decision) = answer {
+            w.note_answered("c1", question, &decision);
+        }
+    }
+
+    /// Ticks until the dialog is answered or a terminal card opens; whether
+    /// one did.
+    async fn ticked(w: &Arc<Worker>, root: &Path) -> bool {
+        let end = now_ms() + 8_000;
+        loop {
+            w.terminal_tick().await;
+            if w.with("c1", |s| s.term_card.is_some()) == Some(true) {
+                return true;
+            }
+            if !chose(root).is_empty() {
+                until("the answer ended", || {
+                    w.with("c1", |s| s.hooks_in_flight) == Some(0)
+                })
+                .await;
+                return false;
+            }
+            assert!(now_ms() < end, "neither an answer nor a terminal card");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    // Prevents: an Allow given to the dialog of a call the person denied, or
+    // has not answered: Claude Code asks for several calls at once, and two
+    // tools of a server called with the same arguments read the same.
+    #[tokio::test]
+    async fn a_dialog_two_calls_may_have_raised_gets_no_answer_unless_both_got_it() {
+        let deny = || Some(Decision::Deny { message: None });
+        for (other, slug, chosen) in [
+            (deny(), "0000-demo", false),
+            (None, "0000-demo", false),
+            (Some(Decision::AllowOnce), "0000-demo", true),
+            // Another call, whatever its answer.
+            (deny(), "1111-other", true),
+        ] {
+            let what = format!("{other:?} {slug}");
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+            attached(&w).await;
+            asked(
+                &w,
+                "cc_p_0",
+                "mcp__claude-artifacts__read_notes",
+                slug,
+                other,
+            );
+            asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+            let raised = w.raised_dialog("c1", SHARED, &json!({ "slug": "0000-demo" }));
+            assert_eq!(raised.is_some(), chosen, "{what}");
+            w.relay_permission(
+                "c1",
+                "cc_p_1",
+                SHARED,
+                "Read it",
+                Decision::AllowOnce,
+                raised,
+            )
+            .await;
+            if chosen {
+                assert_eq!(chose(root), ["chose Yes"], "{what}");
+            } else {
+                assert!(ticked(&w, root).await, "{what}");
+                assert_eq!(chose(root), Vec::<String>::new(), "{what}");
+            }
+            w.stop();
+        }
+    }
+
+    // Prevents: a call answered in the Chat asking again in a terminal card:
+    // Claude Code asked for two at once, and drew the second's dialog once
+    // the first's closed, after both answers (tier 2, 2.1.356).
+    #[tokio::test]
+    async fn a_dialog_drawn_after_its_answer_gets_it() {
+        for (answer, choice) in [
+            (Decision::AllowOnce, "chose Yes"),
+            (Decision::Deny { message: None }, "chose No"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+            attached(&w).await;
+            asked(&w, "cc_p_1", SHARED, "0000-demo", Some(answer));
+            assert!(!ticked(&w, root).await);
+            assert_eq!(chose(root), [choice]);
+            // Once: the same call again has a card of its own.
+            assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+            w.stop();
+        }
+        // One that does not close when answered: the terminal card.
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        std::fs::write(root.join("stuck"), "").unwrap();
+        attached(&w).await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        assert!(ticked(&w, root).await);
+        w.stop();
+    }
+
+    // Prevents: an answer waiting for every other card of the turn.
+    #[tokio::test]
+    async fn an_answer_reaches_its_dialog_while_another_calls_card_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        asked(&w, "cc_p_2", SHARED, "1111-other", None);
+        w.with("c1", |s| {
+            s.asks.push((
+                "cc_p_2".into(),
+                crate::cli::sess::Pending {
+                    request: json!({}),
+                    tx: None,
+                },
+            ))
+        });
+        let input = json!({ "slug": "0000-demo" });
+        let outcome = w
+            .relay_permission(
+                "c1",
+                "cc_p_1",
+                SHARED,
+                "Read it",
+                Decision::AllowOnce,
+                w.raised_dialog("c1", SHARED, &input),
+            )
+            .await;
+        assert_eq!(outcome, Relayed::Applied("allowed".into()));
+        assert_eq!(chose(root), ["chose Yes"]);
+        w.stop();
+    }
+
+    // Prevents: the third of three calls asked for at once, answered while
+    // the dialog of the second waits for its answer, taken for the one that
+    // dialog asks about: its relay failed, and neither went on (PR #2554
+    // review).
+    #[tokio::test]
+    async fn a_third_calls_answer_leaves_the_seconds_dialog_to_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        // A tool whose name shows.
+        let named = titled("1111-other").replace("Read this artifact", "Read All Comments");
+        std::fs::write(root.join("held"), named).unwrap();
+        attached(&w).await;
+        asked(&w, "cc_p_2", TOOL, "1111-other", Some(Decision::AllowOnce));
+        let deny = Decision::Deny { message: None };
+        asked(&w, "cc_p_3", TOOL, "2222-third", Some(deny.clone()));
+        let raised = w.raised_dialog("c1", TOOL, &json!({ "slug": "2222-third" }));
+        assert_eq!(raised, None);
+        let outcome = w
+            .relay_permission("c1", "cc_p_3", TOOL, "Read it", deny, raised)
+            .await;
+        assert_eq!(outcome, Relayed::Applied("denied".into()));
+        assert_eq!(chose(root), Vec::<String>::new());
+        assert!(!ticked(&w, root).await, "a terminal card");
+        assert_eq!(chose(root), ["chose Yes"]);
+        w.stop();
+    }
+
+    // Prevents: a dialog that shows another call taken for the card's own by
+    // the tool's name: its close withdrew a card that still waited (PR #2554
+    // review).
+    #[tokio::test]
+    async fn another_calls_dialog_is_not_the_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| s.asked.clear());
+        asked(&w, "cc_p_1", TOOL, "0000-demo", None);
+        asked(&w, "cc_p_2", TOOL, "1111-other", None);
+        let shown = titled("0000-demo").replace("Read this artifact", "Read All Comments");
+        let of = |slug: &str| w.may_be_about("c1", &shown, TOOL, &json!({ "slug": slug }));
+        assert!(of("0000-demo"));
+        assert!(!of("1111-other"));
+        w.stop();
+    }
+
+    // Prevents: a call whose card is about to open forgotten, so that its
+    // dialog got the answer of another that reads the same (PR #2554 review).
+    #[tokio::test]
+    async fn a_call_whose_card_is_not_open_yet_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        attached(&w).await;
+        let flight = InFlight::new(&w, "c1");
+        asked(&w, "cc_p_1", SHARED, "0000-demo", None);
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(1));
+        w.with("c1", |s| {
+            s.asks.push((
+                "cc_p_9".into(),
+                crate::cli::sess::Pending {
+                    request: json!({}),
+                    tx: None,
+                },
+            ))
+        });
+        assert!(w.untold_waits("c1"));
+        w.with("c1", |s| s.asks.clear());
+        drop(flight);
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    // Prevents: a call that ended lending its answer to a later one.
+    #[tokio::test]
+    async fn an_answered_call_is_forgotten_once_the_prompt_shows() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        attached(&w).await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(1), "just answered");
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 50)).await;
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    /// The transcript's line of a call of `tool` with `slug`, then its end.
+    async fn called(w: &Arc<Worker>, call: &str, tool: &str, slug: &str) {
+        w.on_assistant(
+            "c1",
+            &json!({ "type": "assistant", "uuid": call, "message": {
+                "id": format!("m_{call}"), "role": "assistant", "model": "claude-opus-5-6",
+                "content": [{ "type": "tool_use", "id": call, "name": tool, "input": { "slug": slug } }],
+            } }),
+        )
+        .await;
+    }
+
+    async fn call_over(w: &Arc<Worker>, call: &str) {
+        let over = json!([{ "type": "tool_result", "tool_use_id": call, "content": "done" }]);
+        w.on_tool_results("c1", &over).await;
+    }
+
+    // Prevents: "Allow once" for a call that ran given to a later one that
+    // reads the same, whose hook never came (PR #2554 review, CWE-863).
+    #[tokio::test]
+    async fn the_answer_of_a_call_that_ended_is_not_lent_to_the_next() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        crate::cli::worker::tests_support::record_calls(&w);
+        called(&w, "toolu_1", SHARED, "0000-demo").await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        assert_eq!(w.with("c1", |s| s.open_calls.len()), Some(1));
+        call_over(&w, "toolu_1").await;
+        assert_eq!(
+            w.with("c1", |s| (s.open_calls.len(), s.asked.len())),
+            Some((0, 0))
+        );
+        called(&w, "toolu_2", SHARED, "0000-demo").await;
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        assert!(ticked(&w, root).await, "a card asks");
+        assert!(chose(root).is_empty());
+        w.stop();
+    }
+
+    // Prevents: the same, for a call made along with the one answered (or
+    // another tool's, called with the same) whose hook comes late.
+    #[tokio::test]
+    async fn an_answer_waits_while_its_dialog_may_be_of_a_call_not_asked_about() {
+        for tool in [SHARED, "mcp__claude-artifacts__delete_artifact"] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            crate::cli::worker::tests_support::record_calls(&w);
+            called(&w, "toolu_1", SHARED, "0000-demo").await;
+            called(&w, "toolu_2", tool, "0000-demo").await;
+            asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+            std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+            attached(&w).await;
+            assert!(ticked(&w, root).await, "a card asks: {tool}");
+            assert!(chose(root).is_empty(), "{tool}");
+            w.stop();
+        }
+    }
+
+    // Prevents: the second of two equal calls losing its answer when the
+    // first, answered in its dialog, ends.
+    #[tokio::test]
+    async fn each_of_two_equal_calls_keeps_its_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        crate::cli::worker::tests_support::record_calls(&w);
+        called(&w, "toolu_1", SHARED, "0000-demo").await;
+        called(&w, "toolu_2", SHARED, "0000-demo").await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        asked(&w, "cc_p_2", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        assert!(!ticked(&w, root).await, "answered");
+        assert_eq!(
+            w.with("c1", |s| (s.asked.len(), s.given.len())),
+            Some((1, 1))
+        );
+        call_over(&w, "toolu_1").await;
+        assert_eq!(
+            w.with("c1", |s| (s.asked.len(), s.given.len())),
+            Some((1, 0))
+        );
+        call_over(&w, "toolu_2").await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    // Prevents: an answer forgotten while a hint covers the footer of the
+    // dialog it is for, which then sent the person to the terminal (PR #2554
+    // review).
+    #[tokio::test]
+    async fn an_answer_is_kept_while_a_hint_covers_its_dialogs_footer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        drawn(&w, "Bash command").await;
+        let pane = w.pane("c1").unwrap();
+        pane.write(b"d").unwrap();
+        drawn(&w, "ctrl+d again").await;
+        assert!(pane::open_dialog(&pane.screen()).is_none());
+        asked(&w, "cc_p_1", "Bash", "0000-demo", Some(Decision::AllowOnce));
+        tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 50)).await;
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(1));
+        w.stop();
+    }
+
     // Prevents: a denial chosen as "don't ask again", or its words lost.
     #[tokio::test]
     async fn a_denial_is_no_and_its_words_are_the_next_message() {
@@ -1212,7 +2197,7 @@ esac
             TOOL,
             "Read all comments",
             choice,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})),
         )
         .await;
         let states: Vec<String> = relays(&w).into_iter().map(|r| r.0).collect();
@@ -1249,7 +2234,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})),
         )
         .await;
         // Claude Code took it: applied, nothing typed.
@@ -1266,7 +2251,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})),
         )
         .await;
         w.stop();
@@ -1294,7 +2279,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})),
         )
         .await;
         assert!(chose(root).is_empty(), "{:?}", calls(root));
@@ -1325,7 +2310,7 @@ esac
                 TOOL,
                 "Read all comments in claude-artifacts",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1388,7 +2373,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1497,7 +2482,7 @@ esac
                 TOOL,
                 "Read all comments",
                 always,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1632,7 +2617,7 @@ esac
         assert!(pane::dialog_names_tool(&dialog, "Write"), "{dialog}");
         let watch = {
             let w = w.clone();
-            tokio::spawn(async move { w.answered_in_terminal("c1", "Write").await })
+            tokio::spawn(async move { w.answered_in_terminal("c1", "Write", &json!({})).await })
         };
         tokio::time::sleep(Duration::from_millis(400)).await;
         w.pane("c1").unwrap().write(b"\x1b[B").unwrap();
@@ -1655,7 +2640,7 @@ esac
                 "Write",
                 "Overwrite src/billing.ts",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", "Write"),
+                w.raised_dialog("c1", "Write", &json!({})),
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1684,7 +2669,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
-                    w.raised_dialog("c1", TOOL),
+                    w.raised_dialog("c1", TOOL, &json!({})),
                 )
                 .await
             })
@@ -1711,7 +2696,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
-                    w.raised_dialog("c1", TOOL),
+                    w.raised_dialog("c1", TOOL, &json!({})),
                 )
                 .await
             })
@@ -1848,9 +2833,11 @@ esac
             let notices = crate::cli::worker::tests_support::notices(&w);
             if same {
                 assert!(escaped, "{:?}", calls(root));
-                assert!(notices.is_empty(), "{notices:?}");
-                let reports = crate::cli::worker::tests_support::turn_reports(&w);
-                assert_eq!(reports, [("t1".to_string(), "cancelled".to_string())]);
+                // Its turn ended as the card opened: the Chat says that its
+                // message goes nowhere.
+                assert_eq!(notices, [crate::cli::behind::STOPPED]);
+                assert_eq!(w.with("c1", |s| s.behind.len()), Some(0));
+                assert!(ended(&w, "t1"));
             } else {
                 assert!(!escaped, "{:?}", calls(root));
                 assert!(
@@ -1925,7 +2912,7 @@ esac
             attached(&w).await;
             let watch = {
                 let w = w.clone();
-                tokio::spawn(async move { w.answered_in_terminal("c1", TOOL).await })
+                tokio::spawn(async move { w.answered_in_terminal("c1", TOOL, &json!({})).await })
             };
             tokio::time::sleep(Duration::from_millis(400)).await;
             let pane = w.pane("c1").unwrap();
@@ -1963,6 +2950,7 @@ esac
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
         w.with("c1", |s| s.hooks_in_flight = 0);
         // A launch at work handles the screen itself...
+        by_hand(&w);
         let launching = w.with("c1", |s| s.launching.clone()).unwrap();
         let held = launching.try_lock().unwrap();
         w.terminal_tick().await;
@@ -2097,6 +3085,537 @@ esac
         })
         .await;
         question
+    }
+
+    /// The dialog shown is one the Chat could not choose an option of.
+    fn by_hand(w: &Worker) {
+        let shown = pane::open_dialog(&w.pane("c1").unwrap().screen()).unwrap();
+        w.with("c1", |s| {
+            s.term_by_hand = Some(pane::dialog_identity(&shown))
+        });
+    }
+
+    /// The request the last card of `w` opened with.
+    fn last_card(w: &Worker) -> Value {
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .rev()
+            .find(|(f, _)| f == "harness::ask::open")
+            .map(|(_, p)| p["request"].clone())
+            .expect("a card opened")
+    }
+
+    // Prevents: a dialog the Chat could answer sending the person to Claude
+    // Code's terminal, and one that left no record (devserver, 2026-12-23).
+    #[tokio::test]
+    async fn a_dialog_with_options_is_answered_from_the_chat() {
+        for (three, choice, chosen) in [
+            (false, "No", "chose No"),
+            (
+                true,
+                "Yes, and don't ask again for demo commands",
+                "chose Yes, and don't ask again for demo commands",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            std::fs::write(root.join("held"), "Bash command").unwrap();
+            if three {
+                std::fs::write(root.join("three"), "").unwrap();
+            }
+            attached(&w).await;
+            w.with("c1", |s| {
+                s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+            });
+            drawn(&w, "Bash command").await;
+            let question = terminal_card_opened(&w).await;
+            assert!(question.starts_with(TERM_CHOICE_PREFIX), "{question}");
+            until("the asking turn ended", || ended(&w, "t1")).await;
+            let request = last_card(&w);
+            assert!(request["terminal"].is_null(), "{request}");
+            let asks = &request["questions"][0];
+            assert_eq!(
+                asks["question"],
+                "Tool use\nBash command\nDo you want to proceed?"
+            );
+            assert_eq!(asks["options"][0]["label"], "Yes");
+            w.on_answer(json!({
+                "session_id": "c1", "question_id": question,
+                "answers": [{ "header": "Claude Code", "choice": choice }], "dismissed": false,
+            }))
+            .await;
+            until("the option chosen", || chose(root) == [chosen]).await;
+            until("no answer on its way", || {
+                w.with("c1", |s| s.hooks_in_flight) == Some(0)
+            })
+            .await;
+            let needs = w.needs_list(&Default::default());
+            assert_eq!(needs["total"], 1, "{needs}");
+            assert_eq!(needs["needs"][0]["answer_in"], "chat");
+            assert_eq!(needs["needs"][0]["outcome"], "chosen_in_chat");
+            assert_eq!(needs["needs"][0]["choice"], choice);
+            w.stop();
+        }
+    }
+
+    fn typed(root: &Path) -> Vec<String> {
+        calls(root)
+            .iter()
+            .filter_map(|c| c.strip_prefix("typed "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The harness hands `turn` over with the person's `words`, as it does
+    /// for whatever the apps send: an answer to a question card too.
+    async fn sent(w: &Arc<Worker>, turn: &str, words: &str) {
+        let taken = w
+            .on_turn(json!({
+                "session_id": "c1", "turn_id": turn, "user_entry_id": format!("e_{turn}"),
+                "message": { "role": "user", "content": [{ "type": "text", "text": words }] },
+            }))
+            .await;
+        assert_eq!(taken["accepted"], true, "{taken}");
+    }
+
+    /// Ticks until `done`.
+    async fn ticks(w: &Arc<Worker>, what: &str, mut done: impl FnMut() -> bool) {
+        let end = now_ms() + 8_000;
+        while !done() {
+            assert!(now_ms() < end, "{what}");
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A worker whose message in `t1` met "Resume from summary?" as Claude
+    /// Code started, and the card about it. The harness answers a card the
+    /// way it does: it hands the answer over.
+    async fn held_at_launch(root: &Path, delegated: bool) -> (Arc<Worker>, String) {
+        let w = worker(root);
+        {
+            let me = Arc::downgrade(&w);
+            crate::cli::worker::tests_support::reply(&w, "harness::ask::answer", move |p| {
+                let (w, p) = (me.upgrade().unwrap(), p.clone());
+                tokio::spawn(async move { w.on_answer(p).await });
+                json!({ "outcome": "delivered" })
+            });
+        }
+        // And starts the turn a notice asks for.
+        {
+            let me = Arc::downgrade(&w);
+            crate::cli::worker::tests_support::reply(&w, "harness::send", move |p| {
+                let (w, key) = (me.upgrade().unwrap(), p["idempotency_key"].clone());
+                tokio::spawn(async move {
+                    let entry = crate::cli::turns::marker_entry_id(key.as_str().unwrap());
+                    w.on_turn(json!({
+                        "session_id": "c1", "turn_id": "t_wake", "user_entry_id": entry,
+                        "message": { "role": "user", "content": "" },
+                    }))
+                    .await
+                });
+                json!({ "queued": true })
+            });
+        }
+        std::fs::write(root.join("held"), "Resume from summary?").unwrap();
+        attached(&w).await;
+        w.with("c1", |s| {
+            s.bg = Some("ab12cd34".into());
+            s.delegated = delegated;
+            let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
+            turn.untyped = true;
+            turn.entry = Some("e_t1".into());
+            s.turn = Some(turn);
+            s.unsent = Some(json!({ "role": "user", "content": "say BANANA" }));
+        });
+        drawn(&w, "Resume from summary?").await;
+        let launch = {
+            let (w, pane) = (w.clone(), w.pane("c1").unwrap());
+            tokio::spawn(async move {
+                // As a launch does: held until the prompt shows.
+                let lock = w.with("c1", |s| s.launching.clone()).unwrap();
+                let _launching = lock.lock_owned().await;
+                w.wait_ready("c1", &pane, Default::default(), Some("t1"))
+                    .await
+            })
+        };
+        until("the launch waits", || {
+            w.with("c1", |s| s.ready_wait) == Some(true)
+        })
+        .await;
+        let question = terminal_card_opened(&w).await;
+        let gave_up = tokio::time::timeout(Duration::from_secs(3), launch)
+            .await
+            .expect("the launch lets go")
+            .unwrap();
+        assert!(gave_up.is_err(), "the launch types nothing");
+        (w, question)
+    }
+
+    // Prevents: a message behind a dialog's card (an old session's resume)
+    // lost after 45 s, and the card with no way to answer it from the apps:
+    // they send the pick as a message, which a turn that still ran refused
+    // (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_behind_a_card_is_typed_once_the_app_answers_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        sent(&w, "t2", "Claude Code: Yes").await;
+        ticks(&w, "the message typed", || !typed(root).is_empty()).await;
+        assert_eq!(chose(root), ["chose Yes"]);
+        assert_eq!(typed(root), ["say BANANA"]);
+        until("noted as typed", || {
+            w.with("c1", |s| s.typed_entry.clone()).flatten().as_deref() == Some("e_t1")
+        })
+        .await;
+        // In the answer's turn, as the message of any turn.
+        assert!(!ended(&w, "t2"));
+        w.with("c1", |s| {
+            let turn = s.turn.as_ref().unwrap();
+            assert_eq!(turn.id, "t2");
+            assert!(!turn.untyped && !turn.prompt_seen);
+            assert!(s.steers.is_empty() && s.unsent.is_none());
+        });
+        w.stop();
+    }
+
+    // Prevents: a message typed while Claude Code goes on with the work its
+    // question interrupted: that work's end closed the message's turn (PR
+    // #2556 review). A later retry must not type an older message either.
+    #[tokio::test]
+    async fn a_message_behind_a_card_goes_into_the_work_that_goes_on() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        std::fs::write(root.join("busy"), "").unwrap();
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| s.unsent = Some(json!("stopped long ago")));
+        sent(&w, "t2", "Claude Code: Yes").await;
+        ticks(&w, "the message typed", || !typed(root).is_empty()).await;
+        assert_eq!(typed(root), ["say BANANA"]);
+        w.with("c1", |s| {
+            assert_eq!(s.turn_id().as_deref(), Some("t2"));
+            assert_eq!(s.steers.len(), 1);
+            assert_eq!(s.steers[0].entry_id, "e_t1");
+            assert_eq!(s.unsent, None);
+        });
+        use crate::cli::steer::{Idle, idle};
+        assert_eq!(w.with("c1", idle), Some(Idle::Hold));
+        assert_eq!(w.on_steered_prompt("c1", "say BANANA").await, None);
+        assert_eq!(w.with("c1", idle), Some(Idle::End));
+        w.stop();
+    }
+
+    // Prevents: a card the apps show as closed once a message went past it,
+    // with Claude Code still waiting (PR #2556 review): it opens again in
+    // the message's turn. And messages typed out of order.
+    #[tokio::test]
+    async fn a_card_opens_again_below_a_message_sent_beside_it() {
+        for by_hand in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let (w, first) = held_at_launch(root, false).await;
+            until("the asking turn ended", || ended(&w, "t1")).await;
+            if by_hand {
+                self::by_hand(&w);
+            }
+            sent(&w, "t2", "and then APPLE").await;
+            let second = terminal_card_opened(&w).await;
+            assert_ne!(first, second);
+            assert_eq!(second.starts_with(TERM_PREFIX), by_hand, "{second}");
+            until("its turn ended too", || ended(&w, "t2")).await;
+            let calls = crate::cli::worker::tests_support::calls(&w);
+            let withdrawn: Vec<&Value> = calls
+                .iter()
+                .filter(|(f, _)| f == "harness::ask::withdraw")
+                .map(|(_, p)| &p["question_id"])
+                .collect();
+            assert_eq!(withdrawn, [&json!(first)]);
+            let opened = calls
+                .iter()
+                .rfind(|(f, _)| f == "harness::ask::open")
+                .unwrap();
+            assert_eq!(opened.1["turn_id"], "t2");
+            // Any message goes behind a card for the terminal too.
+            sent(&w, "t3", if by_hand { "Yes" } else { "Claude Code: Yes" }).await;
+            if by_hand {
+                let third = terminal_card_opened(&w).await;
+                assert_ne!(second, third);
+                w.pane("c1").unwrap().write(b"\r").unwrap();
+                until("chosen by hand", || !chose(root).is_empty()).await;
+                until("its turn ended as well", || ended(&w, "t3")).await;
+            }
+            let all = if by_hand { 3 } else { 2 };
+            ticks(&w, "both typed", || {
+                // Claude Code took the one just typed, and ran it.
+                w.with("c1", |s| {
+                    if let Some(t) = s.turn.as_mut().filter(|t| !t.untyped) {
+                        t.prompt_seen = true;
+                    }
+                });
+                typed(root).len() == all
+            })
+            .await;
+            assert_eq!(typed(root)[..2], ["say BANANA", "and then APPLE"]);
+            assert_eq!(chose(root), ["chose Yes"]);
+            w.stop();
+        }
+    }
+
+    // Prevents: a message typed after the person stopped what it waited for.
+    #[tokio::test]
+    async fn stop_drops_the_messages_behind_a_card() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, question) = held_at_launch(root, false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t2", now_ms());
+            turn.prompt_seen = true;
+            s.turn = Some(turn);
+        });
+        w.on_cancel(json!({ "session_id": "c1", "turn_id": "t2" }))
+            .await;
+        assert_eq!(w.with("c1", |s| s.behind.len()), Some(0), "{question}");
+        until("said in the Chat", || {
+            crate::cli::worker::tests_support::notices(&w)
+                .contains(&crate::cli::behind::STOPPED.to_string())
+        })
+        .await;
+        w.stop();
+    }
+
+    // Prevents: an agent's sub-agent told finished while its message waits
+    // for the person: its turn goes on, and the message is typed in it.
+    #[tokio::test]
+    async fn a_sub_agents_message_is_typed_in_its_own_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, question) = held_at_launch(root, true).await;
+        assert!(!ended(&w, "t1"));
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": question,
+            "answers": [{ "header": "Claude Code", "choice": "Yes" }], "dismissed": false,
+        }))
+        .await;
+        ticks(&w, "the message typed", || !typed(root).is_empty()).await;
+        assert_eq!(typed(root), ["say BANANA"]);
+        assert_eq!(
+            w.with("c1", |s| s.turn_id()).flatten().as_deref(),
+            Some("t1")
+        );
+        w.stop();
+    }
+
+    // Prevents: a command typed into the middle of Claude Code's work, or
+    // held for good by what the conversation above the prompt says.
+    #[tokio::test]
+    async fn a_command_behind_a_card_waits_for_claude_code_to_be_idle() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        std::fs::write(root.join("busy"), "").unwrap();
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            s.behind[0].message = json!({ "role": "user", "content": "/compact" })
+        });
+        sent(&w, "t2", "Claude Code: Yes").await;
+        until("chosen", || !chose(root).is_empty()).await;
+        for _ in 0..5 {
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.behind.len()), Some(1));
+        assert!(typed(root).is_empty());
+        w.stop();
+    }
+
+    // Prevents: a message behind a command that waits for good once the
+    // command ended its turn (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_behind_a_command_is_typed_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            s.behind[0].message = json!({ "role": "user", "content": "/compact" })
+        });
+        sent(&w, "t2", "now do X").await;
+        terminal_card_opened(&w).await;
+        until("its turn ended", || ended(&w, "t2")).await;
+        sent(&w, "t3", "Claude Code: Yes").await;
+        ticks(&w, "the command typed", || typed(root) == ["/compact"]).await;
+        until("noted as typed", || {
+            w.with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped)) == Some(true)
+        })
+        .await;
+        // Its output ends the turn, and a turn of its own types the rest.
+        w.end_turn("c1", "completed", json!({}), false).await;
+        ticks(&w, "the message typed", || typed(root).len() == 2).await;
+        assert_eq!(typed(root), ["/compact", "now do X"]);
+        w.stop();
+    }
+
+    // Prevents: a failure before a waiting message is typed handing the
+    // harness the card's answer to type again, and a message kept again
+    // after the ones sent later (PR #2556 review).
+    #[tokio::test]
+    async fn a_waiting_message_stays_the_first_and_is_not_its_turns_own() {
+        let mut s = crate::cli::sess::Sess::new("c1", "/w");
+        s.behind
+            .push(serde_json::from_value(json!({ "message": "second", "entry": "e2" })).unwrap());
+        let mut turn = crate::cli::sess::Turn::new("t2", now_ms());
+        turn.untyped = true;
+        turn.borrowed = true;
+        turn.entry = Some("e1".into());
+        s.turn = Some(turn.clone());
+        s.unsent = Some(json!("first"));
+        let report = crate::cli::turns::end_report("c1", &turn, "failed", json!({}));
+        assert!(report.get("undelivered").is_none(), "{report}");
+        assert!(crate::cli::behind::keep(&mut s, "t2"));
+        let order: Vec<&Value> = s.behind.iter().map(|b| &b.message).collect();
+        assert_eq!(order, [&json!("first"), &json!("second")]);
+    }
+
+    // Prevents: a message the person stopped, or that was dropped, typed by
+    // the next worker (PR #2556 review).
+    #[tokio::test]
+    async fn a_stopped_message_is_not_typed_by_the_next_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, _) = held_at_launch(root.path(), false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            // Its turn took it, and has not typed it yet.
+            let mut turn = crate::cli::sess::Turn::new("t2", now_ms());
+            turn.untyped = true;
+            turn.waited = Some(0);
+            s.turn = Some(turn);
+            s.unsent = Some(s.behind.remove(0).message);
+        });
+        let saved = |w: &Arc<Worker>| {
+            let next = Worker::new(
+                iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+                w.config.clone(),
+            );
+            async move {
+                next.load_state().await;
+                next.with("c1", |s| s.behind.len())
+            }
+        };
+        w.save_now().await.unwrap();
+        assert_eq!(saved(&w).await, Some(1));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        w.flush_state().await;
+        assert_eq!(saved(&w).await, Some(0));
+        w.stop();
+    }
+
+    // Prevents: a message behind a card lost as the worker restarts, or
+    // kept for good once Claude Code is gone (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_behind_a_card_outlives_the_worker() {
+        for runs in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let (w, _) = held_at_launch(root, false).await;
+            until("the asking turn ended", || ended(&w, "t1")).await;
+            w.save_now().await.unwrap();
+            w.stop();
+            // The next worker reads it.
+            let again = Worker::new(
+                iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+                w.config.clone(),
+            );
+            again.load_state().await;
+            crate::cli::worker::tests_support::record_calls(&again);
+            crate::cli::worker::tests_support::reply(
+                &again,
+                "harness::status",
+                |_| json!({ "status": "idle" }),
+            );
+            assert_eq!(again.with("c1", |s| s.behind.len()), Some(1));
+            if !runs {
+                again.with("c1", |s| s.bg = None);
+            }
+            again.resume_turns().await;
+            again.with("c1", |s| s.started = true);
+            if runs {
+                // Its dialog gets a card again.
+                ticks(&again, "attached", || again.pane("c1").is_some()).await;
+                assert_eq!(again.with("c1", |s| s.behind.len()), Some(1));
+            } else {
+                ticks(&again, "given up", || {
+                    again.with("c1", |s| s.behind.len()) == Some(0)
+                })
+                .await;
+                assert_eq!(
+                    crate::cli::worker::tests_support::notices(&again),
+                    [crate::cli::steer::LOST]
+                );
+            }
+            again.stop();
+        }
+    }
+
+    // Prevents: "Allow once" kept for the call the person denied, when the
+    // equal one that ended first was the allowed one (PR #2556 review).
+    #[tokio::test]
+    async fn equal_calls_answered_in_different_ways_keep_no_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        called(&w, "toolu_1", SHARED, "0000-demo").await;
+        called(&w, "toolu_2", SHARED, "0000-demo").await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        asked(
+            &w,
+            "cc_p_2",
+            SHARED,
+            "0000-demo",
+            Some(Decision::Deny { message: None }),
+        );
+        call_over(&w, "toolu_2").await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    // Prevents: a card turned down opening again and again, words of the
+    // person's typed into a list, or the way to the terminal lost.
+    #[tokio::test]
+    async fn an_answer_that_is_no_option_leaves_the_dialog_to_the_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        drawn(&w, "Bash command").await;
+        let turn = |id: &str| {
+            w.with("c1", |s| {
+                s.turn = Some(crate::cli::sess::Turn::new(id, now_ms()))
+            })
+        };
+        turn("t1");
+        let question = terminal_card_opened(&w).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": question,
+            "answers": [{ "header": "Claude Code", "other": "run it later" }], "dismissed": false,
+        }))
+        .await;
+        until("the card let go", || {
+            w.with("c1", |s| s.term_card.is_none() && s.hooks_in_flight == 0) == Some(true)
+        })
+        .await;
+        turn("t2");
+        let next = terminal_card_opened(&w).await;
+        assert!(next.starts_with(TERM_PREFIX), "{next}");
+        assert_eq!(chose(root), Vec::<String>::new());
+        let needs = w.needs_list(&Default::default());
+        assert_eq!(needs["needs"][0]["answer_in"], "terminal");
+        assert_eq!(needs["needs"][1]["outcome"], "turned_down");
+        w.stop();
     }
 
     // Prevents: a terminal card kept for a dialog answered in the terminal
@@ -2316,6 +3835,7 @@ esac
             });
             drawn(&w, "Bash command").await;
             let pane = w.pane("c1").unwrap();
+            by_hand(&w);
             if during_list {
                 let pane = pane.clone();
                 crate::cli::worker::tests_support::reply(&w, "harness::ask::list", move |_| {
@@ -2365,7 +3885,7 @@ esac
         attached(&w).await;
         let watch = {
             let w = w.clone();
-            tokio::spawn(async move { w.answered_in_terminal("c1", TOOL).await })
+            tokio::spawn(async move { w.answered_in_terminal("c1", TOOL, &json!({})).await })
         };
         tokio::time::sleep(Duration::from_millis(400)).await;
         let pane = w.pane("c1").unwrap();
@@ -2785,7 +4305,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -2869,7 +4389,7 @@ esac
         attached(&w).await;
         drawn(&w, "Read All Comments").await;
         let pane = w.pane("c1").unwrap();
-        let raised = w.raised_dialog("c1", TOOL);
+        let raised = w.raised_dialog("c1", TOOL, &json!({}));
         assert!(raised.is_some());
         let relay = w.relay_permission(
             "c1",
@@ -2917,7 +4437,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})),
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");

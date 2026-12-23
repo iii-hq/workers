@@ -307,9 +307,13 @@ tool. The worker gives it two things:
 
 - **The engine address.** `III_URL` holds the address of the engine this
   worker is connected to, so `iii call` reaches that engine by default. When
-  the worker's own engine URL has a user name, a password or a query string,
-  sessions get no address and no note. The worker then logs one warning at
-  startup that does not show the URL.
+  the worker's own engine URL has a user name, a password, a path, a query
+  string or a fragment, sessions get no address and no note: their `iii` tool
+  then uses an `III_URL` of your own if there is one (your shell profile,
+  your Claude Code settings), else the project's compose file or the local
+  default engine. The
+  worker logs one warning at startup that does not show the URL. A secret in
+  the host name cannot be recognised: set `iii_cli: false` there.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, and what not to run. It is sent only
   when `iii` is on the PATH the worker gives `claude`. Your own
@@ -383,9 +387,18 @@ Always for the project, the worker writes the rule into
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
-`cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
-on that same dialog, drawn whole), withdrawn (`answered_in_terminal`) when
+(`answered_in_terminal`). A dialog Claude Code waits on with no card gets one
+after 3 s. When it is a plain list of up to six options (the question about
+resuming an old session, a project's MCP server, a permission with no hook), the card is a question
+(`cc_q_term_`) with those options, and the worker chooses the person's in the
+terminal. The turn that asked ends when the card opens, as for any card (the
+apps send the answer as the next message); what it still had to type is saved
+with the conversation and typed after the answer, across a restart of the
+worker too. A message sent beside the card that names none of its options
+waits behind it as well, and the card opens again below that message. Stop
+drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
+`cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that
+same dialog, drawn whole). Both are withdrawn (`answered_in_terminal`) when
 two looks in a row, a second apart, find the dialog closed or another in its
 place. A dialog reads from its frame down (the blinking "● Calling …" above
 it is no part of it), and a hint Claude Code draws in place of its footer
@@ -637,6 +650,20 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### What only the terminal could answer
+
+Nobody should have to open Claude Code's terminal. Each time it waits on the
+person outside its hooks, the worker writes one record to
+`terminal-needs.jsonl` in its folder (`harness.state_dir`; readable by its
+owner only, the newest kept, up to 1 MiB): what Claude Code showed, its version, and
+how it ended. `answer_in` says whether the Chat had the options (`chat`) or
+the person needed the terminal (`terminal`); the second kind is also a `WARN`
+line in the log. List those to see what is left to handle:
+
+```sh
+iii call claude-code::terminal::needs --json '{"answer_in":"terminal"}'
+```
 
 ### Background shells and monitors
 
@@ -1097,7 +1124,7 @@ harness:
   claude: ~/.local/bin/claude
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto); a --dangerously-skip-permissions here applies whatever the Chat's setting says
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
-  state_dir: ~/.local/state/provider-claude-code
+  state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)

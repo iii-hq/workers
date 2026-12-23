@@ -1,0 +1,280 @@
+{
+  "args_format": null,
+  "description": "An action was made on a computer: which, where, for which conversation, and whether the screen changed. Of what is typed it tells how many characters, never which. Told twice with the same id: as the action lands, and once the screen settled (settled: true, with changed). No args; filter on input.session_id. This is what to observe instead of computer::act, which cannot be observed.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Picture": {
+        "description": "A picture of a screen. Its bytes come from `computer::journal::picture` while it is kept.",
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The same id is the same picture, always.",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "id",
+          "timestamp",
+          "width"
+        ],
+        "type": "object"
+      },
+      "Target": {
+        "description": "The element an action by ref was made on, as it may be told to others.",
+        "properties": {
+          "name": {
+            "description": "Its name, as the app gives it. Never its value.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "description": "`button`, `text_field`, ...",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "Unsure": {
+        "description": "Why nobody can say whether an act changed the screen.",
+        "oneOf": [
+          {
+            "description": "Another one came before the screen could show it.",
+            "enum": [
+              "next_act"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too much of the screen moves by itself, or the place it was made on.",
+            "enum": [
+              "moving"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "One action on a computer.",
+    "properties": {
+      "action": {
+        "description": "`click`, `right_click`, `double_click`, `move`, `drag`, `scroll`, `type`, `press`, `invoke`, `set_value`, `toggle` or `select`.",
+        "type": "string"
+      },
+      "after": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Picture"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "app": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "before": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Picture"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "changed": {
+        "description": "Whether the screen changed. Absent while it settles (`settled` is false), when there was no picture to compare with, and when it can't be told (`unsure` says why). What moved by itself before is left out.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "characters": {
+        "description": "How many characters were typed. Which ones is never told.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "computer": {
+        "description": "Which computer it was: `computers` of `computer::journal::list` says more about it. A `session_id` can come back for another computer.",
+        "type": "string"
+      },
+      "conversation": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Conversation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The conversation it was made for; absent when no conversation did it."
+      },
+      "function": {
+        "description": "`computer::act`, or `computer::run` for one step of a run.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Orders the acts of this worker; the same act keeps its id.",
+        "type": "string"
+      },
+      "keys": {
+        "description": "The keys of a shortcut or a named key. A character is never named: see `characters`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "ok": {
+        "description": "False when the computer refused it.",
+        "type": "boolean"
+      },
+      "run": {
+        "description": "The run this step belongs to, and the app it drives.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scroll_x": {
+        "description": "Wheel notches of a scroll: positive goes down, and right.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "scroll_y": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "settled": {
+        "description": "An act is told twice, with the same id: as it lands, and once the screen settled.",
+        "type": "boolean"
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Target"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "timestamp": {
+        "description": "When it was made; of a gesture in many calls, the last one.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "to_x": {
+        "description": "Where a drag ended.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "to_y": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "unsure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Unsure"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "x": {
+        "description": "Where, in the pixels of the picture.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "y": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "action",
+      "computer",
+      "function",
+      "id",
+      "ok",
+      "session_id",
+      "settled",
+      "timestamp"
+    ],
+    "title": "Act",
+    "type": "object"
+  },
+  "function_id": "computer::on-acted",
+  "private": true
+}

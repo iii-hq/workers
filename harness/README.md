@@ -1218,7 +1218,9 @@ index's), so an app observes one conversation with
 (a session lookup failed, or a session or ancestor is missing).
 `harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
-`open` or `expired`. `harness::status` also returns the session's `todo` list
+`open` or `expired`. The end of a turn another harness runs says `1` when the
+count cannot be read: hold, and read `harness::status`. `harness::status` also
+returns the session's `todo` list
 (see [Execution list](#execution-list-harnesstodo)).
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
@@ -2394,7 +2396,9 @@ lock and before anything is appended; when the worker answers
 `merged: true` with the running `turn_id`, like iii's steering. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
 queued before this one, a send from the harness's own worker and a
-notification are never steered. The contract is in
+notification are never steered. When the queue cannot be read as a turn ends,
+the end is still announced, as `terminal: true`, and the queued messages start
+when the session's next turn ends. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
