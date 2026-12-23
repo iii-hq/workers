@@ -465,6 +465,9 @@ async fn a_service_s_own_live_words_are_chosen_with_nothing_to_download() {
     assert_eq!(world.kept()["stt"]["live_words_from"], "");
 }
 
+/// What a form does to the settings of who listens.
+type Change = fn(&mut Value);
+
 /// The service charges for them, so each road by which it goes and comes back
 /// ends without them, until the person says yes again.
 #[tokio::test]
@@ -494,7 +497,7 @@ async fn the_yes_to_live_words_goes_away_with_what_it_was_given_to() {
 
     // A form alone: live words off and on, off and on, another provider and
     // back, as the router's page does it too.
-    let aways: [(&str, fn(&mut Value)); 4] = [
+    let aways: [(&str, Change); 4] = [
         ("live words off", |stt| stt["live_words"] = json!(false)),
         ("off", |stt| stt["backend"] = json!("off")),
         ("of this engine", |stt| stt["backend"] = json!("local")),
