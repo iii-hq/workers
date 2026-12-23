@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_tokens_cannot_echo_dictionary_words_into_the_log() {
+    fn service_errors_keep_known_codes_and_omit_private_text_from_replies_and_logs() {
         struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for LogWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -733,38 +733,12 @@ mod tests {
         }
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         let buffer = log.clone();
-        // Register the shared callsite before installing the test subscriber.
-        problem_of(
-            Side::Listening,
-            "model",
-            "router::transcribe",
-            &Error::Timeout,
-        );
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(move || LogWriter(buffer.clone()))
             .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            for error in [
-                "provider/private_name",
-                "router/private_name",
-                "provider/upstream",
-            ] {
-                problem_of(
-                    Side::Listening,
-                    "model",
-                    "router::transcribe",
-                    &remote(error),
-                );
-            }
-        });
-        let output = String::from_utf8(log.lock().unwrap().clone()).unwrap();
-        assert!(output.contains("service_failed") && output.contains("offline"));
-        assert!(!output.contains("private_name"));
-    }
-
-    #[test]
-    fn a_service_that_fails_says_why_and_what_to_do_never_what_it_answered() {
+        // Exercise the shared warning callsite under one scoped subscriber.
+        let _guard = tracing::subscriber::set_default(subscriber);
         for (error, code) in [
             (
                 "provider/not_configured: no api_key in the llm-router entry",
@@ -824,6 +798,7 @@ mod tests {
             assert_eq!(problem.service, Some(Service::of("elevenlabs")));
             assert!(problem.message.contains("ElevenLabs"), "{problem}");
             assert!(!problem.to_string().contains("secret-tail"), "{problem}");
+            assert!(!problem.to_string().contains("private_name"), "{problem}");
         }
         let unknown = Error::Remote {
             code: "router/unknown_provider".into(),
@@ -833,6 +808,11 @@ mod tests {
         let of = |e: &Error| problem_of(Side::Listening, "elevenlabs::scribe_v3", "f", e).code;
         assert_eq!(of(&unknown), "worker_missing");
         assert_eq!(of(&Error::Timeout), "service_failed");
+
+        let output = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("service_failed") && output.contains("offline"));
+        assert!(!output.contains("private_name"));
+        assert!(!output.contains("secret-tail"));
     }
 
     #[test]
