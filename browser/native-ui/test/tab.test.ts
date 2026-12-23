@@ -727,6 +727,26 @@ describe('handoff and closed tabs', () => {
     ])
   })
 
+  it('the next handoff can be answered after a list read that left it unchanged', async () => {
+    const ask = (id: string) => ({ handoff_id: id, instructions: id, confirm_label: 'Continue', timestamp: 1 })
+    const fake = new FakeBrowser([{ ...TABS[0], handoffs: [ask('h1'), ask('h2')] }])
+    const { host } = await opened('t1', { fake })
+    fake.tabs[0].handoffs = [ask('h2')]
+    await host.press('handoff-done')
+    const reads = callsOf(host, 'browser::sessions::list').length
+    await host.emitObserved('browser::on-navigated', { session_id: 't1', url: 'https://example.com/', timestamp: 1 })
+    await host.tick(300)
+    expect(callsOf(host, 'browser::sessions::list').length).toBeGreaterThan(reads)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toHaveLength(1)
+    await host.tick(300)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([
+      { session_id: 't1', handoff_id: 'h1' },
+      { session_id: 't1', handoff_id: 'h2' },
+    ])
+  })
+
   it('a list read does not bring back a handoff whose answer is on its way', async () => {
     const asked = [{ handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'Continue', timestamp: 1 }]
     const fake = new FakeBrowser([{ ...TABS[0], handoffs: asked }])
