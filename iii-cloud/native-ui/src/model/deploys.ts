@@ -1,7 +1,7 @@
 /** The versions of an environment as a history: how each went up, how long it served, and what a version did on its way. */
 
 import type { Bars, Deployment, Line, Stage } from './api'
-import { startOf } from './day'
+import { slice, startOf, sum } from './day'
 import { isGoing, wentLive } from './versions'
 import { SECOND, stageName } from './words'
 
@@ -85,19 +85,24 @@ export function turnsOf(all: readonly Deployment[]): Turn[] {
 export const servedFor = (t: Turn, now: number): number | null =>
   t.from === null ? null : Math.max(0, (t.until ?? now) - t.from)
 
-/** How many of the requests of a stretch failed: the bars whose middle is in it. null: the stretch is older than the bars, or shorter than one. */
-export function requestsIn(b: Bars | null, from: number, to: number): { requests: number; errors: number } | null {
+/** The requests of a stretch: the bars whose middle is in it. null: it is older than the bars, or shorter than one. */
+export function cutOf(b: Bars | null, from: number, to: number): Bars | null {
   if (!b || b.asOf === null || from < b.from) return null
-  let [n, requests, errors] = [0, 0, 0]
-  for (let i = 0; i < b.requests.length; i++) {
-    const at = startOf(b, i) + b.every / 2
-    if (at < from || at >= to) continue
-    n++
-    requests += b.requests[i]
-    errors += b.errors[i]
-  }
-  return n ? { requests, errors } : null
+  const edge = (at: number) => startOf(b, Math.ceil((at - b.from) / b.every - 0.5))
+  const cut = slice(b, edge(from), edge(to))
+  return cut.requests.length ? cut : null
 }
+/** Bars wide enough to be seen: neighbors go together until there are at most `most`. */
+export function fewer(b: Bars, most: number): Bars {
+  const each = Math.ceil(b.requests.length / most)
+  if (each < 2) return b
+  const join = (all: readonly number[]) =>
+    Array.from({ length: Math.ceil(all.length / each) }, (_, i) => sum(all.slice(i * each, (i + 1) * each)))
+  return { ...b, every: b.every * each, requests: join(b.requests), errors: join(b.errors), timed: null, quick: null }
+}
+/** How many came, and how many of them failed. */
+export const countOf = (b: Bars | null): { requests: number; errors: number } | null =>
+  b && { requests: sum(b.requests), errors: sum(b.errors) }
 
 /** A page of a list that has its newest at the end: at most `most`, `back` pages before the newest. */
 export function pageOf<T>(newestFirst: readonly T[], most: number, back: number): { items: T[]; older: boolean } {
@@ -248,6 +253,10 @@ export const lastWords = (lines: readonly Line[], most: number): Line[] =>
     .sort((a, b) => b.at - a.at)
     .slice(0, most)
     .reverse()
+
+/** A line with the name of the worker that said it. What isn't a worker (`the build`) isn't named: the page says so already. */
+export const spoken = (l: Pick<Line, 'worker' | 'text'>): string =>
+  l.worker && !l.worker.includes(' ') && !l.text.startsWith(l.worker) ? `${l.worker} ${l.text}` : l.text
 
 // ── What changed in a file ──────────────────────────────────────────────────
 

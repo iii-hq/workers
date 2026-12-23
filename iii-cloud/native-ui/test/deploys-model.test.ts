@@ -5,14 +5,17 @@ import {
   around,
   canCancel,
   clock,
+  countOf,
+  cutOf,
   doneOf,
+  fewer,
   laidOut,
   lastWords,
   numberAt,
   patchOf,
-  requestsIn,
   servedFor,
   slotsOf,
+  spoken,
   spotIn,
   stepsOf,
   turnsOf,
@@ -60,10 +63,22 @@ describe('the history', () => {
   it('says nothing of the requests of a stretch older than what was counted, or shorter than a bar', () => {
     const b = { from: NOW - 4 * HOUR, every: HOUR, asOf: NOW, requests: [10, 20, 30, 40], errors: [0, 1, 2, 3] }
     const bars = b as unknown as Bars
-    expect(requestsIn(bars, NOW - 3 * HOUR, NOW)).toEqual({ requests: 90, errors: 6 })
-    expect(requestsIn(bars, NOW - 5 * HOUR, NOW)).toBeNull()
-    expect(requestsIn(bars, NOW - 3 * HOUR, NOW - 3 * HOUR + MINUTE)).toBeNull()
-    expect(requestsIn({ ...bars, asOf: null } as Bars, NOW - 3 * HOUR, NOW)).toBeNull()
+    expect(countOf(cutOf(bars, NOW - 3 * HOUR, NOW))).toEqual({ requests: 90, errors: 6 })
+    // A bar belongs to the version that served most of it.
+    expect(cutOf(bars, NOW - 3 * HOUR + 20 * MINUTE, NOW - HOUR - 40 * MINUTE)).toMatchObject({
+      from: NOW - 3 * HOUR,
+      requests: [20],
+    })
+    expect(cutOf(bars, NOW - 5 * HOUR, NOW)).toBeNull()
+    expect(cutOf(bars, NOW - 3 * HOUR, NOW - 3 * HOUR + MINUTE)).toBeNull()
+    expect(cutOf({ ...bars, asOf: null } as Bars, NOW - 3 * HOUR, NOW)).toBeNull()
+    expect(countOf(null)).toBeNull()
+  })
+  it('joins bars that would be too thin, and loses no request', () => {
+    const b = { from: 0, every: HOUR, asOf: NOW, requests: [1, 2, 3, 4, 5], errors: [0, 0, 1, 0, 2] }
+    const bars = b as unknown as Bars
+    expect(fewer(bars, 5)).toBe(bars)
+    expect(fewer(bars, 3)).toMatchObject({ every: 2 * HOUR, requests: [3, 7, 5], errors: [0, 1, 2] })
   })
   it('puts one on its way in the week of now only, and two of one hour side by side', () => {
     const turns = turnsOf([
@@ -93,6 +108,12 @@ describe('the history', () => {
     // Three in a row: the one in the middle has no place of its own.
     const row = slots.map((_, i) => ([40, 41, 42].includes(i) ? i : null))
     expect([40, 41, 42].map((i) => numberAt(row, i, []).free)).toEqual([true, false, true])
+  })
+  it('names the worker that said a line, once, and nobody for the build itself', () => {
+    expect(spoken({ worker: 'site', text: '187 modules' })).toBe('site 187 modules')
+    expect(spoken({ worker: 'site', text: 'site left, exit code 1' })).toBe('site left, exit code 1')
+    expect(spoken({ worker: 'the build', text: 'api, checkout built' })).toBe('api, checkout built')
+    expect(spoken({ worker: null, text: 'ready' })).toBe('ready')
   })
   it('has no usual time from one version alone, nor from versions that went back', () => {
     const back = (n: number) => read(ship(n, { took: 20, more: { type: 'rollback' } }))
