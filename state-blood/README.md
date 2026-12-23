@@ -85,7 +85,7 @@ reply only after the save.
 
 1. Stop `state`. The engine must not run its built-in `iii-state` worker: `state-blood` then does not
    start.
-2. Copy the data folder.
+2. Copy the data folder. The copy is your backup: `state-blood` uses the folder of the entry.
 3. Start `state-blood` with the same `III_*` variables, from the same folder.
 
 It then reads the same configuration entry and the same files. To go back, do the same in reverse.
@@ -237,8 +237,52 @@ What cost time:
 
 ## Measurements
 
-Both workers run on the same machine against a private engine, the Rust worker with
-`OTEL_ENABLED=false` and the real console page.
+Both workers run on the same machine against one private engine: `state` with telemetry off
+(`OTEL_ENABLED=false`), both with the real console page, both release builds. Other programs used the
+machine too, so a difference of less than about 10% says nothing.
+
+One call at a time, median of 7 rounds, engine included:
+
+| Call | `state` | `state-blood` | Difference |
+|---|---|---|---|
+| get 100 B | 121 µs | 114 µs | -6% |
+| set 100 B | 127 µs | 119 µs | -6% |
+| get 10 KB | 162 µs | 154 µs | -5% |
+| set 10 KB | 232 µs | 238 µs | +2% |
+| get 1 MB | 3.5 ms | 3.1 ms | -13% |
+| set 1 MB | 10.3 ms | 10.2 ms | -1% |
+| update, 1 operation | 138 µs | 123 µs | -11% |
+| update, 6 operations | 145 µs | 134 µs | -8% |
+| compare-and-set | 121 µs | 119 µs | -2% |
+| set, then delete | 139 µs | 117 µs | -16% |
+| list 100 keys | 407 µs | 334 µs | -18% |
+| list 1000 keys | 2.7 ms | 2.3 ms | -18% |
+| list 10000 keys | 23.5 ms | 19.2 ms | -18% |
+| list_keys, 1000 keys | 365 µs | 301 µs | -17% |
+| list_groups, 500 scopes | 302 µs | 214 µs | -29% |
+
+64 calls at the same time, calls per second:
+
+| Call | `state` | `state-blood` | Difference |
+|---|---|---|---|
+| get 100 B | 54800 | 45900 | -16% |
+| set 100 B | 46600 | 37200 | -20% |
+| 80% get, 20% set | 51100 | 44900 | -12% |
+
+The rest:
+
+| | `state` | `state-blood` |
+|---|---|---|
+| Longest wait of a small `get` while 30 MB are saved each second | 4 ms | 7 ms |
+| Memory during that | 73 MB | 149 MB |
+| Memory, idle | 10 MB | 5 MB |
+| Memory with 100,000 values (11 MB on disk) | 109 MB | 57 MB |
+| Start, empty folder | 6 ms | 5 ms |
+| Start with 100,000 values | 99 ms | 99 ms |
+| Stop, with 200 changed scopes to save | 0.3 s | 0.8 s |
+| Binary | 14.6 MB | 2.9 MB |
+| Build from zero, page already built | 33 s (330 s of CPU) | 14 s (21 s of CPU) |
+| Build after a change in one file | 11 s | 3 s |
 
 ## Fire, set aside
 
