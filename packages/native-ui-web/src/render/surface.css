@@ -193,8 +193,25 @@
   border: 0;
   background: none;
   overflow: hidden;
+  isolation: isolate;
   touch-action: pan-y;
   user-select: none;
+}
+
+/* The hairline: over a picture (0) and under its pins (2). In wipe the after's layer (3), cut at the line, has its own. */
+.nui-root .nui-compare-frame::after,
+.nui-root .nui-compare-over::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--nui-hairline);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.nui-root .nui-compare-wipe::after {
+  clip-path: inset(0 calc(100% - var(--nui-at)) 0 0);
 }
 
 .nui-root .nui-compare-hold {
@@ -238,7 +255,13 @@
 .nui-root .nui-compare-over {
   position: absolute;
   inset: 0;
+  z-index: 3;
+  border-radius: inherit;
   clip-path: inset(0 0 0 var(--nui-at));
+}
+
+.nui-root :is(.nui-compare-line, .nui-compare-knob, .nui-compare-chip) {
+  z-index: 4;
 }
 
 .nui-root .nui-compare-line {
@@ -462,6 +485,10 @@
   pointer-events: none;
 }
 
+.nui-root .nui-compare-picture > .nui-canvas-pin {
+  z-index: 2;
+}
+
 .nui-root .nui-canvas-pin > .nui-pin {
   /* From the point itself, also where the text runs from the right. */
   position: absolute;
@@ -670,6 +697,7 @@
     transition-timing-function: ease-in-out;
   }
 
+  .nui-root .nui-compare-wipe[data-glides]::after,
   .nui-root .nui-compare-wipe[data-glides] :is(.nui-compare-over, .nui-compare-line, .nui-compare-knob) {
     transition:
       left 200ms var(--nui-ease-out),

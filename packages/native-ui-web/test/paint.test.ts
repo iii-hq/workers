@@ -60,6 +60,29 @@ describe.skipIf(!chrome)('the styles, in Chromium', () => {
     expect(boxes).toEqual({ ltr: [84.5, 34.5, 31, 31], rtl: [84.5, 34.5, 31, 31] })
   }, 60_000)
 
+  it('draw a Compare’s hairline over both pictures, and under the line and the pins of either', async () => {
+    const picture = (id: string, pin: number) =>
+      `<span class="nui-compare-picture" id="${id}" style="left: 0; top: 0; width: 200px; height: 400px"><img alt="" style="height: 400px"><span class="nui-canvas-pin" style="left: ${pin}px; top: 0"><svg class="nui-pin" id="pin-${id}" width="31" height="31"></svg></span></span>`
+    // Neither takes the pointer: here they do, to ask what is on top.
+    const { at } = await painted(
+      `<style>.nui-root .nui-compare-frame::after, .nui-root .nui-compare-over::after, .nui-root .nui-canvas-pin { pointer-events: auto }</style>
+      <div class="nui-compare-frame nui-compare-wipe" id="edge" style="width: 200px; height: 200px; --nui-at: 50%">
+        ${picture('before', 60)}<span class="nui-compare-over" id="edge-after">${picture('after', 140)}</span><span class="nui-compare-line" id="line"></span>
+      </div>
+      <div class="nui-compare-frame" id="alone" style="width: 200px; height: 200px">${picture('side', 60)}</div>`,
+      [
+        [20, 0],
+        [180, 0],
+        [60, 0],
+        [140, 0],
+        [100, 0],
+        [20, 200],
+        [60, 200],
+      ],
+    )
+    expect(at).toEqual(['edge', 'edge-after', 'pin-before', 'pin-after', 'line', 'alone', 'pin-side'])
+  }, 60_000)
+
   it('leave a widget the body its script was told of, with a subtitle and a badge or without', async () => {
     const cell = (name: string, head: string) =>
       `<div class="nui-widget-cell" style="width: 352px; height: 170px"><div class="nui-widget" data-cell="true">
