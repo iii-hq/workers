@@ -19,9 +19,9 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
-import type { Env } from '../model/api'
+import type { Deployment, Env } from '../model/api'
 import { clock, pageOf, servedFor, type Turn } from '../model/deploys'
-import { backTo, between, inTheWay, type Ready, readyOf } from '../model/versions'
+import { backTo, between, inTheWay, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, why } from '../model/words'
 import { commitsAsk, now, useRead, type World } from '../store'
 import { room, Whose } from '../ui/parts'
@@ -110,16 +110,7 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
                 </Show>
               </Column>
             </Scroll>
-            <Show when={turn()}>
-              {(t) => (
-                <>
-                  <Divider />
-                  <Column padding={[12, 16]}>
-                    <Next history={h} turn={t()} />
-                  </Column>
-                </>
-              )}
-            </Show>
+            <Show when={turn()}>{(t) => <Next history={h} turn={t()} />}</Show>
           </Column>
         }
       >
@@ -166,16 +157,7 @@ export function Deploys(props: { world: World; env: Accessor<Env>; hue: Accessor
               </Show>
             </Column>
           </Scroll>
-          <Show when={turn()}>
-            {(t) => (
-              <>
-                <Divider />
-                <Column padding={16}>
-                  <Next history={h} turn={t()} small />
-                </Column>
-              </>
-            )}
-          </Show>
+          <Show when={turn()}>{(t) => <Next history={h} turn={t()} small />}</Show>
         </Column>
       </Show>
     </Show>
@@ -269,7 +251,33 @@ function useReady(world: World, env: Accessor<Env>): Accessor<Ready | null> {
   })
 }
 
-/** What a person can do about the version they look at. */
+type Step =
+  | { does: 'see' | 'blocked' }
+  | { does: 'back'; to: Deployment; first: boolean }
+  | { does: 'bring'; ready: Ready }
+/**
+ * What a person can do about the version they look at, or nothing. About the one that serves: what waits to go up
+ * after it, and the way back; the way back comes first while it goes wrong.
+ */
+export function nextOf(
+  turn: Turn,
+  env: Env,
+  all: readonly Deployment[],
+  ready: Ready | null,
+  wrong: boolean,
+): Step | null {
+  if (turn.went !== 'live' && turn.went !== 'past') return { does: 'see' }
+  const on = env.status === 'active'
+  if (turn.went === 'past') {
+    if (!on || !backTo(all).some((x) => x.id === turn.d.id)) return null
+    return inTheWay(all) ? { does: 'blocked' } : { does: 'back', to: turn.d, first: false }
+  }
+  const back = on ? wayBack(all) : null
+  if (ready && !(wrong && back)) return { does: 'bring', ready }
+  return back && { does: 'back', to: back.target, first: wrong }
+}
+
+/** The foot of the page: one button at most, and no foot without one. */
 function Next(props: { history: History; turn: Turn; small?: boolean }) {
   const h = () => props.history
   const env = () => h().env()
@@ -281,82 +289,70 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
     const b = r && between(commits().value ?? [], r.from.current?.sha ?? null, r.to.current?.sha ?? null)
     return b?.commits.length ?? 0
   }
-  const canBack = () => backTo(h().all()).some((x) => x.id === d().id)
-  const blocked = () => inTheWay(h().all())
+  const next = createMemo(() =>
+    nextOf(props.turn, env(), h().all(), ready(), ['failing', 'part'].includes(h().world.state(env()))),
+  )
+  const is = <K extends Step['does']>(does: K) => {
+    const s = next()
+    return s?.does === does ? (s as Extract<Step, { does: K }>) : null
+  }
+  const seeing = () => {
+    const n = `#${d().number}`
+    if (props.turn.went === 'failed') return `See why ${n} failed`
+    if (props.turn.went === 'never') return `See how far ${n} came`
+    return d().status === 'needs_action' ? `See what ${n} waits for` : `See ${n} go live`
+  }
   return (
-    <Column gap={6} testTag="next">
-      <Row gap={8} align="start">
+    <Show when={next()}>
+      <Divider />
+      <Row padding={props.small ? 16 : [12, 16]} testTag="next">
         <Choose>
-          <Match when={props.turn.went === 'coming'}>
+          <Match when={is('see')}>
             <Button
-              testTag="see-going"
+              testTag={props.turn.went === 'coming' ? 'see-going' : 'see-why'}
               kind="primary"
               weight={1}
               small={props.small}
               onPress={() => openDeploy(env(), d().id)}
             >
-              {d().status === 'needs_action' ? `See what #${d().number} waits for` : `See #${d().number} go live`}
+              {seeing()}
             </Button>
           </Match>
-          <Match when={props.turn.went === 'failed' || props.turn.went === 'never'}>
-            <Button
-              testTag="see-why"
-              kind="primary"
-              weight={1}
-              small={props.small}
-              onPress={() => openDeploy(env(), d().id)}
-            >
-              {props.turn.went === 'failed' ? `See why #${d().number} failed` : `See how far #${d().number} came`}
-            </Button>
+          <Match when={is('blocked')}>
+            <Text role="small" tone="muted" weight={1} maxLines={2} testTag="blocked">
+              {`#${inTheWay(h().all())?.number} is on its way or waits: going back can come after it`}
+            </Text>
           </Match>
-          <Match when={canBack() && env().status === 'active'}>
-            <Show
-              when={!blocked()}
-              fallback={
-                <Text role="small" tone="muted" weight={1} maxLines={2} testTag="blocked">
-                  {`#${blocked()?.number} is on its way or waits: going back can come after it`}
-                </Text>
-              }
-            >
+          <Match when={is('back')}>
+            {(b) => (
               <Button
                 testTag="go-back"
-                kind="outline"
+                kind={b().first ? 'primary' : 'outline'}
                 icon="undo-2"
                 weight={1}
                 small={props.small}
-                onPress={() => openBack(env(), d().id)}
+                onPress={() => openBack(env(), b().to.id)}
               >
-                {`Go back to #${d().number}`}
+                {`Go back to #${b().to.number}`}
               </Button>
-            </Show>
+            )}
           </Match>
-          <Match when={props.turn.went === 'live' && ready()}>
-            {(r) => (
+          <Match when={is('bring')}>
+            {(b) => (
               <WayUp
-                ready={r()}
+                ready={b().ready}
                 commits={commits().value}
                 world={h().world}
                 testTag="bring"
                 small={props.small}
-                label={`Bring ${waiting() ? many(waiting(), 'commit') : 'what is new'} from ${r().from.name}`}
+                label={`Bring ${waiting() ? many(waiting(), 'commit') : 'what is new'} from ${b().ready.from.name}`}
                 told
                 weight={1}
               />
             )}
           </Match>
-          <Match when={props.turn.went === 'live' || props.turn.went === 'past'}>
-            <Button
-              testTag="see-how"
-              kind="outline"
-              weight={1}
-              small={props.small}
-              onPress={() => openDeploy(env(), d().id)}
-            >
-              {`See how #${d().number} went up`}
-            </Button>
-          </Match>
         </Choose>
       </Row>
-    </Column>
+    </Show>
   )
 }

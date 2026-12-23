@@ -8,6 +8,7 @@ import {
   doneOf,
   laidOut,
   lastWords,
+  numberAt,
   patchOf,
   requestsIn,
   servedFor,
@@ -79,6 +80,19 @@ describe('the history', () => {
       [2, 59],
       [3, 83],
     ])
+  })
+  it('writes a number beside another version’s bar, over the requests, and inside the week', () => {
+    const slots = Array.from({ length: 84 }, (_, i) => ([0, 40, 42, 83].includes(i) ? i : null))
+    const under = slots.map((_, i) => (i === 38 ? 30 : i === 44 ? 20 : 5))
+    expect(numberAt(slots, 40, under)).toEqual({ left: true, over: 30, free: true })
+    expect(numberAt(slots, 42, under)).toEqual({ left: false, over: 20, free: true })
+    // The first has no room at its left, nor the last at its right.
+    expect(numberAt(slots, 0, under)).toEqual({ left: false, over: 5, free: true })
+    expect(numberAt(slots, 83, under)).toEqual({ left: true, over: 5, free: true })
+    expect(numberAt(slots, 40, [])).toEqual({ left: true, over: 0, free: true })
+    // Three in a row: the one in the middle has no place of its own.
+    const row = slots.map((_, i) => ([40, 41, 42].includes(i) ? i : null))
+    expect([40, 41, 42].map((i) => numberAt(row, i, []).free)).toEqual([true, false, true])
   })
   it('has no usual time from one version alone, nor from versions that went back', () => {
     const back = (n: number) => read(ship(n, { took: 20, more: { type: 'rollback' } }))

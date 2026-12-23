@@ -98,6 +98,24 @@ describe('the list', () => {
     ])
     expect(writes(w)).toEqual([])
   })
+  it('offers the way back from what goes wrong, before anything else', async () => {
+    const w = await deploys('cour-prod')
+    expect(tagged(host, 'version:')).toEqual(['57'])
+    expect(host.prop('go-back', 'text')).toBe('Go back to #56')
+    expect(host.prop('go-back', 'kind')).toBe('primary')
+    await host.press('go-back')
+    await host.tick(300)
+    expect(read(host, 'back-title')).toEqual(['Back to #56'])
+    expect(writes(w)).toEqual([])
+  })
+  it('has no foot when nothing can be done, and still opens how it went up', async () => {
+    // #214 is on its way: nothing can come back under it.
+    await deploys('shop-prod')
+    expect(there('next')).toBe(false)
+    expect(host.prop('see-how', 'text')).toBe('How #212 went up')
+    await host.press('see-how')
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'deploy', params: { id: 'dep-shop-prod-212' } })
+  })
   it('never went live: says how the first one comes, in every room', async () => {
     for (const env of Object.values(ROOMS)) {
       const w = worker(world())
@@ -113,7 +131,7 @@ describe('the list', () => {
     w.cloud.deployments['docs-prod'] = w.cloud.deployments['docs-prod'].slice(0, 1)
     await deploys('docs-prod', w)
     expect(tagged(host, 'turn:')).toEqual(['31'])
-    expect(there('changes') || there('go-back')).toBe(false)
+    expect(there('changes') || there('go-back') || there('next')).toBe(false)
   })
   it('keeps what it had when iii cloud goes away, and says so', async () => {
     const w = await deploys('cour-prod')

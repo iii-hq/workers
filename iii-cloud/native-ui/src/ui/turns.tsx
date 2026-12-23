@@ -24,7 +24,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import type { Bars } from '../model/api'
-import { clock, doneOf, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
+import { clock, doneOf, numberAt, servedFor, slotsOf, stepsOf, type Turn, type Went } from '../model/deploys'
 import { edgeOf } from '../model/release'
 import { DAY, HOUR, lasting, MINUTE, many } from '../model/words'
 import { Axis } from './clock'
@@ -214,16 +214,13 @@ export function Week(props: {
       .sort((a, b) => a.far - b.far)[0]
     if (near?.t) props.onSelect(near.t.d.id)
   }
-  /** A number that would lie on the one before it is left out; the one chosen never is. */
-  const named = (i: number) => {
-    const t = slots()[i]
-    return (
-      t?.d.id === props.selected ||
-      !slots()
-        .slice(Math.max(0, i - 3), i)
-        .some((x) => x)
-    )
-  }
+  /** How tall the requests stand, in points: a number goes over them. */
+  const REQUESTS = () => Math.round(props.height * 0.45)
+  const under = createMemo(() => {
+    const all = props.bars?.requests ?? []
+    const most = Math.max(1, ...all.map((x) => x ?? 0))
+    return all.map((x) => ((x ?? 0) / most) * REQUESTS())
+  })
   return (
     <Row gap={12} align="start" testTag="week">
       <Column width={84} gap={2}>
@@ -243,7 +240,7 @@ export function Week(props: {
                 <Chart
                   kind="bar"
                   width={-1}
-                  height={Math.round(props.height * 0.45)}
+                  height={REQUESTS()}
                   series={[...b().requests]}
                   hues={[props.hue]}
                   a11yLabel="Requests, two hours a bar"
@@ -252,29 +249,36 @@ export function Week(props: {
             )}
           </Show>
           <For each={slots().flatMap((t, i) => (t ? [{ t, i }] : []))}>
-            {({ t, i }) => (
-              <Column width={-1} height={props.height} justify="end">
-                <Row width={-1} visible={named(i)}>
-                  <Spacer weight={i + 0.5} />
-                  <Text
-                    role="codeSmall"
-                    tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
-                    maxLines={1}
-                  >
-                    {String(t.d.number)}
-                  </Text>
-                  <Spacer weight={SLOTS - i - 0.5} />
-                </Row>
-                {/* As wide as its bar's slot, so that it stands right over it. */}
-                <Row width={-1}>
-                  <Spacer weight={Math.max(0.001, i)} />
-                  <Column weight={1} align="center">
-                    <Over turn={t} px={px(t) + (t.d.id === props.selected ? RING : 0)} width={7} />
-                  </Column>
-                  <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />
-                </Row>
-              </Column>
-            )}
+            {({ t, i }) => {
+              const tall = () => px(t) + (t.d.id === props.selected ? RING : 0)
+              const place = createMemo(() => numberAt(slots(), i, under()))
+              return (
+                <Column width={-1} height={props.height} justify="end">
+                  <Row width={-1} visible={place().free || t.d.id === props.selected}>
+                    <Spacer weight={i + 0.5} visible={!place().left} />
+                    <Column weight={place().left ? i + 0.5 : SLOTS - i - 0.5} align={place().left ? 'end' : 'start'}>
+                      <Text
+                        role="codeSmall"
+                        tone={t.d.id === props.selected ? 'default' : t.went === 'failed' ? 'danger' : 'muted'}
+                        maxLines={1}
+                      >
+                        {String(t.d.number)}
+                      </Text>
+                    </Column>
+                    <Spacer weight={SLOTS - i - 0.5} visible={place().left} />
+                  </Row>
+                  <Spacer size={Math.max(0, place().over - tall() - DOT)} />
+                  {/* As wide as its bar's slot, so that it stands right over it. */}
+                  <Row width={-1}>
+                    <Spacer weight={Math.max(0.001, i)} />
+                    <Column weight={1} align="center">
+                      <Over turn={t} px={tall()} width={7} />
+                    </Column>
+                    <Spacer weight={Math.max(0.001, SLOTS - i - 1)} />
+                  </Row>
+                </Column>
+              )
+            }}
           </For>
           <Column width={-1} height={props.height} justify="end">
             <Chart

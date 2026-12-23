@@ -22,7 +22,9 @@ const waysOf = (env: Env): Way[] => [
     means: env.production ? 'You deploy it' : `It deploys to ${env.name}`,
     wide: 2,
   },
-  ...(env.production ? [{ reach: 'production', label: 'Fix it in production', means: '', wide: 3 } as const] : []),
+  ...(env.production
+    ? [{ reach: 'production', label: 'Hold to fix it in production', means: '', wide: 3 } as const]
+    : []),
 ]
 
 export function HandButton(props: {
@@ -46,45 +48,48 @@ export function HandButton(props: {
   }
   return (
     <Show when={props.world.canHand()}>
-      <Button
-        testTag={props.testTag ?? 'hand'}
-        kind={props.kind ?? 'outline'}
-        small={props.small}
-        weight={props.weight}
-        loading={busy()}
-        onPress={() => setOpen(true)}
-      >
-        {props.label ?? 'Hand to an agent'}
-      </Button>
-      <Sheet open={open()} title="Hand it to an agent" onDismiss={() => setOpen(false)}>
-        <Column gap={12} padding={[0, 0, 16, 0]} testTag="hand-sheet">
-          <Text tone="secondary" visible={props.gets().length > 0} testTag="hand-gets">
-            {`It gets ${and(props.gets(), 6)}.`}
-          </Text>
-          {waysOf(props.env).map((w) => (
-            <Row gap={12} align="center">
-              {w.reach === 'production' ? (
-                <HoldButton production weight={3} testTag={`hand:${w.reach}`} onHeld={() => go(w.reach)}>
-                  {w.label}
-                </HoldButton>
-              ) : (
-                <>
-                  <Button testTag={`hand:${w.reach}`} kind="outline" weight={w.wide} onPress={() => go(w.reach)}>
+      {/* The sheet takes no place beside the button, and no gap. */}
+      <Row weight={props.weight}>
+        <Button
+          testTag={props.testTag ?? 'hand'}
+          kind={props.kind ?? 'outline'}
+          small={props.small}
+          weight={props.weight}
+          loading={busy()}
+          onPress={() => setOpen(true)}
+        >
+          {props.label ?? 'Hand to an agent'}
+        </Button>
+        <Sheet open={open()} title="Hand it to an agent" onDismiss={() => setOpen(false)}>
+          <Column gap={12} padding={[0, 0, 16, 0]} testTag="hand-sheet">
+            <Text tone="secondary" visible={props.gets().length > 0} testTag="hand-gets">
+              {`It gets ${and(props.gets(), 6)}.`}
+            </Text>
+            {waysOf(props.env).map((w) => (
+              <Row gap={12} align="center">
+                {w.reach === 'production' ? (
+                  <HoldButton production weight={3} testTag={`hand:${w.reach}`} onHeld={() => go(w.reach)}>
                     {w.label}
-                  </Button>
-                  <Text role="small" tone="muted" weight={3 - w.wide} maxLines={2}>
-                    {w.means}
-                  </Text>
-                </>
-              )}
-            </Row>
-          ))}
-          <Text role="small" tone="muted">
-            {`Only this environment. It never reads a secret and deletes nothing${props.env.production ? '. It asks you after 3 deploys to production.' : '.'}`}
-          </Text>
-          <Spacer size={4} />
-        </Column>
-      </Sheet>
+                  </HoldButton>
+                ) : (
+                  <>
+                    <Button testTag={`hand:${w.reach}`} kind="outline" weight={w.wide} onPress={() => go(w.reach)}>
+                      {w.label}
+                    </Button>
+                    <Text role="small" tone="muted" weight={3 - w.wide} maxLines={2}>
+                      {w.means}
+                    </Text>
+                  </>
+                )}
+              </Row>
+            ))}
+            <Text role="small" tone="muted">
+              {`Only this environment. It never reads a secret and deletes nothing${props.env.production ? '. It asks you after 3 deploys to production.' : '.'}`}
+            </Text>
+            <Spacer size={4} />
+          </Column>
+        </Sheet>
+      </Row>
     </Show>
   )
 }

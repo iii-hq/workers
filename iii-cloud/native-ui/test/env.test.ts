@@ -212,7 +212,13 @@ describe('handing it to an agent', () => {
     await host.tick(100)
     const sheet = read(host, 'hand-sheet')
     expect(sheet[0]).toBe('It gets 6 restarts, 321 requests that failed and what #57 changed.')
-    for (const line of ['Explain it', 'Changes nothing', 'Fix it and show me', 'You deploy it', 'Fix it in production'])
+    for (const line of [
+      'Explain it',
+      'Changes nothing',
+      'Fix it and show me',
+      'You deploy it',
+      'Hold to fix it in production',
+    ])
       expect(sheet).toContain(line)
     expect(called(host, 'iii-cloud::handoff')).toEqual([])
     await host.press('hand:prepare')

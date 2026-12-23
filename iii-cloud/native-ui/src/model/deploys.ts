@@ -3,7 +3,7 @@
 import type { Bars, Deployment, Line, Stage } from './api'
 import { startOf } from './day'
 import { isGoing, wentLive } from './versions'
-import { SECOND } from './words'
+import { SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
 export function clock(ms: number): string {
@@ -122,19 +122,28 @@ export function slotsOf(turns: readonly Turn[], from: number, to: number, slots:
   return out
 }
 
-// ── One on its way ──────────────────────────────────────────────────────────
-
-const NAMES: Record<string, string> = {
-  validation: 'Validation',
-  build: 'Build',
-  resources: 'Resources',
-  config_secrets: 'Config and secrets',
-  release: 'Release command',
-  workers: 'Workers',
-  routes_tls: 'Address',
+/** How many slots a number is wide. */
+const NUMBER = 4
+/**
+ * Where the number of the version in slot `i` stands: to the right of its bar, or to the left when another version
+ * stands there, and how far over the foot at least, so that it doesn't lie on the requests (`under`: their heights).
+ * Not `free`: it would lie on the number of the one before it.
+ */
+export function numberAt(
+  slots: readonly unknown[],
+  i: number,
+  under: readonly number[],
+): { left: boolean; over: number; free: boolean } {
+  const beside = slots.slice(i + 1, i + NUMBER).some((x) => x)
+  const left = i >= NUMBER && (beside || i > slots.length - NUMBER)
+  const lies = left ? under.slice(i - NUMBER + 1, i + 1) : under.slice(i, i + NUMBER)
+  const before = slots.reduce<number>((last, x, k) => (x && k < i ? k : last), -1)
+  // The one before stands to its own left, but at the very start, where it has no room.
+  const free = before < 0 || i - before >= NUMBER || (!left && before >= NUMBER)
+  return { left, over: Math.max(0, ...lies), free }
 }
-export const stageName = (name: string): string =>
-  NAMES[name] ?? name.charAt(0).toUpperCase() + name.slice(1).replace(/_/g, ' ')
+
+// ── One on its way ──────────────────────────────────────────────────────────
 
 export interface Step {
   name: string
