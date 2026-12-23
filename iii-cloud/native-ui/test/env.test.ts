@@ -346,12 +346,16 @@ describe('the log', () => {
     const w = worker(world(), { without: new Set() })
     w.more['iii-cloud::logs::said'] = () => ({
       read: 412,
-      capped: true,
+      capped: {
+        at: new Date(NOW - HOUR).toISOString(),
+        reason: 'lines',
+        message: 'It has more lines than one call reads.',
+      },
       groups: [
         said1({
           id: 'a',
           say: 'started, {0} routes',
-          holes: [{ kind: 'number', values: [['0', 6]] }],
+          holes: [{ kind: 'number', distinct: 1, values: [{ value: '0', count: 6 }] }],
           level: 'info',
           count: 6,
           state: 'same',
@@ -375,6 +379,8 @@ describe('the log', () => {
 })
 const said1 = (more: Json): Json => ({
   worker: 'tracker',
+  source: 'worker',
+  sample: { at: new Date(NOW - MINUTE).toISOString(), text: 'x' },
   holes: [],
   first: new Date(NOW - HOUR).toISOString(),
   last: new Date(NOW - MINUTE).toISOString(),

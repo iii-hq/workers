@@ -489,25 +489,27 @@ export interface Said {
   count: number
   first: number | null
   last: number | null
-  state: 'new' | 'more' | 'same' | 'gone'
+  /** Against the version it is compared with; `unknown`: what came before that one couldn't be read whole. */
+  state: 'new' | 'more' | 'same' | 'gone' | 'unknown'
 }
 export interface SaidPage {
-  capped: boolean
+  /** It wasn't read to its beginning: what is here is of the time after `at`. */
+  capped: { at: number | null; why: string } | null
   groups: readonly Said[]
 }
 
 export function readSaid(raw: unknown): SaidPage | null {
   const o = obj(raw)
   if (!o || !Array.isArray(o.groups)) return null
+  const capped = obj(o.capped)
   return {
-    capped: o.capped === true || typeof o.capped === 'string',
+    capped: capped && { at: time(capped.at), why: str(capped.message) ?? '' },
     groups: each(o.groups, (g) => {
       const [id, say] = [str(g.id), str(g.say)]
       if (!id || !say) return null
       const holes = list(g.holes).map((h) => {
         const [first] = list(obj(h)?.values)
-        const value = obj(first)?.value ?? (Array.isArray(first) ? first[0] : first)
-        return typeof value === 'string' || typeof value === 'number' ? String(value) : '…'
+        return str(obj(first)?.value) ?? '…'
       })
       return {
         id,
@@ -517,7 +519,7 @@ export function readSaid(raw: unknown): SaidPage | null {
         count: count(g.count),
         first: time(g.first),
         last: time(g.last),
-        state: among(g.state, ['new', 'more', 'same', 'gone'] as const) ?? 'same',
+        state: among(g.state, ['new', 'more', 'same', 'gone', 'unknown'] as const) ?? 'unknown',
       }
     }),
   }

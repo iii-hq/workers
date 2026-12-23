@@ -1,7 +1,7 @@
 /** The first page: what needs me on a phone, everybody beside one of them on a fold, everybody's day on a desk. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
 import { at, HOUR, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -84,13 +84,15 @@ describe('on a phone', () => {
   it('says what production lacks, with how many commits, once nothing else goes there', async () => {
     const w = worker(world())
     w.cloud.deployments['shop-prod'] = w.cloud.deployments['shop-prod'].filter((d) => d.number !== 214)
-    const opened: string[] = []
-    await open(w, { ui: { openUrl: (url: string) => opened.push(url) > 0 } })
+    await open(w)
     const key = 'ready:shop-prod:dep-shop-stg-213'
     expect(read(host, key)).toContain('shop has 5 commits waiting on staging')
     expect(read(host, 'headline')[0]).toBe('2 need you')
     await host.press(`pull:${key}`)
-    expect(opened).toEqual(['https://github.com/acme/shop/compare/main...staging'])
+    await host.tick(100)
+    expect(called(host, 'iii-cloud::promote')).toHaveLength(1)
+    await host.press(`pull:${key}`)
+    expect(host.opened).toEqual(['https://github.com/acme/shop/pull/31'])
     await host.press(`versions:${key}`)
     expect(top()).toEqual(['versions', { project: 'shop' }])
   })

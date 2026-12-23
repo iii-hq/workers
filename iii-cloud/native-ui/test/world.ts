@@ -675,9 +675,13 @@ export function answer(w: World, method: string, path: string, query: Json = {},
     : { status: 200, body: said }
 }
 
+const CHECKOUT = { ahead: 0, changed_files: [], head: 'b27e0d4', branch: 'staging' }
+const AUTO_FIX = false
+const VARIABLES: Json[] = []
+
 /** `iii-cloud::status` of somebody signed in, whose own page has shop in use. */
 export const status = (more: Json = {}): Json => ({
-  worker: { name: 'iii-cloud', version: '0.2.20' },
+  worker: { version: '0.2.20' },
   connection: {
     status: 'connected',
     method: 'browser',
@@ -692,10 +696,16 @@ export const status = (more: Json = {}): Json => ({
   project: {
     path: '/home/ana/work/shop',
     repository: 'acme/shop',
+    checkout: CHECKOUT,
+    teams: [TEAM],
     cloud_project: { id: 'shop', name: 'shop' },
-    environment: { id: 'shop-stg', name: 'staging' },
+    environment: { id: 'shop-stg', name: 'staging', branch: 'staging', production: false },
     environments: [],
   },
+  auto_fix: AUTO_FIX,
+  deploys: [],
+  secrets: [],
+  variables: VARIABLES,
   recent_projects: [],
   agents: [],
   ...more,

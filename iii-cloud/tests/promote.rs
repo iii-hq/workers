@@ -97,6 +97,7 @@ fn request(from: &str, to: &str) -> PromoteRequest {
     PromoteRequest {
         from_environment_id: from.into(),
         to_environment_id: to.into(),
+        commit: None,
     }
 }
 
@@ -167,4 +168,212 @@ async fn a_refusal_of_gh_is_gh_failed_and_a_bad_request_is_invalid() {
         let err = promote(&s.h.ctx, request(from, to)).await.unwrap_err();
         assert_eq!(err.code, "INVALID_REQUEST", "{from} {to}");
     }
+}
+
+// ── Up to a commit ──────────────────────────────────────────────────────────────────────────────
+
+fn up_to(commit: &str) -> PromoteRequest {
+    PromoteRequest {
+        commit: Some(commit.into()),
+        ..request(DEV, ENV)
+    }
+}
+
+/// The commit of dev's branch whose message is `message`.
+fn sha(s: &Setup, message: &str) -> String {
+    let grep = format!("--grep={message}");
+    git(&s.repo.checkout, &["log", "--all", "--format=%H", &grep])
+}
+
+fn at_origin(s: &Setup, branch: &str) -> String {
+    let full = format!("refs/heads/{branch}");
+    git(
+        &s.repo.origin,
+        &["for-each-ref", "--format=%(objectname)", &full],
+    )
+}
+
+fn opens(s: &Setup) {
+    let url = "https://github.com/ada/hello-iii/pull/43";
+    std::fs::write(s.fakegh.join("create.out"), format!("{url}\n")).unwrap();
+    std::fs::write(
+        s.fakegh.join("opened.json"),
+        format!(r#"[{{"number":43,"url":"{url}","title":"Promote"}}]"#),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn up_to_a_commit_the_pull_request_has_its_own_branch_made_at_it() {
+    let s = setup().await;
+    opens(&s);
+    // The repository's own hook doesn't run for the push.
+    let hook = s.repo.checkout.join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let one = sha(&s, "Add one");
+    let out = promote(&s.h.ctx, up_to(&one[..8])).await.unwrap();
+    let branch = format!("iii-cloud/promote-{}", &one[..12]);
+    assert_eq!((out.number, out.created), (43, true));
+    assert_eq!(
+        (out.head.as_str(), out.base.as_str()),
+        (branch.as_str(), "main")
+    );
+    assert_eq!(
+        out.title,
+        format!("Promote dev to production up to {}: 1 commit", &one[..7])
+    );
+    assert_eq!(at_origin(&s, &branch), one);
+    let log = argv(&s);
+    assert!(log.contains("Add one") && !log.contains("Add two"), "{log}");
+    assert!(
+        log.contains(&format!("--head {branch} --base main")),
+        "{log}"
+    );
+    assert_eq!(
+        at_origin(&s, BRANCH),
+        sha(&s, "Add two"),
+        "dev stays where it was"
+    );
+
+    // Asked again: the one that is open.
+    let again = promote(&s.h.ctx, up_to(&one)).await.unwrap();
+    assert_eq!((again.number, again.created), (43, false));
+    assert_eq!(argv(&s).matches("pr create").count(), 1);
+}
+
+/// What is pushed to dev after the person chose must not join the pull request.
+#[tokio::test]
+async fn the_newest_commit_gets_its_own_branch_too() {
+    let s = setup().await;
+    opens(&s);
+    let two = sha(&s, "Add two");
+    let out = promote(&s.h.ctx, up_to(&two)).await.unwrap();
+    assert_eq!(at_origin(&s, &out.head), two);
+    assert_ne!(out.head, BRANCH);
+    assert!(out.title.ends_with(": 2 commits"), "{}", out.title);
+}
+
+#[tokio::test]
+async fn a_commit_that_is_not_in_the_branch_is_refused_and_nothing_is_made() {
+    let s = setup().await;
+    opens(&s);
+    let c = &s.repo.checkout;
+    git(c, &["checkout", "-q", "-b", "other", "main"]);
+    git(c, &["commit", "-q", "--allow-empty", "-m", "Elsewhere"]);
+    git(c, &["push", "-q", "origin", "other"]);
+    // On dev's branch here, and never pushed.
+    git(c, &["checkout", "-q", BRANCH]);
+    git(c, &["commit", "-q", "--allow-empty", "-m", "Only here"]);
+    let unknown = "0123456789abcdef0123456789abcdef01234567".to_string();
+    for commit in [sha(&s, "Elsewhere"), sha(&s, "Only here"), unknown] {
+        let e = promote(&s.h.ctx, up_to(&commit)).await.unwrap_err();
+        assert_eq!(e.code, "NOT_IN_BRANCH", "{e}");
+    }
+    let e = promote(&s.h.ctx, up_to(&sha(&s, "first")))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "NOTHING_TO_PROMOTE", "{e}");
+    // A tree is no commit.
+    let tree = git(c, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(
+        promote(&s.h.ctx, up_to(&tree)).await.unwrap_err().code,
+        "NOT_IN_BRANCH"
+    );
+    for bad in [
+        "",
+        "HEAD",
+        "abc123",
+        "--force",
+        "main~1",
+        "0123456789abcdef0123456789abcdef012345678",
+    ] {
+        let e = promote(&s.h.ctx, up_to(bad)).await.unwrap_err();
+        assert_eq!(e.code, "INVALID_REQUEST", "{bad}");
+    }
+    let made = git(
+        &s.repo.origin,
+        &["for-each-ref", "refs/heads/iii-cloud/promote-*"],
+    );
+    assert_eq!((made.as_str(), argv(&s).as_str()), ("", ""));
+}
+
+/// A branch named as a commit's first digits is not what those digits name.
+#[tokio::test]
+async fn a_branch_with_the_name_of_a_commit_is_not_read_for_it() {
+    let s = setup().await;
+    opens(&s);
+    let one = sha(&s, "Add one");
+    git(&s.repo.checkout, &["branch", &one[..7], BRANCH]);
+    let out = promote(&s.h.ctx, up_to(&one[..7])).await.unwrap();
+    assert_eq!(at_origin(&s, &out.head), one);
+}
+
+#[tokio::test]
+async fn a_branch_that_somebody_moved_is_neither_used_nor_moved_back() {
+    let s = setup().await;
+    opens(&s);
+    let (one, two) = (sha(&s, "Add one"), sha(&s, "Add two"));
+    let branch = format!("iii-cloud/promote-{}", &one[..12]);
+    let spec = format!("{two}:refs/heads/{branch}");
+    git(&s.repo.checkout, &["push", "-q", "origin", &spec]);
+    let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+    assert_eq!(e.code, "BRANCH_MOVED");
+    assert_eq!((at_origin(&s, &branch), argv(&s)), (two, String::new()));
+}
+
+#[tokio::test]
+async fn two_at_once_open_one_pull_request() {
+    let s = setup().await;
+    opens(&s);
+    let one = sha(&s, "Add one");
+    let (a, b) = tokio::join!(
+        promote(&s.h.ctx, up_to(&one)),
+        promote(&s.h.ctx, up_to(&one))
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.number, b.number), (43, 43));
+    assert_ne!(a.created, b.created);
+    assert_eq!(argv(&s).matches("pr create").count(), 1);
+}
+
+/// The screens name the environments of any project, not only the one in use.
+#[tokio::test]
+async fn a_project_that_is_not_in_use_is_found_by_its_environments() {
+    let s = setup().await;
+    opens(&s);
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    let route = format!("/api/v1/teams/{TEAM}/environments/{DEV}");
+    wiremock::Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({"id": DEV, "project_id": "p", "name": "dev", "production": false, "branch": BRANCH, "manifest": null})))
+        .mount(&s._server)
+        .await;
+    s.h.ctx.store.update(|st| {
+        let used = st.project.take().unwrap();
+        st.recent_projects = vec![RecentProject {
+            path: used.path,
+            repository: used.repository,
+            cloud_project_id: "p".into(),
+            cloud_project_name: "hello".into(),
+            team_id: Some(TEAM.into()),
+            team_name: None,
+            environment_id: Some(ENV.into()),
+            environment_name: None,
+            mode: WorkspaceMode::Worktree,
+            used_at: "2026-12-23T00:00:00Z".into(),
+            missing: false,
+        }];
+    });
+    let out = promote(&s.h.ctx, request(DEV, ENV)).await.unwrap();
+    assert_eq!((out.number, out.head.as_str()), (43, BRANCH));
+    s.h.ctx
+        .store
+        .update(|st| st.recent_projects[0].missing = true);
+    let e = promote(&s.h.ctx, request(DEV, ENV)).await.unwrap_err();
+    assert_eq!(e.code, "NO_FOLDER");
 }

@@ -838,5 +838,57 @@
   {
     "code": "FOLDER_MISSING",
     "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  },
+  {
+    "code": "ASK_AN_OWNER",
+    "message": "Ask an owner of the team."
+  },
+  {
+    "code": "BRANCH_MOVED",
+    "message": "`iii-cloud/promote-0123456789ab` is on GitHub at another commit."
+  },
+  {
+    "code": "CLONE_FAILED",
+    "message": "git clone: repository not found"
+  },
+  {
+    "code": "GH_SIGNED_OUT",
+    "message": "This project's code isn't on this machine, and `gh` isn't signed in to GitHub."
+  },
+  {
+    "code": "GITHUB_UNREADABLE",
+    "message": "GitHub didn't give the code of these versions."
+  },
+  {
+    "code": "INTERNAL",
+    "message": "The log could not be folded."
+  },
+  {
+    "code": "MAY_BE_SET",
+    "message": "iii cloud didn't answer, so SESSION_KEY may have a new value or not. Look at it before you try again."
+  },
+  {
+    "code": "NOTHING_TO_PROMOTE",
+    "message": "`main` already has 0123456."
+  },
+  {
+    "code": "NOT_IN_BRANCH",
+    "message": "0123456 isn't in `dev`, so it can't be promoted from there."
+  },
+  {
+    "code": "NO_COMMIT",
+    "message": "#57 was not made from a commit, so its changes can't be read."
+  },
+  {
+    "code": "NO_FOLDER",
+    "message": "This project's code isn't on this machine, so its pull request can't be opened from here."
+  },
+  {
+    "code": "NO_REPOSITORY",
+    "message": "This project's repository on GitHub isn't known."
+  },
+  {
+    "code": "TOOL_TIMEOUT",
+    "message": "`git` took more than 30 s and was stopped."
   }
 ]

@@ -12,6 +12,7 @@ use crate::check::selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now};
 use crate::error::{CloudError, Res, WorkerError};
+use crate::place::{self, Chosen};
 use crate::tool;
 use crate::types::*;
 
@@ -156,28 +157,16 @@ pub fn emit(ctx: &Ctx, r: &SecretRequest) {
 /// The request for a name the person adds on the page: no compose-file check (the person
 /// may set any secret), refusals in the person's words. A database-shaped name that the
 /// compose file does not bind is the person's own database, so it is `external` unless the page says otherwise.
-async fn page_request(ctx: &Arc<Ctx>, request: &ProvideRequest) -> Res<SecretRequest> {
-    let name = request
-        .name
-        .as_deref()
-        .ok_or_else(|| CloudError::invalid("send request_id or name"))?;
-    if let Some(why) = name_refusal(name) {
-        return Err(CloudError::new("NAME_NOT_ALLOWED", why));
-    }
-    let sel = selected(ctx)?;
-    if request
-        .environment_id
-        .as_deref()
-        .is_some_and(|id| id != sel.env.id)
-    {
-        return Err(CloudError::new(
-            "ENVIRONMENT_CHANGED",
-            "Another environment is selected now: read the values again.",
-        ));
-    }
-    let bound = crate::values::manifest_of(ctx, &sel, None)
+async fn page_request(
+    ctx: &Arc<Ctx>,
+    request: &ProvideRequest,
+    name: &str,
+    chosen: &Chosen,
+) -> Res<SecretRequest> {
+    let sel = &chosen.sel;
+    let bound = crate::values::manifest_of(ctx, sel, None)
         .ok()
-        .and_then(|manifest| crate::local::Manifest::load(&sel.workspace, Some(&manifest)))
+        .and_then(|manifest| crate::local::Manifest::load(chosen.compose_dir()?, Some(&manifest)))
         .is_some_and(|m| m.binds(name));
     if bound {
         return Err(CloudError::new(
@@ -217,7 +206,7 @@ async fn page_request(ctx: &Arc<Ctx>, request: &ProvideRequest) -> Res<SecretReq
         external: request
             .external
             .unwrap_or_else(|| crate::local::database_shaped(name)),
-        target: Some(sel),
+        target: Some(sel.clone()),
     };
     ctx.store.update(|s| s.secrets.insert(0, record.clone()));
     emit(ctx, &record);
@@ -231,18 +220,44 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
     if leave_empty == request.value.is_some() {
         return Err(CloudError::invalid("send either value or leave_empty"));
     }
+    let asked = |ctx: &Ctx, id: &str| {
+        ctx.store
+            .read(|s| s.secrets.iter().find(|r| r.id == id).cloned())
+            .ok_or_else(|| CloudError::invalid("no such request"))
+    };
+    // The environment the call names, or a request made for one that isn't in use.
+    let mut chosen = None;
+    let _one;
     if request.request_id.is_empty() {
-        request.request_id = page_request(ctx, &request).await?.id;
+        let name = request
+            .name
+            .clone()
+            .ok_or_else(|| CloudError::invalid("send request_id or name"))?;
+        if let Some(why) = name_refusal(&name) {
+            return Err(CloudError::new("NAME_NOT_ALLOWED", why));
+        }
+        let at = place::chosen(ctx, request.environment_id.as_deref()).await?;
+        // Two at once for a name: one request, and the value written last is the one that stays.
+        _one = name_lock(&at.sel.env.id, &name).lock_owned().await;
+        request.request_id = page_request(ctx, &request, &name, &at).await?.id;
+        chosen = (!at.in_use).then_some(at);
+    } else {
+        let current = asked(ctx, &request.request_id)?;
+        let env = current.environment_id.as_str();
+        if request.environment_id.as_deref().is_some_and(|e| e != env) {
+            return Err(CloudError::invalid(
+                "this request is of another environment: ask for the value again",
+            ));
+        }
+        let elsewhere = |t: &crate::check::Selected| t.workspace.as_os_str().is_empty();
+        if request.environment_id.is_some() || current.target.as_ref().is_some_and(elsewhere) {
+            let at = place::chosen(ctx, Some(env)).await?;
+            chosen = (!at.in_use).then_some(at);
+        }
+        _one = name_lock(env, &current.name).lock_owned().await;
     }
-    let current = ctx
-        .store
-        .read(|s| {
-            s.secrets
-                .iter()
-                .find(|r| r.id == request.request_id)
-                .cloned()
-        })
-        .ok_or_else(|| CloudError::invalid("no such request"))?;
+    // Read under the lock: whoever answered it meanwhile, answered it.
+    let current = asked(ctx, &request.request_id)?;
     if !matches!(current.state, SecretState::Waiting | SecretState::Failed) {
         return Err(CloudError::invalid("the request is already resolved"));
     }
@@ -254,9 +269,17 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         }
         // The request's own environment, not the one selected now. A request
         // stored before it kept its target: only while that one is still selected.
-        let mut sel = match current.target.clone() {
-            Some(target) => target,
-            None => selected(ctx)?,
+        let mut sel = match (current.target.clone(), &chosen) {
+            // The worktree it was asked for in, when it was.
+            (Some(target), None) => target,
+            (Some(target), Some(at)) if !target.workspace.as_os_str().is_empty() => {
+                crate::check::Selected {
+                    workspace: target.workspace,
+                    ..at.sel.clone()
+                }
+            }
+            (_, Some(at)) => at.sel.clone(),
+            (None, None) => selected(ctx)?,
         };
         if sel.env.id != current.environment_id {
             return Err(CloudError::invalid(
@@ -268,7 +291,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         if let Some(fresh) = crate::status::refresh_environment(ctx, &sel).await {
             sel.env = fresh;
         }
-        let written = write_value(
+        let mut written = write_value(
             ctx,
             &sel,
             &current.name,
@@ -278,9 +301,16 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
             true,
         )
         .await;
+        if let Some(at) = &chosen {
+            written = at.told(written);
+        }
+        if chosen.is_some() || request.environment_id.is_some() {
+            written.cloud_error = written.cloud_error.map(place::owner);
+        }
         // A key whose permission does not cover variables: the value is not in the cloud.
         let mut key_refused = false;
         next.error = match &written.cloud_error {
+            Some(e) if e.code == place::ASK_AN_OWNER => Some(e.to_worker_error()),
             Some(e) if e.code == "NEEDS_BROWSER_SIGN_IN" || e.status == Some(403) => {
                 key_refused = true;
                 // A 403 of a browser session is the role, not the key.
@@ -400,6 +430,14 @@ pub async fn write_value(
     if cloud_error.as_ref().is_none_or(write_may_have_landed) {
         mark_values_saved(ctx, &sel.env.id);
     }
+    if sel.workspace.as_os_str().is_empty() {
+        return Written {
+            cloud_error,
+            local: LocalOutcome::Skipped,
+            skipped: Some(LocalSkip::NoRunHere),
+            local_error: None,
+        };
+    }
     let manifest_dir = manifest
         .and_then(crate::local::confined)
         .and_then(|m| Path::new(m).parent())
@@ -495,6 +533,25 @@ pub(crate) fn mark_values_saved(ctx: &Ctx, env_id: &str) {
     ctx.store.update(|s| {
         s.values_saved_at.insert(env_id.to_string(), now());
     });
+}
+
+/// One writer per name of an environment at a time, whichever call it comes from: the person's own
+/// value and a generated one never cross.
+pub(crate) fn name_lock(env_id: &str, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, Weak};
+    type Names = HashMap<(String, String), Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: OnceLock<Mutex<Names>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(Default::default).lock();
+    let mut locks = locks.unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, l| l.strong_count() > 0);
+    let slot = locks.entry((env_id.to_string(), name.to_string()));
+    let slot = slot.or_default();
+    slot.upgrade().unwrap_or_else(|| {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        *slot = Arc::downgrade(&lock);
+        lock
+    })
 }
 
 /// One writer per `.env` at a time: two secrets provided together both land.

@@ -1442,6 +1442,7 @@ const DENY: [&str; 35] = [
     "iii-cloud::agent::answer",
     "iii-cloud::disconnect",
     "iii-cloud::project::forget",
+    "iii-cloud::clone",
     "iii-cloud::project::create",
     "iii-cloud::project::create_environment",
     "iii-cloud::check::cancel",

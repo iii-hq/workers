@@ -18,7 +18,7 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { answer, backKey, goBack, isBusy, openUrl, pullRequest } from '../actions'
+import { answer, backKey, goBack, isBusy } from '../actions'
 import type { Commit, Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
@@ -29,6 +29,7 @@ import { DayBars, Marks } from './clock'
 import { Held } from './held'
 import { EnvTag, HoldButton } from './parts'
 import { Release, Stages } from './release'
+import { WayUp } from './up'
 
 export const openEnv = (env: Env, at?: number | null): void =>
   void iii.nav.push('env', { id: env.id, ...(at ? { at } : {}) })
@@ -136,19 +137,14 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
             >
               See them
             </Button>
-            <Show when={pullRequest(ready())}>
-              {(url) => (
-                <Button
-                  testTag={`pull:${n().key}`}
-                  kind="ghost"
-                  small={props.small}
-                  trailingIcon="arrow-up-right"
-                  onPress={() => openUrl(url())}
-                >
-                  Pull request
-                </Button>
-              )}
-            </Show>
+            <WayUp
+              ready={ready()}
+              commits={props.commits}
+              world={props.world}
+              testTag={`pull:${n().key}`}
+              small={props.small}
+              brief
+            />
           </>
         )}
       </Match>

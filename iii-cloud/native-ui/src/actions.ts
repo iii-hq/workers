@@ -5,7 +5,7 @@
  */
 
 import { createSignal, iii, type JsonObject, type NodeRef, untrack } from '@iii-dev/native-ui'
-import { type Agent, type Deployment, type Env, iso, obj, readDeployments, str } from './model/api'
+import { type Agent, type Commit, type Deployment, type Env, iso, num, obj, readDeployments, str } from './model/api'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -195,17 +195,53 @@ export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =
 
 // ── The way up ──────────────────────────────────────────────────────────────
 
-/**
- * The pull request from one environment's branch to production's, on GitHub:
- * the worker opens one only for the project its own page has in use, which
- * these screens never change. null: no repository, or one branch for both.
- */
+/** The pull request from one environment's branch to production's, as GitHub's own page begins it. null: no repository, or one branch for both. */
 export function pullRequest(ready: Ready): string | null {
   const { project, from, to } = ready
   if (!project.repository || !from.branch || !to.branch || from.branch === to.branch) return null
   const branch = (b: string) => b.split('/').map(encodeURIComponent).join('/')
   return `https://github.com/${project.repository}/compare/${branch(to.branch)}...${branch(from.branch)}`
 }
+
+export const upKey = (r: Ready): string => `up ${r.from.id} ${r.to.id} ${r.from.current?.sha}`
+/** What came of each way up asked for here: a pull request on GitHub, or why there is none. */
+type Taken = { number: number; url: string } | { failed: string }
+const [taken, setTaken] = createSignal<ReadonlyMap<string, Taken>>(new Map())
+export const takenUp = (r: Ready): Taken | undefined => taken().get(upKey(r))
+
+/**
+ * Opens the pull request, or finds the one already open. It takes the commits
+ * that were on the screen: when the branch went on since, only up to the one
+ * its environment runs.
+ */
+export const takeUp = (r: Ready, commits: readonly Commit[] | null): Promise<boolean | null> =>
+  once(upKey(r), async () => {
+    const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r), t))
+    const sha = r.from.current?.sha
+    const whole = !sha || commits?.[0]?.sha === sha
+    try {
+      const pr = obj(
+        await iii.call(
+          FN.promote,
+          { from_environment_id: r.from.id, to_environment_id: r.to.id, ...(whole ? {} : { commit: sha }) },
+          { timeoutMs: 120_000 },
+        ),
+      )
+      const [number, url] = [num(pr?.number), str(pr?.url)]
+      if (!number || !url?.startsWith('https://github.com/')) throw new Refusal('UNREADABLE', 'GitHub gave no address')
+      keep({ number, url })
+      toast(pr?.created === false ? `#${number} was open already` : `#${number} is open on GitHub`, 'success')
+      return true
+    } catch (e) {
+      const lost = (e as { code?: unknown } | null)?.code === 'timeout'
+      keep({
+        failed: lost
+          ? 'Nobody answered. Look at the pull requests on GitHub before you try again'
+          : `It couldn’t be opened from here: ${why(e)}`,
+      })
+      return false
+    }
+  })
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 

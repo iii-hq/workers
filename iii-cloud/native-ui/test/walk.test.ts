@@ -41,7 +41,7 @@ const SCENES: Record<string, () => Worker> = {
       status: connection({
         status: 'waiting',
         teams: [],
-        device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: null },
+        device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: '2026-12-18T18:27:00Z' },
       }),
     }),
   refused: () => {

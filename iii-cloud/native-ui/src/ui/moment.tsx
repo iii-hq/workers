@@ -504,7 +504,7 @@ export function LogCard(props: { place: Place; most: number }) {
   })
   const capped = () => {
     const log = p().log().value
-    return log?.kind === 'said' && log.page.capped
+    return log?.kind === 'said' && !!log.page.capped
   }
   return (
     <Column gap={6} testTag="log">

@@ -1,7 +1,8 @@
 /** The iii-cloud worker of the tests: what it answers from a made-up iii cloud (world.ts), and nothing real behind it. */
 
 import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
-import { inject } from 'vitest'
+import { afterEach, expect, inject } from 'vitest'
+import { golden, misfits } from './schemas'
 import { answer, type Json, NOW, status, type World } from './world'
 
 export interface Worker {
@@ -15,13 +16,34 @@ export interface Worker {
   lost: Set<string>
 }
 
+/** What `secret::provide` answers: never the value. */
+export const provided = (more: Json = {}): Json => ({
+  id: 'ask-1',
+  name: 'CHAT_WEBHOOK_SECRET',
+  environment_id: 'supp-prod',
+  description: '',
+  asked_at: new Date(NOW).toISOString(),
+  mode: 'ask',
+  state: 'set',
+  cloud: 'set',
+  local: 'skipped',
+  local_skipped: 'no_run_here',
+  ...more,
+})
+
 export const worker = (cloud: World, more: Partial<Worker> = {}): Worker => ({
   cloud,
   status: status(),
   more: {},
-  without: new Set(['iii-cloud::logs::said', 'iii-cloud::clone', 'iii-cloud::handoffs']),
+  without: new Set(['iii-cloud::logs::said', 'iii-cloud::handoffs']),
   lost: new Set(),
   ...more,
+})
+
+/** What was asked or answered in a shape the worker doesn't have. */
+const wrong: string[] = []
+afterEach(() => {
+  expect([...new Set(wrong.splice(0))]).toEqual([])
 })
 
 const PHONE = { windowClass: 'compact', width: 390, height: 844, timeZone: 'America/Sao_Paulo' } as const
@@ -44,22 +66,24 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       delivered: false,
       session_id: null,
     }),
-    'iii-cloud::logs::said': () => ({ read: 0, capped: false, groups: [] }),
+    'iii-cloud::logs::said': () => ({ read: 0, groups: [] }),
     'iii-cloud::clone': (p) => {
       if (!p.repository) throw new HostError('invalid', 'missing field `repository`')
       return { path: `/home/ana/work/${String(p.repository).split('/').pop()}` }
     },
-    'iii-cloud::secret::provide': (p) => ({
-      id: 'ask-1',
-      name: p.name,
-      environment_id: p.environment_id,
-      state: 'set',
-      cloud: 'set',
-      local: 'set',
+    // For an environment that isn't in use: no `.env` here is its.
+    'iii-cloud::secret::provide': (p) => provided({ name: p.name, environment_id: p.environment_id }),
+    'iii-cloud::promote': (p) => ({
+      number: 31,
+      url: 'https://github.com/acme/shop/pull/31',
+      title: 'Promote staging to production: 5 commits',
+      head: p.commit ? `iii-cloud/promote-${p.commit}` : 'staging',
+      base: 'main',
+      created: true,
     }),
-    'iii-cloud::connect': () => ({}),
+    'iii-cloud::connect': () => w.status.connection,
     'iii-cloud::stream::follow': (p) => ({ follow_id: p.follow_id }),
-    'iii-cloud::stream::unfollow': () => ({}),
+    'iii-cloud::stream::unfollow': () => ({ closed: true }),
   }
   for (const fn of Object.keys(w.more)) answers[fn] ??= () => ({})
   const calls = Object.fromEntries(
@@ -68,9 +92,15 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       .map(([fn, say]) => [
         fn,
         (payload: unknown, host: TestHost) => {
+          const schema = golden(fn)
+          const sent = JSON.parse(JSON.stringify(payload ?? {}))
+          if (schema) wrong.push(...misfits(sent, schema.request_schema, true).map((m) => `${fn} is asked: ${m}`))
           const said = (w.more[fn] ?? say)(payload as Json, host)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'The engine didn’t answer in time')
-          return said instanceof Promise ? said : JSON.parse(JSON.stringify(said))
+          if (said instanceof Promise) return said
+          const out = JSON.parse(JSON.stringify(said))
+          if (schema) wrong.push(...misfits(out, schema.response_schema, false).map((m) => `${fn} answers: ${m}`))
+          return out
         },
       ]),
   )
