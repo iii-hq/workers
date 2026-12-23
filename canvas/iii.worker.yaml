@@ -1,0 +1,17 @@
+iii: v1
+name: canvas
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: canvas
+tags: [canvas, design, prototype, screens, agents]
+description: Screens an agent draws, kept in folders — a person plays them in the iii app, writes notes on them, and gets the next round.
+dependencies:
+  configuration: "latest"
+  # It draws the pages, for their pictures and for what looks wrong in them.
+  browser: "latest"
+  # It runs this worker's screens (src/native_ui.rs) for an iPhone or iPad,
+  # which run no script themselves.
+  ui-runtime: "latest"
