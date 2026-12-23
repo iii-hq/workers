@@ -123,7 +123,43 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   service out, and with `apply: true` lets go of it.
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
-options changed because a provider came, went, or got its key.
+options changed because a provider came, went, or got its key, or because a model
+was removed.
+
+### Who the person said yes to
+
+The choice is of the whole engine, and an app asks its own person: "Send what
+you say to ElevenLabs?" Between that yes and the call somebody else may have
+chosen another. So the call brings the yes along, in `agreed`, and Voice looks at
+it where it knows who gets the sound:
+
+```bash
+iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlabs"]}'
+```
+
+- `agreed` is a list of ids: `provider` of an option in `voice::choices::list`,
+  such as `elevenlabs`, or `address:<host>` for a server of the person's own.
+  `voice::dictation::start`, `voice::transcribe`, `voice::speak` and
+  `voice::call::start` take it.
+- **Anybody else gets nothing.** The call is refused with `not_agreed`, the
+  `service` that would have got it, and `ways_out: ["agree", "choose"]`: ask the
+  person, then make the same call with that id in the list. A model on the
+  engine (`engine:…`) needs no yes. A service does, whatever its address.
+- **Nobody takes its place.** The router gives a model whose provider it does not
+  know to whoever has one of that name, or to its default provider. A call with
+  `agreed` names the provider beside the model, so it goes there or fails.
+- **What goes on stays with who has it.** A dictation keeps who it began with to
+  its end, live words included. In a call each stretch and each sentence looks
+  again: somebody chosen meanwhile gets it with a yes, and without one the call
+  goes on as it was. The one list is for who listens and for who reads.
+- **The clean-up has its own**, in `voice::dictation::stop`: `cleanup.provider`
+  beside the options that listen is who tidies (`local: true` runs on the
+  engine's own machine and needs no yes). Without it neither the text nor the
+  `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
+  `stop` without `agreed` goes by the one of `start`.
+- **Absent, nothing is refused**, and every caller of before works as it did.
+  A Voice of before ignores the field: `provider` on the options of
+  `voice::choices::list` tells that this one looks at it.
 
 ### Live words
 
@@ -191,7 +227,7 @@ asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
 | Whisper tiny | processor | 250 MB | 6 MB | 2.2 s | 2.2 s | 2.2 s |
 | Whisper base | graphics card | 110 MB | 80 MB | 0.3 s | 0.1 s | 0.1 s |
 | Zipformer (live words) | processor | 90 MB | 20 MB | listens after 0.3 s | after 3 ms | after 0.2 s |
-| Piper | processor | 0 between sentences | 0 | 0.5 s | 0.3 s | 0.3 s |
+| Piper | processor | 160 MB (x-low), 170 MB (low), 200 MB (medium) or 270 MB (high) while it reads, 0 between sentences | 0 | 0.5 s | 0.3 s | 0.3 s |
 
 The worker alone takes 55 MB. Measured on Linux, on a Ryzen 7 9800X3D with a
 Radeon RX 9070 series card and the default 2 threads, with 2.3 seconds of
@@ -675,15 +711,17 @@ same goes for English and for a call without `language`:
 
 A service that fails answers the same shape, with `service` in place of `model`:
 `key_missing`, `key_refused`, `key_permission`, `plan_denied`, `credits_over`, `rate_limited`,
-`offline`, `service_failed`, `voice_gone`. In a dictation `problem` carries it in
+`offline`, `service_failed`, `voice_gone`, and `not_agreed` before anything is
+sent. In a dictation `problem` carries it in
 the event of that sentence and in the answer of `stop`; the rest of the dictation
 goes on. `live_words_stopped`, in a `partial` with no text, loses nothing: show
 its sentence.
 
-`stop` takes two fields for that dictation alone: `hints`, up to 40 names and
+`stop` takes three fields for that dictation alone: [`agreed`](#who-the-person-said-yes-to), `hints`, up to 40 names and
 terms of up to 80 characters the person may have said, which the clean-up uses
 to spell them, and `cleanup`, which runs or skips the clean-up whatever the
-settings say. `cleanup_error` says why a clean-up that was wanted did not run,
+settings say. The `hints` go to the model of the clean-up and to nobody else, not
+to who listens. `cleanup_error` says why a clean-up that was wanted did not run,
 and `error` why part of the speech has no text. A dictation that heard sound, or
 lasted three seconds, and has no word in it answers an empty `text` and a
 `problem` with the code `no_words`, for the person to hear of it: "Voice heard no
@@ -807,12 +845,15 @@ What it sends is below, and what the engine's traces keep of it is in
   can change what a voice call sends to the agent.
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up.
+  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
+  model on the engine's own machine only, whatever the step says.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
 - **A service or an address you chose gets what it is for**: the sound of a
   dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says
-  it before you choose.
+  it before you choose, and [`agreed`](#who-the-person-said-yes-to) holds a call
+  to it.
 - **The list of options asks the worker registry** which providers there are,
   with nothing about you in the request. Without the network the last answer
   stands.
@@ -1108,6 +1149,14 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   volume to notice, such a voice is not heard at all.
 - In a file, a voice far from the microphone is written also when another is
   near. The segments of a far voice may hold more than one sentence.
+- Who listens and who reads is one choice for the whole engine. A call cannot ask
+  for another one for itself, so a person who says no to the service that was
+  chosen changes it for everybody, or types.
+- The options do not tell a provider that you made from one of the registry, nor
+  since when it is there.
+- "On the engine's own machine", for the clean-up, is what llm-router says of a
+  provider's address. A program there that passes the text on to a service looks
+  the same.
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.

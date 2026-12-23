@@ -43,8 +43,10 @@
 //! - Left, call: the engine tells who left apart from the calls. It takes the
 //!   functions away first, and still counts them ([`Seen::Unclear`]).
 //!
-//! The engine doesn't tell of every name when many come at once: then this asks
-//! for it. The worker passes on what it does tell, from `on-workers-changed`.
+//! The worker passes on what the engine tells, from `on-workers-changed`. When many
+//! come and go at once the engine drops what an observer can't hold. For a name
+//! it didn't tell, this asks. Nothing can be asked about who left, so the worker
+//! observes that apart from the rest.
 //!
 //! Nothing here is about queues: another worker can take this file as it is.
 
@@ -163,8 +165,9 @@ impl Steps {
     }
 
     /// Takes note that `connection` left: the `worker_id` of a
-    /// `worker_disconnected`, from the same. A worker that doesn't pass it on
-    /// answers a step whose fp came back, without its process, and left again.
+    /// `worker_disconnected`, from the same, with an observer for that event
+    /// alone. A worker that doesn't pass it on answers a step whose fp came back,
+    /// without its process, and left again.
     pub fn left(&self, connection: &str) {
         leaves(&self.known, connection);
     }
@@ -795,7 +798,8 @@ mod tests {
         /// Nobody can say who called, so it is refused too.
         const UNKNOWN: Option<bool> = None;
         // What is heard; the call when the functions run steps, and when they don't.
-        let table: [(&[Heard], _, _); 10] = [
+        // The worker can hear that it left before the rest of it.
+        let table: [(&[Heard], _, _); 16] = [
             (&[], UNKNOWN, UNKNOWN),
             (&[Functions], UNKNOWN, UNKNOWN),
             (&[Name], ANSWERED, ANSWERED),
@@ -806,6 +810,12 @@ mod tests {
             (&[Name, Left], UNKNOWN, UNKNOWN),
             (&[Name, Functions, Left], UNKNOWN, UNKNOWN),
             (&[Functions, Name, Left], UNKNOWN, UNKNOWN),
+            (&[Left, Name], UNKNOWN, UNKNOWN),
+            (&[Left, Functions], UNKNOWN, UNKNOWN),
+            (&[Left, Name, Functions], UNKNOWN, UNKNOWN),
+            (&[Left, Functions, Name], UNKNOWN, UNKNOWN),
+            (&[Name, Left, Functions], UNKNOWN, UNKNOWN),
+            (&[Functions, Left, Name], UNKNOWN, UNKNOWN),
         ];
         // What came before the call may be long ago; the rest is on its way.
         let gaps = [(1, 1), (1, 19), (1_000, 1), (1_000, 19)];

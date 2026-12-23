@@ -16,6 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::problem::Side;
+
 /// The longest a model may wait unused, in minutes.
 pub const MAX_UNLOAD_MINUTES: u64 = 1_440;
 
@@ -254,6 +256,11 @@ pub struct RouterSttConfig {
     /// Language hint (BCP-47) sent with each request. Empty means detect.
     #[serde(default)]
     pub language: String,
+
+    /// Never a setting: who alone may get what a call brings, as
+    /// [`crate::agreed::held`] found it.
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -456,6 +463,10 @@ pub struct RouterTtsConfig {
     /// Audio container to ask for: `mp3` (default), `wav`, `pcm16`, `opus`.
     #[serde(default = "default_router_format")]
     pub format: String,
+
+    /// As [`RouterSttConfig::only`].
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 fn default_router_format() -> String {
@@ -469,6 +480,7 @@ impl Default for RouterTtsConfig {
             voice: String::new(),
             voice_name: String::new(),
             format: default_router_format(),
+            only: None,
         }
     }
 }
@@ -699,6 +711,15 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The sound, or the text, of this side goes to a service or to another
+    /// server.
+    pub fn goes_elsewhere(&self, side: Side) -> bool {
+        match side {
+            Side::Listening => self.stt.backend.is_elsewhere(),
+            Side::Reading => self.tts.backend.is_elsewhere(),
+        }
+    }
+
     /// The provider that shows words as they are said: the one that listens,
     /// when it was asked to.
     pub fn live_service(&self) -> Option<&str> {

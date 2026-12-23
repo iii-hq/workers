@@ -10,6 +10,7 @@ use crate::address::{ID as ADDRESS, OPENAI_VOICES, Server};
 use crate::choices::{self, Named, Pick, Wish};
 use crate::config::WorkerConfig;
 use crate::language_choice::{self, closeness, primary};
+use crate::memory;
 use crate::models::{self, ModelKind};
 use crate::problem::Side;
 use crate::router;
@@ -80,6 +81,9 @@ pub struct VoiceEntry {
     pub installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Piper: what it takes while it reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
     /// Absent: there is no way to hear it yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample: Option<SampleOffer>,
@@ -257,6 +261,7 @@ fn piper(cfg: &WorkerConfig) -> Vec<VoiceEntry> {
                 languages: spec.languages.iter().map(|l| l.to_string()).collect(),
                 installed: Some(installed),
                 size_bytes: Some(spec.size_bytes()),
+                memory_bytes: memory::taken_by(spec.id),
                 sample: (installed && program).then(SampleOffer::default),
                 ..VoiceEntry::default()
             }

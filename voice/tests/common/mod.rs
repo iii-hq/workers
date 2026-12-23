@@ -23,8 +23,9 @@ pub struct Bus {
     /// schema.
     lost_the_schema: Mutex<bool>,
     registered: Mutex<HashSet<String>>,
-    /// Who is called for what: the function observed, and the target.
-    observers: Mutex<HashSet<(String, String)>>,
+    /// Who is called for what: the function observed, the target, and of which
+    /// events ([`hears`]).
+    observers: Mutex<HashSet<(String, String, String)>>,
     /// Of the worker's functions, the ones a screen observes.
     drawn: Mutex<HashSet<String>>,
     answered: Mutex<HashMap<String, Value>>,
@@ -32,10 +33,34 @@ pub struct Bus {
     to_workers: broadcast::Sender<Option<Value>>,
 }
 
+/// Whether an observer of these `events` hears this one: all of them (`null`),
+/// one, or all but one.
+fn hears(events: &str, event: &Value) -> bool {
+    let events: Value = serde_json::from_str(events).unwrap();
+    let is = |operator| events.get(operator).map(|wanted| *wanted == event["event"]);
+    is("$eq").unwrap_or(true) && !is("$ne").unwrap_or(false)
+}
+
 impl Bus {
     pub fn answer(&self, function_id: &str, answer: Value) {
         let mut answers = self.answers.lock().unwrap();
         answers.insert(function_id.to_string(), answer);
+    }
+
+    /// The functions that were given `word`, anywhere in what they were asked.
+    pub fn given(&self, word: &str) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let with_it = asked
+            .iter()
+            .filter(|(_, data)| data.to_string().contains(word));
+        with_it
+            .map(|(function_id, _)| function_id.clone())
+            .collect()
+    }
+
+    /// From now on it fails with what a handler said.
+    pub fn fail(&self, function_id: &str, why: &str) {
+        self.answer(function_id, json!({ "fails": why }));
     }
 
     pub fn asked(&self, function_id: &str) -> Vec<Value> {
@@ -51,7 +76,16 @@ impl Bus {
     /// Whether somebody observes `function_id`.
     pub fn observes(&self, function_id: &str) -> bool {
         let observers = self.observers.lock().unwrap();
-        observers.iter().any(|(source, _)| source == function_id)
+        observers.iter().any(|(source, ..)| source == function_id)
+    }
+
+    /// How many observe it, each with what it holds.
+    pub fn observers_of(&self, function_id: &str) -> usize {
+        let observers = self.observers.lock().unwrap();
+        let of = observers
+            .iter()
+            .filter(|(source, ..)| source == function_id);
+        of.count()
     }
 
     /// A screen observes `function_id`, from the next time a worker registers
@@ -92,9 +126,11 @@ impl Bus {
     /// Answers how many do.
     pub async fn happened(&self, function_id: &str, event: Value) -> usize {
         let observers = self.observers.lock().unwrap().clone();
-        let targets = observers.iter().filter(|(source, _)| source == function_id);
+        let targets = observers
+            .iter()
+            .filter(|(source, _, events)| source == function_id && hears(events, &event));
         let mut heard = 0;
-        for (_, target) in targets {
+        for (_, target, _) in targets {
             let activation = json!({ "input": event, "output": event });
             self.call_as(Value::Null, target, activation).await;
             heard += 1;
@@ -123,6 +159,10 @@ impl Bus {
             _ => {
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
+                if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
+                    let message = format!("handler error: {why}");
+                    return Err(json!({ "code": "invocation_failed", "message": message }));
+                }
                 answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
             }
         }
@@ -203,7 +243,8 @@ impl Bus {
             "observe" => {
                 let of = |side: &str| word(&frame[side]["function_id"]);
                 let mut observers = self.observers.lock().unwrap();
-                observers.insert((of("source"), of("target")));
+                let events = frame["source"]["filters"]["input.event"].to_string();
+                observers.insert((of("source"), of("target"), events));
             }
             "invocationresult" => {
                 let mut answered = self.answered.lock().unwrap();

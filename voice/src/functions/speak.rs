@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use base64::Engine as _;
 
-use super::AppState;
+use super::{AppState, agreed_to};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::problem::Side;
 use crate::tts::Spoken;
@@ -47,6 +47,11 @@ pub struct Request {
     /// pace (router backend).
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Who the person said yes to: the text goes to no other service, and is
+    /// refused with `not_agreed` and that service. As in
+    /// `voice::dictation::start`; absent, nothing is refused.
+    #[serde(default)]
+    pub agreed: Option<Vec<String>>,
 }
 
 /// The slowest and fastest speaking rates a caller may ask for.
@@ -70,6 +75,17 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     let cfg = state.cfg.read().await.clone();
     state.refuse_paid_step(ID, &cfg, Side::Reading).await?;
     check_speed(req.speed)?;
+    let agreed = req.agreed.clone().into();
+    let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
+    read(state, &cfg, req).await
+}
+
+/// Read it with what `cfg` names.
+pub(crate) async fn read(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    req: Request,
+) -> Result<Response, String> {
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
     // The dictionary's respellings, so the voice says words as they are said;
     // left out when they would take the text past its cap.
@@ -89,7 +105,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         speed: req.speed,
         rate_wpm: req.rate_wpm,
     };
-    say_with(state, &cfg, say).await
+    say_with(state, cfg, say).await
 }
 
 /// One text, ready to be read.

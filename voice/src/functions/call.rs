@@ -7,13 +7,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::AppState;
+use super::{AppState, agreed_to};
+use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::call::driver::{Refused, Start, ask, waiting};
 use crate::call::machine::{LONGEST_SECS, NO_AUDIO_SECS, SILENCE_SECS};
 use crate::call::{CallState, CallTurn, EndReason, Playing, tap};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
+use crate::problem::Side;
 use crate::session::validate_output_function_id;
 
 pub const START_ID: &str = "voice::call::start";
@@ -60,6 +62,12 @@ pub struct StartRequest {
     /// Sample rate of the audio the caller will push. Only 16000 is accepted.
     #[serde(default)]
     pub sample_rate: Option<u32>,
+    /// Who the person said yes to, for who listens and for who reads, as in
+    /// `voice::dictation::start`. When another is chosen for the engine
+    /// meanwhile, one that is not here gets nothing: the call goes on with who
+    /// had it. Absent, nothing is refused.
+    #[serde(default)]
+    pub agreed: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -247,6 +255,9 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let language = language_choice::tag(req.language.as_deref())?;
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let cfg = state.cfg.read().await.clone();
+    let agreed = Agreed::from(req.agreed);
+    let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
+    let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
     // What costs nothing first: the speech model loads last.
     check_side_chat(state, &req.session_id).await?;
     let reader = check_voice(state, &cfg, voice.as_deref(), language.as_deref()).await?;
@@ -268,6 +279,8 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
                 voice: voice.clone(),
                 tap,
                 most: cfg.max_sessions,
+                cfg,
+                agreed,
             },
         )
         .await?;

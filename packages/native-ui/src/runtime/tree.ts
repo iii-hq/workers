@@ -245,10 +245,12 @@ export function insertChild(container: Container, child: Child, anchor?: Child |
 }
 
 function moveChild(container: Container, child: Child, anchor?: Child | null): void {
+  // Before itself is where it is, as in the DOM: Solid asks for it when two neighbours swap places.
+  if (anchor === child) return
   const list = container.children
   const from = wireIndex(list, child)
   list.splice(list.indexOf(child), 1)
-  let at = anchor && anchor !== child ? list.indexOf(anchor) : -1
+  let at = anchor ? list.indexOf(anchor) : -1
   if (at < 0) at = list.length
   list.splice(at, 0, child)
   if (child.kind !== ELEMENT) return
