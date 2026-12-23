@@ -57,6 +57,8 @@
  * detail view would.
  */
 
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Crosshair, Pause } from '@iii-workers/icons'
 import {
   type CSSProperties,
@@ -633,11 +635,15 @@ function StripHoverCard({
 }
 
 function formatTick(t: number): string {
-  return new Date(t).toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+  return formatDateTime(t, {
+    locale: 'en-US',
+    date: false,
+    time: {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    },
   })
 }
 
@@ -689,6 +695,7 @@ function Timeline({
   onSpanClick,
   className,
 }: TimelineProps) {
+  useDateTimeFormat()
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const rulerTrackRef = useRef<HTMLDivElement>(null)

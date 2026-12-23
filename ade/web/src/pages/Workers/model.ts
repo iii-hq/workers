@@ -1,3 +1,4 @@
+import { formatDateTime, getDateTimeFormat } from '@iii-dev/console-ui/format'
 import { parseDocument } from 'yaml'
 import type {
   Checkout,
@@ -779,7 +780,13 @@ export function parseLogLine(line: string): LogParts | null {
   const date = new Date(`${seconds}${fraction.slice(0, 4)}Z`)
   if (Number.isNaN(date.getTime())) return null
   return {
-    time: `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`,
+    time:
+      getDateTimeFormat().clock !== 'system'
+        ? formatDateTime(date, {
+            date: false,
+            time: { fractionalSecondDigits: 3 },
+          })
+        : `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`,
     stamp: `${seconds}${fraction}Z`,
     level: level as LogParts['level'],
     target,

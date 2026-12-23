@@ -1,3 +1,4 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { errText } from '@/lib/errors'
 import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
@@ -214,10 +215,11 @@ export function fallbackTitle(
   const project = projectName(cwd) ?? 'Conversation'
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return project
-  const day = date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
+  const day = formatDateTime(date, {
+    locale: 'en-US',
     timeZone: 'UTC',
+    date: { month: 'short', day: 'numeric' },
+    time: false,
   })
   return `${project} · ${day}`
 }

@@ -188,6 +188,24 @@ fn schema() -> Value {
                 },
                 "additionalProperties": true
             },
+            "dateTime": {
+                "type": "object",
+                "description": "Date and time display for all browsers on this engine. Set in General settings.",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "enum": ["system", "dmy-dot", "dmy", "mdy", "ymd"],
+                        "default": "system",
+                        "description": "Date format, for example 23.12.2026, 23/12/2026, 12/23/2026 or 2026-12-23."
+                    },
+                    "clock": {
+                        "type": "string",
+                        "enum": ["system", "12h", "24h"],
+                        "default": "system",
+                        "description": "Clock format. Times stay in the browser's time zone."
+                    }
+                }
+            },
             "tabs": {
                 "type": "object",
                 "description": "Tab preferences.",

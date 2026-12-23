@@ -215,6 +215,30 @@ the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory.
+For absolute timestamps, subscribe once in the component that renders them.
+The snapshot changes when someone edits General → Appearance on this engine.
+Include it in the dependencies of any memoized labels.
+
+```tsx
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
+
+function Updated({ ms }: { ms: number }) {
+  const preferences = useDateTimeFormat()
+  return <time>{formatDateTime(ms, {
+    date: { dateStyle: 'short' },
+    time: { timeStyle: 'short' },
+  }, preferences)}</time>
+}
+```
+
+`formatDateTime` takes a Date, epoch milliseconds or a date string. Omit
+the preferences argument to read the current snapshot outside React. Pass
+`date: false` for a clock or `time: false` for a date. System uses the
+supplied Intl options, defaulting to the browser's `toLocaleString()`.
+Both imports bundle with the page, so older consoles without this setting
+keep the same System behavior. Keep wire timestamps and exports unchanged.
+
 Newer shared components: `Eyebrow` (the mono caps label; `uiClasses.eyebrow`
 is the class form), `SearchField`, `Toolbar`/`StatusBar` (36 px raised and
 28 px quiet strips with an `end` slot), `MetaRow`/`ActionLine` (a card's
