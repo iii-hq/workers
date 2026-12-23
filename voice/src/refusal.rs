@@ -373,6 +373,9 @@ mod tests {
             assert_eq!(request.hide(error.clone()), error);
         }
         assert_eq!(request.hide(WORDS.into()), "text");
+        // The same word in another list may be one of the person's.
+        let hints = sent(json!({ "hints": [mira] }));
+        assert_eq!(hints.hide(mira.into()), "hints");
         let words = sent(json!({ "agreed": [WORDS] }));
         assert_eq!(words.hide(WORDS.into()), "agreed");
         let accents = "São Tomé e Príncipe, à tarde, às três".repeat(3);

@@ -49,6 +49,7 @@ const meta: SessionMeta = {
 const id = meta.session_id
 let api: ConversationsApi
 let connectionChanged: (state: string) => void
+let directory: SessionDirectoryHandlers
 let root: Root
 let host: HTMLDivElement
 
@@ -73,7 +74,10 @@ beforeEach(async () => {
     },
   } as never)
   vi.mocked(subscribeSessionDirectory).mockImplementation(
-    (_client, _callbacks: SessionDirectoryHandlers) => () => {},
+    (_client, callbacks: SessionDirectoryHandlers) => {
+      directory = callbacks
+      return () => {}
+    },
   )
   vi.mocked(listSessions).mockResolvedValue([meta])
   vi.mocked(getSession).mockResolvedValue(meta)
@@ -146,6 +150,31 @@ describe('a chat named by its first ask', () => {
     await act(async () => api.rename(id, 'Kafka notes'))
     await act(async () => resolve(HEADING))
     expect(titleOf()).toBe('Kafka notes')
+    expect(setSessionMeta).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: HEADING }),
+    )
+  })
+
+  it("keeps the agent's own name when it equals the opening words", async () => {
+    let resolve: (title: string) => void = () => {}
+    vi.mocked(summarizeChatTitle).mockReturnValue(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    await act(async () => api.appendMessage(id, ask(1)))
+    const metadata = { ...meta.metadata, title_by: 'agent' }
+    await act(async () =>
+      directory.onMetaUpdated?.({
+        session_id: id,
+        title: DERIVED,
+        description: '',
+        metadata,
+        timestamp: 3,
+      } as never),
+    )
+    await act(async () => resolve(HEADING))
+    expect(titleOf()).toBe(DERIVED)
     expect(setSessionMeta).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: HEADING }),
     )

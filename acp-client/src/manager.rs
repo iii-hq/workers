@@ -171,6 +171,7 @@ pub struct Manager {
     pub(crate) records: Records,
     /// The order of each conversation's `account_in_use` writes.
     pub(crate) in_use: crate::account::InUseOrders,
+    pub(crate) names: crate::names::Names,
 }
 
 impl Manager {
@@ -198,6 +199,7 @@ impl Manager {
             sign_ins: SignIns::default(),
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
+            names: crate::names::Names::default(),
         })
     }
 

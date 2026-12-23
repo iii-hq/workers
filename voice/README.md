@@ -157,6 +157,8 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
   `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
+  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  the dictation, or Voice could not tell who did, and no yes changes that.
   `stop` without `agreed` goes by the one of `start`.
 - **Absent, nothing is refused**, and every caller of before works as it did.
   A Voice of before ignores the field: `provider` on the options of
