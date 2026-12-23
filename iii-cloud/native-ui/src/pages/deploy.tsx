@@ -25,7 +25,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { isBusy, type Problem, sendAgain, sendKey } from '../actions'
+import { isBusy, isLooking, type Problem, sendAgain, sendKey } from '../actions'
 import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
 import { around, cameTo, clock, type Spot, spotIn, stepsOf, turnsOf, wentTo } from '../model/deploys'
 import { beforeIt, isGoing, isWhole } from '../model/versions'
@@ -358,6 +358,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue; onSent: OnSe
                 weight={share()}
                 enabled
                 loading={isBusy(sendKey(env()))}
+                looking={isLooking(sendKey(env()))}
                 what={[env(), d()]}
                 send={sendAgain}
                 onSent={(as) => as && props.onSent(as)}

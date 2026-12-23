@@ -5,7 +5,7 @@
  */
 
 import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text } from '@iii-dev/native-ui'
-import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../actions'
+import { giveKey, given, giveValue, isBusy, isLooking, sendAgain, sendKey } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
@@ -137,6 +137,7 @@ export function Held(props: {
               production={props.env.production}
               small={props.small}
               loading={isBusy(sendKey(props.env)) || waits()}
+              looking={isLooking(sendKey(props.env))}
               what={[props.env, d(), plan().value ?? null]}
               send={sendAgain}
             >

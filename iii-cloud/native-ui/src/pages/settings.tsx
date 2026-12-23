@@ -30,11 +30,12 @@ import {
   Steps,
   Text,
 } from '@iii-dev/native-ui'
-import { copy, isBusy, start, startKey } from '../actions'
+import { copy, isBusy, isLooking, start, startKey } from '../actions'
 import {
   addDomain,
   checkDomain,
   deployAgain,
+  deployKey,
   domainKey,
   lastChange,
   mayChange,
@@ -432,6 +433,7 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 text="Deploy now"
                 enabled={iii.env.online}
                 loading={isBusy(settingsKey(env()))}
+                looking={isLooking(deployKey(env()))}
                 what={[env(), d()]}
                 send={deployAgain}
                 onSent={(as, env) => as?.id && openDeploy(env, as.id)}

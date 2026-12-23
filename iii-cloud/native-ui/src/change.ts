@@ -7,7 +7,7 @@
  */
 
 import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
-import { isNo, isSilent } from './model/became'
+import { isHere, isNo, isSilent, lasts } from './model/became'
 import { MINUTE, SECOND, why } from './model/words'
 import { answered, ask, FN, toast } from './store'
 
@@ -33,22 +33,38 @@ async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
 
 // ── What is sent ────────────────────────────────────────────────────────────
 
-/** For how long a question that got no answer may still be the one that is asked again. */
-const OPEN = 5 * MINUTE
 /**
- * The key of a change, the same one while nobody knows what became of it:
- * asked again it is one change and not two. It ends with the answer, with a
- * reading that shows what became of it, or after a few minutes: to a key it
- * knows iii cloud says what it said the first time, and does nothing.
+ * A change nobody knows the end of, by the words that tell it from another.
+ * Asked again it has the same key, and so it is one change and not two. And it
+ * is looked for as it was when it was asked first: what is read before a
+ * second try has already what the first one did. Both end together: with an
+ * answer, with a reading that shows it was done, or when nobody looks any more.
+ * To a key it knows iii cloud says what it said then, and does nothing.
  */
-const keys = new Map<string, { key: string; at: number }>()
-const keyOf = (change: string): string => {
-  const known = keys.get(change)
-  if (known && Date.now() - known.at < OPEN) return known.key
-  const key = `native-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
-  keys.set(change, { key, at: Date.now() })
-  return key
+interface Open {
+  key: string
+  look?: () => Promise<unknown>
+  /** How many got no answer, and the last of them, which says what becomes of it. */
+  tries: number
+  by?: object
+  /** It was said not to have gone through. Until then a second one is still the same: should iii cloud take the first one after all, it is one change. */
+  until?: number
 }
+const LATE = 10 * MINUTE
+const open = new Map<string, Open>()
+const openOf = (what: string): Open => {
+  const had = open.get(what)
+  const it = (had && Date.now() < (had.until ?? Infinity) && had) || {
+    key: `native-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+    tries: 0,
+  }
+  open.set(what, it)
+  return it
+}
+
+const [looking, setLooking] = createSignal<ReadonlySet<string>>(new Set())
+/** Whether one of these is still looked for: what makes one more each time isn't asked again until then. */
+export const isLooking = (...alone: readonly string[]): boolean => alone.some((x) => looking().has(x))
 
 export type Write = (
   /** What tells this change from another: the same words are the same change. */
@@ -61,25 +77,18 @@ export type Write = (
   match?: string | null,
   query?: JsonObject,
 ) => Promise<unknown>
-const write: Write = async (change, path, body, method = 'POST', match, query) => {
-  try {
-    const answer = answered(
-      await ask(FN.write, {
-        method,
-        path,
-        ...(method === 'GET' ? {} : { idempotency_key: keyOf(change) }),
-        ...(body ? { body } : {}),
-        ...(match ? { if_match: match } : {}),
-        ...(query ? { query } : {}),
-      }),
-    )
-    keys.delete(change)
-    return answer
-  } catch (e) {
-    if (isNo(e)) keys.delete(change)
-    throw e
-  }
-}
+type Sent = Parameters<Write> extends [string, ...infer Rest] ? Rest : never
+const write = async (key: string, ...[path, body, method = 'POST', match, query]: Sent): Promise<unknown> =>
+  answered(
+    await ask(FN.write, {
+      method,
+      path,
+      ...(method === 'GET' ? {} : { idempotency_key: key }),
+      ...(body ? { body } : {}),
+      ...(match ? { if_match: match } : {}),
+      ...(query ? { query } : {}),
+    }),
+  )
 
 // ── What became of it ───────────────────────────────────────────────────────
 
@@ -94,6 +103,10 @@ export const isDone = (came: Came<unknown> | null): boolean => came?.is === 'don
 export interface Change<T> {
   /** One at a time by this, and what `isBusy` is asked. */
   key: string
+  /** Where no `write` says it: what tells it from another. */
+  what?: string
+  /** It makes one more each time it is asked: not again until it is known what became of it, by what `isLooking` is asked. */
+  alone?: string
   /** What it is, after `No answer about`: `going back to #56`. */
   about: string
   /** What is so when it wasn't done, before the reason: `Couldn’t go back to #56`. */
@@ -104,9 +117,11 @@ export interface Change<T> {
   send: (write: Write) => Promise<T>
   /** What is so now. */
   done: (gave: T) => string
+  /** Said after it where another try may have sent something else, and nobody can tell which of them it was. */
+  either?: string
   /** Whether it was done, by a new reading: what it gave, false when it wasn't, null where that can't be told yet. */
   look?: () => Promise<T | false | null>
-  /** From when on a reading without it means that it wasn't done. */
+  /** How long after it was sent a reading without it means that it wasn't done. */
   sure?: number
   /** Where a person sees it, where no reading here can tell. */
   see?: string
@@ -126,15 +141,11 @@ export interface Change<T> {
 
 /** After how long each it is looked at again: soon at first, and then every minute. */
 const LOOKS = [2, 4, 9, 15, 20, 30, 40, 60, 60, 60].map((s) => s * SECOND)
-const SURE = 45 * SECOND
-/** When each was last sent: what became of an earlier try is the newer one's to say. */
-const tries = new Map<string, number>()
-/** Several things may have one key, of which one is changed at a time. */
-const whatOf = (c: Pick<Change<never>, 'key' | 'about'>): string => `${c.key} ${c.about}`
 
 export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
-  once(c.key, async (): Promise<Came<T>> => {
-    const [asked, names] = [Date.now(), [] as string[]]
+  once(c.key, async (): Promise<Came<T> | null> => {
+    if (c.alone && untrack(looking).has(c.alone)) return null
+    let [what, asked] = [c.what ?? c.key, 0]
     const say = (said: string, ok = false) => {
       const text = ok || !c.among ? said : c.among(said)
       if (c.own === 'all') return ok ? text : ended(text)
@@ -146,25 +157,35 @@ export const change = <T>(c: Change<T>): Promise<Came<T> | null> =>
       const moved = await c.moved?.()
       if (moved) return { is: 'refused', error: null, says: say(`${moved}. Nothing was sent.`) }
       sent = true
-      tries.set(whatOf(c), asked)
+      asked = Date.now()
       const gave = await c.send((name, ...rest) => {
-        names.push(name)
-        return write(name, ...rest)
+        what = name
+        return write(openOf(name).key, ...rest)
       })
+      open.delete(what)
       return { is: 'done', gave, says: say(c.done(gave), true) }
     } catch (error) {
       const reason = c.hide && why(error).includes(c.hide) ? 'iii cloud didn’t take it' : why(error)
       if (!sent || c.idle || isNo(error)) {
+        // What never left says nothing of a try before it: that one is still looked for.
+        if (sent && !(isHere(error) && open.get(what)?.tries)) open.delete(what)
         const code = String((error as { code?: unknown } | null)?.code)
         return { is: 'refused', error, says: say(c.refused?.(code, reason) || `${c.not}: ${reason}`) }
       }
-      const open = isSilent(error) ? `No answer about ${c.about}` : `No clear answer about ${c.about}: ${reason}`
+      const lost = isSilent(error) ? `No answer about ${c.about}` : `No clear answer about ${c.about}: ${reason}`
       // What was sent may be a secret: it isn't kept for as long as this is looked at.
       const { send: _, hide: __, ...rest } = c
+      const it = openOf(what)
+      it.look ??= c.look
+      it.tries++
+      it.by = {}
+      it.until = undefined
+      if (!c.look) open.delete(what)
+      if (c.look && c.alone) setLooking((all) => new Set(all).add(c.alone as string))
       return {
         is: 'not_known',
-        says: say(`${open}. It may have gone through${c.look ? '' : `: look at ${c.see} before you try again`}.`),
-        later: c.look ? follow(rest, asked, names) : Promise.resolve(null),
+        says: say(`${lost}. It may have gone through${c.look ? '' : `: look at ${c.see} before you try again`}.`),
+        later: c.look ? follow(rest, it, what, asked) : Promise.resolve(null),
       }
     } finally {
       c.read?.()
@@ -177,23 +198,35 @@ export const ended = (text: string): string => text.replace(/\.?$/, '.')
 /** Reads until it is known what became of it, and says it. */
 async function follow<T>(
   c: Omit<Change<T>, 'send' | 'hide'>,
+  it: Open,
+  what: string,
   asked: number,
-  names: readonly string[],
 ): Promise<Came<T> | null> {
-  const sure = c.sure ?? SURE
-  const over = () => tries.get(whatOf(c)) !== asked
-  for (let i = 0; i < LOOKS.length || Date.now() - asked < sure + MINUTE; i++) {
-    await new Promise<void>((on) => void setTimeout(on, LOOKS[i] ?? MINUTE))
+  const [sure, by] = [asked + (c.sure ?? lasts()), it.by]
+  const over = () => open.get(what) !== it || it.by !== by
+  /** It is asked again just now: what comes of that is known first. */
+  const again = () => untrack(busy).has(c.key)
+  const end = (no = false) => {
+    if (no) it.until = Date.now() + LATE
+    else open.delete(what)
+    setLooking((all) => new Set([...all].filter((x) => x !== c.alone)))
+  }
+  for (let i = 0; i < LOOKS.length || Date.now() < sure + MINUTE; i++) {
+    const [wait, left] = [LOOKS[i] ?? MINUTE, sure - Date.now()]
+    // Once just when it is sure, and not up to a minute later.
+    await new Promise<void>((on) => void setTimeout(on, left > 0 && left < wait ? left : wait))
     if (over()) return null
-    const gave = (await c.look?.().catch(() => null)) ?? null
+    const gave = again() ? null : (((await it.look?.().catch(() => null)) ?? null) as T | false | null)
     if (over()) return null
-    if (gave === null || (gave === false && Date.now() - asked < sure)) continue
-    for (const name of names) keys.delete(name)
+    if (again() || gave === null || (gave === false && Date.now() < sure)) continue
+    end(gave === false)
     c.read?.()
-    const says = gave === false ? `${c.not}: it didn’t go through` : `It went through. ${c.done(gave)}`
+    const did = () => `It went through. ${c.done(gave as T)}${c.either && it.tries > 1 ? `. ${c.either}` : ''}`
+    const says = gave === false ? `${c.not}: it didn’t go through` : did()
     toast(says, gave === false ? 'error' : 'success')
     return gave === false ? { is: 'refused', error: null, says: ended(says) } : { is: 'done', gave, says }
   }
+  end()
   toast(`Still no answer about ${c.about}. Look at it before you try again.`, 'error')
   return null
 }

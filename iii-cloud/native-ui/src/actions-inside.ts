@@ -5,7 +5,7 @@
  */
 
 import { createSignal, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { openUrl, refusalOf, traceOf } from './actions'
+import { EITHER, openUrl, refusalOf, traceOf } from './actions'
 import { type Came, type Change, change, ended, isDone, type Write } from './change'
 import {
   type Deployment,
@@ -18,6 +18,7 @@ import {
   str,
   time,
 } from './model/api'
+import { lasts, VALUE } from './model/became'
 import { type Config, draftMark, fieldsOf, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import {
@@ -72,6 +73,7 @@ export const give = (env: Env, name: string, seen: Seen, what: Give): Promise<bo
   yes(
     changes<unknown>(env, {
       key: setKey(env, name),
+      what: setKey(env, name),
       about: `${name} on ${called(env)}`,
       not: `${called(env)} didn’t get ${name}`,
       hide: what.how === 'typed' ? what.value : undefined,
@@ -89,6 +91,8 @@ export const give = (env: Env, name: string, seen: Seen, what: Give): Promise<bo
         return said
       },
       done: () => `${called(env)} has ${name} now`,
+      either: EITHER,
+      sure: lasts(VALUE),
       look: () => moved(env, name, seen),
     }),
   )
@@ -148,6 +152,7 @@ export const restart = async (env: Env, groups: readonly string[]): Promise<bool
     const trace = g === ENGINE ? traceOf(env, 'engine.restart') : traceOf(env, 'group.restart', `${g} `)
     const came = await changes(env, {
       key: restartKey(env, groups),
+      alone: restartKey(env, [g]),
       about: `restarting ${g}`,
       not: `Couldn’t restart ${g}`,
       moved: async () => {
@@ -437,11 +442,13 @@ export const saveSetting = async (
   if (came?.is === 'not_known') void came.later.then((x) => isDone(x) && keep())
   return isDone(came)
 }
+export const deployKey = (env: Pick<Env, 'id'>): string => `deploy ${env.id}`
 /** The code that serves once more, with what was set since: the version it makes, as `sendAgain` says it. */
 export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: string | null } | null> => {
   const newest = () => readNow(readDeployments, `${envPath(env)}/deployments`)
   const came = await changes(env, {
     key: settingsKey(env),
+    alone: deployKey(env),
     about: `sending #${serves.number}’s commit again`,
     not: `Couldn’t deploy to ${called(env)}`,
     moved: async () => {

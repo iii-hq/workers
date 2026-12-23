@@ -5,7 +5,7 @@
  */
 
 import { createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
-import { type Came, change, isBusy, isDone } from './change'
+import { type Came, change, isBusy, isDone, isLooking } from './change'
 import { thisDevice } from './device'
 import { type Hand, isOpen, type Numbered, type Reach, readFeed, sentSoFar } from './model/agents'
 import {
@@ -27,6 +27,7 @@ import {
   rows,
   str,
 } from './model/api'
+import { HANDOFF, lasts, VALUE } from './model/became'
 import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
 import { asksYes, isSame, type Review, yesTo } from './model/up'
@@ -34,7 +35,7 @@ import { type Back, movedOn, type Ready } from './model/versions'
 import { called, cloneWhy, MINUTE, Refusal, why } from './model/words'
 import { again, againEnv, ask, cloud, envPath, FN, readNow, sure, toast } from './store'
 
-export { isBusy }
+export { isBusy, isLooking }
 
 // ── What a reading shows of a change ────────────────────────────────────────
 
@@ -146,10 +147,13 @@ export const giveKey = (d: Deployment, name: string): string => `give ${d.id} ${
 /** Whether iii cloud has a value under that name now. */
 const isSet = async (env: Env, name: string): Promise<boolean> =>
   (await readNow(readNames, `${envPath(env)}/variables`)).some((v) => v.name === name && v.status === 'set')
+/** What was typed is kept nowhere, so nobody can say whether two tries were the same. */
+export const EITHER = 'It is from one of your tries: give it once more if they weren’t the same'
 /** Gives a secret its value, as the person typed it. Nothing said about it, not even a refusal, repeats the value. */
 export const giveValue = async (env: Env, d: Deployment, name: string, value: string): Promise<boolean> => {
   const came = await change({
     key: giveKey(d, name),
+    what: giveKey(d, name),
     about: `${name}’s value`,
     not: `${name} didn’t get its value`,
     hide: value,
@@ -162,6 +166,8 @@ export const giveValue = async (env: Env, d: Deployment, name: string, value: st
       said?.local === 'no_folder'
         ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
         : `${called(env)} has ${name} now`,
+    either: EITHER,
+    sure: lasts(VALUE),
     look: async (): Promise<Json | false> => (await isSet(env, name)) && {},
     read: () => againEnv(env.id),
   })
@@ -197,6 +203,7 @@ export const sendAgain = async (
       : 'It has what it waited for'
   const came = await change({
     key: sendKey(env),
+    alone: sendKey(env),
     about: `sending #${seen.number} again`,
     not: `Couldn’t send #${seen.number} again`,
     moved: async () => {
@@ -305,6 +312,7 @@ export const sendUp = async (way: Ready, sha: string, review: Review): Promise<s
   const seen = to.latest ?? to.current
   const came = await change({
     key: upKey(way, sha),
+    alone: upKey(way, sha),
     about: `sending it to ${called(to)}`,
     not: 'Couldn’t send it',
     moved: async () => {
@@ -463,6 +471,7 @@ export const hand = async (env: Env, problem: Problem, reach: Reach): Promise<Ha
   let before: ReadonlySet<string> | null = null
   const came = await change<Json>({
     key: handKey(env),
+    what: handKey(env),
     about: 'handing it over',
     not: 'Couldn’t hand it over',
     own: 'all',
@@ -502,6 +511,7 @@ export const hand = async (env: Env, problem: Problem, reach: Reach): Promise<Ha
     },
     done: () =>
       `An agent works on ${called(env)}${reach === 'production' ? '. It prepares the fix, and production stays yours' : ''}`,
+    sure: lasts(HANDOFF),
     look: async () => {
       const was = before
       const mine = was && (await handsNow()).find((h) => !was.has(h.handoff) && h.mine && h.environmentId === env.id)
@@ -553,6 +563,7 @@ const NOW: Record<Reach, string> = {
 /** Production given to one that hadn't it, or once more to one that had: `since`, when that was. */
 const letting = (id: string, since: number | null) => ({
   key: reachKey({ handoff: id }),
+  what: `reach ${id} production`,
   about: 'whether it may act on production',
   done: () => NOW.production,
   own: 'all' as const,
@@ -575,6 +586,7 @@ export const setReach = (h: Hand, reach: Reach): Promise<Came<Json | null> | nul
     ...(reach === 'production'
       ? {}
       : {
+          what: `reach ${h.handoff} ${reach}`,
           about: 'how far it may go',
           done: () => NOW[reach],
           look: async () => (await handsNow()).some((x) => x.handoff === h.handoff && x.reach === reach) && {},
@@ -588,6 +600,7 @@ export const stopAgent = (h: Hand, numbered: Numbered): Promise<boolean> =>
   yes(
     change({
       key: stopKey(h),
+      what: stopKey(h),
       about: 'stopping it',
       not: 'Couldn’t stop it',
       send: () => ask(FN.stop, { id: h.handoff }),
@@ -616,6 +629,7 @@ export const sendAnswer = (h: Hand, question: string, answers: readonly Answer[]
   yes(
     change({
       key: answerKey(h),
+      what: `${answerKey(h)} ${question}`,
       about: 'your answer',
       not: 'Your answer didn’t get there',
       send: () =>
@@ -658,6 +672,7 @@ export interface Brought {
 export const clone = (project: Pick<Project, 'id'>, repository: string, path: string): Promise<Came<Brought> | null> =>
   change<Brought>({
     key: `clone ${project.id}`,
+    what: `clone ${project.id}`,
     about: `the code of ${repository}`,
     not: 'It didn’t come',
     own: 'all',
