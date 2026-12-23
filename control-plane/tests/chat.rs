@@ -3680,6 +3680,21 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     .await
     .expect("two wait");
     let commits = two.iter().find(|i| i["id"] != next["id"]).unwrap();
+    // From iii cloud, the one the person pressed: with no word of which, or one that is gone, none.
+    let id = &next["activity_id"];
+    let press = |handoff: Option<&str>| {
+        let mut order = json!({ "activity_id": id, "environment_id": PRODUCTION });
+        if let Some(handoff) = handoff {
+            order["handoff_id"] = json!(handoff);
+        }
+        w.chat("deploy_fix", order)
+    };
+    linked.deploy.lock().unwrap().asked.clear();
+    let answer = press(None).await.1;
+    assert_eq!(reason(&answer), "invalid_input", "{answer}");
+    let answer = press(Some("h9")).await.1;
+    assert_eq!(reason(&answer), "not_ready", "{answer}");
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
     linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
     let answer = json!({ "item_id": commits["id"], "action_id": "deploy" });
     let answer = call(&w.person, "control-plane::attention::respond", answer).await;
@@ -3687,6 +3702,12 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);
+    // Pressed again, what went up does not go twice, nor does the other in its place.
+    assert_eq!(press(Some("h2")).await.1["status"], "completed");
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
+    assert_eq!(press(Some("h1")).await.1["status"], "completed");
+    let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
+    assert_eq!(sent["handoff_id"], "h1", "{sent}");
 }
 
 impl Rig {

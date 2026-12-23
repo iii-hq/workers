@@ -437,8 +437,9 @@ The control plane takes it out before the provider sees the input, refuses it wi
 not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
 the sealed set (`fixes`, by activity, for 14 days), never in the clear. The agent stops when the fix is ready; the
-chat's `deploy_fix {activity_id, environment_id?}` puts it live, needs the chat and `remote_commands`, and is one
-deploy however many times it is asked for. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
+chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
+is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one
+got ready in its place. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
 says how it went (`sending`, `sent`, `refused` with a code).
 
 One agent works on an environment at a time, and the fixes asked for meanwhile wait in a queue. Such an entry has
@@ -448,6 +449,12 @@ is not of the entry. `waits_for.draft` is there when that agent has not begun: i
 and the queue waits for the person to send it. Of a conversation, the last ten entries are told and every one that waits. The chat's
 `cancel_fix {handoff_id}`, with the permissions of `deploy_fix`, takes one out of the queue; one that began is refused
 with `not_waiting` and its agent goes on.
+
+A fix that is ready stays `ready`, with its press and its item in Needs you, while the next one of the queue works over
+it. When that one is ready too, it has `carries` (the ids of the entries that go up with it, none that is live already),
+and the earlier entry is `stopped`, `why: replaced`, with `goes_with`: one press for both. It has its press back when the
+next one works again, stops or fails. The deployment of one fix of this machine never closes the item of another as
+"Live again".
 
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words

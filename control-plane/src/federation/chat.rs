@@ -1281,8 +1281,17 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
         return Done::refused(activity, "project_not_shared");
     }
     let by = authority(&asked.key.id, "respond");
-    let environment = asked.request["environment_id"].as_str();
-    match crate::attention::put_live(ctx, activity, environment, None, &by).await {
+    let mut environment = asked.request["environment_id"].as_str().map(str::to_owned);
+    let mut about = None;
+    // The one the person pressed, and no other that got ready meanwhile.
+    if let Some(handoff) = asked.request["handoff_id"].as_str() {
+        let Some(place) = super::fixes::place_of(ctx, activity, handoff) else {
+            return Done::refused(activity, "not_ready");
+        };
+        (environment, about) = (Some(place.0), Some(place.1));
+    }
+    let (environment, about) = (environment.as_deref(), about.as_deref());
+    match crate::attention::put_live(ctx, activity, environment, about, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
     }

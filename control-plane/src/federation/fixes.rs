@@ -279,6 +279,10 @@ pub struct Told {
     pub worker: Option<String>,
     /// Absent when nothing is before it, and from a worker that does not say it.
     pub waits_for: Option<WaitsFor>,
+    /// The ready fix that takes this one along. It comes with `stopped` and `replaced`.
+    pub goes_with: Option<String>,
+    /// The fixes that go up with this one, when it is ready.
+    pub carries: Vec<String>,
 }
 
 /// What is kept of a fix in `fixes.last`.
@@ -297,6 +301,8 @@ struct Last {
     cause: Option<String>,
     worker: Option<String>,
     waits_for: Option<WaitsFor>,
+    goes_with: Option<String>,
+    carries: Vec<String>,
     deploy: Option<Deploy>,
 }
 
@@ -343,6 +349,14 @@ fn open_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     )?
     .query_map([], row)?
     .collect()
+}
+
+/// Whether a fix is live, or was put aside.
+fn is_closed(conn: &Connection, handoff: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT 1 FROM fixes WHERE closed_at IS NOT NULL AND json_extract(last, '$.handoff_id') = ?1",
+    )?
+    .exists([handoff])
 }
 
 /// Writes a fix that is in hand: one that was closed and is asked for again is open again.
@@ -429,6 +443,9 @@ pub(super) fn keep(
         let still = |b: &Last| {
             fix.state == "ready" && (&b.checked_at, &b.commit) == (&fix.checked_at, &fix.commit)
         };
+        // What went up already does not go again, whoever put it there.
+        let mut carries = fix.carries.clone();
+        carries.retain(|id| !is_closed(conn, id).unwrap_or_default());
         let last = Last {
             handoff_id: fix.handoff_id.clone(),
             state: fix.state.clone(),
@@ -448,6 +465,8 @@ pub(super) fn keep(
                 .clone()
                 .or_else(|| before.and_then(|b| b.last.worker.clone())),
             waits_for: fix.waits_for.clone().map(WaitsFor::known),
+            goes_with: fix.goes_with.clone(),
+            carries,
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -458,13 +477,7 @@ pub(super) fn keep(
             Some(b) if b.activity == activity => set_last(conn, b, &last, None)?,
             _ => {
                 // The worker still has one in hand that is live or put aside here.
-                let over = conn
-                    .prepare_cached(
-                        "SELECT 1 FROM fixes WHERE closed_at IS NOT NULL
-                          AND json_extract(last, '$.handoff_id') = ?1",
-                    )?
-                    .exists([&fix.handoff_id])?;
-                if over {
+                if is_closed(conn, &fix.handoff_id)? {
                     continue;
                 }
                 if let Some(b) = before {
@@ -514,6 +527,7 @@ pub(super) fn keep(
             // Another one took its place in that environment.
             (last.state, last.why) = ("stopped".into(), Some("replaced".into()));
             last.waits_for = None;
+            last.carries.clear();
         }
         if last != row.last {
             set_last(conn, &row, &last, closed)?;
@@ -563,6 +577,12 @@ pub(super) struct Entry {
     /// While it is in the queue behind another agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     waits_for: Option<WaitsFor>,
+    /// The ready fix that takes it along: this one has no press of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_with: Option<String>,
+    /// The fixes that its press puts live with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    carries: Vec<String>,
     /// Absent until the person asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
@@ -629,6 +649,8 @@ pub(super) fn shown(
             risk: last.risk,
             worker: last.worker,
             waits_for: last.waits_for,
+            goes_with: last.goes_with,
+            carries: last.carries,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
         });
     }
@@ -645,6 +667,22 @@ pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<String> {
                 "SELECT activity_id FROM fixes WHERE json_extract(last, '$.handoff_id') = ?1",
                 [handoff],
                 |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+}
+
+/// The environment and the `about` of a fix of this conversation: with them, a deploy is of that one only.
+pub(super) fn place_of(ctx: &Ctx, activity: &str, handoff: &str) -> Option<(String, String)> {
+    ctx.store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT environment_id, about FROM fixes
+                  WHERE activity_id = ?1 AND json_extract(last, '$.handoff_id') = ?2",
+                [activity, handoff],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
@@ -1094,6 +1132,77 @@ mod tests {
             .unwrap();
     }
 
+    /// D-120: the ready one stays as it was while the next one works, then says with which it goes.
+    #[test]
+    fn a_ready_fix_says_what_goes_with_it() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let of = |handoff: &str, about: &str, state: &str, commit: &str| Told {
+                    deployment_id: Some(about.into()),
+                    about: about.into(),
+                    commit: Some(commit.into()),
+                    ..told(handoff, "s1", state)
+                };
+                let said = |c: &Connection, handoff: &str| {
+                    let all = all(c)["s1"].clone();
+                    let mut all = all.as_array().unwrap().iter();
+                    all.find(|f| f["handoff_id"] == handoff).unwrap().clone()
+                };
+                let (first, next) = (
+                    of("h1", "d41", "ready", "a"),
+                    of("h2", "d42", "working", ""),
+                );
+                keep(c, &[first.clone(), next.clone()], &none, now)?;
+                assert_eq!(said(c, "h1")["state"], "ready");
+                let quiet = said(c, "h2");
+                assert_eq!((quiet.get("goes_with"), quiet.get("carries")), (None, None));
+
+                let along = Told {
+                    why: Some("replaced".into()),
+                    goes_with: Some("h2".into()),
+                    commit: None,
+                    ..of("h1", "d41", "stopped", "")
+                };
+                let both = Told {
+                    carries: vec!["h1".into()],
+                    ..of("h2", "d42", "ready", "b")
+                };
+                keep(c, &[along.clone(), both.clone()], &none, now)?;
+                let one = said(c, "h1");
+                assert_eq!(
+                    (
+                        &one["state"],
+                        &one["why"],
+                        &one["goes_with"],
+                        one.get("carries")
+                    ),
+                    (&json!("stopped"), &json!("replaced"), &json!("h2"), None)
+                );
+                assert_eq!(said(c, "h2")["carries"], json!(["h1"]));
+
+                // The next one works again: each is as it was, and the earlier one goes up by itself.
+                keep(c, &[first.clone(), next], &none, now)?;
+                let one = said(c, "h1");
+                assert_eq!(
+                    (&one["state"], one.get("goes_with")),
+                    (&json!("ready"), None)
+                );
+                let mut live = live_with("a");
+                keep(c, &[first, of("h2", "d42", "working", "")], &live, now)?;
+                assert_eq!(said(c, "h1")["deploy"]["state"], "sent");
+                // Merged on GitHub, which the worker did not hear of: it does not go up twice.
+                keep(c, &[along, both], &live, now)?;
+                assert_eq!(said(c, "h2").get("carries"), None);
+                live.clear();
+                keep(c, &[], &live, now + 1)?;
+                assert_eq!(said(c, "h2")["state"], "stopped");
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn the_list_of_a_conversation_is_cut_and_its_queue_never_is() {
         store()
@@ -1239,6 +1348,8 @@ mod tests {
                 about: entry["about"].as_str().map(str::to_owned),
                 worker: None,
                 waits_for: None,
+                goes_with: None,
+                carries: vec![],
                 state: "ready".into(),
                 why: None,
                 files: 0,
