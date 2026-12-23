@@ -12,9 +12,9 @@ import type {
 } from './use-onboarding'
 
 const fetchProviders = vi.hoisted(() => vi.fn(async () => []))
-const automatic = vi.hoisted(() => vi.fn(async () => false))
+const readSetting = vi.hoisted(() => vi.fn(async () => 'disabled'))
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: automatic,
+  readRegistrySearch: readSetting,
 }))
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: fetchProviders,
@@ -196,15 +196,15 @@ describe('ModelsStep choices', () => {
     expect(container.textContent).toContain('Registry search is off')
     const once = button(/Search registry once/)
     once.focus()
-    let finish!: (enabled: boolean) => void
-    automatic.mockReturnValueOnce(
-      new Promise<boolean>((resolve) => {
+    let finish!: (setting: 'automatic') => void
+    readSetting.mockReturnValueOnce(
+      new Promise<'automatic'>((resolve) => {
         finish = resolve
       }),
     )
     await scan()
     expect(document.activeElement).toBe(once)
-    await act(async () => finish(true))
+    await act(async () => finish('automatic'))
     expect(fetchProviders).toHaveBeenCalledTimes(1)
     expect(container.textContent).not.toContain('Registry search is off')
   })

@@ -116,7 +116,7 @@ export function ProviderChooser({
   useEffect(() => {
     if (lastScan.current === snapshot) return
     lastScan.current = snapshot
-    if (registry.manual && !registry.error && !registry.searching)
+    if (registry.manualReason && !registry.error && !registry.searching)
       registry.recheck()
   }, [snapshot, registry])
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map())
@@ -472,8 +472,9 @@ export function ProviderChooser({
             </div>
           </Section>
 
-          {registry.manual || registry.error || registry.searching ? (
+          {registry.manualReason || registry.error || registry.searching ? (
             <RegistrySearch
+              reason={registry.manualReason}
               trigger={registry.trigger}
               searchOnce={registry.searchOnce}
               failed={registry.error}

@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { automaticRegistrySearch } from '@/lib/registry-search'
+import { readRegistrySearch } from '@/lib/registry-search'
 import { AddProviderPanel } from './AddProviderPanel'
 
 ;(
@@ -13,7 +13,7 @@ const { fetchRegistry } = vi.hoisted(() => ({
   fetchRegistry: vi.fn<() => Promise<unknown>>(),
 }))
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: vi.fn(async () => true),
+  readRegistrySearch: vi.fn(async () => 'automatic'),
 }))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
@@ -22,7 +22,7 @@ vi.mock('@/lib/workers-registry', async (importOriginal) => ({
 
 describe('AddProviderPanel search results', () => {
   it('does not send a search while typing with automatic search off', async () => {
-    vi.mocked(automaticRegistrySearch).mockResolvedValueOnce(false)
+    vi.mocked(readRegistrySearch).mockResolvedValueOnce('disabled')
     fetchRegistry.mockClear().mockResolvedValueOnce([])
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)

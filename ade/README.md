@@ -306,8 +306,10 @@ proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 The command palette, Add a provider and model setup follow **Include installable
 workers** in the Directory settings (`registry_search`, on by default). Turn it
 off to keep these views from fetching the public provider list automatically.
-If the Directory is missing, ambiguous or unreadable, discovery also waits for
-a click. Installed providers and local setup choices remain available.
+If ADE cannot find a single Directory, read its settings or interpret the
+switch, it explains why and waits for a click. Check that III Directory is
+running, that it has a single configuration and that `registry_search` is a
+boolean when set. Installed providers and local setup choices remain available.
 
 **Search registry once** fetches the provider list for this view without changing
 the setting. The browser contacts `api.workers.iii.dev` directly, including the

@@ -7,7 +7,10 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { automaticRegistrySearch } from '@/lib/registry-search'
+import {
+  type ManualSearchReason,
+  readRegistrySearch,
+} from '@/lib/registry-search'
 import {
   fetchRegistryProviders,
   type RegistryWorker,
@@ -16,14 +19,14 @@ import {
 type Registry = {
   workers: RegistryWorker[] | null
   error: boolean
-  manual: boolean
+  manualReason: ManualSearchReason | null
   searching: boolean
 }
 
 const loading: Registry = {
   workers: null,
   error: false,
-  manual: false,
+  manualReason: null,
   searching: false,
 }
 
@@ -57,18 +60,18 @@ export function useRegistryProviders({
       const { signal } = controller
       if (mode === 'automatic') {
         // Keep the focused button in place while onboarding rechecks the setting.
-        const enabled = await automaticRegistrySearch()
+        const setting = await readRegistrySearch()
         if (signal.aborted) return
-        if (!enabled) {
+        if (setting !== 'automatic') {
           cached.current = null
-          setRegistry({ ...loading, manual: true })
+          setRegistry({ ...loading, manualReason: setting })
           return
         }
       }
       // Keep the same button through the request, including a failed retry.
       setRegistry((previous) => ({
         ...previous,
-        searching: mode !== 'automatic' || previous.manual,
+        searching: mode !== 'automatic' || previous.manualReason !== null,
       }))
       try {
         const workers =
@@ -85,7 +88,12 @@ export function useRegistryProviders({
         setRegistry({ ...loading, workers })
       } catch {
         if (!signal.aborted)
-          setRegistry({ ...loading, workers: [], error: true, manual })
+          setRegistry((previous) => ({
+            ...loading,
+            workers: [],
+            error: true,
+            manualReason: manual ? previous.manualReason : null,
+          }))
       }
     },
     [cache, onManualResult],
@@ -104,7 +112,7 @@ export function useRegistryProviders({
     result: announce ? (
       <RegistryResult empty={!registry.workers?.length} />
     ) : null,
-    searchOnce: () => void load(registry.manual ? 'once' : 'retry'),
+    searchOnce: () => void load(registry.manualReason ? 'once' : 'retry'),
     recheck: () => void load('automatic'),
   }
 }
@@ -133,13 +141,28 @@ function RegistryResult({ empty }: { empty: boolean }) {
   )
 }
 
+const messages: Record<ManualSearchReason, string> = {
+  disabled: 'Registry search is off.',
+  missing: 'No Directory settings found. Check that III Directory is running.',
+  ambiguous:
+    'Multiple Directory configurations found. Check for duplicates in Settings.',
+  invalid:
+    'Invalid Directory setting. Turn “Include installable workers” on or off in Settings.',
+  timeout:
+    'Directory settings timed out. Check the engine connection and reopen this view.',
+  unreadable:
+    'Could not read Directory settings. Check the engine connection and reopen this view.',
+}
+
 export function RegistrySearch({
+  reason,
   trigger,
   searchOnce,
   failed,
   disabled,
   searching,
 }: {
+  reason: ManualSearchReason | null
   trigger?: Ref<HTMLButtonElement>
   searchOnce: () => void
   failed: boolean
@@ -153,7 +176,7 @@ export function RegistrySearch({
           ? 'Searching the registry…'
           : failed
             ? 'The workers registry is unreachable.'
-            : 'Registry search is off.'}
+            : reason && messages[reason]}
       </span>
       <Button
         ref={trigger}

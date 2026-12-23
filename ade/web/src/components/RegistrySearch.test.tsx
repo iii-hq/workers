@@ -8,7 +8,7 @@ const { read, fetchProviders } = vi.hoisted(() => ({
   read: vi.fn(),
   fetchProviders: vi.fn(),
 }))
-vi.mock('@/lib/registry-search', () => ({ automaticRegistrySearch: read }))
+vi.mock('@/lib/registry-search', () => ({ readRegistrySearch: read }))
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: fetchProviders,
 }))
@@ -19,9 +19,10 @@ vi.mock('@/lib/workers-registry', () => ({
 function View({ open }: { open: boolean }) {
   const registry = useRegistryProviders({ active: open, cache: true })
   if (!open) return null
-  if (registry.manual || registry.error)
+  if (registry.manualReason || registry.error)
     return (
       <RegistrySearch
+        reason={registry.manualReason}
         failed={registry.error}
         searchOnce={registry.searchOnce}
       />
@@ -34,7 +35,7 @@ describe('provider registry searches', () => {
   beforeEach(() => {
     host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
-    read.mockReset().mockResolvedValue(false)
+    read.mockReset().mockResolvedValue('disabled')
     fetchProviders.mockReset().mockResolvedValue([{ name: 'provider-local' }])
   })
   afterEach(() => {
@@ -60,28 +61,48 @@ describe('provider registry searches', () => {
     expect(host.textContent).toContain('Registry search is off')
     expect(fetchProviders).toHaveBeenCalledTimes(1)
   })
+  it.each([
+    ['missing', 'No Directory settings found', 'running'],
+    ['ambiguous', 'Multiple Directory configurations', 'duplicates'],
+    ['unreadable', 'Could not read Directory settings', 'connection'],
+    ['timeout', 'Directory settings timed out', 'reopen'],
+    ['invalid', 'Invalid Directory setting', 'Include installable workers'],
+  ])(
+    'explains %s and waits for a deliberate search',
+    async (reason, problem, fix) => {
+      read.mockResolvedValue(reason)
+      await show(true)
+      expect(host.textContent).toContain(problem)
+      expect(host.textContent).toContain(fix)
+      expect(host.textContent).not.toContain('Registry search is off')
+      expect(fetchProviders).not.toHaveBeenCalled()
+      await act(async () => host.querySelector('button')?.click())
+      expect(fetchProviders).toHaveBeenCalledTimes(1)
+      expect(host.textContent).toContain('provider-local')
+    },
+  )
   it('checks the switch before reusing an automatic result', async () => {
-    read.mockResolvedValue(true)
+    read.mockResolvedValue('automatic')
     await show(true)
     await show(false)
     await show(true)
     expect(fetchProviders).toHaveBeenCalledTimes(1)
     await show(false)
-    read.mockResolvedValue(false)
+    read.mockResolvedValue('disabled')
     await show(true)
     expect(host.textContent).toContain('Registry search is off')
     expect(host.textContent).not.toContain('provider-local')
   })
   it('never fetches on a late answer after close', async () => {
-    let allow!: (enabled: boolean) => void
+    let allow!: (mode: 'automatic') => void
     read.mockReturnValue(
-      new Promise<boolean>((resolve) => {
+      new Promise<'automatic'>((resolve) => {
         allow = resolve
       }),
     )
     await show(true)
     await show(false)
-    await act(async () => allow(true))
+    await act(async () => allow('automatic'))
     expect(fetchProviders).not.toHaveBeenCalled()
   })
   it('a failed manual search does not arm another request', async () => {

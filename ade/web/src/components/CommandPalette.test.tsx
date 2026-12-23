@@ -60,6 +60,7 @@ describe('CommandPalette row tags', () => {
           readInventory={readInventory}
           registryNotice={
             <RegistrySearch
+              reason="missing"
               failed={false}
               searchOnce={() => {
                 clicked = true
@@ -84,6 +85,7 @@ describe('CommandPalette row tags', () => {
       )
     })
     const button = document.activeElement as HTMLButtonElement
+    expect(document.body.textContent).toContain('No Directory settings found')
     expect(button.textContent).toBe('Search registry once')
     act(() => button.click())
     expect(clicked).toBe(true)

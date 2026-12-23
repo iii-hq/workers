@@ -6,9 +6,9 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { PinnedModel } from '@/lib/pinned-models'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
-const automatic = vi.hoisted(() => vi.fn(async () => true))
+const readSetting = vi.hoisted(() => vi.fn(async () => 'automatic'))
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: automatic,
+  readRegistrySearch: readSetting,
 }))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
@@ -139,7 +139,7 @@ describe('ModelLibraryDialog', () => {
   })
 
   it('keeps a deliberate lookup when the model query is cleared and retyped', async () => {
-    automatic.mockResolvedValue(false)
+    readSetting.mockResolvedValue('disabled')
     const view = render([])
     try {
       search('deep')
@@ -156,7 +156,7 @@ describe('ModelLibraryDialog', () => {
       ).not.toBeNull()
     } finally {
       view.cleanup()
-      automatic.mockResolvedValue(true)
+      readSetting.mockResolvedValue('automatic')
     }
   })
 

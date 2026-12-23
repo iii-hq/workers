@@ -7,7 +7,7 @@ import { ModelsStep } from './ModelsStep'
 import type { MachineSnapshot, OnboardingController } from './use-onboarding'
 
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: async () => false,
+  readRegistrySearch: async () => 'disabled',
 }))
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: () => Promise.resolve([]),

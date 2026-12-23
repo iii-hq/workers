@@ -448,10 +448,11 @@ export function AddProviderPanel({
     </ul>
   )
 
-  if (registry.manual) {
+  if (registry.manualReason) {
     return (
       <div className={cn('min-w-0', searchMode && 'col-span-full', className)}>
         <RegistrySearch
+          reason={registry.manualReason}
           trigger={registry.trigger}
           searching={registry.searching}
           searchOnce={registry.searchOnce}
