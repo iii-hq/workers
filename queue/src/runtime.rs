@@ -15,6 +15,7 @@ use tracing::Instrument;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, Stage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
+use crate::functions::{PublishAck, PublishInput, not_a_topic};
 use crate::insiders::{Asked, Missed};
 use crate::subscribers::{Invoker, Subscribers};
 use crate::tries::{self, Delivery};
@@ -387,6 +388,18 @@ impl FunctionQueueRuntime {
         Ok(EnqueueOutput {
             message_receipt_id: input.message_receipt_id,
         })
+    }
+
+    /// `queue::publish`: to a topic, never to the name of a queue that is
+    /// defined, whoever else listens to it. Waits for a definition that is
+    /// being made, as [`Self::enqueue`] does.
+    pub async fn publish(&self, input: PublishInput) -> Result<Option<PublishAck>, Error> {
+        let _guard = self.apply_lock.read().await;
+        let config = self.config.read().await.clone();
+        if config.queue_configs.contains_key(&input.topic) {
+            return Err(not_a_topic(&input.topic));
+        }
+        crate::functions::publish(self.adapter.clone(), input).await
     }
 
     /// Apply an authoritative configuration snapshot. When `replacement` is
@@ -2002,6 +2015,46 @@ mod tests {
             Some("iii.session.id=s1,iii.function.id=harness%3A%3Aturn")
         );
         assert_eq!(published[0].6.as_deref(), Some("my-harness-ns"));
+    }
+
+    /// `queue::publish` is for topics: a queue that is defined is refused on
+    /// every transport, also while the adapter says that somebody listens.
+    #[tokio::test]
+    async fn publish_refuses_the_name_of_a_defined_queue() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let mut config = QueueConfig::default();
+        config
+            .queue_configs
+            .insert("emails".to_string(), FunctionQueueConfig::default());
+        let runtime = FunctionQueueRuntime::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            Arc::new(SwappableAdapter::new(adapter, "recording")),
+            Arc::new(TimingInvoker::default()),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+            Arc::new(tokio::sync::RwLock::new(())),
+        );
+        let send = |topic: &str| {
+            let (runtime, topic) = (runtime.clone(), topic.to_string());
+            async move {
+                let data = json!({"to": "x"});
+                runtime.publish(PublishInput { topic, data }).await
+            }
+        };
+        let refused = send("emails").await.unwrap_err().to_string();
+        assert!(refused.contains("not a topic"), "{refused}");
+        assert!(send("orders.created").await.is_ok());
+
+        // One that is being defined is waited for, not raced.
+        let defining = runtime.apply_lock.clone().write_owned().await;
+        let waiting = tokio::spawn(send("orders.created"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        let mut next = (**runtime.config.read().await).clone();
+        next.queue_configs
+            .insert("orders.created".to_string(), FunctionQueueConfig::default());
+        *runtime.config.write().await = Arc::new(next);
+        drop(defining);
+        assert!(waiting.await.unwrap().is_err());
     }
 
     #[test]

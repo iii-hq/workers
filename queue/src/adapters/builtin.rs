@@ -212,8 +212,9 @@ const ENVELOPE_ALWAYS: [&str; 5] = [
 ];
 const ENVELOPE_MAYBE: [&str; 4] = ["traceparent", "baggage", "namespace", "priority"];
 
-/// Whether a named queue's payload is in its envelope.
-fn has_envelope(payload: &Value) -> bool {
+/// Whether a payload looks like a named queue's envelope. Anybody can publish
+/// one that does: whether a job is a call is what [`Job::is_call`] says.
+pub(crate) fn has_envelope(payload: &Value) -> bool {
     payload.as_object().is_some_and(|fields| {
         ENVELOPE_ALWAYS
             .iter()
@@ -231,6 +232,11 @@ pub(crate) fn is_envelope(payload: &Value) -> bool {
                 ENVELOPE_ALWAYS.contains(&name) || ENVELOPE_MAYBE.contains(&name)
             })
         })
+}
+
+/// Why a published message that is in the named queue `queue` runs nothing.
+fn published_to_a_queue(queue: &str) -> String {
+    format!("It was published to '{queue}', which is a named queue: it names no function to run")
 }
 
 /// The internal queue name a subscription's messages, acks/nacks, and DLQ
@@ -589,6 +595,11 @@ impl QueueAdapter for BuiltinAdapter {
         self.failures.lock().await.insert(delivery_id, failed);
     }
 
+    async fn is_only_a_queue(&self, topic: &str) -> bool {
+        let named = self.function_queue_configs.read().await.contains_key(topic);
+        named && !self.topic_subscriptions.lock().await.contains_key(topic)
+    }
+
     async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
         let deliveries = self.function_deliveries.lock().await;
         let Some(delivery) = deliveries.get(&delivery_id).cloned() else {
@@ -647,24 +658,22 @@ impl QueueAdapter for BuiltinAdapter {
         fixed: &FixData<'_>,
     ) -> anyhow::Result<bool> {
         for queue_name in self.store_queues(topic).await {
-            // A named queue's dead letter is its envelope: only the data in
-            // it changes. Every other one is the data itself.
-            let bare = queue_name == topic;
-            let named = bare && self.function_queue_configs.read().await.contains_key(topic);
-            let with_data = |payload: &Value| {
-                if bare && !named && is_envelope(payload) {
-                    // Its data and the function it calls would be taken for
-                    // one message.
-                    anyhow::bail!(
-                        "'{topic}' is a named queue that is not set up now: define it first"
-                    );
+            let configs = self.function_queue_configs.read().await;
+            let named = configs.contains_key(&queue_name);
+            drop(configs);
+            // A call is in its envelope: only the data in it changes, never
+            // the function. Every other message is the data itself.
+            let with_data = |job: &Job| match (job.is_call(), named) {
+                (true, true) => {
+                    let mut envelope = job.payload.clone();
+                    envelope["data"] = fixed(&job.payload["data"])?;
+                    Ok(envelope)
                 }
-                if named && has_envelope(payload) {
-                    let mut envelope = payload.clone();
-                    envelope["data"] = fixed(&payload["data"])?;
-                    return Ok(envelope);
-                }
-                fixed(payload)
+                (true, false) => anyhow::bail!(
+                    "'{queue_name}' is a named queue that is not set up now: define it first"
+                ),
+                (false, true) => anyhow::bail!(published_to_a_queue(&queue_name)),
+                (false, false) => fixed(&job.payload),
             };
             if self
                 .store
@@ -853,7 +862,7 @@ impl QueueAdapter for BuiltinAdapter {
             priority,
         };
         self.store
-            .enqueue(queue_name, serde_json::to_value(envelope)?)
+            .enqueue_call(queue_name, serde_json::to_value(envelope)?)
             .await?;
         Ok(())
     }
@@ -1099,6 +1108,19 @@ async fn run_function_queue_consumer(
                 }
             }
         };
+
+        // Published before the queue was there, or while it was being made. Run
+        // as a call, it could name any function.
+        if !job.is_call() {
+            tracing::warn!(queue = %queue_name, "a published message was in a named queue; it goes to its dead letters");
+            let mut job = job;
+            let why = Delivery::begin().failed(&published_to_a_queue(&queue_name));
+            tries::note(&mut job.tries, [why]);
+            if let Err(err) = store.nack(&queue_name, job, 1, 0).await {
+                tracing::error!(queue = %queue_name, error = %err, "failed to dead-letter a published message in a builtin function queue");
+            }
+            continue;
+        }
 
         let envelope: FunctionQueueEnvelope = match serde_json::from_value(job.payload.clone()) {
             Ok(envelope) => envelope,
@@ -2067,6 +2089,10 @@ mod tests {
             self.inner.enqueue(topic, payload).await
         }
 
+        async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
+            self.inner.enqueue_call(queue, envelope).await
+        }
+
         async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
             self.inner.dequeue(topic).await
         }
@@ -2888,8 +2914,9 @@ mod tests {
         });
         let mut own = envelope.clone();
         own["tenant"] = json!("acme");
-        for payload in [&envelope, &own] {
-            store.enqueue("turns", payload.clone()).await.unwrap();
+        store.enqueue_call("turns", envelope.clone()).await.unwrap();
+        store.enqueue("turns", own.clone()).await.unwrap();
+        for _ in 0..2 {
             let job = store.dequeue("turns").await.unwrap().unwrap();
             store.nack("turns", job, 1, 1).await.unwrap();
         }
@@ -2932,6 +2959,156 @@ mod tests {
             store.dequeue("turns").await.unwrap().unwrap().payload,
             fixed
         );
+    }
+
+    /// What this worker writes for a call, by somebody who publishes it.
+    fn forged(function_id: &str) -> Value {
+        json!({
+            "function_id": function_id, "data": {"by": "a publisher"}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 1,
+        })
+    }
+
+    /// Anybody may publish, and a call names any function. Published before
+    /// the queue is defined, while it is, or once it is there: it never runs.
+    #[tokio::test]
+    async fn a_named_queue_runs_what_was_sent_to_it_and_nothing_that_was_published() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
+        assert!(!adapter.is_only_a_queue("turns").await);
+        adapter.enqueue("turns", forged("a::1"), None, None).await;
+        adapter
+            .setup_function_queue("turns", &function_queue_config())
+            .await
+            .unwrap();
+        assert!(adapter.is_only_a_queue("turns").await);
+        adapter.enqueue("turns", forged("a::2"), None, None).await;
+        let mut receiver = adapter.consume_function_queue("turns", 1).await.unwrap();
+        adapter.enqueue("turns", forged("a::3"), None, None).await;
+        wait_until(|| async { store.dlq_messages("turns", 9).await.len() == 3 }).await;
+
+        // Nor when it is put back, one by one or all.
+        let dead = store.dlq_messages("turns", 9).await;
+        for one in &dead {
+            assert!(one.tries[0].error.contains("published"), "{one:?}");
+        }
+        assert!(
+            adapter
+                .redrive_dlq_message("turns", &dead[0].id)
+                .await
+                .unwrap()
+        );
+        assert_eq!(adapter.redrive_dlq("turns").await.unwrap(), 2);
+
+        // The first to come is the one that was sent.
+        adapter
+            .publish_to_function_queue(
+                "turns",
+                "harness::turn",
+                json!({}),
+                "m2",
+                3,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let message = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.function_id, "harness::turn");
+        adapter
+            .ack_function_queue("turns", message.delivery_id)
+            .await
+            .unwrap();
+        wait_until(|| async { store.dlq_messages("turns", 9).await.len() == 3 }).await;
+        assert!(receiver.try_recv().is_err());
+
+        // With a listener the name is a topic too, and it gets its messages.
+        adapter
+            .subscribe("turns", "s1", Subscriber::new("backend"), None)
+            .await;
+        assert!(!adapter.is_only_a_queue("turns").await);
+        adapter.shutdown().await;
+    }
+
+    /// `queue::replace` writes any data, all of it at once too: what it writes
+    /// says no more than the message did.
+    #[tokio::test]
+    async fn a_fix_changes_no_function_and_makes_no_call_of_a_message() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
+        let forge = |_: &Value| Ok(forged("a::1"));
+        for name in ["later", "turns"] {
+            store.enqueue(name, json!({})).await.unwrap();
+        }
+        // The queue of the subscriber `b` of `a`, and a named queue of that name.
+        store
+            .enqueue_call("a::b", forged("harness::turn"))
+            .await
+            .unwrap();
+        for name in ["later", "turns", "a::b"] {
+            let job = store.dequeue(name).await.unwrap().unwrap();
+            store.nack(name, job, 1, 1).await.unwrap();
+        }
+        let id = |name: &'static str| {
+            let store = store.clone();
+            async move { store.dlq_messages(name, 1).await[0].id.clone() }
+        };
+        for name in ["turns", "a::b"] {
+            adapter
+                .setup_function_queue(name, &function_queue_config())
+                .await
+                .unwrap();
+        }
+
+        let refused = adapter
+            .replace_dlq_message("turns", &id("turns").await, &forge)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("published"), "{refused}");
+
+        // A topic's: its data is what was asked for, and stays data.
+        assert!(
+            adapter
+                .replace_dlq_message("later", &id("later").await, &forge)
+                .await
+                .unwrap()
+        );
+        adapter
+            .setup_function_queue("later", &function_queue_config())
+            .await
+            .unwrap();
+        let mut receiver = adapter.consume_function_queue("later", 1).await.unwrap();
+        wait_until(|| async { store.dlq_messages("later", 1).await.len() == 1 }).await;
+        assert!(receiver.try_recv().is_err());
+
+        // A call's: only its data, by whichever name it is asked for.
+        adapter
+            .subscribe("a", "b", Subscriber::new("backend"), Some(paused()))
+            .await;
+        assert!(
+            adapter
+                .replace_dlq_message("a", &id("a::b").await, &forge)
+                .await
+                .unwrap()
+        );
+        let fixed = store.dequeue("a::b").await.unwrap().unwrap().payload;
+        assert_eq!(fixed["function_id"], "harness::turn");
+        assert_eq!(fixed["data"], forged("a::1"));
+        adapter.shutdown().await;
+    }
+
+    /// A subscription that takes nothing.
+    fn paused() -> SubscriberQueueConfig {
+        SubscriberQueueConfig {
+            concurrency: Some(0),
+            ..SubscriberQueueConfig::default()
+        }
     }
 
     // DLQ ops (redrive_dlq, discard_dlq_message, dlq_count, dlq_peek)

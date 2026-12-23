@@ -99,13 +99,12 @@ rules:
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
-  # The same functions as iii::durable::publish and engine::queue::enqueue,
-  # under the queue worker's own name. A publish calls every listener of a
-  # topic, and an enqueue any function by its name, past what that function's
-  # own rule says. The other queue::* functions have no rule, as
-  # engine::queue::* and iii::queue::* have none: they ask.
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
   - '!queue::publish'
-  - '!queue::enqueue'
   # The iii app's plumbing: the native app's bundle, and the names a widget's
   # settings offer.
   - '!queue::native-ui'

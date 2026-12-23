@@ -542,11 +542,10 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses.
                 | "engine::queue::enqueue"
-                // The queue worker's own names for that call and for the
-                // `iii::` ones: publish, put back, throw away. `replace` runs
-                // a stored call again with what the step gives it, and
-                // `waiting` reads messages no other name shows.
-                | "queue::enqueue"
+                // The queue worker's own names for the `iii::` calls: publish,
+                // put back, throw away. `replace` runs a stored call again
+                // with what the step gives it, and `waiting` reads messages no
+                // other name shows.
                 | "queue::publish"
                 | "queue::redrive"
                 | "queue::redrive-message"
@@ -1807,7 +1806,6 @@ mod tests {
     #[test]
     fn the_queues_own_names_are_refused_where_the_engines_are() {
         for (own, engines) in [
-            ("queue::enqueue", "engine::queue::enqueue"),
             ("queue::publish", "iii::durable::publish"),
             ("queue::redrive", "iii::queue::redrive"),
             ("queue::redrive-message", "iii::queue::redrive_message"),

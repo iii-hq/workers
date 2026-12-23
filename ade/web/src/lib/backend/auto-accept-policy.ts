@@ -104,10 +104,9 @@ export const DEFAULT_DENY_PATTERNS: ReadonlyArray<RegExp> = [
 export const DEFAULT_DENY_EXACT: ReadonlySet<string> = new Set([
   'agent::call',
   'iii::durable::publish',
-  // The queue worker's own names. An enqueue calls any function by its name,
-  // and a replace runs a stored call again with other values.
+  // The queue worker's own names: that call, and a stored one that runs again
+  // with other values.
   'queue::publish',
-  'queue::enqueue',
   'queue::replace',
 ])
 

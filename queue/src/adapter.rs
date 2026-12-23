@@ -386,6 +386,12 @@ pub trait QueueAdapter: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Whether what is published to `topic` could only end in the named queue
+    /// of that name, where it runs nothing: nobody listens to the topic.
+    async fn is_only_a_queue(&self, _topic: &str) -> bool {
+        false
+    }
+
     /// Why a delivery failed, told before the [`Self::nack_function_queue`]
     /// that settles it, for a transport that keeps it with the message.
     async fn note_failures(&self, _queue_name: &str, _delivery_id: u64, _failed: Vec<Try>) {}
@@ -671,6 +677,10 @@ impl QueueAdapter for SwappableAdapter {
 
     async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
         self.current().await.waiting(topic, look).await
+    }
+
+    async fn is_only_a_queue(&self, topic: &str) -> bool {
+        self.current().await.is_only_a_queue(topic).await
     }
 
     async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {

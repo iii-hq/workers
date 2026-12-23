@@ -40,6 +40,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
+use crate::adapters::builtin::has_envelope;
 use crate::tries::Try;
 
 const STORE_FILE_NAME: &str = "queue_store.json";
@@ -48,6 +49,18 @@ const JOURNAL_FILE_NAME: &str = "queue_store.journal";
 /// Held by a compaction from start to finish and by `FileStore::open` while it
 /// reads the directory: the last compaction of a dropped store outlives the drop.
 static DIRECTORY_CHANGES: Mutex<()> = Mutex::const_new(());
+
+/// Who wrote what a job holds. A message that is published can hold anything,
+/// what this worker writes for a call among it, so it is not told by its looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrittenBy {
+    /// This worker, for a call through a named queue: the payload says which
+    /// function runs.
+    Worker,
+    /// Whoever published it: the payload is data, whatever it looks like.
+    Publisher,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
@@ -61,6 +74,17 @@ pub struct Job {
     /// first. Empty on a message that failed before they were kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tries: Vec<Try>,
+    /// `None` only in a file of a version that didn't keep it, until
+    /// `FileStore::open` has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) written_by: Option<WrittenBy>,
+}
+
+impl Job {
+    /// Whether its payload is this worker's own envelope of a call.
+    pub(crate) fn is_call(&self) -> bool {
+        self.written_by == Some(WrittenBy::Worker)
+    }
 }
 
 /// Which of the jobs that wait a reading brings.
@@ -138,13 +162,16 @@ impl Counted {
     }
 }
 
-/// Makes a dead letter's new payload of the one it has. An error refuses, and
-/// nothing changes.
-pub type FixPayload<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + 'a;
+/// Makes the new payload of a dead letter. An error refuses, and nothing
+/// changes.
+pub type FixPayload<'a> = dyn Fn(&Job) -> anyhow::Result<Value> + Send + Sync + 'a;
 
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
+    /// Store what somebody published.
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String>;
+    /// Store a call through a named queue: `envelope` is this worker's own.
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String>;
     /// Hand out the next ready job, moving it in flight. An error means the
     /// move could not be made durable: no job is handed out and the store is
     /// unchanged.
@@ -470,7 +497,11 @@ impl FileStore {
 #[async_trait]
 impl QueueStore for InMemoryStore {
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload).await
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    }
+
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -576,7 +607,11 @@ impl QueueStore for InMemoryStore {
 #[async_trait]
 impl QueueStore for FileStore {
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload).await
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    }
+
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -679,7 +714,12 @@ impl QueueStore for FileStore {
     }
 }
 
-async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::Result<String> {
+async fn enqueue(
+    shared: &SharedStore,
+    topic: &str,
+    payload: Value,
+    written_by: WrittenBy,
+) -> anyhow::Result<String> {
     let now = now_ms();
     let job = Job {
         id: Uuid::new_v4().to_string(),
@@ -688,6 +728,7 @@ async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::R
         enqueued_at_ms: now,
         ready_at_ms: now,
         tries: Vec::new(),
+        written_by: Some(written_by),
     };
     let id = job.id.clone();
     let mutation = Mutation::Enqueue {
@@ -1016,7 +1057,7 @@ async fn replace_dlq_message(
         let mutation = Mutation::ReplaceDlqMessage {
             topic: topic.to_string(),
             job_id: job_id.to_string(),
-            payload: fixed(&job.payload)?,
+            payload: fixed(job)?,
             ready_at_ms: now_ms(),
         };
         commit(shared, &mut data, &mutation)?;
@@ -1293,15 +1334,34 @@ fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
         }
         data.stats.entry(topic).or_default().depth = queue.len() as u64;
     }
+    let told = tell_who_wrote(&mut data);
     // The next replay starts from this snapshot, so it must hold the restored
-    // order, and only then can the journals it covers go.
-    if !has_snapshot || !journals.is_empty() || restores_jobs {
+    // order and who wrote each job, and only then can the journals it covers go.
+    if !has_snapshot || !journals.is_empty() || restores_jobs || told {
         write_snapshot(dir, &data)?;
         for journal in &journals {
             std::fs::remove_file(journal)?;
         }
     }
     Ok(data)
+}
+
+/// Jobs of a version that didn't keep who wrote them: the ones in an envelope
+/// were calls to it, and still are, or the queues would lose what waits in them
+/// over the update. Whether there were any. From then on each says it itself.
+fn tell_who_wrote(data: &mut StoreData) -> bool {
+    let waiting = data.queues.values_mut().flatten();
+    let mut told = false;
+    for job in waiting.chain(data.dlqs.values_mut().flatten()) {
+        if job.written_by.is_none() {
+            job.written_by = Some(match has_envelope(&job.payload) {
+                true => WrittenBy::Worker,
+                false => WrittenBy::Publisher,
+            });
+            told = true;
+        }
+    }
+    told
 }
 
 fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
@@ -2041,6 +2101,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An update from a version that didn't keep who wrote a job: what waits in
+    /// a named queue still runs, and from then on a job's looks say nothing.
+    #[tokio::test]
+    async fn a_store_of_an_older_version_keeps_its_calls_and_learns_who_wrote_what() {
+        let dir = temp_store_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = json!({
+            "function_id": "harness::turn", "data": {}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 1,
+        });
+        let job = |id: &str, payload: &Value| json!({"id": id, "payload": payload, "attempts": 0, "enqueued_at_ms": 1});
+        let snapshot = json!({
+            "revision": 1, "stats": {}, "dlqs": {"turns": [job("dead", &call)]},
+            "queues": {"turns": [job("waits", &call), job("other", &json!({"to": "x"}))]},
+            "inflight": {"turns": [job("ran", &call)]},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+        let entry = json!({
+            "revision": 2,
+            "mutation": {"Enqueue": {"topic": "turns", "job": job("last", &call)}},
+        });
+        std::fs::write(dir.join(JOURNAL_FILE_NAME), format!("\n{entry}")).unwrap();
+
+        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        // Published after the update, in the same words.
+        store.enqueue("turns", call.clone()).await.unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+            let line = store.waiting("turns", Look::First(9)).await.unwrap().jobs;
+            let calls: Vec<bool> = line.iter().map(Job::is_call).collect();
+            assert_eq!(calls, [true, true, false, true, false], "{line:?}");
+            assert!(store.dlq_messages("turns", 9).await[0].is_call());
+        }
+        let written = std::fs::read_to_string(dir.join(STORE_FILE_NAME)).unwrap();
+        assert_eq!(written.matches("written_by").count(), 6, "{written}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Replay skips only a line that ends early, so a write cut short at any byte
     /// has to read that way or it would refuse the whole store.
     #[test]
@@ -2058,6 +2157,7 @@ mod tests {
                     took_ms: 1,
                     error: "no \"reply\"\u{e9}".to_string(),
                 }],
+                written_by: Some(WrittenBy::Worker),
             },
             retrying: true,
         };
@@ -2242,7 +2342,7 @@ mod tests {
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let id = dead_letter(&store, json!("wrong")).await;
         store
-            .replace_dlq_message("demo", &id, &|was| Ok(json!([was, "right"])))
+            .replace_dlq_message("demo", &id, &|was| Ok(json!([was.payload, "right"])))
             .await
             .unwrap();
         drop(store);
@@ -2476,8 +2576,10 @@ mod tests {
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let read = store.dlq_messages("demo", 1).await.remove(0);
         assert!(read.tries.is_empty());
-        // And without them it is written as it was.
-        assert_eq!(serde_json::to_value(read).unwrap(), job);
+        // And without them it is written as it was, with who wrote it.
+        let mut written = job;
+        written["written_by"] = json!("publisher");
+        assert_eq!(serde_json::to_value(read).unwrap(), written);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

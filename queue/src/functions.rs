@@ -30,7 +30,9 @@ pub const ENQUEUE_FUNCTION_FN_ID: &str = "engine::queue::enqueue";
 
 // The same functions under the worker's own name, where its screen may call
 // them (a native app calls only its worker's namespace), and what is only
-// there. The names above stay for everyone who has them.
+// there. The names above stay for everyone who has them. A call through a
+// queue has no second name: it runs any function, and a guard that lists the
+// ones it knows (an fp or a mesh of another version) would let a new one pass.
 pub const QUEUE_TOPICS_FN_ID: &str = "queue::topics";
 pub const QUEUE_STATS_FN_ID: &str = "queue::stats";
 pub const QUEUE_DEAD_FN_ID: &str = "queue::dead";
@@ -41,7 +43,6 @@ pub const QUEUE_REDRIVE_MESSAGES_FN_ID: &str = "queue::redrive-messages";
 pub const QUEUE_DISCARD_FN_ID: &str = "queue::discard";
 pub const QUEUE_DISCARD_MESSAGES_FN_ID: &str = "queue::discard-messages";
 pub const QUEUE_PUBLISH_FN_ID: &str = "queue::publish";
-pub const QUEUE_ENQUEUE_FN_ID: &str = "queue::enqueue";
 pub const QUEUE_REPLACE_FN_ID: &str = "queue::replace";
 pub const QUEUE_WAITING_FN_ID: &str = "queue::waiting";
 
@@ -458,47 +459,43 @@ pub fn register_all(
         .metadata(json!({ "title": "Set the rules of a queue" })),
     );
 
-    for (id, description) in [
-        (
-            ENQUEUE_FUNCTION_FN_ID,
-            "Internal provider for CallAction::Enqueue",
-        ),
-        (
-            QUEUE_ENQUEUE_FN_ID,
-            "Send a job to a named queue, to run any function you name. Writes: the function \
-             is called",
-        ),
-    ] {
-        let runtime = runtime.clone();
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: EnqueueInput| {
-                let runtime = runtime.clone();
-                async move { runtime.enqueue(input).await }
-            })
-            .description(description)
-            .metadata(json!({ "title": "Call a function through a queue" })),
-        );
-    }
+    let enqueue_runtime = runtime.clone();
+    project_iii.register_function(
+        ENQUEUE_FUNCTION_FN_ID,
+        RegisterFunction::new_async(move |input: EnqueueInput| {
+            let runtime = enqueue_runtime.clone();
+            async move { runtime.enqueue(input).await }
+        })
+        .description("Internal provider for CallAction::Enqueue")
+        .metadata(json!({ "title": "Call a function through a queue" })),
+    );
 
-    for (id, description) in [
-        (PUBLISH_FN_ID, "Enqueue a message onto a queue topic"),
-        (
-            QUEUE_PUBLISH_FN_ID,
-            "Send a message to everyone who listens to a topic. Writes: each listener is called",
-        ),
-    ] {
-        let adapter = adapter.clone();
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: PublishInput| {
-                let adapter = adapter.clone();
-                async move { publish(adapter, input).await }
-            })
-            .description(description)
-            .metadata(json!({ "title": "Send a message to a topic" })),
-        );
-    }
+    let publish_adapter = adapter.clone();
+    project_iii.register_function(
+        PUBLISH_FN_ID,
+        RegisterFunction::new_async(move |input: PublishInput| {
+            let adapter = publish_adapter.clone();
+            async move { publish(adapter, input).await }
+        })
+        .description("Enqueue a message onto a queue topic")
+        .metadata(json!({ "title": "Send a message to a topic" })),
+    );
+    let publish_runtime = runtime.clone();
+    project_iii.register_function(
+        QUEUE_PUBLISH_FN_ID,
+        RegisterFunction::new_async(move |input: PublishInput| {
+            let runtime = publish_runtime.clone();
+            async move {
+                not_a_step(QUEUE_PUBLISH_FN_ID)?;
+                runtime.publish(input).await
+            }
+        })
+        .description(
+            "Send a message to everyone who listens to a topic. Writes: each listener is \
+             called. A named queue is no topic: it is refused",
+        )
+        .metadata(json!({ "title": "Send a message to a topic" })),
+    );
 
     for (id, scope, description) in [
         (
@@ -518,7 +515,10 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveInput| {
                 let adapter = adapter.clone();
-                async move { redrive(adapter, scope, input).await }
+                async move {
+                    not_a_step(id)?;
+                    redrive(adapter, scope, input).await
+                }
             })
             .description(description)
             .metadata(json!({ "title": "Put back all that gave up in a queue" })),
@@ -542,7 +542,10 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
                 let adapter = adapter.clone();
-                async move { redrive_message(adapter, scope, input).await }
+                async move {
+                    not_a_step(id)?;
+                    redrive_message(adapter, scope, input).await
+                }
             })
             .description(description)
             .metadata(json!({ "title": "Put back one message that gave up" })),
@@ -566,7 +569,10 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
                 let adapter = adapter.clone();
-                async move { discard_message(adapter, scope, input).await }
+                async move {
+                    not_a_step(id)?;
+                    discard_message(adapter, scope, input).await
+                }
             })
             .description(description)
             .metadata(json!({ "title": "Throw away one message that gave up" })),
@@ -578,7 +584,10 @@ pub fn register_all(
         QUEUE_REDRIVE_MESSAGES_FN_ID,
         RegisterFunction::new_async(move |input: MessagesInput| {
             let adapter = many_adapter.clone();
-            async move { redrive_messages(adapter, input).await }
+            async move {
+                not_a_step(QUEUE_REDRIVE_MESSAGES_FN_ID)?;
+                redrive_messages(adapter, input).await
+            }
         })
         .description(
             "Put back up to 300 messages that gave up, in the order given. Writes: each is \
@@ -591,7 +600,10 @@ pub fn register_all(
         QUEUE_DISCARD_MESSAGES_FN_ID,
         RegisterFunction::new_async(move |input: MessagesInput| {
             let adapter = many_adapter.clone();
-            async move { discard_messages(adapter, input).await }
+            async move {
+                not_a_step(QUEUE_DISCARD_MESSAGES_FN_ID)?;
+                discard_messages(adapter, input).await
+            }
         })
         .description(
             "Throw away up to 300 messages that gave up, for good. Writes: they cannot be \
@@ -607,6 +619,7 @@ pub fn register_all(
         RegisterFunction::new_async(move |input: ReplaceInput| {
             let (adapter, runtime) = (replace_adapter.clone(), replace_runtime.clone());
             async move {
+                not_a_step(QUEUE_REPLACE_FN_ID)?;
                 let config = runtime.config_snapshot().await;
                 replace(adapter, config.queue_configs.get(&input.queue), input).await
             }
@@ -719,7 +732,10 @@ pub fn register_all(
         QUEUE_WAITING_FN_ID,
         RegisterFunction::new_async(move |input: WaitingInput| {
             let adapter = adapter.clone();
-            async move { waiting(adapter, input).await }
+            async move {
+                not_a_step(QUEUE_WAITING_FN_ID)?;
+                waiting(adapter, input).await
+            }
         })
         .description(
             "Which messages wait in a queue, when each is tried next, and how many run now. \
@@ -729,12 +745,44 @@ pub fn register_all(
     );
 }
 
+/// The worker that runs the steps of a pipe or a batch.
+const STEPS_WORKER: &str = "fp";
+
+/// Refuses a call that is a step of `fp::pipe` or `fp::batch`: fp makes it as
+/// itself, past what the agent's own rule for `id` says. It refuses the older
+/// ids by their names, and one that is older than this worker doesn't know the
+/// `queue::` ones. The engine says who calls; one that doesn't is let through.
+fn not_a_step(id: &str) -> Result<(), Error> {
+    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
+    match caller.and_then(|caller| caller.worker_name) {
+        Some(name) if name == STEPS_WORKER => Err(Error::Handler(format!(
+            "{id} is not supported as a step: it would run as {STEPS_WORKER}, past the rule \
+             that says who may call it. Call it directly"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `name` is a named queue, and what is published there runs nothing.
+pub(crate) fn not_a_topic(name: &str) -> Error {
+    Error::Handler(format!(
+        "'{name}' is a named queue, not a topic: a message published to it names no function \
+         to run. Call the function itself, through the queue: CallAction.Enqueue({{ queue: \
+         '{name}' }})"
+    ))
+}
+
+/// Publishes to a topic. One that is only a named queue is refused: nobody
+/// would ever get the message.
 pub async fn publish(
     adapter: Arc<SwappableAdapter>,
     input: PublishInput,
 ) -> Result<Option<PublishAck>, Error> {
     if input.topic.is_empty() {
         return Err(Error::Handler("Topic is not set".to_string()));
+    }
+    if adapter.is_only_a_queue(&input.topic).await {
+        return Err(not_a_topic(&input.topic));
     }
     adapter.enqueue(&input.topic, input.data, None, None).await;
     // Always `None` → `null` on the wire, matching the engine builtin's
@@ -1494,6 +1542,7 @@ mod tests {
             enqueued_at_ms: 0,
             ready_at_ms: 0,
             tries: vec![],
+            written_by: None,
         })
         .unwrap()
     }
@@ -1516,6 +1565,75 @@ mod tests {
                 topic: "demo".to_string(),
                 data: json!({"hello": "world"}),
             }]
+        );
+    }
+
+    struct NoInvoker;
+
+    #[async_trait::async_trait]
+    impl crate::subscribers::Invoker for NoInvoker {
+        async fn call(&self, function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
+            panic!("{function_id} was called")
+        }
+    }
+
+    fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: QUEUE_REPLACE_FN_ID.to_string(),
+            invocation_id: "i1".to_string(),
+            caller: Some(iii_sdk::protocol::Caller {
+                worker_name: name.map(str::to_string),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        }
+    }
+
+    /// An fp that doesn't know this worker's own names would run them as itself.
+    #[tokio::test]
+    async fn no_step_of_a_pipe_changes_a_queue() {
+        let step = |name| iii_sdk::scope(called_by(name), async { not_a_step("queue::replace") });
+        let refused = step(Some("fp")).await.unwrap_err().to_string();
+        assert!(
+            refused.contains("queue::replace is not supported as a step"),
+            "{refused}"
+        );
+        for other in [Some("harness"), Some("fp2"), None] {
+            assert!(step(other).await.is_ok(), "{other:?}");
+        }
+        assert!(not_a_step("queue::replace").is_ok());
+    }
+
+    #[tokio::test]
+    async fn publish_refuses_a_name_that_is_only_a_queue() {
+        let store = Arc::new(crate::store::InMemoryStore::new());
+        let builtin = crate::adapters::builtin::BuiltinAdapter::new(store, Arc::new(NoInvoker));
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
+        adapter
+            .setup_function_queue("emails", &FunctionQueueConfig::default())
+            .await
+            .unwrap();
+        let send = |topic: &str| {
+            let input = PublishInput {
+                topic: topic.to_string(),
+                data: json!({"to": "x"}),
+            };
+            publish(adapter.clone(), input)
+        };
+        let refused = send("emails").await.unwrap_err().to_string();
+        assert!(
+            refused.contains("CallAction.Enqueue({ queue: 'emails' })"),
+            "{refused}"
+        );
+        assert_eq!(adapter.topic_stats("emails").await.unwrap().depth, 0);
+        assert!(send("orders.created").await.is_ok());
+        assert_eq!(
+            adapter.topic_stats("orders.created").await.unwrap().depth,
+            1
         );
     }
 

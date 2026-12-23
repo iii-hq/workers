@@ -142,6 +142,10 @@ impl QueueAdapter for MemoryAdapter {
         self.inner.waiting(topic, look).await
     }
 
+    async fn is_only_a_queue(&self, topic: &str) -> bool {
+        self.inner.is_only_a_queue(topic).await
+    }
+
     async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
         self.inner
             .note_failures(queue_name, delivery_id, failed)

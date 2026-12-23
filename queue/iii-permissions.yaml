@@ -6,12 +6,12 @@ rules:
   # settings offer.
   - '!queue::native-ui'
   - '!queue::options'
-  # The same functions as `iii::durable::publish` and
-  # `engine::queue::enqueue`, under the worker's own name. A publish calls
-  # every listener of a topic, and an enqueue any function by its name, past
-  # what that function's own rule says: neither is an agent's to call.
+  # What the engine calls when its functions or the configuration change.
+  - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # `iii::durable::publish` under the worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says.
   - '!queue::publish'
-  - '!queue::enqueue'
   # Everything else has no rule, so it asks, as `engine::queue::*` and
   # `iii::queue::*` do. `queue::overview`, `queue::topics` and `queue::stats`
   # say counts, rules and names, nothing a message holds: allow them where

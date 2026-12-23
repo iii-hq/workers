@@ -175,10 +175,21 @@ tell. New ids are kebab-case.
 | `queue::replace` | `{ "topic" \| "queue", "message_id", "changes": [{ "path", "value" }] }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with these values in its data, in one step: the same id, its tries counted again, no old copy left. `path` is the fields and positions that lead to the value (`["to"]`, `["items", 0, "sku"]`); what no change names stays as it is stored |
 | `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good, 0 when it was not there |
 | `queue::discard-messages` | `{ "topic" \| "queue", "message_ids", "max_ms"? }` (1 to 300) | `{ queue, discarded, gone, not_found_yet? }`; for good |
-| `queue::publish` | `{ "topic", "data" }` | `null` |
-| `queue::enqueue` | `{ "queue", "function_id", "data", "messageReceiptId" }` | `{ messageReceiptId }` |
+| `queue::publish` | `{ "topic", "data" }` | `null`; the name of a named queue is refused (below) |
 
 `queue::options` and `queue::native-ui` are the iii app's own (internal).
+
+**A topic or a named queue.** What is published goes to a topic's listeners.
+What is sent through a named queue is a call: it says which function runs, and
+only `CallAction::Enqueue` sends one. A name that is a named queue and nothing
+else is no topic, so both `queue::publish` and `iii::durable::publish` answer an
+error that says so, where the message was a dead letter at once before.
+`queue::publish` refuses the name of a named queue also when somebody listens to
+a topic of that name; `iii::durable::publish` still publishes to them. Over
+RabbitMQ, where the listener may be another worker's, `iii::durable::publish`
+goes to the topic's exchange as before, which no named queue reads. A published
+message never runs as a call, whatever it holds: one that was there before the
+queue was defined becomes a dead letter that says why.
 
 **`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
 `running_since` (when the oldest of these began, epoch ms, while some run),
@@ -336,16 +347,31 @@ queue process and stop together.
 
 ### Agents' permissions
 
-[`iii-permissions.yaml`](iii-permissions.yaml): `queue::publish` and
-`queue::enqueue` are refused to an agent, because they would call any listener,
-or any function by its name, past that function's own rule. Everything else asks
-first, as the same calls under `engine::queue::` and `iii::queue::` do. The rules
-an engine goes by are its operator's own copy: add these two lines to one that
-was written before this version. Without them the two ask a person first.
+[`iii-permissions.yaml`](iii-permissions.yaml): `queue::publish` is refused to an
+agent, because it would call any listener past that function's own rule.
+Everything else asks first, as the same calls under `engine::queue::` and
+`iii::queue::` do. The rules an engine goes by are its operator's own copy: add
+the line to one that was written before this version. Without it a publish asks a
+person first in manual and auto. In full it runs with or without the line, as
+`iii::durable::publish` does.
 
-`fp::pipe` and `fp::batch` refuse these two as well, with what puts back,
-changes or throws away messages, and `queue::waiting`. The mesh shares neither
-`queue::enqueue` nor `queue::replace` with another machine.
+Rules somebody wrote by name know the older names only. Who denied
+`iii::durable::*`, `iii::queue::*` or `engine::queue::*` adds `!queue::*`, and
+`queue::*` to the approval gate's `never` if they are there. Who allowed
+`queue::*`, which was `queue::define` and the worker's own hooks, narrows it: it
+now also reads what messages hold, puts them back, changes them and throws them
+away.
+
+A step of `fp::pipe` or `fp::batch` runs as `fp`, past the agent's own rule. fp
+refuses the older names, and this worker refuses its own to it, whichever version
+it is: `queue::publish`, `queue::waiting` and what puts back, changes or throws
+away messages.
+
+Sharing `queue` over the mesh also hands over what messages hold
+(`queue::dead`, `queue::find`, `queue::waiting`), which none of the names shared
+before did: share the functions you mean by their ids instead. The mesh keeps
+`queue::replace` back. One that is older shares it too: another machine can then
+change the data of a message that gave up, never which function gets it.
 
 ## Configuration
 

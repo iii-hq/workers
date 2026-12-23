@@ -102,7 +102,6 @@ fn the_queues_own_names_give_no_more_than_the_engines() {
     for mode in [PermissionMode::Manual, PermissionMode::Auto] {
         for (own, engines) in [
             ("queue::publish", "iii::durable::publish"),
-            ("queue::enqueue", "engine::queue::enqueue"),
             ("queue::redrive", "iii::queue::redrive"),
             ("queue::redrive-message", "iii::queue::redrive_message"),
             ("queue::redrive-messages", "iii::queue::redrive_message"),
@@ -125,13 +124,14 @@ fn the_queues_own_names_give_no_more_than_the_engines() {
         }
         for (file, permissions) in [("root", &root), ("queue", &worker)] {
             let check = |id: &str| permissions.check(id, &json!({}), mode);
-            // They call a listener, or any function by its name, past its rule.
-            // The other two are the iii app's plumbing.
+            // It calls a listener past its rule. The others are the iii app's
+            // plumbing and the worker's own.
             for id in [
                 "queue::publish",
-                "queue::enqueue",
                 "queue::options",
                 "queue::native-ui",
+                "queue::on-engine-change",
+                "queue::on-config-change",
             ] {
                 assert!(
                     matches!(check(id), Decision::Deny { .. }),

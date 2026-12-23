@@ -12,4 +12,8 @@ async fn every_public_function_has_a_title() {
     .await;
     assert!(functions.contains_key("queue::on-message"), "{functions:?}");
     assert_eq!(iii_function_titles::problems(&functions), [""; 0]);
+    // It runs any function by its name. A list of what an agent, a pipe or
+    // another machine may not call has its older name only.
+    assert!(functions.contains_key("engine::queue::enqueue"));
+    assert!(!functions.contains_key("queue::enqueue"));
 }

@@ -98,9 +98,6 @@ mod tests {
         assert!(called.len() > 5, "{called:?}");
         for id in called {
             assert!(served.contains(&id), "{id} is not served");
-            // It names any function to run: fixing a message goes through
-            // `queue::replace`, sending one by hand through `queue::publish`.
-            assert_ne!(id, crate::functions::QUEUE_ENQUEUE_FN_ID);
         }
     }
 }

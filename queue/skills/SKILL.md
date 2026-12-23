@@ -49,8 +49,10 @@ because both serve the same queues.
 
 ## Functions
 
-- `iii::durable::publish`: publish a JSON payload to a queue/topic. Input accepts
-  `{ "queue": "...", "data": ... }` and also accepts `topic` as an alias.
+- `iii::durable::publish`: publish a JSON payload to the listeners of a topic.
+  Input accepts `{ "topic": "...", "data": ... }` and also accepts `queue` as an
+  alias. A named queue is no topic and is refused: call the function itself with
+  `CallAction.Enqueue({ queue })`.
 - `iii::queue::redrive`: move all DLQ messages for a queue back to the main
   queue. Input accepts `queue` or `topic`.
 - `iii::queue::redrive_message`: move one DLQ message back by `message_id`.
@@ -82,8 +84,8 @@ because both serve the same queues.
   Only where `can.replace` is true.
 - `queue::discard`, `queue::discard-messages`: delete one, or up to 300, for
   good.
-- `queue::enqueue`, `queue::publish`: the engine's calls under this worker's own
-  name, for its screens. An agent is refused both.
+- `queue::publish`: `iii::durable::publish` under this worker's own name, for its
+  screens. An agent is refused both.
 - `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
   numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.

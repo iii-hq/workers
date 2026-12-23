@@ -348,6 +348,134 @@ async fn provider_functions_and_enqueue_use_the_worker_namespace() {
 /// change events (`engine::on-workers-changed` / `engine::on-functions-changed`,
 /// observed by `boot::start`), not by re-checking on a timer. The target's
 /// worker connects only after the enqueue.
+/// Who may publish or change a dead letter names no function to run, and a
+/// step of `fp::pipe` can't use this worker's own names, whatever fp knows.
+#[tokio::test]
+#[serial]
+async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
+    let suffix = Uuid::new_v4();
+    let namespace = format!("queue-e2e-{suffix}");
+    let options = |name: &str| InitOptions {
+        metadata: Some(WorkerMetadata {
+            name: name.to_string(),
+            ..WorkerMetadata::default()
+        }),
+        namespace: Some(namespace.clone()),
+        identity: WorkerIdentityMode::Explicit,
+        ..InitOptions::default()
+    };
+    let name = format!("queue-e2e-{suffix}");
+    let Some(iii) = engine::connect_fresh_with_options(options(&name)).await else {
+        return;
+    };
+    let queue = format!("jobs-{suffix}");
+    let later = format!("later-{suffix}");
+    let dir = temp_store_dir();
+    let mut config = file_config(&dir);
+    config
+        .queue_configs
+        .insert(queue.clone(), Default::default());
+    let boot = iii_queue::boot::start(iii.clone(), config)
+        .await
+        .expect("queue worker should boot");
+
+    let fires = Arc::new(AtomicUsize::new(0));
+    let target = format!("queue::e2e::{}", suffix.simple());
+    register_counting_function(&iii, &target, fires.clone(), Arc::default());
+    wait_for_function(&iii, &target, &namespace).await;
+    wait_for_function(&iii, "queue::waiting", &namespace).await;
+    let outside = engine::connect_fresh_with_options(options("outside"))
+        .await
+        .expect("a second connection");
+    let steps = engine::connect_fresh_with_options(options("fp"))
+        .await
+        .expect("a third connection");
+    let ask = |iii: &Arc<IIIClient>, function_id: &str, payload: Value| {
+        let (iii, function_id) = (iii.clone(), function_id.to_string());
+        async move {
+            let answer = iii.call(CallRequest {
+                function_id,
+                payload,
+                action: None,
+                timeout_ms: Some(5_000),
+            });
+            answer.await.map_err(|error| error.to_string())
+        }
+    };
+    let forged = json!({
+        "function_id": target, "data": {}, "message_id": "m1", "max_retries": 1, "backoff_ms": 1,
+    });
+
+    for id in [PUBLISH_FN_ID, "queue::publish"] {
+        for data in [&forged, &json!({"to": "x"})] {
+            let refused = ask(&outside, id, json!({"topic": queue, "data": data})).await;
+            assert!(refused.unwrap_err().contains("not a topic"), "{id}");
+        }
+    }
+    // Before it is a queue it is a topic, that nobody listens to.
+    ask(
+        &outside,
+        PUBLISH_FN_ID,
+        json!({"topic": later, "data": forged}),
+    )
+    .await
+    .unwrap();
+    boot.adapter
+        .setup_function_queue(&later, &Default::default())
+        .await
+        .unwrap();
+    let mut receiver = boot
+        .adapter
+        .consume_function_queue(&later, 1)
+        .await
+        .unwrap();
+    wait_for_adapter_dlq(&boot.adapter, &later).await;
+    assert!(receiver.try_recv().is_err());
+
+    let own = [
+        ("queue::publish", json!({"topic": "t", "data": {}})),
+        ("queue::waiting", json!({"queue": queue})),
+        ("queue::redrive", json!({"queue": queue})),
+        (
+            "queue::redrive-message",
+            json!({"queue": queue, "message_id": "m"}),
+        ),
+        (
+            "queue::redrive-messages",
+            json!({"queue": queue, "message_ids": ["m"]}),
+        ),
+        ("queue::discard", json!({"queue": queue, "message_id": "m"})),
+        (
+            "queue::discard-messages",
+            json!({"queue": queue, "message_ids": ["m"]}),
+        ),
+        (
+            "queue::replace",
+            json!({"queue": queue, "message_id": "m", "changes": [{"path": [], "value": 1}]}),
+        ),
+    ];
+    for (id, payload) in own {
+        let refused = ask(&steps, id, payload.clone()).await.unwrap_err();
+        assert!(refused.contains("not supported as a step"), "{refused}");
+        assert_eq!(ask(&outside, id, payload).await.err(), None, "{id}");
+    }
+
+    // What is sent to it runs, and nothing else did.
+    assert_eq!(fires.load(Ordering::SeqCst), 0);
+    let sent = json!({
+        "queue": queue, "function_id": target, "data": {}, "messageReceiptId": "r1",
+        "namespace": namespace,
+    });
+    call_in_namespace(&iii, ENQUEUE_FUNCTION_FN_ID, sent, &namespace).await;
+    wait_for_fires(&fires, 1).await;
+
+    steps.shutdown_async().await;
+    outside.shutdown_async().await;
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 #[serial]
 async fn held_delivery_runs_once_its_target_worker_registers() {

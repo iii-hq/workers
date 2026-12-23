@@ -332,6 +332,60 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
     adapter.shutdown().await;
 }
 
+/// A topic has its own exchange, whatever it is called, and the function of a
+/// call is a header: what is published names none, in any words.
+#[tokio::test]
+#[serial]
+async fn a_published_message_never_comes_to_a_named_queue_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let config = json!({"amqp_url": container.amqp_url()});
+    let adapter = RabbitMQAdapter::from_config(Some(&config), Arc::new(NoopInvoker))
+        .await
+        .expect("rabbitmq adapter should connect");
+    let queue = format!("e2e-rmq-forged-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut rx = adapter
+        .consume_function_queue(&queue, 10)
+        .await
+        .expect("consume_function_queue should succeed");
+
+    let forged = json!({
+        "function_id": "forged", "data": {}, "message_id": "m1", "max_retries": 1, "backoff_ms": 1,
+    });
+    for topic in [
+        queue.clone(),
+        format!("__fn_queue::{queue}"),
+        format!("__fn_queue::{queue}::retry"),
+    ] {
+        adapter.enqueue(&topic, forged.clone(), None, None).await;
+    }
+    adapter
+        .publish_to_function_queue(
+            &queue, "sent", forged, "msg-1", 1, 200, None, None, None, None,
+        )
+        .await
+        .expect("publish_to_function_queue should succeed");
+
+    let only = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("the call should arrive")
+        .expect("channel should stay open");
+    assert_eq!(only.function_id, "sent");
+    adapter
+        .ack_function_queue(&queue, only.delivery_id)
+        .await
+        .expect("ack should succeed");
+    let more = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    assert_eq!(adapter.dlq_count(&queue).await.unwrap(), 0);
+    adapter.shutdown().await;
+}
+
 /// The broker counts no longer what a worker took. Of a queue whose function
 /// nobody runs these wait all the same, and the ones behind them too.
 #[tokio::test]

@@ -89,8 +89,7 @@ describe('isAutoAcceptable (default policy)', () => {
   })
 
   it('rejects recursive-dispatch function ids', () => {
-    // The queue worker calls any function they name.
-    expect(isAutoAcceptable('queue::enqueue')).toBe(false)
+    // It runs a stored call again, whatever it calls.
     expect(isAutoAcceptable('queue::replace')).toBe(false)
     expect(isAutoAcceptable('agent::call')).toBe(false)
     expect(isAutoAcceptable('orchestrator::dispatch')).toBe(false)

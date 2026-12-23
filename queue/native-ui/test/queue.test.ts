@@ -108,8 +108,6 @@ describe('a queue', () => {
     expect(read(host, 'sent-steps')).toBe(
       'Sent santos: To everyone who listens. | 14:26:48\n1 more done since you sent it: None gave up. The queue counts them all together: it doesn’t say which one.',
     )
-    // Never the function that queues work of code.
-    expect(called(host, 'queue::enqueue')).toEqual([])
   })
 
   it('nobody listens to says so, keeps what gave up, and sends nothing to no one', async () => {

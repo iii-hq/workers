@@ -31,7 +31,6 @@ describe('filterAllowlistCandidates', () => {
       entry('approval::set_mode'),
       entry('iii::durable::publish'),
       entry('queue::publish'),
-      entry('queue::enqueue'),
       entry('ui::subscribe'),
       entry('ui::session::event'),
     ]
