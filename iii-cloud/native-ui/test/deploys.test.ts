@@ -536,7 +536,7 @@ describe('going back', () => {
     await version('shop-prod', 214, w, { env: DESK })
     await host.tick(300)
     expect(read(host, 'hidden')).toEqual(['2 values hidden'])
-    expect(read(host, 'unhidden')).toEqual(['`.env` couldn’t be read: a value of it may be shown here.'])
+    expect(read(host, 'unhidden')).toEqual(['.env couldn’t be read: a value of it may be shown here.'])
   })
   it('says why two versions can’t be compared', async () => {
     const w = worker(world(), {

@@ -66,7 +66,7 @@ import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../s
 import { AtMoment, Axis, type Span } from './clock'
 import { Narrowed, SearchField, SearchRow } from './loghead'
 import { isGone, type LogPlace } from './logplace'
-import { nothingSaid } from './logsaid'
+import { nothingSaid, Unhidden } from './logsaid'
 import { room, TONE } from './parts'
 import { Release } from './release'
 
@@ -1113,6 +1113,7 @@ export function StreamColumn(props: {
       <Column gap={8} padding={[4, 16, 8, 16]}>
         <Hours place={props.place} stream={props.stream} />
         <Standing place={props.place} stream={props.stream} tight={props.tight} />
+        <Unhidden text={props.place.said().value?.unhidden} />
       </Column>
       <Divider />
       <Lines place={props.place} stream={props.stream} lanes={props.lanes} />

@@ -12,9 +12,9 @@ import {
   holeText,
   newsLine,
   oneLine,
+  partText,
   readSaidLines,
   readSaidLog,
-  readText,
   type SaidLog,
   type Sentence,
   saidText,
@@ -134,8 +134,10 @@ describe('an answer that isn’t whole', () => {
     expect(saidText(l, bad)).toMatch(/^\d+ times$/)
     expect(saidText(l, kept)).toBe('at least 312 times')
     expect(headline(l)).toBe('412,000 lines say at least 2 things')
-    expect(readText(l)).toBe('40,000 of them were read.')
-    expect(readText(log())).toBeNull()
+    expect(partText(l)).toBe('Read in part, 40,000 of 412,000 lines')
+    // How many there are isn't known: only what was read is said.
+    expect(partText({ ...l, total: null })).toBe('Read in part, 40,000 lines')
+    expect(partText(log())).toBeNull()
     expect(headline(l, [bad], false)).toMatch(/^\d+ lines say 1 thing$/)
     expect(headline(l, [kept], false)).toBe('At least 312 lines say 1 thing')
     expect(headline(part({ total: null }))).toBe('40,000 lines say at least 2 things')

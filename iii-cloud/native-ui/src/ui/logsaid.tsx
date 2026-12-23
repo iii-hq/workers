@@ -14,6 +14,7 @@ import {
   createSignal,
   Divider,
   EmptyState,
+  For,
   Sentence as Gaps,
   type Hue,
   IconButton,
@@ -40,6 +41,7 @@ import {
   type Capped,
   clean,
   drawnText,
+  goneText,
   type Hole,
   headline,
   isFar,
@@ -47,7 +49,7 @@ import {
   manyOf,
   newsLine,
   oneLine,
-  readText,
+  partText,
   type SaidLine,
   type Section,
   type Sentence,
@@ -133,7 +135,7 @@ function rowOf(p: LogPlace, s: Sentence, open: string | null): SaidRow {
       s.who,
       wrong(s.level) ? LEVEL[s.level] : null,
       gone
-        ? `${timesText(s.before ?? 0)} before`
+        ? goneText(s)
         : `${saidText(p.said().value, s)}${s.state === 'same' && s.before !== null && room() === 'desk' ? `, ${grouped(s.before)} before` : ''}`,
     ]
       .filter((x) => x)
@@ -279,22 +281,25 @@ function hush(p: LogPlace, s: Sentence): void {
 
 // ── What stands over them ───────────────────────────────────────────────────
 
-/** What wasn't read, how old it is, and what can't be told. */
+/** A secret that may stand among real lines: said where one may be read, and kept in sight there. */
+export const Unhidden = (props: { text: string | null | undefined }) => (
+  <Text role="small" tone="warning" visible={!!props.text} testTag="unhidden">
+    {props.text ?? ''}
+  </Text>
+)
+/** How old it is, and in one line that it wasn't read whole: why, once somebody asks. */
 export function Caveats(props: { place: LogPlace }) {
   const p = () => props.place
   const log = () => p().said().value
   const error = () => (log() ? p().said().error : null)
+  const part = createMemo(() => {
+    const l = log()
+    return l ? partText(l) : null
+  })
+  const [open, setOpen] = createSignal(false)
+  const whys = () => [log()?.compared?.partly, log()?.unhidden].filter((x): x is string => !!x)
   return (
-    <Column gap={6} visible={!!(log()?.capped || error() || log()?.rest || log()?.compared?.partly || log()?.unhidden)}>
-      <Show when={log()?.capped}>
-        {(c: Accessor<Capped>) => <CappedLine capped={c()} read={readText(log() as never)} />}
-      </Show>
-      <Text role="small" tone="muted" visible={!!log()?.unhidden} testTag="unhidden">
-        {oneLine(log()?.unhidden ?? '', 300)}
-      </Text>
-      <Text role="small" tone="muted" visible={!!log()?.compared?.partly} testTag="partly">
-        {oneLine(log()?.compared?.partly ?? '', 300)}
-      </Text>
+    <Column gap={6} visible={!!(part() || error())}>
       <Show when={error()}>
         {(e) => (
           <Row gap={4} wrap testTag="old">
@@ -305,17 +310,45 @@ export function Caveats(props: { place: LogPlace }) {
           </Row>
         )}
       </Show>
-      <Show when={log()?.rest}>
-        {(r) => (
-          <Text role="small" tone="muted" testTag="rest">
-            {`${many(r().sentences, 'more thing')} it said, ${many(r().lines, 'line')} in all, ${r().sentences === 1 ? 'isn’t' : 'aren’t'} listed. Search, or pick a worker, to see them.`}
-          </Text>
+      <Show when={part()}>
+        {(text) => (
+          <Row>
+            <Button
+              testTag="in-part"
+              kind="ghost"
+              small
+              trailingIcon={open() ? 'chevron-up' : 'chevron-down'}
+              a11yLabel={`${text()}. ${open() ? 'Close' : 'Why'}`}
+              onPress={() => setOpen((x) => !x)}
+            >
+              {text()}
+            </Button>
+          </Row>
         )}
+      </Show>
+      <Show when={part() && open()}>
+        <Column gap={6} testTag="in-part-why">
+          <Show when={log()?.capped}>{(c: Accessor<Capped>) => <CappedLine capped={c()} />}</Show>
+          <For each={whys()}>
+            {(text) => (
+              <Text role="small" tone="muted">
+                {text}
+              </Text>
+            )}
+          </For>
+          <Show when={log()?.rest}>
+            {(r) => (
+              <Text role="small" tone="muted" testTag="rest">
+                {`${many(r().sentences, 'more thing')} it said, ${many(r().lines, 'line')} in all, ${r().sentences === 1 ? 'isn’t' : 'aren’t'} listed. Search, or pick a worker, to see them.`}
+              </Text>
+            )}
+          </Show>
+        </Column>
       </Show>
     </Column>
   )
 }
-export const CappedLine = (props: { capped: Capped; read?: string | null }) => (
+const CappedLine = (props: { capped: Capped }) => (
   <Column gap={2} testTag="capped">
     <Row gap={4} wrap align="center" visible={props.capped.at !== null}>
       <Text role="small" tone="warning">
@@ -329,7 +362,7 @@ export const CappedLine = (props: { capped: Capped; read?: string | null }) => (
       />
     </Row>
     <Text role="small" tone="muted">
-      {`${props.read ? `${props.read} ` : ''}${oneLine(props.capped.message, 300)}`}
+      {props.capped.message}
     </Text>
   </Column>
 )
@@ -568,11 +601,13 @@ export function SentenceView(props: {
     busy: boolean
     error: unknown
     capped: Capped | null
+    unhidden: string | null
   }>({
     cursor: null,
     busy: true,
     error: null,
     capped: null,
+    unhidden: null,
   })
   let over = false
   let turn = 0
@@ -612,7 +647,7 @@ export function SentenceView(props: {
       })
       if (fresh) rows.set(made)
       else rows.splice(rows.items().length, 0, ...made)
-      setState({ cursor: page.cursor, busy: false, error: null, capped: page.capped })
+      setState({ cursor: page.cursor, busy: false, error: null, capped: page.capped, unhidden: page.unhidden })
     } catch (e) {
       if (!over && mine === turn) setState((x) => ({ ...x, busy: false, error: e }))
     }
@@ -663,6 +698,7 @@ export function SentenceView(props: {
           </Text>
           <Show when={state().capped}>{(x: Accessor<Capped>) => <CappedLine capped={x()} />}</Show>
           <Heading title="ITS LINES" />
+          <Unhidden text={state().unhidden} />
         </Column>
       }
       templates={[

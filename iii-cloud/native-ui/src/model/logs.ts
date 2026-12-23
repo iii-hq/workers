@@ -7,7 +7,7 @@
 
 import { type Level, list, num, obj, str, time } from './api'
 import { clean, oneLine } from './text'
-import { and, DAY, grouped, lasting, MINUTE, many, SECOND } from './words'
+import { and, DAY, grouped, lasting, MINUTE, many, plain, SECOND } from './words'
 
 export { clean, oneLine }
 
@@ -97,9 +97,11 @@ const SOURCES: Record<string, string> = {
 export const whoOf = (worker: unknown, source: unknown): string =>
   oneLine(str(worker) ?? '', 60) || SOURCES[String(source)] || 'a worker'
 
+/** A sentence of the worker's own, in one line. */
+const told = (v: unknown): string | null => oneLine(plain(str(v) ?? ''), 300) || null
 const readCapped = (raw: unknown): Capped | null => {
   const o = obj(raw)
-  return o ? { at: time(o.at), message: str(o.message) ?? 'Not all of it was read.' } : null
+  return o ? { at: time(o.at), message: told(o.message) ?? 'Not all of it was read.' } : null
 }
 
 const perhaps = (v: unknown): number | null => (v === null ? null : count(v))
@@ -159,7 +161,7 @@ export function readSaidLog(raw: unknown, sentences?: readonly Sentence[]): Said
   return {
     read: count(o.read),
     total: num(o.total),
-    unhidden: str(o.unhidden),
+    unhidden: told(o.unhidden),
     whole: whole
       ? { problems: whole.problems === true, others: whole.others === true }
       : { problems: all, others: all },
@@ -169,8 +171,8 @@ export function readSaidLog(raw: unknown, sentences?: readonly Sentence[]): Said
           deployment,
           number: num(c?.number),
           live: time(c?.live_at),
-          unknown: str(c?.unknown),
-          partly: str(c?.partly),
+          unknown: told(c?.unknown),
+          partly: told(c?.partly),
         }
       : null,
     sentences: sentences ?? readSome(o.groups),
@@ -196,6 +198,8 @@ export interface SaidLines {
   lines: readonly SaidLine[]
   cursor: string | null
   capped: Capped | null
+  /** As of a log: a value kept secret may stand in a line. */
+  unhidden: string | null
 }
 export function readSaidLines(raw: unknown): SaidLines | null {
   const o = obj(raw)
@@ -220,6 +224,7 @@ export function readSaidLines(raw: unknown): SaidLines | null {
     }),
     cursor: str(o.cursor),
     capped: readCapped(o.capped),
+    unhidden: told(o.unhidden),
   }
 }
 
@@ -326,9 +331,15 @@ export const bareText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
 /** `6 times`, `once`. */
 export const timesText = (n: number): string => (n === 1 ? 'once' : `${grouped(n)} times`)
 
-/** `40,000 of them were read.`; null: all of them, or nobody knows how many there are. */
-export const readText = (log: SaidLog): string | null =>
-  log.total !== null && log.total > log.read ? `${grouped(log.read)} of them were read.` : null
+/** `Read in part, 40,000 of 412,318 lines`: what there is to say of how it was read, in one line; null: nothing. */
+export function partText(log: SaidLog): string | null {
+  if (log.capped)
+    return `Read in part, ${log.total !== null && log.total > log.read ? `${grouped(log.read)} of ${grouped(log.total)} lines` : many(log.read, 'line')}`
+  if (log.compared?.partly) return `Read in part before ${nameOf(log.compared)}`
+  if (log.rest)
+    return `${many(log.rest.sentences, 'more thing')} it said ${log.rest.sentences === 1 ? 'isn’t' : 'aren’t'} here`
+  return log.unhidden ? 'A secret may stand in it' : null
+}
 
 /** Whether a sentence may have been said more often than it was found. */
 export const atLeast = (log: Pick<SaidLog, 'whole'>, s: Pick<Sentence, 'level'>): boolean =>
@@ -491,6 +502,9 @@ export function sinceLive(s: Sentence, c: Compared | null): string | null {
   const after = s.first - c.live
   return `${after < MINUTE ? 'Right' : lasting(after)} after ${nameOf(c)} went live, and never before`
 }
+/** `1,204 times before`, of what isn't said any more. */
+export const goneText = (s: Pick<Sentence, 'before'>): string =>
+  s.before === null ? 'said before, not counted' : `${timesText(s.before)} before`
 /** `once before, 208 times since`. */
 export function thenAndNow(s: Sentence): string | null {
   if (s.before === null) return null

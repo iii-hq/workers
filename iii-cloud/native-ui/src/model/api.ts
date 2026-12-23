@@ -6,6 +6,7 @@
 
 import { type Free, type Hand, readFree, readHand } from './agents'
 import { oneLine } from './text'
+import { plain } from './words'
 
 export type Json = Record<string, unknown>
 
@@ -339,7 +340,7 @@ export function readFile(raw: unknown): FileInTwo | null {
       : { text: null, why: state, cut: false, hidden: 0 }
   }
   const [from, to] = [side(o?.from), side(o?.to)]
-  return from && to ? { from, to, unhidden: str(o?.unhidden) } : null
+  return from && to ? { from, to, unhidden: o?.unhidden ? plain(str(o.unhidden) ?? '') || null : null } : null
 }
 
 // ── Every project of a team, in one reading ─────────────────────────────────
