@@ -300,36 +300,71 @@ pub(crate) enum Decision {
     Deny,
 }
 
-/// Send the answer to one hold and say what came of it. The rule for the rest
-/// of the session (`always`) is saved only once that answer counted: a card
-/// whose hold is over allows no later call either.
+/// Why a decision did not go as asked.
+#[derive(Debug)]
+pub struct Undone {
+    said: String,
+    /// Nobody said whether it counted: its card comes back, to try again.
+    unanswered: bool,
+}
+
+/// Whether what failed may have been done all the same: it ran out of time, or
+/// whoever had it went away. approval-gate passes on the failure of its own
+/// call as text, so the text is what is read (as `iii_activity::channel` does).
+fn may_have_counted(error: &anyhow::Error) -> bool {
+    let said = format!("{error:#}").to_lowercase();
+    [
+        "timed out",
+        "(timeout)",
+        "invocation_stopped",
+        "iii is not connected",
+        "websocket error",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
+/// Send the answer to one hold and say what came of it, in plain words: an
+/// error of the engine is not shown. The rule for the rest of the session
+/// (`always`) is saved only once that answer counted: a card whose hold is over
+/// allows no later call either.
 async fn settle<F, Fut>(
     call: F,
     decision: Decision,
     function_id: &str,
     resolve: Value,
     always: Value,
-) -> Result<String, String>
+) -> Result<String, Undone>
 where
     F: Fn(&'static str, Value) -> Fut,
     Fut: Future<Output = anyhow::Result<Value>>,
 {
-    let answer = call("approval::resolve", resolve).await.map_err(err)?;
+    let answer = call("approval::resolve", resolve).await.map_err(|e| Undone {
+        said: match may_have_counted(&e) {
+            true => format!("No response in time: your answer to {function_id} may or may not have counted. If it still asks, try again"),
+            false => format!("Nothing was decided on {function_id}: the machine did not respond. Try again"),
+        },
+        unanswered: true,
+    })?;
     if answer["resolved"] == false {
-        return Err(format!(
-            "Nothing was decided: {function_id} was already answered, or changed since you read it"
-        ));
+        return Err(Undone {
+            said: format!(
+                "Nothing was decided: {function_id} was already answered, or changed since you read it"
+            ),
+            unanswered: false,
+        });
     }
     Ok(match decision {
         Decision::Allow => format!("Allowed {function_id}"),
         Decision::AllowForSession => {
             call("approval::approve-always", always)
                 .await
-                .map_err(|e| {
-                    format!(
-                        "Allowed {function_id} once: the rule for this session was not saved: {}",
-                        err(e)
-                    )
+                .map_err(|e| Undone {
+                    said: match may_have_counted(&e) {
+                        true => format!("Allowed {function_id} once: the rule for this session may not have been saved"),
+                        false => format!("Allowed {function_id} once: the rule for this session was not saved"),
+                    },
+                    unanswered: false,
                 })?;
             format!("Allowed {function_id} for this session")
         }
@@ -1333,8 +1368,7 @@ impl App {
     }
 
     /// Send a decision. The approval leaves the screen at once so the next
-    /// one shows; any failure reloads the pending list, which brings it back
-    /// if the engine still holds it.
+    /// one shows; it comes back when nobody said that the decision counted.
     pub(crate) fn decide(&mut self, approval: Approval, decision: Decision) {
         // Logged like an event, so a pending-list read already in flight
         // cannot bring it back when it answers; and held as in flight, so a
@@ -1353,7 +1387,7 @@ impl App {
         }
         let always =
             json!({ "session_id": approval.session_id, "function_id": approval.function_id });
-        let function_id = approval.function_id;
+        let function_id = approval.function_id.clone();
         let engine = self.engine.clone();
         self.spawn(async move {
             let call = |id: &'static str, payload| {
@@ -1361,7 +1395,7 @@ impl App {
                 async move { engine.call(id, payload).await }
             };
             let result = settle(call, decision, &function_id, resolve, always).await;
-            Reply::Decided { key, result }
+            Reply::Decided { approval, result }
         });
     }
 
@@ -3372,11 +3406,19 @@ impl App {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let pending_at = event.get("pending_at").and_then(Value::as_i64);
+                let resolved_at = event.get("resolved_at").and_then(Value::as_i64);
+                // Decided here and over: its card does not come back.
+                self.deciding.retain(|(session, call, since)| {
+                    !(*session == session_id
+                        && *call == function_call_id
+                        && hold_ended(*since, pending_at, resolved_at))
+                });
                 self.record_approval_event(ApprovalEvent::Resolved {
                     session_id,
                     function_call_id,
-                    pending_at: event.get("pending_at").and_then(Value::as_i64),
-                    resolved_at: event.get("resolved_at").and_then(Value::as_i64),
+                    pending_at,
+                    resolved_at,
                 });
             }
         }
@@ -3846,8 +3888,9 @@ impl App {
                     Err(e) => self.notify(e, Tone::Error),
                 }
             }
-            Reply::Decided { key, result } => {
-                self.deciding.remove(&key);
+            Reply::Decided { approval, result } => {
+                let key = approval_key(&approval);
+                let deciding = self.deciding.remove(&key);
                 match result {
                     Ok(message) => {
                         // Settled: a read still in flight may predate the
@@ -3855,9 +3898,21 @@ impl App {
                         self.record_approval_event(ApprovalEvent::Decided(key));
                         self.notify(message, Tone::Info);
                     }
+                    // The card comes back at once: the gate that did not
+                    // answer cannot be asked for the list. Not when its end was
+                    // heard meanwhile, nor over a newer hold of the call.
+                    Err(undone) if undone.unanswered => {
+                        self.notify(undone.said, Tone::Error);
+                        let held_again = self.approvals.iter().any(|a| {
+                            is_approval(a, &approval.session_id, &approval.function_call_id)
+                        });
+                        if deciding && !held_again {
+                            self.record_approval_event(ApprovalEvent::Created(approval));
+                        }
+                    }
                     // The card comes back if the engine still holds it.
-                    Err(e) => {
-                        self.notify(e, Tone::Error);
+                    Err(undone) => {
+                        self.notify(undone.said, Tone::Error);
                         self.load_approvals();
                     }
                 }
@@ -4061,7 +4116,7 @@ mod tests {
     async fn allow_for_session(
         resolve: Result<Value, &str>,
         rule: Result<Value, &str>,
-    ) -> (Result<String, String>, Vec<&'static str>) {
+    ) -> (Result<String, Undone>, Vec<&'static str>) {
         let called = std::cell::RefCell::new(vec![]);
         let call = |function_id: &'static str, _: Value| {
             called.borrow_mut().push(function_id);
@@ -4087,17 +4142,17 @@ mod tests {
         assert_eq!(called, [resolve, rule]);
 
         let (said, called) = allow_for_session(Ok(json!({ "resolved": false })), ok()).await;
-        assert!(said.unwrap_err().starts_with("Nothing was decided"));
+        assert!(said.unwrap_err().said.starts_with("Nothing was decided"));
         assert_eq!(called, [resolve]);
 
         let (said, called) = allow_for_session(Err("gate down"), ok()).await;
-        assert_eq!(said.unwrap_err(), "gate down");
+        assert!(said.unwrap_err().unanswered);
         assert_eq!(called, [resolve]);
 
         let (said, _) = allow_for_session(ok(), Err("state down")).await;
         assert_eq!(
-            said.unwrap_err(),
-            "Allowed shell::exec once: the rule for this session was not saved: state down"
+            said.unwrap_err().said,
+            "Allowed shell::exec once: the rule for this session was not saved"
         );
     }
 
@@ -4494,6 +4549,113 @@ mod tests {
         assert_eq!(left(&mut app, json!({ "resolved_at": 1_950 })), 0);
     }
 
+    /// What the gate, or the engine for it, says of a call that failed.
+    fn engine_error(code: &str, message: &str) -> anyhow::Error {
+        anyhow::Error::from(iii_sdk::Error::Remote {
+            code: code.into(),
+            message: message.into(),
+            stacktrace: None,
+        })
+        .context("approval::resolve failed")
+    }
+
+    /// An answer the gate did not take is not said to be one, no rule is saved
+    /// for it, and the person reads what happened in plain words.
+    #[tokio::test]
+    async fn an_answer_the_gate_did_not_take_says_what_happened_and_never_the_error() {
+        let late = "handler error: approval/harness_unavailable: harness::function::resolve failed: invocation timed out";
+        let down = || engine_error("function_not_found", "no such function");
+        let maybe = "may or may not have counted";
+        for (failing, error, said) in [
+            ("approval::resolve", down(), "Nothing was decided on"),
+            ("approval::resolve", iii_sdk::Error::Timeout.into(), maybe),
+            (
+                "approval::resolve",
+                engine_error("invocation_failed", late),
+                maybe,
+            ),
+            ("approval::approve-always", down(), "was not saved"),
+            (
+                "approval::approve-always",
+                iii_sdk::Error::Timeout.into(),
+                "may not have been saved",
+            ),
+        ] {
+            let error = std::cell::RefCell::new(Some(error));
+            let rules = std::cell::Cell::new(0);
+            let gate = |id: &'static str, _| {
+                rules.set(rules.get() + usize::from(id == "approval::approve-always"));
+                let error = (id == failing).then(|| error.take()).flatten();
+                async move { error.map_or(Ok(json!({ "resolved": true })), Err) }
+            };
+            let decision = Decision::AllowForSession;
+            let undone = settle(gate, decision, "shell::exec", Value::Null, Value::Null)
+                .await
+                .unwrap_err();
+            let answered = failing != "approval::resolve";
+            assert_eq!(
+                (undone.unanswered, rules.get()),
+                (!answered, usize::from(answered))
+            );
+            assert!(undone.said.contains(said), "{}", undone.said);
+            for raw in ["error", "approval", "function_not_found", "invocation"] {
+                assert!(!undone.said.contains(raw), "{}", undone.said);
+            }
+        }
+    }
+
+    /// The card of an answer nobody took comes back without asking the gate for
+    /// the list, which it would not give either.
+    #[tokio::test]
+    async fn the_card_of_an_answer_the_gate_did_not_take_comes_back() {
+        let event = |at: i64| {
+            json!({ "session_id": "s", "function_call_id": "c1",
+                "function_id": "shell::exec", "pending_at": at })
+        };
+        let read: Approval = serde_json::from_value(event(1_700)).unwrap();
+        let unanswered = || Reply::Decided {
+            approval: read.clone(),
+            result: Err(Undone {
+                said: "Nothing was decided".into(),
+                unanswered: true,
+            }),
+        };
+        let since = |app: &App| -> Vec<_> {
+            app.approvals
+                .iter()
+                .map(|a| a.pending_at.unwrap())
+                .collect()
+        };
+        for (meanwhile, left) in [
+            (None, vec![1_700]),
+            // Its end was heard: the answer had counted after all.
+            (
+                Some((Topic::ApprovalResolved, json!({ "pending_at": 1_700 }))),
+                vec![],
+            ),
+            // The end of an earlier hold is not its own.
+            (
+                Some((Topic::ApprovalResolved, json!({ "pending_at": 1_600 }))),
+                vec![1_700],
+            ),
+            // Held again for something else: the newer one asks.
+            (Some((Topic::ApprovalCreated, event(1_800))), vec![1_800]),
+        ] {
+            let (mut app, _rx) = reopened_empty(Some(true));
+            app.on_engine(Topic::ApprovalCreated, &event(1_700));
+            app.decide(read.clone(), Decision::Allow);
+            assert!(app.approvals.is_empty());
+            if let Some((topic, mut heard)) = meanwhile {
+                heard["session_id"] = json!("s");
+                heard["function_call_id"] = json!("c1");
+                app.on_engine(topic, &heard);
+            }
+            app.on_reply(unanswered());
+            assert_eq!(since(&app), left);
+            assert_eq!(notice_text(&app), Some("Nothing was decided"));
+        }
+    }
+
     /// An answer that decided nothing allows the function for later calls no
     /// more than it allowed this one.
     #[tokio::test]
@@ -4516,7 +4678,7 @@ mod tests {
             let decision = Decision::AllowForSession;
             let result = settle(gate, decision, "shell::exec", resolve, Value::Null).await;
             assert_eq!(result.is_ok(), read == 1_800);
-            let text = result.unwrap_or_else(|e| e);
+            let text = result.unwrap_or_else(|undone| undone.said);
             assert!(text.starts_with(said), "{text}");
             assert_eq!(calls.into_inner(), called);
         }
