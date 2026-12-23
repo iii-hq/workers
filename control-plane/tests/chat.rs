@@ -1435,10 +1435,12 @@ async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_
         let mut all = w.transcript.lock().unwrap();
         for i in 0..5 {
             // The first message carries the block this machine put on top of it.
-            let text = if i == 0 {
-                iii_control_plane::chat::context_block("shared", None, None) + "\n\nline 0"
-            } else {
-                format!("line {i}")
+            // One of the agent's is what the first turn of a fix answers its machine with.
+            let text = match i {
+                0 => iii_control_plane::chat::context_block("shared", None, None) + "\n\nline 0",
+                3 => json!({ "cause": "line 3", "cause_found": true, "plan": "p", "risks": [] })
+                    .to_string(),
+                _ => format!("line {i}"),
             };
             all.push(message(
                 &format!("m{i}"),

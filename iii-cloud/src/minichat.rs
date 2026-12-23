@@ -82,7 +82,7 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
                 }
             }
             Some("assistant") => {
-                let text = first_text(message);
+                let text = iii_activity::spoken(&first_text(message)).into_owned();
                 if !text.trim().is_empty() {
                     out.push(line(id.to_string(), FeedRole::Agent, text));
                 }

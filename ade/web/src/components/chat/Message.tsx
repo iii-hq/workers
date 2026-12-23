@@ -815,7 +815,8 @@ function AssistantMessage({
   // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
-  const copySource = copyText ?? (message.content || undefined)
+  const copySource =
+    copyText ?? (message.written || message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
@@ -883,7 +884,9 @@ function AssistantMessage({
           ) : null}
         </header>
       ) : null}
-      {message.content || !pictures.length ? (
+      {message.content ||
+      // Written for a program, with no words for the person: only its footer.
+      (!pictures.length && (generating || !message.written)) ? (
         <div className="chat-prose min-w-0 pr-1">
           {message.content ? (
             <StreamingMarkdown

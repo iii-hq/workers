@@ -1757,8 +1757,13 @@ export function MessageList({
       const summary = flat.message
       const calls = fcallsByAssistant.get(summary.id)
       const copyText =
-        summary.content || calls?.length
-          ? () => assistantCopyText(summary.content, calls ?? [], redactFor)
+        summary.written || summary.content || calls?.length
+          ? () =>
+              assistantCopyText(
+                summary.written ?? summary.content,
+                calls ?? [],
+                redactFor,
+              )
           : undefined
       return (
         <LiveTimelineRow
@@ -1793,8 +1798,9 @@ export function MessageList({
     const calls =
       m.role === 'assistant' ? fcallsByAssistant.get(m.id) : undefined
     const copyText =
-      m.role === 'assistant' && (m.content || calls?.length)
-        ? () => assistantCopyText(m.content, calls ?? [], redactFor)
+      m.role === 'assistant' && (m.written || m.content || calls?.length)
+        ? () =>
+            assistantCopyText(m.written ?? m.content, calls ?? [], redactFor)
         : undefined
     return (
       <LiveTimelineRow

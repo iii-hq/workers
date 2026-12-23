@@ -55,6 +55,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { spoken } from './spoken'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -1201,12 +1202,14 @@ function assistantSegments(
           createdAt: message.timestamp,
         })
         break
-      case 'text':
+      case 'text': {
         if (block.text.length === 0) break
+        const content = spoken(block.text)
         out.push({
           id,
           role: 'assistant',
-          content: block.text,
+          content,
+          ...(content === block.text ? {} : { written: block.text }),
           agent: message.agent,
           model: message.model,
           ...(message.provider ? { provider: message.provider } : {}),
@@ -1214,6 +1217,7 @@ function assistantSegments(
           createdAt: message.timestamp,
         })
         break
+      }
       case 'function_call': {
         const { functionId, input, description, unresolvedTarget } =
           unwrapFunctionCall(block)

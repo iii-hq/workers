@@ -5940,6 +5940,22 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
     .await
     .unwrap();
     assert_eq!(feed.lines.last().unwrap().text, "Is this one used?");
+    // What the first turn of a fix answers is an object: the feed says its cause, and no guess.
+    let study = |id: &str, found: bool| {
+        let text = json!({"cause": format!("Cause {id}."), "cause_found": found, "plan": "p", "risks": []});
+        json!({"entry_id": id, "message": {"role": "assistant", "content": [{"type": "text", "text": text.to_string()}], "timestamp": NOW_FN()}})
+    };
+    *w.tail.lock().unwrap() = Some(vec![study("a1", true), study("a2", false)]);
+    let feed = iii_cloud::minichat::feed(
+        &h.ctx,
+        AgentFeedRequest {
+            handoff_id: Some(created.id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    let said: Vec<&str> = feed.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(said, ["Cause a1."]);
 }
 
 /// hello-api, Check → Resolve → Verify: no healthcheck blocks; a question changes nothing; the fix

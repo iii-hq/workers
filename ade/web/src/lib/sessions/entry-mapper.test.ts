@@ -813,6 +813,24 @@ describe('entrySegments', () => {
     ])
   })
 
+  it('says the first answer of a fix in words, and keeps what was written', () => {
+    const study = (found: boolean) =>
+      `{"cause":"The key is missing.","cause_found":${found},"plan":"","risks":[]}`
+    const read = (text: string) =>
+      entrySegments(assistantItem('e-a', [{ type: 'text', text }]), 'sess-1')[0]
+
+    expect(read(study(true))).toMatchObject({
+      content: 'The key is missing.',
+      written: study(true),
+    })
+    expect(read(study(false))).toMatchObject({
+      content: '',
+      written: study(false),
+    })
+    expect(read('{"seats":3}')).toMatchObject({ content: '{"seats":3}' })
+    expect(read('{"seats":3}')).not.toHaveProperty('written')
+  })
+
   it('unwraps an agent_trigger call recorded before 0.26', () => {
     const [call] = entrySegments(
       assistantItem('e-a', [

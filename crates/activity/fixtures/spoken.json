@@ -1,0 +1,92 @@
+[
+  {
+    "is": "what a fix found",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]}",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "the same over several lines",
+    "text": "{\n  \"cause\": \"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\n  \"cause_found\": true,\n  \"plan\": \"One key.\",\n  \"risks\": []\n}",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "the same in a fence",
+    "text": "```json\n{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]}\n```",
+    "words": "The check asks for \"north-east\" and the table has \"north_east\"."
+  },
+  {
+    "is": "a guess",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":false,\"plan\":\"One key.\",\"risks\":[]}",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 1",
+    "text": "{",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 2",
+    "text": "{\"",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 5",
+    "text": "{\"cau",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 9",
+    "text": "{\"cause\":",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 20",
+    "text": "{\"cause\":\"The check ",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 60",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table h",
+    "words": ""
+  },
+  {
+    "is": "an answer cut at 127",
+    "text": "{\"cause\":\"The check asks for \\\"north-east\\\"\\nand the table has \\\"north_east\\\".\",\"cause_found\":true,\"plan\":\"One key.\",\"risks\":[]",
+    "words": ""
+  },
+  {
+    "is": "a sentence",
+    "text": "I read the log.\n",
+    "words": "I read the log.\n"
+  },
+  {
+    "is": "a sentence that quotes one",
+    "text": "It answered {\"cause\":\"late\"}.",
+    "words": "It answered {\"cause\":\"late\"}."
+  },
+  {
+    "is": "an object the person asked for",
+    "text": "{\"plan\":\"pro\",\"seats\":3}",
+    "words": "{\"plan\":\"pro\",\"seats\":3}"
+  },
+  {
+    "is": "an object with a cause of its own",
+    "text": "{\"cause\":\"late\",\"minutes\":4}",
+    "words": "{\"cause\":\"late\",\"minutes\":4}"
+  },
+  {
+    "is": "another object, cut",
+    "text": "{\"na",
+    "words": "{\"na"
+  },
+  {
+    "is": "code",
+    "text": "```rust\nfn main() {}\n```",
+    "words": "```rust\nfn main() {}\n```"
+  },
+  {
+    "is": "nothing",
+    "text": "",
+    "words": ""
+  }
+]

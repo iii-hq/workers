@@ -14,6 +14,7 @@ pub mod start_input;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;
+pub mod words;
 
 pub use admission::{
     AdmissionActivity, AdmissionDecision, AdmissionRequest, Decision, command_parts,
@@ -27,6 +28,7 @@ pub use process::same_process;
 pub use provider::{Handlers, ProviderRuntime};
 pub use start_input::validate_start_input;
 pub use types::*;
+pub use words::spoken;
 
 /// Milliseconds since the epoch.
 pub fn now_ms() -> i64 {

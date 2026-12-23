@@ -1036,14 +1036,18 @@ async fn page(
         .await
         .map_err(|_| ())?;
     let mut messages = answer["messages"].as_array().cloned().unwrap_or_default();
-    // The person's words, without the block this machine put on top of them.
+    // The person's words, without the block this machine put on top of them, and the agent's as
+    // words, never as the object a program asked it for.
     for message in &mut messages {
-        if message["role"] == "person"
-            && let Some(text) = message["text"].as_str()
-        {
-            let said = crate::chat::without_context(text).to_owned();
-            message["text"] = Value::String(said);
-        }
+        let Some(text) = message["text"].as_str() else {
+            continue;
+        };
+        let said = if message["role"] == "person" {
+            crate::chat::without_context(text).to_owned()
+        } else {
+            iii_activity::spoken(text).into_owned()
+        };
+        message["text"] = Value::String(said);
     }
     // What the conversation's actions did goes with the message that called them (§3.3).
     crate::acted::for_messages(&ctx.store, &conversation.activity_id, &mut messages, until);

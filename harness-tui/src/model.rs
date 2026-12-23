@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use iii_activity::spoken;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -175,7 +176,8 @@ impl Transcript {
             .find_map(|message| match role(message) {
                 "user" | "function_result" => Some(false),
                 "assistant" => Some(blocks(message).iter().any(|block| {
-                    str_of(block, "type") == "text" && !str_of(block, "text").trim().is_empty()
+                    str_of(block, "type") == "text"
+                        && !spoken(str_of(block, "text")).trim().is_empty()
                 })),
                 _ => None,
             })
@@ -576,10 +578,10 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
                 for (i, block) in blocks(message).iter().enumerate() {
                     let key = format!("{}#{i}", entry.entry_id);
                     match str_of(block, "type") {
-                        "text" if !str_of(block, "text").trim().is_empty() => {
+                        "text" if !spoken(str_of(block, "text")).trim().is_empty() => {
                             items.push(Item::Text {
                                 key,
-                                text: str_of(block, "text").to_string(),
+                                text: spoken(str_of(block, "text")).into_owned(),
                             });
                         }
                         "thinking" if !str_of(block, "text").trim().is_empty() => {
@@ -1050,6 +1052,28 @@ mod tests {
         );
         let items = build_items(&[received], false);
         assert!(items.iter().any(|i| i.contains_entry("e-photo")));
+    }
+
+    #[test]
+    fn the_first_answer_of_a_fix_is_read_as_its_cause() {
+        let study = |found: bool| {
+            json!({"cause": "The key is missing.", "cause_found": found, "plan": "", "risks": []})
+                .to_string()
+        };
+        let drawn = |text: String| {
+            let said = json!({"role":"assistant","content":[{"type":"text","text":text}]});
+            build_items(&[entry("e1", said)], false)
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(study(true)), ["The key is missing."]);
+        assert!(drawn(study(false)).is_empty());
+        assert!(drawn(study(true)[..30].to_string()).is_empty());
+        assert_eq!(drawn(r#"{"seats":3}"#.to_string()), [r#"{"seats":3}"#]);
     }
 
     #[test]

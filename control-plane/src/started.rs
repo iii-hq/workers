@@ -323,7 +323,12 @@ async fn last_words(ctx: &Ctx, activity_id: &str) -> Result<Option<TranscriptMes
     Ok(page
         .messages
         .pop()
-        .filter(|m| page.messages.is_empty() && m.role == "agent"))
+        .filter(|m| page.messages.is_empty() && m.role == "agent")
+        .map(|m| TranscriptMessage {
+            text: iii_activity::spoken(&m.text).into_owned(),
+            ..m
+        })
+        .filter(|m| !m.text.is_empty()))
 }
 
 /// The lines of a Markdown text that say something, without their marks.

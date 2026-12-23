@@ -383,6 +383,15 @@ async fn what_the_person_started_is_listed_until_they_open_it() {
     .await
     .unwrap();
     assert_eq!(running["text"], Value::Null, "nothing ended yet");
+    // What the first turn of a fix answers is an object: its cause is said, and a guess is not.
+    for (found, line) in [(true, json!("The key is wrong.")), (false, Value::Null)] {
+        let study = json!({ "cause": "The key is wrong.", "cause_found": found, "plan": "One key.", "risks": [] });
+        w.said
+            .lock()
+            .unwrap()
+            .insert("s-mine".into(), vec![words("agent", &study.to_string())]);
+        assert_eq!(listed().await[1]["line"], line);
+    }
 
     // It ended its turn: the answer's first line, read once.
     let answer = "## The build is **fixed**\n\nTwo tests were wrong.";

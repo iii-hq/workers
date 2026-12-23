@@ -202,6 +202,11 @@ export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
   /**
+   * The text as the agent wrote it, when it was made for a program and
+   * `content` says it in words (`spoken`): what Copy reply copies.
+   */
+  written?: string
+  /**
    * The pictures that follow this segment's prose in the reply (an `image`
    * block of the assistant message: an ACP agent's picture). Each is drawn
    * under the prose, in order; one with an `attachmentId` and no `dataUrl`
