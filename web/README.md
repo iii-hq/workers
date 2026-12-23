@@ -393,17 +393,18 @@ cargo clippy -- -D warnings  # lints
 cargo fmt --check            # formatting
 ```
 
-Run the opt-in reader test against a fresh local iii engine with no other
-Web worker. Set `WEB_PAGE_READER_ENGINE_URL` to its `ws://127.0.0.1` URL
-with an explicit port other than the default. Run this command from `web/`.
+The Web pull request job also runs the page reader test after the interface
+smoke test. It uses the same pinned iii CLI to start a dedicated engine on
+a fresh loopback port. The test registers Web, a reader and a caller on
+separate connections. A local HTTP fixture exercises the reader's call back
+into Web, caller identity, the recursion marker and the missing-reader
+fallback. The script stops the engine when the test finishes or fails.
+
+To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH:
 
 ```bash
-cargo test --locked --test page_reader_engine -- --ignored
+bash tests/run-page-reader-engine.sh
 ```
-
-The test registers Web and a small reader on the engine. It uses a local
-HTTP fixture to check the reader's call back into Web, the caller identity,
-the recursion marker and the missing-reader fallback.
 
 The agent-facing authoring guide lives in
 [`skills/SKILL.md`](./skills/SKILL.md) (served at runtime via
