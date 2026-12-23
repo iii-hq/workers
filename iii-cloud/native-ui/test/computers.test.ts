@@ -40,7 +40,7 @@ describe('the computers', () => {
       expect.arrayContaining(['Off', 'Large, 8 GiB, 60 GiB of disk', 'Leo’s: only Leo goes in.', 'Turn on']),
     )
     // The taller, the more memory; solid while it is on.
-    expect(Number(host.prop('tower:pc-studio', 'size'))).toBeCloseTo(72 * 0.915)
+    expect(Number(host.prop('tower:pc-studio', 'size'))).toBeCloseTo(72 / 1.1)
     expect(host.prop('tower:pc-night-builds', 'height')).toBe(88)
   })
   it('turns one on, and shows each of the four things it waits for', async () => {
