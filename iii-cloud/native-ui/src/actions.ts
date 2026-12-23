@@ -64,12 +64,17 @@ export const isLost = (error: unknown): boolean => {
   return e?.code === 'timeout' || (typeof e?.status === 'number' && e.status >= 500)
 }
 
-export async function write(change: string, path: string, body?: JsonObject): Promise<unknown> {
+export async function write(
+  change: string,
+  path: string,
+  body?: JsonObject,
+  method: 'POST' | 'PATCH' = 'POST',
+): Promise<unknown> {
   try {
     const answer = answered(
       await iii.call(
         FN.write,
-        { method: 'POST', path, idempotency_key: keyOf(change), ...(body ? { body } : {}) },
+        { method, path, idempotency_key: keyOf(change), ...(body ? { body } : {}) },
         { timeoutMs: 30_000 },
       ),
     )
