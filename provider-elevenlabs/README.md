@@ -58,7 +58,10 @@ the live list.
   writing after two seconds of it. The text is asked for at a pause after 20
   seconds, or after 30, and at the end: they settle it by themselves at 36.
   Sound that stops for 15 seconds without ending makes them close. The
-  connection does not go through an HTTP proxy.
+  connection does not go through an HTTP proxy. It is left, with an error, when
+  they do not begin in 10 seconds, stop taking the sound for 10, do not write
+  the last text in 15, or write more than anybody says (256 KiB); and after 30
+  minutes, whatever still comes.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
 - `voices` lists the account's voices, the person's own and cloned ones
@@ -81,10 +84,11 @@ the live list.
   is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
-  The engine carries 64 MiB a message, so a text that would be read for longer
-  than about 25 minutes as WAV or PCM, 50 as MP3 or 100 as Opus is refused
-  before it is paid for (`provider/invalid_input`), with the characters that
-  fit.
+  MP3 comes at 128 kbps, or at 64 when the text may be read for longer than
+  about 50 minutes. The engine carries 64 MiB a message, so a text that a slow
+  voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
+  MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
+  with the characters that fit.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,

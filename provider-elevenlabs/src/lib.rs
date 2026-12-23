@@ -21,6 +21,8 @@ pub mod speech;
 pub mod state;
 pub mod surface;
 #[cfg(test)]
+mod test_bus;
+#[cfg(test)]
 mod test_server;
 pub mod voices;
 

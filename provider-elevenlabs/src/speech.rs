@@ -282,18 +282,29 @@ fn letters(text: &str) -> f64 {
         .sum()
 }
 
-/// Refuses, before it is paid for, a text whose sound could not come back.
-fn fits(text: &str, output_format: &str, speed: Option<f64>) -> Result<(), Error> {
-    let bytes_a_second = match output_format {
-        "mp3_44100_128" => 16_000.0,
-        "opus_48000_64" => 8_000.0,
-        _ => 32_000.0,
-    };
+/// The output format to ask for. An MP3 that may be too long gets half the
+/// bytes a second. A text whose sound could not come back is refused before it
+/// is paid for, by the time a slow voice takes: a normal one might fit, but
+/// asking again is free, and a sound that was paid for and lost is not.
+fn fits(
+    text: &str,
+    output_format: &'static str,
+    speed: Option<f64>,
+) -> Result<&'static str, Error> {
     let pace = LETTERS_A_SECOND * speed.filter(|s| *s > 0.0).unwrap_or(1.0);
-    let most = MOST_SOUND_BYTES as f64 / bytes_a_second * pace;
-    if letters(text) <= most {
-        return Ok(());
+    let most = |bytes_a_second: f64| MOST_SOUND_BYTES as f64 / bytes_a_second * pace;
+    let letters = letters(text);
+    let (output_format, most) = match output_format {
+        "mp3_44100_128" if letters <= most(16_000.0) => return Ok(output_format),
+        "mp3_44100_128" => ("mp3_44100_64", most(8_000.0)),
+        "opus_48000_64" => (output_format, most(8_000.0)),
+        _ => (output_format, most(32_000.0)),
+    };
+    if letters <= most {
+        return Ok(output_format);
     }
+    // Of this text: a sign that stands for a syllable takes longer.
+    let most = (text.chars().count() as f64 * most / letters).floor();
     Err(Error::Handler(format!(
         "provider/invalid_input: the text is too long to come back as one sound in this format, \
          {most:.0} characters at most; read it in parts, or ask for opus or mp3"
@@ -552,7 +563,7 @@ pub async fn speak(
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_SPEAK_MODEL.to_string());
     let (output_format, mime, wrap_wav) = speak_format(req.format.as_deref())?;
-    fits(text, output_format, req.speed)?;
+    let output_format = fits(text, output_format, req.speed)?;
     let resolved = resolve(iii, cache).await?;
     let voice_id = match req
         .voice
@@ -596,6 +607,7 @@ pub async fn speak(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_bus::Bus;
     use crate::test_server::{Asked, IN_BUFFERS, Reply, server};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -653,17 +665,79 @@ mod tests {
     #[test]
     fn a_text_whose_sound_could_not_come_back_is_refused_before_it_is_paid() {
         let text = |letters: usize| "a".repeat(letters);
-        for (format, most) in [("mp3", 36_000), ("wav", 18_000), ("opus", 73_000)] {
+        for (format, most) in [("mp3", 73_000), ("wav", 18_000), ("opus", 73_000)] {
             let (output, _, _) = speak_format(Some(format)).unwrap();
             assert!(fits(&text(most), output, None).is_ok(), "{format}");
             let error = fits(&text(most + 1_000), output, None).unwrap_err();
             assert!(error.to_string().contains("too long"), "{error}");
         }
-        // Slower, or in signs that stand for syllables, it lasts longer.
-        assert!(fits(&text(30_000), "mp3_44100_128", Some(0.7)).is_err());
-        assert!(fits(&"\u{8a9e}".repeat(13_000), "mp3_44100_128", None).is_err());
+        // Slower, or in signs that stand for syllables, it lasts longer. The
+        // limit it names is one that this text has.
+        assert!(fits(&text(60_000), "mp3_44100_128", Some(0.7)).is_err());
+        let syllables = "\u{8a9e}".repeat(26_000);
+        let error = fits(&syllables, "mp3_44100_128", None).unwrap_err();
+        assert!(
+            error.to_string().contains(" 24641 characters at most"),
+            "{error}"
+        );
+        assert!(fits(&syllables[..24_641 * 3], "mp3_44100_128", None).is_ok());
+        // The most that a model takes, 40,000 letters, comes as MP3.
+        assert_eq!(
+            fits(&text(36_000), "mp3_44100_128", None).unwrap(),
+            "mp3_44100_128"
+        );
+        assert_eq!(
+            fits(&text(40_000), "mp3_44100_128", None).unwrap(),
+            "mp3_44100_64"
+        );
         // What is let through can be carried, in base64 and with room to spare.
         const { assert!(MOST_SOUND_BYTES / 3 * 4 < 63 * 1024 * 1024) };
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_text_too_long_is_refused_by_the_function_and_the_token_is_kept() {
+        let (host, log) = server(|asked: &Asked| -> Reply {
+            match asked.path.contains("text-to-speech") {
+                true => (
+                    401,
+                    r#"{"detail":{"status":"invalid_api_key"}}"#.to_string(),
+                )
+                    .into(),
+                false => (200, r#"{"voices":[]}"#.to_string()).into(),
+            }
+        })
+        .await;
+        let (bus, iii) = Bus::start(&format!("{host}/v1"), Vec::new()).await;
+        let (http, cache) = (crate::register::http_client(), ScaffoldCache::new());
+        let voices = Voices::default();
+        let read = async |letters: usize| {
+            let text = "a".repeat(letters);
+            let ask = serde_json::from_value(serde_json::json!({ "text": text })).unwrap();
+            let read = speak(&iii, &http, &cache, &voices, ask).await;
+            read.unwrap_err().to_string()
+        };
+        assert!(read(80_000).await.contains("too long"));
+        assert!(log.lock().unwrap().is_empty(), "nothing is paid for");
+        assert!(read(40_000).await.contains("provider/auth_expired"));
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|a| a.path.clone()).collect();
+        assert!(
+            paths
+                .iter()
+                .all(|p| p.ends_with("output_format=mp3_44100_64")),
+            "{paths:?}"
+        );
+        let request = serde_json::from_value(serde_json::json!({})).unwrap();
+        crate::voices::voices(&iii, &http, &cache, request)
+            .await
+            .unwrap();
+        let request = serde_json::from_value(serde_json::json!({})).unwrap();
+        crate::check::check(&iii, &http, &cache, request)
+            .await
+            .unwrap();
+        // Each of the two reads the key as it is now. The token is this
+        // process's own: with the state down, nothing could read it back.
+        assert_eq!(bus.asked("router::provider::resolve"), 3);
+        assert_eq!(bus.asked("state::get"), 1);
     }
 
     #[tokio::test]

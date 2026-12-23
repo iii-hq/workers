@@ -724,8 +724,9 @@ and the category. A provider that has more voices than it listed answers
 A provider that can write speech while it is said serves
 `provider::<id>::transcribe_live` and declares `streaming: true` on the `stt`
 models it does it with. `router::transcribe_live` resolves the provider as
-`router::transcribe` does and passes two stream refs on, so no sound and no
-text goes through the router:
+`router::transcribe` does (with nothing named, one that writes live comes
+first) and passes two stream refs on, so no sound and no text goes through the
+router:
 
 - `audio`, the `read` end of a stream of 16-bit little-endian mono PCM at
   `sample_rate` (16000 unless the caller says otherwise). When it ends, the
@@ -734,13 +735,24 @@ text goes through the router:
   answers with an error.
 - `partials`, the `write` end of a stream that gets `{ "text": "…" }`
   messages: the whole text so far, each in place of the one before. The
-  provider closes it. The last one is not the final text: that is the reply.
+  provider closes it, also when it refuses the call. The last one is not the
+  final text: that is the reply. A call that the router itself refuses reaches
+  no provider, so stop reading at the reply.
 
 Services bill the sound they are sent, silence too, so a caller sends the
 speech and not the pauses around it: one call a sentence is what the voice
-worker does. A provider closes its connection when the call ends. If the call
-fails, the caller still has the sound, and `router::transcribe` takes it whole.
-A provider without the surface answers `router/no_speech_provider`.
+worker does.
+
+End or abort `audio` when the call ends, whatever the reply. A provider closes
+its connection when `audio` ends, when its service fails or stops answering,
+and after 30 minutes. It is not told that the caller stopped waiting: a stream
+of the SDK ends with the call, and a pipe of the caller's own that goes on is
+sent, and billed, until then.
+
+If the call fails, the caller still has the sound, and `router::transcribe`
+takes it whole: what was sent live by then is billed twice. When part of a long
+speech was settled before the failure, the error says up to which second, and
+the last message of `partials` is the text of that part. A provider without the surface answers `router/no_speech_provider`.
 
 ### Checking a key
 
