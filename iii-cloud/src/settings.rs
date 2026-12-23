@@ -232,6 +232,12 @@ mod tests {
                 "mongodb+srv://ana:na/t@l@a.acme.test,b.acme.test/shop",
                 "mongodb+srv://ana:[redacted]@a.acme.test,b.acme.test/shop",
             ),
+            // What comes before the `/` could be a machine and its port.
+            (
+                "MAIN_DB",
+                "postgres://ana:1234/natal@db.acme.test/shop",
+                "postgres://ana:[redacted]@db.acme.test/shop",
+            ),
             (
                 "CACHE",
                 "redis://:natal@cache:6379",
