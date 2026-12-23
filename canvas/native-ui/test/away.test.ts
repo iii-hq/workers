@@ -285,14 +285,18 @@ describe('put away, one writes over the canvas', () => {
     }
     await open(env, at('draft'))
   })
-  it('scrolls on a phone that lies down', async () => {
+  it('in a line on a phone that lies down, and the panel stays away after it', async () => {
     const lying: Env = { windowClass: 'wide', width: 851, height: 393 }
     await open(lying, at('draft'), { storage: AWAY })
     await host.shortcut('n')
     await host.press('surface', ...sight.nearest(0.2, 0.5))
     await settle()
-    expect(has('writing-low')).toBe(false)
     expect(['words', 'add', 'cancel'].map(has)).toEqual([true, true, true])
+    expect(['writing-low', 'beginnings', 'zoom'].some(has)).toBe(false)
+    expect(host.prop('surface', 'inset')).toBeFalsy()
+    await press('cancel')
+    await press('stop')
+    expect([has('told'), has('side'), has('zoom')]).toEqual([true, false, true])
   })
 })
 

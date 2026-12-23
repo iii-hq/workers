@@ -25,18 +25,19 @@ import type { Desk } from './desk'
 import {
   askIn,
   grows,
+  isLying,
   largest,
   linesIn,
   linesTall,
   noSide,
   overKeys,
+  overWidth,
   phoneRoom,
   placeOf,
   pointing,
   roomyIcon,
   say,
   sideRoom,
-  sideWidth,
   type Tall,
   takes,
 } from './fit'
@@ -268,7 +269,7 @@ const lowTall =
   (low: Low): Tall =>
   (times) =>
     1 + 10 + 8 + fieldTall(low, isTight())(times) + 14 + (noSide() ? 2 * MARGIN : 0)
-/** Whether what one writes with has its place at the end of the panel. A phone that lies down has none: there it scrolls. */
+/** Whether what one writes with has its place at the end of the panel. A low window has none: there it scrolls. */
 const hasRoomLow = (desk: Desk): boolean =>
   overKeys(lowTall(LOW[LOW.length - 1])) >= Math.min(askedTall(desk, sideRoom())(largest()), 2 * 20 * largest())
 
@@ -364,20 +365,28 @@ function WriteOver(props: { desk: Desk }) {
       () => hasRoomLow(desk),
     ),
   )
+  const isTall = () => low() || isLying()
   return (
-    <Column testTag="over" width={sideWidth() + 2 * MARGIN} height={low() ? undefined : -1} padding={MARGIN}>
-      <Card padding={[1, 0]} height={low() ? undefined : -1}>
-        <Show
-          when={low()}
-          fallback={
-            <Scroll weight={1}>
-              <Column padding={[14, PAD]}>
-                <WriteNote desk={desk} />
-              </Column>
-            </Scroll>
-          }
-        >
-          <WriteLow desk={desk} />
+    <Column
+      testTag="over"
+      width={overWidth() + 2 * MARGIN}
+      height={isTall() ? undefined : -1}
+      padding={isLying() ? [0, MARGIN, 6, MARGIN] : MARGIN}
+    >
+      <Card padding={isLying() ? 6 : [1, 0]} height={isTall() ? undefined : -1}>
+        <Show when={!isLying()} fallback={<WriteNote desk={desk} line />}>
+          <Show
+            when={low()}
+            fallback={
+              <Scroll weight={1}>
+                <Column padding={[14, PAD]}>
+                  <WriteNote desk={desk} />
+                </Column>
+              </Scroll>
+            }
+          >
+            <WriteLow desk={desk} />
+          </Show>
         </Show>
       </Card>
     </Column>

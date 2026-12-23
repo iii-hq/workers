@@ -71,6 +71,10 @@ export const sideWidth = (): number => (!isRoomy() ? 264 : grows() ? 356 : 340)
 export const noSide = (): boolean => isWide() && !!isPutAway()
 /** What it takes from the canvas, with the line between the two. */
 export const sideTakes = (): number => (noSide() ? 0 : sideWidth() + 1)
+/** A phone that lies down: the keyboard leaves one line of such a page. A tablet's may be as low when a canvas opens over one. */
+export const isLying = (): boolean => grows() && isWide() && !isRoomy() && pageTall() < 480
+/** What one writes with over the canvas: as wide as the panel, or a line that leaves half of the page to its place. */
+export const overWidth = (): number => (isLying() ? (iii.env.width || 800) / 2 - 40 : sideWidth())
 /** The margin at both ends of it, and of what is under a canvas on a phone. */
 const [SIDE_PAD, PHONE_PAD] = [20, 16]
 export const sideRoom = (): number => sideWidth() - 2 * SIDE_PAD
@@ -90,8 +94,8 @@ export interface Place {
 const bar: Tall = (times) => Math.max(56, 33.5 * times)
 /** Of the window: what words that don't scroll may take with the largest letters, and what that leaves the screens. */
 const [MOST, SCREENS] = [0.45, 0.2]
-/** What is seen of the page while the keyboard is open: a tablet's takes half of the screen. */
-const TYPING = { phone: 0.58, tablet: 0.48 }
+/** What is seen of the page while the keyboard is open: a tablet's takes half of the screen, and two thirds of a phone that lies down. */
+const TYPING = { phone: 0.58, tablet: 0.48, lying: 0.34 }
 /** No fold is as tall as this, and every tablet that stands upright is. */
 const UPRIGHT = 1_000
 /** The page while no keyboard was open: Android's is as tall with one, Apple's says that it is shorter. */
@@ -104,7 +108,7 @@ export function pageTall(): number {
 const typingRoom = (): number =>
   Math.min(
     iii.env.height || 844,
-    pageTall() * (isRoomy() || (isWide() && pageTall() > UPRIGHT) ? TYPING.tablet : TYPING.phone),
+    pageTall() * TYPING[isLying() ? 'lying' : isRoomy() || (isWide() && pageTall() > UPRIGHT) ? 'tablet' : 'phone'],
   )
 /** What the keyboard took on pages that are so wide, and how tall the surface was before, with what is over and under it. */
 const took = new Map<number, { by: number; of?: number }>()

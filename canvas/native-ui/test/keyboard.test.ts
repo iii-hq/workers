@@ -10,6 +10,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, calm, changed, DESKTOP, FOLD, PHONE } from './fake'
+import { heights, type Node } from './letters'
 import { type Region, Sight } from './sight'
 import { checkout, only, repair, type World } from './world'
 
@@ -283,6 +284,59 @@ describe.each([
       await host.press('stop')
       await settle()
     }
+  })
+})
+
+describe('on a phone that lies down, where the keyboard leaves 70 dp under the bar', () => {
+  const LOW: Place = { env: { windowClass: 'wide', width: 796, height: 350 }, page: 350, seen: 126 }
+  const looks = [
+    ['beside the panel', 1],
+    ['beside the panel', 2],
+    ['with nothing beside it', 1],
+    ['with nothing beside it', 2],
+  ] as const
+  describe.each(looks)('%s, with letters %i times the usual', (look, letters) => {
+    const isAlone = look === 'with nothing beside it'
+    // Another place can't be tapped where the line is: “Go on” is “Answer it” there.
+    const left = '“Go on” with words that wait'
+    const ways = Object.entries(WAYS).filter(([way]) => way !== left && (!isAlone || !INSIDE.includes(way)))
+    it.each(ways)('a note begun by %s has its place and all one writes with in sight', async (way, begin) => {
+      await open(LOW, letters, noted(), isAlone ? { side: 'away' } : {})
+      await begin()
+      const before = sight.region
+      const isSeen = sight.isSeen(0)
+      await settle()
+      const free = () => {
+        // The line is at one end, and the place at the other.
+        const [{ x, zoom }, pin] = [sight.region, sight.pin()]
+        const at = ((pin?.at.x ?? 0) - x) * zoom
+        const wide = Number(host.prop('over', 'width'))
+        const isEnd = host.prop('stage', 'contentAlign') === 'bottomEnd'
+        return isEnd ? 796 - wide - at : at - wide
+      }
+      expect(['over', 'side', 'strip', 'zoom'].map(has)).toEqual([true, false, false, false])
+      sight.lost = 0
+      await keyboard(LOW, true)
+      expect([sight.isSeen(), sight.lost]).toEqual([true, 0])
+      expect(free()).toBeGreaterThanOrEqual(14)
+      if (isSeen) near(sight.region.zoom, before.zoom, 0.0005)
+      const all = heights(host.tree() as Node, 796, LOW.seen, letters)
+      expect([all.get('cancel'), all.get('add')]).toEqual([44, 44])
+      // With the largest letters the field has a little less over its line than it would.
+      expect(all.get('words')).toBeGreaterThanOrEqual(20 * letters + 12)
+      const typing = sight.region
+      await host.type('words', 'Closer together')
+      await keyboard(LOW, false)
+      await host.press(way.startsWith('a tap') ? 'add' : 'cancel')
+      await settle()
+      // What comes back makes nothing smaller. Up or down it is half of the zoom's room, and the end of the canvas.
+      near(sight.region.zoom, typing.zoom, 0.0005)
+      near(went(typing, sight.region).x, 0)
+      near(went(typing, sight.region).y, 0, 28 + 14)
+      if (has('stop')) await host.press('stop')
+      // What was kept stays so.
+      expect([has('words'), has('side')]).toEqual([false, !isAlone])
+    })
   })
 })
 

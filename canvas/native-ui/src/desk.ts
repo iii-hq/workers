@@ -23,7 +23,7 @@ import {
 import { copy, open, type Spot, seen, share } from './actions'
 import { useAsked, useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { grows, keysAreOpen, keysTake, keysTook, noKeys, noSide, sideTakes, sideWidth } from './fit'
+import { grows, isLying, keysAreOpen, keysTake, keysTook, noKeys, noSide, overWidth, sideTakes } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
 import {
@@ -55,8 +55,8 @@ const MANY = 100
 const MOST_PINS = 390
 /** On a phone, how far from the middle a place may be that is seen over the keyboard, in dp: with large letters there is little. */
 const OFF_MIDDLE = 48
-/** Of a wide page: its bar with what the surface keeps free for the zoom, and the rounds under that. */
-const [BARS, ROUNDS] = [56 + ZOOM_ROOM.bottom, 85]
+/** Of a wide page: its bar, and the rounds under the surface. */
+const [BAR, ROUNDS] = [56, 85]
 /** Of what one writes with over the surface: its margins, and as much to the place it is about. */
 const OVER = 2 * 12 + 16
 /** No keyboard comes that isn't there by then. */
@@ -146,8 +146,11 @@ export function useDesk(id: string, params: JsonObject) {
   const born = createMemo(() => !!drawing()?.drawing && firstRound()?.status === 'drawing')
   const quiet = () => born() && !aiming() && !writing() && !drafts().length
   /** Neither the notes nor the rounds are beside it, or under it on a phone. */
-  const isBare = () => !!isPutAway() || quiet()
-  const bars = () => BARS + (isBare() ? 0 : ROUNDS)
+  const isBare = () => !!isPutAway() || quiet() || isLine()
+  /** On a phone that lies down one writes in a line over the surface, which has all of the page then. */
+  const isLine = () => isLying() && !!writing()
+  const under = () => (isLine() ? 0 : ZOOM_ROOM.bottom)
+  const bars = () => BAR + under() + (isBare() ? 0 : ROUNDS)
   /** Its screens in the order they were drawn. */
   const inOrder = createMemo((): readonly string[] => {
     const said = (firstRound()?.steps ?? []).map((s) => s.board).filter((of) => board(of))
@@ -279,15 +282,16 @@ export function useDesk(id: string, params: JsonObject) {
   const isUnder = (x: number, end: 'start' | 'end'): boolean => {
     const { w, zoom } = region()
     const at = (x - region().x) * zoom
-    return (end === 'end' ? w * zoom - at : at) < sideWidth() + OVER
+    return (end === 'end' ? w * zoom - at : at) < overWidth() + OVER
   }
   /**
-   * With the panel put away one writes over the surface, which keeps its size and its place then: where the panel would
-   * be, or at the other end when what is written about is there. It goes to that one only when it has to.
+   * With the panel put away, or on a phone that lies down, one writes over the surface, which keeps its size and its
+   * place then: where the panel would be, or at the other end when what is written about is there. It goes to that one
+   * only when it has to.
    */
   const over = createMemo((was: 'start' | 'end' | null) => {
     const at = writing()?.spot
-    if (!at || !noSide()) return null
+    if (!at || !(noSide() || isLine())) return null
     const [now, of] = [was ?? 'end', board(at.board)]
     if (!of || !region().w) return now
     const other = now === 'end' ? 'start' : 'end'
@@ -320,6 +324,8 @@ export function useDesk(id: string, params: JsonObject) {
     fitted = { to, box, view: to(box), bare: isBare() }
     ask(fitted.view)
   }
+  /** The surface has all of the page by now, for the line one writes in. */
+  let isLined = false
   /** How large it is with no keyboard over the page. */
   let whole: Size = { w: 0, h: 0 }
   const rested = (now: Region) => {
@@ -332,7 +338,9 @@ export function useDesk(id: string, params: JsonObject) {
       else if (size.h < whole.h - 1) keysTook(whole.h - size.h, whole.h + bars())
     }
     if (at && grows() && shown()) {
-      if (!was.w) return toSpot(at)
+      const isFirst = isLine() && !isLined && (size.w !== had.w || size.h !== had.h)
+      if (isFirst) isLined = true
+      if (!was.w || isFirst) return toSpot(at)
       // The keyboard came, or a narrower window. Where the person moves it meanwhile, it stays.
       const to = size.w < had.w - 1 || size.h < had.h - 1 ? keepSpot(at, size.h) : null
       return to ? setView(to) : undefined
@@ -370,7 +378,7 @@ export function useDesk(id: string, params: JsonObject) {
     const { width, height, windowClass } = iii.env
     if (region().w) return sizeOf(region())
     if (windowClass !== 'wide')
-      return { w: width || 390, h: Math.max(320, (height || 800) - (isPutAway() ? BARS : 300)) }
+      return { w: width || 390, h: Math.max(320, (height || 800) - (isPutAway() ? BAR + ZOOM_ROOM.bottom : 300)) }
     return { w: (width || 1200) - sideTakes(), h: (height || 844) - bars() }
   }
   /** The keyboard is open before one writes: it came with the words to find, or on the page before this one. */
@@ -379,8 +387,10 @@ export function useDesk(id: string, params: JsonObject) {
   const toSpot = (to: Spot) => {
     const [of, now] = [board(to.board), region()]
     if (of && compact()) return closeTo(of, to.y ?? CORNER.y)
+    // What stands beside the surface goes first there, and no view makes it larger for that. Then this is asked again.
+    if (isLying() && now.w && !isLined) return setView({ by: 1 })
     // What is behind the zoom is seen too.
-    const seen = { ...now, h: now.h + ZOOM_ROOM.bottom / now.zoom }
+    const seen = { ...now, h: now.h + under() / now.zoom }
     const isSeen = !of || inView([placeOf(to, of)], seen).length > 0
     if (!grows() || !now.w) return isSeen ? undefined : goTo([of.id], 40)
     const moved =
@@ -521,7 +531,12 @@ export function useDesk(id: string, params: JsonObject) {
   // was closed. Another surface, as when a fold is closed, says anew where it is.
   createEffect(
     on([spot, isThere, compact], ([at, now, small], was) => {
-      if (!at) went = null
+      if (!at) {
+        went = null
+        // What comes back beside the surface makes nothing smaller either.
+        if (isLined) setView({ by: 1 })
+        isLined = false
+      }
       if (!grows() || !at || !now) return
       const isOther = was !== undefined && was[2] !== small
       if (at === went && !isOther) return
@@ -772,6 +787,7 @@ export function useDesk(id: string, params: JsonObject) {
     born,
     quiet,
     isBare,
+    isLine,
     over,
     canWatch,
     watching: () => turn() !== null,

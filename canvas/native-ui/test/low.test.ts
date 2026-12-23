@@ -157,13 +157,21 @@ it('stays among the notes on a computer, over the agent and what sends them', as
   await open(noted(1), DESKTOP)
 })
 
-it('scrolls with the notes on a phone that lies down, where half of the page has no room for it', async () => {
+it('is a line over the canvas on a phone that lies down, where the page has no room for more', async () => {
   await open(noted(1), { windowClass: 'wide', width: 844, height: 366 })
   await write('Smaller')
-  // All there is to see is for the notes and the field.
-  expect([has('words'), has('add'), has('writing-low'), has('side-end')]).toEqual([true, true, false, false])
+  expect([has('over'), has('words'), has('add'), has('cancel')]).toEqual([true, true, true, true])
+  // Neither the notes nor the rounds are beside it, nor what else one may begin with.
+  expect(['side', 'side-end', 'strip', 'writing-low', 'beginnings', 'asked'].some(has)).toBe(false)
+  expect(host.prop('words', 'placeholder')).toBe('What should change here?')
   await host.press('cancel')
   expect([has('words'), has('side-end')]).toEqual([false, true])
+})
+
+it('has its panel on a tablet, also when the keyboard was open before the canvas was', async () => {
+  await open(noted(1), { windowClass: 'wide', width: 1194, height: 393, platform: 'ipados' })
+  await write('Smaller')
+  expect([has('over'), has('side'), has('words'), has('add')]).toEqual([false, true, true, true])
 })
 
 describe('on a fold that stands on the table', () => {

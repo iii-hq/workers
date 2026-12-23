@@ -319,9 +319,9 @@ export const fieldTall =
 /**
  * What should change here, in the person's words; a few beginnings for who would rather tap. `compact`: under the
  * surface of a phone; `low`: beside a canvas, over the keyboard. In both what it is about stands above this, where it
- * can scroll.
+ * can scroll. `line`: on a phone that lies down, all of it in one.
  */
-export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low }) {
+export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low; line?: boolean }) {
   const { desk } = props
   const shown = useContext(OnScreen)
   let field: NodeRef | undefined
@@ -351,22 +351,38 @@ export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low }) {
       loading={desk.saving()}
       onPress={() => void desk.save()}
     >
-      {say(saveRoom(), saveWords(), { icon: !grows() && desk.saving() })}
+      {props.line ? saveWords()[1] : say(saveRoom(), saveWords(), { icon: !grows() && desk.saving() })}
     </Button>
   )
+  const Field = (is: { lines: number; hint: string; weight?: number }) => (
+    <TextField
+      ref={field}
+      testTag="words"
+      weight={is.weight}
+      value={desk.words()}
+      placeholder={is.hint}
+      lines={is.lines}
+      autofocus
+      onChange={desk.setWords}
+    />
+  )
+  if (props.line)
+    return (
+      <Row gap={6} testTag="writing">
+        {/* No line is left to say what is asked: the field does, until one writes. */}
+        <Field weight={1} lines={1} hint={askedOf(desk)[0]} />
+        <IconButton testTag="cancel" icon="x" size={44} label="Cancel" onPress={desk.cancel} />
+        <Save />
+      </Row>
+    )
   return (
     <Column gap={10} testTag="writing">
       <Show when={!props.compact && !props.low}>
         <Asked desk={desk} />
       </Show>
-      <TextField
-        ref={field}
-        testTag="words"
-        value={desk.words()}
-        placeholder={desk.asked() ? 'Your answer' : 'What should change here?'}
+      <Field
         lines={props.low?.lines ?? (props.compact ? 2 : 3)}
-        autofocus
-        onChange={desk.setWords}
+        hint={desk.asked() ? 'Your answer' : 'What should change here?'}
       />
       <Show when={!desk.asked() && props.low?.begins !== false}>
         <Scroll axis="horizontal" gap={8} testTag="beginnings">

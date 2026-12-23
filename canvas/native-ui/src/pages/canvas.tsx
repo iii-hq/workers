@@ -343,10 +343,11 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
             </Column>
           }
         >
-          <Box weight={1} contentAlign={desk.over() === 'end' ? 'bottomEnd' : 'bottomStart'}>
+          <Box testTag="stage" weight={1} contentAlign={desk.over() === 'end' ? 'bottomEnd' : 'bottomStart'}>
             <Box width={-1} height={-1} contentAlign="bottomEnd">
-              <DeskSurface desk={desk} inset={ZOOM_ROOM} />
-              <Show when={desk.over() !== 'end'}>
+              {/* While one writes where there is but a line, all of it is the canvas's. */}
+              <DeskSurface desk={desk} inset={desk.isLine() ? undefined : ZOOM_ROOM} />
+              <Show when={desk.over() !== 'end' && !desk.isLine()}>
                 <ZoomControl
                   zoom={desk.region().zoom}
                   all="See every screen"
@@ -355,7 +356,7 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
                 />
               </Show>
             </Box>
-            <Show when={noSide()}>
+            <Show when={noSide() || desk.over()}>
               <Over desk={desk} />
             </Show>
           </Box>
