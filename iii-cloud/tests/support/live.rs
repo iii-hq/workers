@@ -67,6 +67,8 @@ pub struct Cloud {
     pub down: HashSet<&'static str>,
     /// The log search finds no text.
     pub blind: bool,
+    /// Every reading of the log: since when, and the text it was searched for.
+    pub asked: Vec<(DateTime<Utc>, Option<String>)>,
     /// The clock that writes the log is this far behind: a line is there this long after the time it says.
     pub behind: Duration,
     /// iii cloud's own clock is this far ahead of this computer's.
@@ -162,6 +164,7 @@ impl Cloud {
             ["logs"] => {
                 let time = |k: &str| query(k).and_then(|t| t.parse::<DateTime<Utc>>().ok());
                 let (from, to) = (time("since"), time("until"));
+                self.asked.extend(from.map(|from| (from, query("q"))));
                 // To the millisecond, as it tells it.
                 let told = |l: &Line| l.at.duration_trunc(Duration::milliseconds(1)).unwrap();
                 // The version that was live then wrote it.
@@ -524,6 +527,7 @@ pub async fn setup() -> Setup {
         ],
         down: HashSet::new(),
         blind: false,
+        asked: vec![],
         behind: Duration::zero(),
         ahead: Duration::zero(),
         own: vec![],

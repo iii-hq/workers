@@ -16,7 +16,7 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, cut};
 use crate::home::Site;
-use crate::said::{LogLevel, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of};
+use crate::said::{Crashed, LogLevel, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of};
 use crate::types::*;
 
 /// What a brief carries of the evidence, as JSON.
@@ -828,7 +828,7 @@ async fn log(
         search: None,
         deployment_id: serving.map(|v| v.deployment_id.clone()),
     };
-    let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true);
+    let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true, Crashed::UpToNow);
     let told = match read().await {
         // This worker reads two logs at a time. By the end of a second wait those are done.
         Err(e) if e.code == "LOGS_BUSY" => read().await,

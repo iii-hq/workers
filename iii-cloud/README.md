@@ -298,8 +298,9 @@ serves, the worker looks for the same problem for as long as it took to show, 5 
 many requests fail: when that is worse than before, or can't be read, it does not
 say that it held. In a log too long to read all of it, it asks iii cloud at the end for
 the problem's own words, which finds also an error that iii cloud keeps as an ordinary
-line. When that can't tell either, or iii cloud doesn't answer, it isn't known, and it
-says why.
+line. A crash that says no level is looked for only now and then meanwhile; at the end
+all of them are asked for again, once, for one may have come late. When that can't tell
+either, or iii cloud doesn't answer, it isn't known, and it says why.
 The log is written by the environment's clock, and it says that it doesn't know when that
 clock and iii cloud's are too far apart to tell what came after the change.
 Many apps write only when something fails. For one that wrote nothing since, it held when
