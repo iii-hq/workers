@@ -421,6 +421,17 @@ fn forbidden_unprefixed_step(
              the agent-level deny on them",
         );
     }
+    // A check that asks the service and a voice that says its sentence may be
+    // paid by the person, who presses the button on Voice's page.
+    if matches!(
+        function_id,
+        "voice::choices::check" | "voice::voices::sample"
+    ) {
+        return Some(
+            "what may spend from the person's voice account is not supported in a pipe — steps \
+             run with worker authority, which would bypass the agent-level deny on it",
+        );
+    }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
