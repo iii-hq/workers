@@ -473,6 +473,31 @@ pub struct CallCheckpoint {
     /// The call's explicit `agent_call` namespace; absent: today's routing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The answer each of the call's holds got, in order ([`crate::decisions`]):
+    /// what the next one to answer the same hold is told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<AnsweredHold>,
+}
+
+/// One hold of a call and the answer it got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnsweredHold {
+    /// The holder's own mark of it (`FunctionResolveRequest::hold`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<i64>,
+    pub answer: HoldAnswer,
+}
+
+/// The answer that stands for a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldAnswer {
+    /// The call was released. Nothing says that its function ran.
+    Released,
+    /// The call was released and its function ran.
+    Ran,
+    /// The call did not run: a result was delivered in its place (a denial).
+    Delivered,
 }
 
 /// Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).
@@ -1176,6 +1201,7 @@ pub(crate) mod tests {
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,
+            answers: Vec::new(),
         }
     }
 

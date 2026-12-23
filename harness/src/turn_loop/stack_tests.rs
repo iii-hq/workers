@@ -4769,6 +4769,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     }
                     Value::Array(bindings.values().cloned().collect())
                 }
+                "harness::state::get" if data["scope"] == crate::decisions::SCOPE => {
+                    let key = data["key"].as_str().unwrap();
+                    answers.get(key).cloned().unwrap_or(Value::Null)
+                }
                 "harness::state::list" if data["scope"] == crate::decisions::SCOPE => {
                     Value::Array(answers.values().cloned().collect())
                 }

@@ -13,9 +13,12 @@
 //! A call that was already running then is closed as interrupted, never run a
 //! second time.
 //!
-//! The first answer to a hold stands. `pending_at` tells the holds of one
-//! call apart: a call held again (a folder it may not reach) takes a new
-//! answer while the record of the last one still leaves.
+//! The first answer to a hold stands, and is what every later one is told
+//! ([`standing`]): from the record here until it leaves, then from the call
+//! ([`crate::types::turn::CallCheckpoint::answers`]), for as long as its turn
+//! is the session's last. `pending_at` tells the holds of one call apart: a
+//! call held again (a folder it may not reach) takes a new answer while the
+//! record of the last one still leaves.
 
 use std::time::{Duration, Instant};
 
@@ -26,7 +29,7 @@ use serde_json::Value;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
-use crate::types::turn::{CallState, TurnRecord};
+use crate::types::turn::{CallState, HoldAnswer, TurnRecord};
 
 /// `harness_decision/<session_id>/<function_call_id>`. Private: a public state
 /// write here would approve a call.
@@ -74,20 +77,19 @@ pub async fn accept(
     deps: &Deps,
     request: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
-    if !matches!(
-        request.action.as_deref(),
-        None | Some("deliver" | "execute")
-    ) {
-        return settle_now(deps, request).await;
-    }
     let timeout = deps.cfg().await.session_timeout_ms;
+    match request.action.as_deref() {
+        None | Some("deliver" | "execute") => {}
+        Some("read") => return Ok(refused(deps, &request, timeout).await),
+        _ => return settle_now(deps, request).await,
+    }
     let asked = Instant::now();
     let (turn_resumed, pending_at) = loop {
         let turn = crate::state::get_turn_unhydrated(&deps.iii, &request.session_id, timeout)
             .await?
             .filter(|turn| turn.turn_id == request.turn_id && !turn.status.is_terminal());
         let Some(turn) = turn else {
-            return Ok(refused());
+            return Ok(refused(deps, &request, timeout).await);
         };
         match turn.calls.get(&request.function_call_id) {
             Some(call) if call.state == CallState::Pending && call.held_by.is_some() => {
@@ -97,31 +99,34 @@ pub async fn accept(
             Some(call) if call.state == CallState::Pending => {
                 return settle_now(deps, request).await;
             }
-            Some(call) if call.state == CallState::Done => return Ok(refused()),
+            Some(call) if call.state == CallState::Done => {
+                return Ok(refused(deps, &request, timeout).await);
+            }
             // A step runs, and may be about to store the hold.
             _ if deps.locks.in_use(&request.session_id) && asked.elapsed() < HOLD_STORED_WITHIN => {
                 tokio::time::sleep(HOLD_POLL).await;
             }
-            _ => return Ok(refused()),
+            _ => return Ok(refused(deps, &request, timeout).await),
         }
     };
     if crate::functions::delete_session_tree::guard_owner(deps, &request.session_id)
         .await?
         .is_some()
     {
-        return Ok(refused());
+        return Ok(refused(deps, &request, timeout).await);
     }
     let decision = Decision {
         request,
         pending_at,
     };
     if !record(deps, &decision, timeout).await? {
-        return Ok(refused());
+        return Ok(refused(deps, &decision.request, timeout).await);
     }
     start(deps, decision);
     Ok(FunctionResolveResponse {
         resolved: true,
         turn_resumed,
+        answer: None,
     })
 }
 
@@ -134,11 +139,48 @@ async fn settle_now(
     Box::pin(crate::deferred::resolve(deps, request)).await
 }
 
-fn refused() -> FunctionResolveResponse {
+/// `request` decides nothing: say the answer that stands instead.
+async fn refused(
+    deps: &Deps,
+    request: &FunctionResolveRequest,
+    timeout: u64,
+) -> FunctionResolveResponse {
+    let answer = standing(deps, request, timeout).await;
     FunctionResolveResponse {
-        resolved: false,
-        turn_resumed: false,
+        answer: answer.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the answer that stands for a hold");
+            None
+        }),
+        ..Default::default()
     }
+}
+
+/// The answer the hold `request` names got, if it is known.
+async fn standing(
+    deps: &Deps,
+    request: &FunctionResolveRequest,
+    timeout: u64,
+) -> Result<Option<HoldAnswer>, HarnessError> {
+    let Some(hold) = request.hold else {
+        return Ok(None);
+    };
+    let (session, call) = (&request.session_id, &request.function_call_id);
+    // The record first: it leaves only once the call has the answer.
+    let key = format!("{session}/{call}");
+    let on_record = crate::state::state_get(&deps.iii, SCOPE, &key, timeout).await?;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session, timeout).await?;
+    let given = turn.and_then(|turn| {
+        let answers = &turn.calls.get(call)?.answers;
+        let given = answers.iter().find(|given| given.hold == Some(hold))?;
+        Some(given.answer)
+    });
+    Ok(given.or_else(|| {
+        let decision: Decision = serde_json::from_value(on_record).ok()?;
+        (decision.request.hold == Some(hold)).then(|| match decision.releases() {
+            true => HoldAnswer::Released,
+            false => HoldAnswer::Delivered,
+        })
+    }))
 }
 
 fn waits_on_another(turn: &TurnRecord, call_id: &str) -> bool {

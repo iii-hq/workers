@@ -2272,6 +2272,7 @@ fn restore_checkpoints(
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: None,
+                    answers: Vec::new(),
                 });
             }
         }
@@ -3122,6 +3123,7 @@ async fn finish_step(
                         pending_timeout_ms: None,
                         pending_at: None,
                         namespace: call.namespace.clone(),
+                        answers: Vec::new(),
                     },
                 );
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3150,6 +3152,7 @@ async fn finish_step(
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: call.namespace.clone(),
+                    answers: Vec::new(),
                 },
             );
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -5279,6 +5282,7 @@ fn checkpoint_pending(
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
+            answers: Vec::new(),
         },
     );
 }
@@ -5302,6 +5306,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             pending_timeout_ms: None,
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
+            answers: Vec::new(),
         },
     );
 }

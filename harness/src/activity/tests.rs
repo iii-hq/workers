@@ -171,6 +171,28 @@ fn answer_and_dismiss_go_to_the_ask_store_and_nothing_else_is_taken() {
     );
 }
 
+/// Another answer came first: the control plane hears which, when the gate
+/// says it, and an older gate changes nothing.
+#[test]
+fn an_answer_that_came_second_says_which_one_stands() {
+    let told = |answer: Value| {
+        let refusal = Refusal::decided_before(&answer);
+        assert_eq!(refusal.reason, "not_open");
+        (refusal.standing, refusal.message)
+    };
+    assert_eq!(
+        told(json!({ "resolved": false, "standing": "ran" })),
+        (
+            Some("ran".into()),
+            "It was already approved, and it ran.".into()
+        )
+    );
+    assert_eq!(
+        told(json!({ "resolved": false })),
+        (None, "the approval is no longer waiting".into())
+    );
+}
+
 /// What the control plane, and through it a channel, tells the person.
 #[test]
 fn an_answer_nobody_took_says_what_happened_and_never_the_error() {

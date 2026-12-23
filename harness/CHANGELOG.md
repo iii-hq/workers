@@ -249,8 +249,15 @@
   and an answer to a second call of the same step waited behind the first. It now records the answer
   and returns, and the call runs after. The answer stays on record until the call settled: one a
   harness took before it died is carried out by the next, and a call that was already running then is
-  closed as interrupted, not run again. An error means that the answer was not taken. A hook that
-  held a call and observes it again after the release reads `call.released: true`.
+  closed as interrupted, not run again. Out of time, the answer may have been taken: the next one is
+  told. A hook that held a call and observes it again after the release reads `call.released: true`.
+- **An answer to a held call that came second is told the one that stands** (D-117). Whoever holds a
+  call names the hold in `hold` (approval-gate sends its `pending_at`), and the harness keeps the
+  first answer of each hold with the call. `harness::function::resolve` says it in `answer`
+  (`released`, `ran` when the function ran with no error, or `delivered`) next to `resolved: false`,
+  and to `action: "read"`, which decides nothing. It is known while the call's turn is the
+  conversation's last. An item answered from the Console, iii cloud or a channel says it too
+  (`harness::activities::respond` answers `standing` with `not_open`).
 - **A turn in another harness that ended on a question is not announced with none open.** The end
   of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
   that could not be read went out as `open_asks: 0`: the board moved the card on while its agent

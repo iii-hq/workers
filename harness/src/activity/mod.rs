@@ -849,7 +849,10 @@ async fn attention_respond(
     };
     Ok(match outcome {
         Ok(()) => RespondResponse::completed(),
-        Err(refusal) => RespondResponse::refused(refusal.reason, &refusal.message),
+        Err(refusal) => RespondResponse {
+            standing: refusal.standing,
+            ..RespondResponse::refused(refusal.reason, &refusal.message)
+        },
     })
 }
 
@@ -938,9 +941,13 @@ fn resolve_payload(
     payload
 }
 
+const NOT_WAITING: &str = "the approval is no longer waiting";
+
 struct Refusal {
     reason: &'static str,
     message: String,
+    /// The decision that came first, as approval-gate says it.
+    standing: Option<String>,
 }
 
 impl Refusal {
@@ -948,6 +955,18 @@ impl Refusal {
         Self {
             reason,
             message: message.to_owned(),
+            standing: None,
+        }
+    }
+
+    /// `answer` of approval-gate decided nothing: the call was settled
+    /// elsewhere, or is held for something else.
+    fn decided_before(answer: &Value) -> Self {
+        let standing = answer["standing"].as_str();
+        let said = channel::decided_before(standing);
+        Self {
+            standing: standing.map(str::to_owned),
+            ..Self::new("not_open", said.unwrap_or(NOT_WAITING))
         }
     }
 
@@ -1011,7 +1030,7 @@ async fn resolve_approval(
     since_ms: Option<i64>,
     allow: bool,
 ) -> Result<(), Refusal> {
-    let gone = || Refusal::new("not_open", "the approval is no longer waiting");
+    let gone = || Refusal::new("not_open", NOT_WAITING);
     let item = deps
         .needs_you
         .get(item_id)
@@ -1033,9 +1052,8 @@ async fn resolve_approval(
         })
         .await
         .map_err(|error| Refusal::unanswered(&error))?;
-    // Settled elsewhere, or held for something else: this answer did nothing.
     match answer["resolved"] == false {
-        true => Err(gone()),
+        true => Err(Refusal::decided_before(&answer)),
         false => Ok(()),
     }
 }

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::functions::function_resolve::{FunctionResolveResponse, handle};
-use crate::types::turn::CallState;
+use crate::types::turn::{CallState, HoldAnswer};
 
 /// How often `function` was called.
 fn times(calls: &[(String, Value)], function: &str) -> usize {
@@ -88,6 +88,65 @@ async fn answers_given_at_once_run_the_function_at_most_once() {
         let ran = usize::from(answers[0]);
         assert_eq!(times(&calls, "test::hold"), ran, "{other}: {answers:?}");
         assert_eq!(times(&calls, "session::append"), 1, "{other}");
+    }
+}
+
+/// The reply to an answer was lost, or two people answered: whoever answers
+/// next is told the one that stands, for as long as the call is known. Only a
+/// function that answered is said to have run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_answers_next_is_told_the_answer_that_stands() {
+    let (released, dispatched, done) = ("execute", CallState::Dispatched, CallState::Done);
+    for (first, hooks, fails, state, stands) in [
+        (released, json!({}), false, done, HoldAnswer::Ran),
+        (released, json!({}), true, done, HoldAnswer::Released),
+        (
+            released,
+            json!({"never_answers": "test::hold"}),
+            false,
+            dispatched,
+            HoldAnswer::Released,
+        ),
+        ("deliver", json!({}), false, done, HoldAnswer::Delivered),
+    ] {
+        let case = format!("{first}, {state:?}, fails: {fails}");
+        let refuse: fn(&str, &Value) -> bool = match fails {
+            true => |function, _| function == "test::hold",
+            false => |_, _| false,
+        };
+        let (told, ..) = run_on_faulty_engine(
+            json!({"call_hold": held_call()}),
+            json!([]),
+            None,
+            hooks,
+            refuse,
+            |deps| async move {
+                let ask = async |action: &str, hold: i64| {
+                    let mut request = resolve_request("call_hold", action);
+                    request.hold = Some(hold);
+                    let told = handle(&deps, request).await.unwrap();
+                    (told.resolved, told.answer)
+                };
+                assert_eq!(ask("read", 7).await, (false, None), "nobody answered");
+                assert_eq!(ask(first, 7).await, (true, None));
+                let at_once = ask("read", 7).await;
+                until(&deps, "call_hold", state).await;
+                let other = match first {
+                    "execute" => "deliver",
+                    _ => "execute",
+                };
+                [
+                    at_once,
+                    ask(other, 7).await,
+                    ask("read", 7).await,
+                    ask("read", 8).await,
+                ]
+            },
+        )
+        .await;
+        assert!(!told[0].0 && told[0].1.is_some(), "{case}: {told:?}");
+        let stands = (false, Some(stands));
+        assert_eq!(told[1..], [stands, stands, (false, None)], "{case}");
     }
 }
 
