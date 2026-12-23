@@ -37,6 +37,9 @@ pub(crate) struct Data {
     pub(crate) fail_append: bool,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
+    /// A state row written when `session::messages` answers: what changed
+    /// while the transcript was read.
+    pub(crate) during_messages: Option<((String, String), Value)>,
     /// Listing the ask store answers an error.
     pub(crate) fail_ask_list: bool,
     /// Describe answers by namespace, in place of the built-in ones.
@@ -241,6 +244,9 @@ impl Data {
             "session::set-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" if self.fail_messages => Err("store unavailable".into()),
             "session::messages" => {
+                if let Some((key, value)) = self.during_messages.take() {
+                    self.state.insert(key, value);
+                }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
             "session::get-message" => Ok(self
@@ -4854,6 +4860,51 @@ async fn metrics_of_a_foreign_session_whose_lock_is_held_are_not_complete() {
     assert!(!metrics_complete(&stack, "s1").await);
     drop(held);
     assert!(metrics_complete(&stack, "s1").await);
+}
+
+// Prevents: a session read as complete while a message a failed drain left
+// queued still waits for its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_with_a_message_still_queued_are_not_complete() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    stack.data.lock().unwrap().fail_append = true;
+    let _ = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await;
+    stack.data.lock().unwrap().fail_append = false;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    assert!(!metrics_complete(&stack, "s1").await, "a message is queued");
+
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    complete_turn(&stack, &again.turn_id).await;
+    assert!(metrics_complete(&stack, "s1").await, "the queue is empty");
+}
+
+// Prevents: a session read as complete with the entries of a turn that
+// started while its transcript was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metrics_of_a_foreign_session_whose_turn_changed_during_the_read_are_not_complete() {
+    for change in ["started", "ended"] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        let key = (SCOPE.to_string(), "s1".to_string());
+        let turn = start(&stack, "hello").await;
+        let mut next = stack.data.lock().unwrap().state[&key].clone();
+        complete_turn(&stack, &turn).await;
+        if change == "ended" {
+            // Another turn ran from start to end meanwhile.
+            next = stack.data.lock().unwrap().state[&key].clone();
+        }
+        next["turn_id"] = json!("t-next");
+        stack.data.lock().unwrap().during_messages = Some((key, next));
+
+        assert!(!metrics_complete(&stack, "s1").await, "{change}");
+    }
 }
 
 // Prevents: one unreadable record failing the metrics of the whole tree.

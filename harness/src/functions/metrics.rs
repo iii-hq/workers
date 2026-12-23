@@ -589,6 +589,8 @@ fn read_session(
         };
         // The turn that was latest, and settled, when the turn record was read.
         let mut settled_turn: Option<String> = None;
+        // The same for a session with no iii turn.
+        let mut foreign: Option<ForeignEnd> = None;
         if let Some(turn) =
             crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?
         {
@@ -600,10 +602,11 @@ fn read_session(
             if read.settled {
                 settled_turn = Some(turn.turn_id);
             }
-        } else {
+        } else if !observing {
             // No iii turn. `settled_turn` stays `None`: the usage is never
             // cached, so an entry written late is still counted.
-            read.settled = !observing && foreign_settled(deps, session_id, agent_ended).await;
+            foreign = foreign_settled(deps, session_id, agent_ended).await;
+            read.settled = foreign.is_some();
         }
         // With no iii record, or none at all, the transcript is still durable:
         // aggregate it. Lifecycle and context data are unavailable then, and
@@ -666,6 +669,17 @@ fn read_session(
             &usage,
             forked.as_ref(),
         );
+        // A turn of another harness that started while the transcript was
+        // read left entries in it: settled only if what settled it still does.
+        if let Some(before) = foreign {
+            let agent_ended = session
+                .forked_at_and_agent_ended(session_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|(_, ended)| ended);
+            read.settled = foreign_settled(deps, session_id, agent_ended).await == Some(before);
+        }
         read.usage = usage;
         read.forked = forked;
         Ok(Some(read))
@@ -926,22 +940,36 @@ fn terminal_snapshot(turn: &TurnRecord, observing: bool) -> bool {
     turn.status.is_terminal() && !turn.continues && !observing
 }
 
-/// Whether a session with no iii turn record is settled: its turn in another
-/// harness ended and is not held for a retry. With no such record either (the
-/// sub-agent an agent of another harness started itself), whether the worker
-/// that owns its status wrote that it ended (`agent_ended`).
+/// What settled a session with no iii turn record: the id of its ended turn
+/// in another harness, or none for one with no such record either.
+type ForeignEnd = Option<String>;
+
+/// Whether a session with no iii turn record is settled, and by what: its
+/// turn in another harness ended, is not held for a retry and left no message
+/// queued (a drain that failed is tried again, and starts a turn). With no
+/// such record either (the sub-agent an agent of another harness started
+/// itself), whether the worker that owns its status wrote that it ended
+/// (`agent_ended`).
 ///
 /// Read under the session's lock, which a turn's end holds until the next
-/// queued turn is recorded. Held, or an unreadable record: not settled. It
-/// never waits, because a turn's finalizer reads metrics too.
-async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> bool {
-    let Some(_guard) = deps.locks.try_guard(session_id) else {
-        return false;
-    };
+/// queued turn is recorded. Held, or an unreadable record or queue: not
+/// settled. It never waits, because a turn's finalizer reads metrics too; so
+/// two reads at once can find each other's lock, and the next one is right.
+async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> Option<ForeignEnd> {
+    let _guard = deps.locks.try_guard(session_id)?;
     match ext_turn::get_record(deps, session_id).await {
-        Ok(Some(record)) => record.status.is_terminal() && !ext_turn::holds_queue(&record),
-        Ok(None) => agent_ended,
-        Err(_) => false,
+        Ok(Some(record)) => {
+            if !record.status.is_terminal() || ext_turn::holds_queue(&record) {
+                return None;
+            }
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await;
+            queued
+                .is_ok_and(|queued| queued.is_empty())
+                .then_some(Some(record.turn_id))
+        }
+        Ok(None) => agent_ended.then_some(None),
+        Err(_) => None,
     }
 }
 
