@@ -8,23 +8,11 @@ use serde_json::Value;
 
 use crate::error::{Res, bad};
 
-/// What a note from somebody else does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum OtherNotes {
-    /// It waits for a yes from the person of this engine.
-    #[default]
-    Ask,
-    /// It goes to the agent at once.
-    Send,
-}
-
+/// What isn't here is left alone, and told: another version of this worker may
+/// have written it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
+#[serde(default)]
 pub struct Config {
-    /// Whether notes from other people reach the agent at once, or wait for you.
-    #[schemars(title = "Notes from other people")]
-    pub other_notes: OtherNotes,
     /// How many days the screens of old rounds can be seen and brought back. The last 20 rounds always can.
     #[schemars(title = "Keep old rounds for (days)", range(min = 1, max = 3650))]
     pub keep_days: u32,
@@ -42,7 +30,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            other_notes: OtherNotes::Ask,
             keep_days: 90,
             fetch_google_fonts: true,
             exports_folder: None,
@@ -59,6 +46,16 @@ impl Config {
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("settings are plain JSON")
+    }
+
+    /// The names in what is stored that are no setting of this worker.
+    pub fn strange(stored: &Value) -> Vec<&str> {
+        let known = Self::default().to_json();
+        let names = stored.as_object().into_iter().flatten();
+        names
+            .map(|(name, _)| name.as_str())
+            .filter(|name| known.get(name).is_none())
+            .collect()
     }
 
     pub fn json_schema() -> Value {
@@ -98,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_isnt_a_setting_is_refused() {
+    fn a_setting_that_makes_no_sense_is_refused() {
         assert_eq!(Config::from_json(&json!({})).unwrap(), Config::default());
         let same = Config::from_json(&Config::default().to_json());
         assert_eq!(same.unwrap(), Config::default());
@@ -107,11 +104,21 @@ mod tests {
             json!({ "keep_days": -1 }),
             json!({ "exports_folder": "screens" }),
             json!({ "data_dir": " " }),
-            json!({ "other_notes": "maybe" }),
-            json!({ "color": "red" }),
+            json!({ "fetch_google_fonts": "maybe" }),
         ] {
             assert!(Config::from_json(&no).is_err(), "{no}");
         }
+    }
+
+    #[test]
+    fn what_isnt_a_setting_is_told_and_hinders_nothing() {
+        let stored = json!({ "color": "red", "keep_days": 7, "max": 5 });
+        assert_eq!(Config::from_json(&stored).unwrap().keep_days, 7);
+        assert_eq!(Config::strange(&stored), ["color", "max"]);
+        assert_eq!(Config::strange(&Config::default().to_json()), [""; 0]);
+        assert_eq!(Config::strange(&Value::Null), [""; 0]);
+        // `configuration` refuses what the schema closes the door to.
+        assert_eq!(Config::json_schema()["additionalProperties"], Value::Null);
     }
 
     #[test]

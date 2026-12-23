@@ -60,7 +60,10 @@
   const FRAME = { left: 0, top: 0, right: W, bottom: H }
   const says = /[\p{L}\p{N}]/u
   const quoted = (text) => {
-    const words = text.replace(/\s+/g, ' ').trim()
+    const words = text
+      .replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+      .replace(/["\u201c-\u201f\u00ab\u00bb\u2033\u300c-\u300f\uff02]/g, "'")
+      .trim()
     return `"${words.length > 40 ? `${words.slice(0, 39)}…` : words}"`
   }
 

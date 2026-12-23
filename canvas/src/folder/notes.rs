@@ -207,7 +207,7 @@ impl Canvas<'_> {
         };
         Some(Reminder {
             session_id: self.file.agent.as_ref()?.session_id.clone(),
-            text: notes_wait(&self.id, &self.file.title, n, round.notes.len()),
+            text: notes_wait(&self.id, n, round.notes.len()),
             key: format!("canvas-{}-{n}{again}", self.id),
         })
     }
@@ -296,14 +296,15 @@ impl Canvas<'_> {
     }
 }
 
-/// How an agent is told, in a line.
-pub fn notes_wait(canvas_id: &str, title: &str, round: u32, count: usize) -> String {
+/// How an agent is told, in a line. Nothing in it is of anybody's writing: it
+/// is what makes the agent do something.
+pub fn notes_wait(canvas_id: &str, round: u32, count: usize) -> String {
     let notes = match count {
         1 => "1 note waits".to_string(),
         count => format!("{count} notes wait"),
     };
     format!(
-        "{notes} for you on the canvas \"{title}\". Read them with canvas::notes::read \
+        "{notes} for you on the canvas {canvas_id}. Read them with canvas::notes::read \
          {{\"canvas_id\":\"{canvas_id}\",\"round\":{round}}}."
     )
 }

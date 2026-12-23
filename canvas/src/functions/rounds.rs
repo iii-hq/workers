@@ -26,9 +26,6 @@ pub struct StartRequest {
     /// Two or three words for it: "A tip step". Missing: the beginning of `about`.
     #[serde(default)]
     pub title: Option<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -39,7 +36,7 @@ pub struct StartResponse {
 
 async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
     let caller = Caller::now();
-    let session = caller.session(ask.session_id.as_deref())?;
+    let session = caller.session();
     let title = ask
         .title
         .map(|title| line(&title, 60, "the title"))
@@ -65,9 +62,6 @@ pub struct FinishRequest {
     /// One or two plain sentences for the person: what is different now.
     #[serde(default)]
     pub summary: Option<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -131,7 +125,7 @@ fn changed(round: &Round) -> Vec<Changed> {
 }
 
 async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     let summary = ask
         .summary
         .map(|summary| line(&summary, 1_000, "the summary"))
@@ -356,7 +350,7 @@ pub struct BringBackResponse {
 
 async fn bring_back(worker: Arc<Worker>, ask: BringBackRequest) -> Res<BringBackResponse> {
     let caller = Caller::now();
-    let session = caller.session(None)?;
+    let session = caller.session();
     let back = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let only = ask.boards.filter(|boards| !boards.is_empty());

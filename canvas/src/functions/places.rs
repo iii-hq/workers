@@ -95,22 +95,21 @@ pub async fn of(
             None if late_ones && note.board_title.is_some() => late(None),
             None => continue,
         };
-        let title = note.board_title.as_deref().unwrap_or(board);
         match picture {
             Ok(_) if shown == MOST => blocks.push(Block::text(format!(
-                "Note {}: no picture here, there are {MOST} already. See {title} with canvas::look.",
+                "Note {}: no picture here, there are {MOST} already. See {board} with canvas::look.",
                 note.n
             ))),
             Ok((mime, bytes)) => {
                 shown += 1;
                 blocks.push(Block::text(match point(note) {
-                    Some(_) => format!("Note {}, on {title}: it points at the pink ring.", note.n),
-                    None => format!("Note {}: {title}, all of it.", note.n),
+                    Some(_) => format!("Note {}, on {board}: it points at the pink ring.", note.n),
+                    None => format!("Note {}: {board}, all of it.", note.n),
                 }));
                 blocks.push(Block::image(mime, STANDARD.encode(bytes)));
             }
             Err(refusal) => blocks.push(Block::text(format!(
-                "Note {}: no picture of {title}: {}",
+                "Note {}: no picture of {board}: {}",
                 note.n, refusal.message
             ))),
         }

@@ -116,7 +116,6 @@ async fn the_canvases_themselves_are_no_place_for_an_export() {
 async fn settings_are_checked_before_they_are_saved() {
     let desk = desk();
     let now = desk.call("canvas::settings", json!({})).await;
-    assert_eq!(now["other_notes"], "ask");
     assert_eq!(now["exports_folder"], Value::Null);
     for wrong in [
         json!({ "keep_days": 0 }),
@@ -131,14 +130,17 @@ async fn settings_are_checked_before_they_are_saved() {
     let new = desk
         .call(
             "canvas::settings",
-            json!({ "other_notes": "send", "keep_days": 7 }),
+            json!({ "fetch_google_fonts": false, "keep_days": 7 }),
         )
         .await;
     assert_eq!(
-        (&new["other_notes"], &new["keep_days"]),
-        (&json!("send"), &json!(7))
+        (&new["fetch_google_fonts"], &new["keep_days"]),
+        (&json!(false), &json!(7))
     );
     assert_eq!(desk.call("canvas::settings", json!({})).await, new);
+    // The rest isn't written again: a person may have put it as `${VAR}`.
+    let changed = json!({ "fetch_google_fonts": false, "keep_days": 7 });
+    assert_eq!(*desk.around.saved.lock().unwrap(), [changed]);
 }
 
 #[tokio::test]

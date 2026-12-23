@@ -55,7 +55,7 @@ pub struct Around {
     pub begun: Mutex<Vec<(New, String)>>,
     /// What happened to conversations, in order.
     pub order: Mutex<Vec<String>>,
-    pub saved: Mutex<Vec<Config>>,
+    pub saved: Mutex<Vec<Value>>,
 }
 
 impl Around {
@@ -201,9 +201,10 @@ impl Agents for Fake {
         self.0.does("begin s-new".to_string());
         Ok("s-new".to_string())
     }
-    async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>> {
+    async fn held_to(&self, session_id: &str) -> Res<Vec<PathBuf>> {
         let folder = self.0.folder.lock().unwrap().clone();
-        Ok(folder.filter(|_| session_id == "s-held"))
+        let folder = folder.filter(|_| session_id == "s-held");
+        Ok(folder.into_iter().collect())
     }
     async fn harnesses(&self) -> Res<Vec<Harness>> {
         Ok(vec![Harness {
@@ -230,8 +231,8 @@ impl Agents for Fake {
 
 #[async_trait::async_trait]
 impl Keeper for Fake {
-    async fn save(&self, settings: &Config) -> Res<()> {
-        self.0.saved.lock().unwrap().push(settings.clone());
+    async fn save(&self, changed: &serde_json::Map<String, Value>) -> Res<()> {
+        self.0.saved.lock().unwrap().push(json!(changed));
         Ok(())
     }
 }
@@ -257,7 +258,8 @@ impl Book for Table {
         Fut: Future<Output = Res<Resp>> + Send + 'static,
     {
         let worker = self.worker.clone();
-        let handler = move |payload| -> Served { Box::pin(answer(worker.clone(), serve, payload)) };
+        let handler =
+            move |payload| -> Served { Box::pin(answer(id, worker.clone(), serve, payload)) };
         self.handlers.insert(id, Box::new(handler));
     }
 }

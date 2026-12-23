@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 use crate::agent::Agents;
@@ -17,8 +18,9 @@ use crate::pictures::{Browser, Pictures};
 /// What the settings are kept in.
 #[async_trait::async_trait]
 pub trait Keeper: Send + Sync + 'static {
-    /// Saves them: `configuration` checks them, and tells of the change.
-    async fn save(&self, settings: &Config) -> Res<()>;
+    /// Saves the ones that changed, by name: `configuration` checks them, and
+    /// tells of the change.
+    async fn save(&self, changed: &Map<String, Value>) -> Res<()>;
 }
 
 /// The workers this one talks to.

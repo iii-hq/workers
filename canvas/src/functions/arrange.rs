@@ -53,9 +53,6 @@ pub struct PlanRequest {
     pub canvas_id: String,
     /// The screens you will draw or change now, in the order you will.
     pub boards: Vec<BoardPlan>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -94,7 +91,7 @@ impl From<&Board> for Placed {
 }
 
 async fn plan(worker: Arc<Worker>, ask: PlanRequest) -> Res<PlanResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     let outlines: Vec<Outline> = ask.boards.into_iter().map(Into::into).collect();
     let show = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
@@ -124,9 +121,6 @@ pub struct PlaceRequest {
     /// themselves until somebody chooses a place.
     #[serde(default)]
     pub tidy: bool,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -166,7 +160,7 @@ pub struct PlaceResponse {
 }
 
 async fn place(worker: Arc<Worker>, ask: PlaceRequest) -> Res<PlaceResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     if ask.boards.is_empty() && ask.sections.is_empty() && !ask.tidy {
         return Err(bad("say in `boards` what goes where, or `tidy: true`"));
     }
@@ -199,9 +193,6 @@ async fn place(worker: Arc<Worker>, ask: PlaceRequest) -> Res<PlaceResponse> {
 pub struct RemoveRequest {
     pub canvas_id: String,
     pub boards: Vec<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -213,7 +204,7 @@ pub struct RemoveResponse {
 }
 
 async fn remove(worker: Arc<Worker>, ask: RemoveRequest) -> Res<RemoveResponse> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     if ask.boards.is_empty() {
         return Err(bad("name in `boards` the screens to take off"));
     }

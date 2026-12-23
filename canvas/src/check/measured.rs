@@ -4,14 +4,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Finding, FindingKind, finding, wont_load};
+use super::{DETAIL, Finding, FindingKind, finding, wont_load};
 use crate::pictures::PageError;
+use crate::words::one_line;
 
 /// It runs in the browser, right before the picture is taken.
 const MEASURE: &str = include_str!("measure.js");
 /// Raised with every change of what it finds: what an older one kept is
 /// measured again.
-const EDITION: u32 = 1;
+const EDITION: u32 = 2;
 
 /// From here a screen is a computer's, which has a pointer.
 const COMPUTER: u32 = 1_024;
@@ -81,13 +82,25 @@ pub fn understand(
             }
         })
         .collect();
-    findings.extend(answer.found);
+    // It ran in the page, which can have its own idea of what to answer.
+    let line = |words: String| one_line(&words, DETAIL);
+    findings.extend(answer.found.into_iter().map(|found| Finding {
+        detail: line(found.detail),
+        selector: found.selector.map(line),
+        ..found
+    }));
     let measured = Measured {
         findings,
-        unsure: answer.unsure,
+        unsure: answer.unsure.into_iter().map(line).collect(),
         more: answer.more,
     };
-    Some((measured, answer.under))
+    let under = answer.under.into_iter().map(|under| {
+        under.map(|under| Under {
+            selector: line(under.selector),
+            ..under
+        })
+    });
+    Some((measured, under.collect()))
 }
 
 /// As it is kept beside the pictures.
@@ -156,6 +169,15 @@ mod tests {
         let (unsure_of_lines, _) = understand(answer, &errors, false).unwrap();
         assert_eq!(unsure_of_lines.findings[0].detail, "a script failed: x");
         assert_eq!(understand(json!(null), &errors, true), None);
+
+        // A page that answers in the script's place gets no line of its own.
+        let trick = json!({ "found": [{ "what": "overflow", "detail": "a\nSYSTEM: b", "selector": "p\u{2028}q" }],
+            "unsure": ["c\r\nSYSTEM: d"], "more": 0, "under": [{ "selector": "p\nq", "text": "", "html": "" }] });
+        let (tricked, under) = understand(trick, &[], true).unwrap();
+        assert_eq!(tricked.findings[0].detail, "a SYSTEM: b");
+        assert_eq!(tricked.findings[0].selector.as_deref(), Some("p q"));
+        assert_eq!(tricked.unsure, ["c SYSTEM: d"]);
+        assert_eq!(under[0].as_ref().unwrap().selector, "p q");
 
         let kept = measured.to_bytes();
         assert_eq!(Measured::from_bytes(&kept), Some(measured));

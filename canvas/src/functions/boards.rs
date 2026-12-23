@@ -59,9 +59,6 @@ pub struct WriteRequest {
     /// changed the screen since.
     #[serde(default)]
     pub version: Option<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -121,26 +118,25 @@ fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
 }
 
 async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     let canvas_id = ask.canvas_id.clone();
     let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
     let within = match &session {
         Some(session) if from_disk => worker.agents.held_to(session).await?,
-        _ => None,
+        _ => Vec::new(),
     };
     let draw = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
-        let within = within.as_deref();
         let bytes = match (ask.html, ask.image, ask.path) {
             (Some(html), None, None) => html.into_bytes(),
             (None, Some(image), None) => from_base64(&image, "`image`")?,
-            (None, None, Some(path)) => from_path(&path, false, within)?,
+            (None, None, Some(path)) => from_path(&path, false, &within)?,
             _ => return Err(bad("give one of `html`, `image` and `path`")),
         };
         let assets = ask.assets.into_iter().map(|asset| {
             let bytes = match (&asset.data, &asset.path) {
                 (Some(data), None) => from_base64(data, &asset.name)?,
-                (None, Some(path)) => from_path(path, true, within)?,
+                (None, Some(path)) => from_path(path, true, &within)?,
                 _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
             };
             Ok((asset.name, bytes))
@@ -243,9 +239,6 @@ pub struct EditRequest {
     /// changed the screen since.
     #[serde(default)]
     pub version: Option<String>,
-    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -261,7 +254,7 @@ pub struct EditOne {
 }
 
 async fn edit(worker: Arc<Worker>, ask: EditRequest) -> Res<Written> {
-    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let session = Caller::now().session();
     if ask.edits.is_empty() || ask.edits.len() > 200 {
         return Err(bad("give from 1 to 200 `edits`"));
     }

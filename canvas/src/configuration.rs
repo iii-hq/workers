@@ -39,57 +39,20 @@ pub async fn declare(iii: &IIIClient) -> Result<(), String> {
     iii_config_client::ensure(iii, &spec, None).await
 }
 
-/// Drops what this worker doesn't know from the stored settings. Before 1.0
-/// another worker had this name: what it left would keep this one from
-/// starting. A setting of ours that is wrong stays, and is told.
-pub async fn forget_unknown(iii: &IIIClient) -> Result<(), String> {
-    let ask = |function_id: &str, payload: Value| {
-        iii.call(CallRequest {
-            function_id: function_id.to_string(),
-            payload,
-            action: None,
-            timeout_ms: Some(TIMEOUT_MS),
-        })
-    };
-    // As it was written: with its `${VAR}`.
-    let stored = ask(
-        "configuration::get",
-        json!({ "id": config_id(), "raw": true }),
-    )
-    .await;
-    let Ok(stored) = stored else { return Ok(()) };
-    let Some((ours, others)) = without_unknown(&stored["value"]) else {
-        return Ok(());
-    };
-    tracing::warn!(
-        "the stored settings had what isn't this worker's, and it was dropped: {others}"
-    );
-    let kept = ask(
-        "configuration::set",
-        json!({ "id": config_id(), "value": ours }),
-    )
-    .await;
-    kept.map(|_| ()).map_err(|error| error.to_string())
-}
-
-/// The settings that are ours, and the names of the others. `None` when there
-/// are no others.
-fn without_unknown(stored: &Value) -> Option<(Value, String)> {
-    let known = Config::default().to_json();
-    let (ours, others): (Map<_, _>, Map<_, _>) = stored
-        .as_object()?
-        .clone()
-        .into_iter()
-        .partition(|(name, _)| known.get(name).is_some());
-    let names: Vec<String> = others.into_iter().map(|(name, _)| name).collect();
-    (!names.is_empty()).then(|| (Value::Object(ours), names.join(", ")))
-}
-
+/// What is stored that isn't a setting of this worker stays there: whose it is
+/// isn't known here.
 pub async fn fetch(iii: &IIIClient) -> Result<Config, String> {
-    match iii_config_client::fetch(iii, config_id()).await? {
-        Some(value) => Config::from_json(&value),
-        None => Ok(Config::default()),
+    let Some(stored) = iii_config_client::fetch(iii, config_id()).await? else {
+        return Ok(Config::default());
+    };
+    let strange = Config::strange(&stored);
+    if !strange.is_empty() {
+        tracing::warn!(
+            "the stored settings have what this worker doesn't know, and leaves alone: {}",
+            strange.join(", ")
+        );
     }
+    Config::from_json(&stored)
 }
 
 /// Takes the settings again whenever somebody saves them.
@@ -114,17 +77,16 @@ pub fn follow(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Reload {
 
 pub struct Configuration(pub Arc<IIIClient>);
 
-#[async_trait::async_trait]
-impl Keeper for Configuration {
-    async fn save(&self, settings: &Config) -> Res<()> {
+impl Configuration {
+    async fn ask(&self, function_id: &str, payload: Value) -> Res<Value> {
         let call = CallRequest {
-            function_id: "configuration::set".to_string(),
-            payload: json!({ "id": config_id(), "value": settings.to_json() }),
+            function_id: function_id.to_string(),
+            payload,
             action: None,
             timeout_ms: Some(TIMEOUT_MS),
         };
-        let saved = self.0.call(call).await;
-        saved.map(|_| ()).map_err(|error| {
+        self.0.call(call).await.map_err(|error| {
+            tracing::warn!("{function_id} for the canvas settings: {error}");
             refuse(
                 codes::OFFLINE,
                 format!("the settings can't be saved: {error}"),
@@ -133,31 +95,35 @@ impl Keeper for Configuration {
     }
 }
 
+#[async_trait::async_trait]
+impl Keeper for Configuration {
+    async fn save(&self, changed: &Map<String, Value>) -> Res<()> {
+        // As it was written, with its `${VAR}`: only what changes is touched.
+        let raw = json!({ "id": config_id(), "raw": true });
+        let stored = self.ask("configuration::get", raw).await?;
+        let new = json!({ "id": config_id(), "value": with(&stored["value"], changed) });
+        self.ask("configuration::set", new).await.map(|_| ())
+    }
+}
+
+fn with(stored: &Value, changed: &Map<String, Value>) -> Value {
+    let mut all = stored.as_object().cloned().unwrap_or_default();
+    all.extend(changed.clone());
+    Value::Object(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn what_another_worker_left_goes_and_ours_stays() {
-        let stored = json!({ "theme": "dark", "keep_days": 7, "data_dir": "${HOME}/canvas", "max_items": 500 });
-        let (ours, others) = without_unknown(&stored).unwrap();
+    fn saving_one_setting_leaves_the_rest_as_it_was_written() {
+        let stored = json!({ "theirs": "x", "keep_days": 7, "data_dir": "${HOME}/canvas" });
+        let changed = json!({ "keep_days": 30, "exports_folder": null });
         assert_eq!(
-            ours,
-            json!({ "keep_days": 7, "data_dir": "${HOME}/canvas" })
+            with(&stored, changed.as_object().unwrap()),
+            json!({ "theirs": "x", "keep_days": 30, "data_dir": "${HOME}/canvas", "exports_folder": null })
         );
-        assert_eq!(others, "max_items, theme");
-        assert!(Config::from_json(&ours).is_ok());
-    }
-
-    #[test]
-    fn settings_of_ours_are_left_as_they_are_even_wrong() {
-        for ours in [
-            Config::default().to_json(),
-            json!({ "keep_days": -3 }),
-            json!({}),
-            Value::Null,
-        ] {
-            assert_eq!(without_unknown(&ours), None, "{ours}");
-        }
+        assert_eq!(with(&Value::Null, changed.as_object().unwrap()), changed);
     }
 }

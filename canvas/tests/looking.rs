@@ -170,6 +170,20 @@ async fn an_agent_held_to_a_folder_draws_from_nothing_outside() {
     desk.call(function, write(outside.clone(), Some("s-1")))
         .await;
     desk.call(function, write(outside, None)).await;
+
+    // What it takes out goes in the folder too.
+    let shop = shop.canonicalize().unwrap();
+    let export = |to: std::path::PathBuf, session: Option<&str>| json!({ "canvas_id": canvas, "as": "html", "to": to, "session_id": session });
+    let function = "canvas::export";
+    desk.call(function, export(shop.join("screens"), Some("s-held")))
+        .await;
+    let away = shop.parent().unwrap().join("away");
+    let refused = desk
+        .refused(function, export(away.clone(), Some("s-held")))
+        .await;
+    assert_eq!(refused.code, codes::FORBIDDEN);
+    assert!(!away.exists());
+    desk.call(function, export(away, None)).await;
 }
 
 // ---- the places of the notes ----
@@ -226,7 +240,7 @@ async fn each_note_comes_with_the_place_it_points_at() {
         "{said}"
     );
     assert!(
-        said.contains("Note 2, on Cart: it points at the pink ring."),
+        said.contains("Note 2, on cart: it points at the pink ring."),
         "{said}"
     );
 }
@@ -243,7 +257,7 @@ async fn notes_never_wait_for_pictures() {
     assert!(pictures(&taken).is_empty());
     let said = words(&taken);
     assert!(
-        said.contains("Note 1: no picture of Cart: chromium_missing"),
+        said.contains("Note 1: no picture of cart: chromium_missing"),
         "{said}"
     );
 }

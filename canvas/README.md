@@ -181,7 +181,6 @@ iii app. All but the folder of the canvases take effect at once.
 
 | Setting | Default | |
 |---|---|---|
-| `other_notes` | `ask` | Notes from other people wait for a yes, or go to the agent at once (`send`) |
 | `keep_days` | `90` | How long the screens of old rounds can be seen and brought back. The last 20 rounds always can |
 | `fetch_google_fonts` | `true` | Fetch the Google fonts a screen asks for, once, and keep them with the canvas |
 | `exports_folder` | none | Where `canvas::export` writes when it isn't told where |
@@ -192,13 +191,28 @@ iii app. All but the folder of the canvases take effect at once.
 - A page is somebody's script. This worker reads it and never runs it: it runs
   in the iii app's sealed view and in the browser worker's sealed page, where
   nothing reaches the network, a file or another page.
+- **Whoever reaches the engine directly is trusted by it.** The harness marks
+  the calls of its agents, and an agent outside iii says its conversation in
+  `session_id`. A call with neither is taken for the person's: the engine can't
+  tell a program on your machine from you. Don't open the engine's port to
+  anybody you wouldn't hand the keyboard.
+- Deleting, giving a canvas away, changing, removing and sending notes,
+  installing the browser and the settings are a person's: the worker refuses
+  them to any call that says it is an agent's, whatever the rules say.
 - [`iii-permissions.yaml`](iii-permissions.yaml) lets agents draw, look and
-  answer. Deleting, giving a canvas away, sending notes, installing the browser
-  and the settings are a person's. `canvas::export` and `canvas::notes::add`
-  ask first.
-- A conversation held to a folder reads pages and pictures only from there.
-- What an agent is given of notes, titles and answers says who wrote each and
-  is quoted, line by line.
+  answer, and has no rule for `canvas::export` and `canvas::notes::add`: they
+  wait for a person's yes. In the approval gate's mode `full` nothing waits but
+  what its settings name. To hold both there too, set
+  `always_ask: ["canvas::export", "canvas::notes::add"]` in them.
+- A conversation held to a folder draws from the pages and pictures in it, and
+  exports into it. One that another conversation started is held to the folders
+  of both.
+- `canvas::export` follows no link, at any level: a link in `to` is refused,
+  with the place it leads to. Only the settings' own folder may be behind one.
+- What an agent is given of titles, notes and answers says who wrote each. A
+  name is one short line in quotes, the rest is quoted line by line, and the
+  message that starts a turn has neither: it says which canvas and how many
+  notes.
 - The worker's traces carry no payload: a canvas may hold a product before it
   is public.
 
@@ -212,8 +226,8 @@ iii app. All but the folder of the canvases take effect at once.
 
 Version 1.0 is another worker under the same name. The 0.x one drew diagrams:
 none of its functions is here, and what it kept is neither read nor deleted.
-Settings it left in the engine's configuration are dropped when this one first
-starts.
+Settings it left in the engine's configuration stay there, with a warning in the
+log at each start: this one doesn't read them, and you can remove them.
 
 ## Development
 

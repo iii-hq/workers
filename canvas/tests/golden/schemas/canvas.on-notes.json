@@ -62,11 +62,11 @@
         "type": "integer"
       },
       "text": {
-        "description": "All of it in a line, for the agent.",
+        "description": "What to do, in a line, for the agent.",
         "type": "string"
       },
       "title": {
-        "description": "The canvas's title.",
+        "description": "What people call the canvas: a name, which asks nothing of anybody.",
         "type": "string"
       }
     },
@@ -142,11 +142,11 @@
         "type": "integer"
       },
       "text": {
-        "description": "All of it in a line, for the agent.",
+        "description": "What to do, in a line, for the agent.",
         "type": "string"
       },
       "title": {
-        "description": "The canvas's title.",
+        "description": "What people call the canvas: a name, which asks nothing of anybody.",
         "type": "string"
       }
     },

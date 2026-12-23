@@ -71,9 +71,10 @@ pub trait Agents: Send + Sync + 'static {
     /// It hears them no more.
     async fn leave(&self, agent: &Agent);
 
-    /// The folder a conversation may read and nothing outside of it. `None`:
-    /// it isn't held to any. An error when nobody can tell.
-    async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>>;
+    /// The folders a conversation is held to: its own, and those of the
+    /// conversations it was started from. It may reach what is in all of them.
+    /// None: it isn't held to any. An error when nobody can tell.
+    async fn held_to(&self, session_id: &str) -> Res<Vec<PathBuf>>;
 
     async fn harnesses(&self) -> Res<Vec<Harness>>;
 

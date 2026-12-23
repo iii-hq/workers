@@ -58,9 +58,17 @@
         "description": "Writes over files that somebody else wrote or changed there.",
         "type": "boolean"
       },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "to": {
         "default": null,
-        "description": "A folder on the engine's machine, by its full path; made if it isn't there. Missing: the one of the settings for `folder`; for the others nothing is written, and each `file` is there to fetch.",
+        "description": "A folder on the engine's machine, by its full path, with no link on the way; made if it isn't there. Missing: the one of the settings for `folder`; for the others nothing is written, and each `file` is there to fetch.",
         "type": [
           "string",
           "null"
