@@ -295,7 +295,8 @@ process starts.
   the vector positional calls (`preadv`, `pwritev`, `preadv2`, `pwritev2`).
   A read-write file allows positional reads and writes, `truncate` and
   `ftruncate`: no mode or time change, or shared writable `mmap`. A read-only
-  file refuses each change (EROFS). An open with `O_TRUNC`,
+  file refuses each change: EROFS in a VM; in a jail a `truncate` by path gives
+  EACCES. An open with `O_TRUNC`,
   `O_APPEND`, `O_SYNC`, `O_DSYNC` or `O_DIRECT` is refused; `O_NOFOLLOW` and
   `O_NONBLOCK` have no effect on a regular file and are accepted. The
   `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
