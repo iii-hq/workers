@@ -359,7 +359,7 @@ test('same error texts', () =>
     }
 
     // Not matched: whether these characters print is in Rust's Unicode tables, which we do not copy.
-    for (const c of [0x378, 0x483, 0x600, 0x1d165]) {
+    for (const c of [0x378, 0x483, 0x5b4, 0x600, 0x64e, 0x94d, 0xe34, 0x1d165]) {
       const input = String.fromCodePoint(c)
       const [rust, blood] = [await reply('rust', 'get', input), await reply('blood', 'get', input)]
       assert.equal(blood.code, rust.code)

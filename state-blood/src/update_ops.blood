@@ -28,11 +28,26 @@ priv enum Variant { Set, Merge, Increment, Decrement, Append, Remove }
 /// Why one operation was skipped.
 priv struct Refusal { code: str, message: str }
 
-pub fn parse_ops(v: std.json.Value) -> Vec<Op> fails { state_blood.input.BadInput } {
+/// The values of the operations move out of v.
+pub fn parse_ops(move v: std.json.Value) -> Vec<Op> fails { state_blood.input.BadInput } {
+    match move v {
+        .List { items } => {
+            let out: Vec<Op> = []
+            for i in 0..items.len() {
+                let op: std.json.Value = std.mem.replace(mut items[i], std.json.Value.Null)
+                let (kind, places) = shape(op)?
+                out.push(build(kind, state_blood.input.take(move op, places))?)
+            }
+            out
+        },
+        other => fail state_blood.input.invalid_type(other, "a sequence"),
+    }
+}
+
+/// Fails as parse_ops does, and copies no value.
+pub fn check_ops(v: std.json.Value) fails { state_blood.input.BadInput } {
     let .List { items } = v else { fail state_blood.input.invalid_type(v, "a sequence") }
-    let out: Vec<Op> = []
-    for i in 0..items.len() { out.push(parse_op(items[i])?) }
-    out
+    for i in 0..items.len() { let _ = shape(items[i])? }
 }
 
 /// Applies the operations in order. One that fails is reported and skipped.
@@ -389,12 +404,13 @@ priv fn drop_member(mut v: std.json.Value, key: str) {
 // ---- input
 
 /// An op is an object with a type, or a list that starts with the type: serde takes both.
-priv fn parse_op(v: std.json.Value) -> Op fails { state_blood.input.BadInput } {
+priv fn shape(v: std.json.Value) -> (Variant, Vec<Option<u64>>) fails { state_blood.input.BadInput } {
     match v {
         .Object { .. } => {
             let .Some(tag) = v.get_view("type") else { fail state_blood.input.missing("type") }
             let kind = variant(tag)?
-            build(kind, state_blood.input.members(v, op_fields(kind, false))?)?
+            let places = state_blood.input.members(v, op_fields(kind, false))?
+            (kind, move places)
         },
         .List { items } => {
             if items.len() == 0 { fail state_blood.input.missing("type") }
@@ -408,12 +424,12 @@ priv fn parse_op(v: std.json.Value) -> Op fails { state_blood.input.BadInput } {
                 .Append => "Append",
                 .Remove => "Remove",
             }
-            let slots = state_blood.input.positions(items, 1, "struct variant UpdateOp::$name", fields)?
+            let places = state_blood.input.positions(items, 1, "struct variant UpdateOp::$name", fields)?
             let given = items.len() - 1
             if given > fields.len() {
                 fail state_blood.input.invalid_length(given, "${state_blood.input.elements(fields.len())} in sequence")
             }
-            build(kind, move slots)?
+            (kind, move places)
         },
         _ => fail state_blood.input.invalid_type(v, "internally tagged enum UpdateOp"),
     }

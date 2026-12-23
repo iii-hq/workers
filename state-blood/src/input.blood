@@ -13,9 +13,10 @@ pub struct Field { pub name: str, pub alias: Option<str>, pub required: bool, pu
 
 pub fn required(name: str, kind: Kind) -> Field { Field { name: name.clone(), alias: .None, required: true, kind: kind.clone() } }
 
-/// The value of each field, in the order of fields, which is the order of the Rust struct.
-pub fn read(v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<std.json.Value>> fails { BadInput } {
-    match v {
+/// The value of each field, in the order of fields, which is the order of the Rust struct. The
+/// values move out of v: a copy of a large one holds up every other call.
+pub fn read(move v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<std.json.Value>> fails { BadInput } {
+    let places = match v {
         .Object { .. } => members(v, fields)?,
         .List { items } => {
             let out = positions(items, 0, "struct $type_name", fields)?
@@ -24,6 +25,23 @@ pub fn read(v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<st
         },
         _ => fail invalid_type(v, "struct $type_name"),
     }
+    take(move v, places)
+}
+
+/// Moves out of an object or a list the values at the places that members or positions found.
+pub fn take(move v: std.json.Value, places: Vec<Option<u64>>) -> Vec<Option<std.json.Value>> {
+    let out: Vec<Option<std.json.Value>> = []
+    match move v {
+        .Object { values, .. } => for at in 0..places.len() { out.push(part(mut values, places[at])) },
+        .List { items } => for at in 0..places.len() { out.push(part(mut items, places[at])) },
+        _ => {},
+    }
+    out
+}
+
+priv fn part(mut parts: buf<std.json.Value>, place: Option<u64>) -> Option<std.json.Value> {
+    let .Some(i) = place else { return .None }
+    .Some(std.mem.replace(mut parts[i], std.json.Value.Null))
 }
 
 pub fn text(v: std.json.Value) -> str fails { BadInput } { v.as_str() ?? fail invalid_type(v, "a string") }
@@ -34,17 +52,17 @@ pub fn integer(v: std.json.Value) -> i64 fails { BadInput } {
     v.as_i64() ?? fail BadInput { why: "invalid value: integer `${value.text}`, expected i64" }
 }
 
-/// The fields of an object, read in the order of its members: the first bad one fails. Other members
-/// are ignored.
-pub fn members(v: std.json.Value, fields: [Field]) -> Vec<Option<std.json.Value>> fails { BadInput } {
-    let out: Vec<Option<std.json.Value>> = []
+/// Where each field of an object is, read in the order of its members: the first bad one fails.
+/// Other members are ignored.
+pub fn members(v: std.json.Value, fields: [Field]) -> Vec<Option<u64>> fails { BadInput } {
+    let out: Vec<Option<u64>> = []
     for _ in 0..fields.len() { out.push(.None) }
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
             let .Some(at) = named(fields, keys[i]) else { continue }
             if out[at] is .Some(_) { fail BadInput { why: "duplicate field `${fields[at].name}`" } }
             check(values[i], fields[at].kind)?
-            out[at] = .Some(values[i].clone())
+            out[at] = .Some(i)
         }
     }
     for at in 0..fields.len() {
@@ -53,18 +71,19 @@ pub fn members(v: std.json.Value, fields: [Field]) -> Vec<Option<std.json.Value>
     out
 }
 
-/// The fields of a list, from the item at from. The caller refuses the items that are left over.
+/// Where each field of a list is, from the item at from. The caller refuses the items that are left
+/// over.
 pub fn positions(
     items: buf<std.json.Value>,
     from: u64,
     expected: str,
     fields: [Field],
-) -> Vec<Option<std.json.Value>> fails { BadInput } {
-    let out: Vec<Option<std.json.Value>> = []
+) -> Vec<Option<u64>> fails { BadInput } {
+    let out: Vec<Option<u64>> = []
     for at in 0..fields.len() {
         if from + at < items.len() {
             check(items[from + at], fields[at].kind)?
-            out.push(.Some(items[from + at].clone()))
+            out.push(.Some(from + at))
         } else {
             if fields[at].required { fail invalid_length(at, "$expected with ${elements(fields.len())}") }
             out.push(.None)
@@ -108,7 +127,7 @@ priv fn check(v: std.json.Value, kind: Kind) fails { BadInput } {
         .Text => { let _ = text(v)? },
         .Integer => { let _ = integer(v)? },
         .Path => if !is_path(v) { fail BadInput { why: "data did not match any variant of untagged enum MergePath" } },
-        .Ops => { let _ = state_blood.update_ops.parse_ops(v)? },
+        .Ops => state_blood.update_ops.check_ops(v)?,
     }
 }
 
@@ -126,8 +145,11 @@ priv fn is_path(v: std.json.Value) -> bool {
     }
 }
 
-/// A text as Rust prints it with {:?}. Rust escapes what its Unicode tables call not printable;
-/// printable has only the ranges that are likely in real data.
+/// A text as Rust prints it with {:?}. Rust escapes what its Unicode tables call not printable or
+/// a mark on the letter before. printable has only a few of those ranges: controls, spaces, format
+/// characters, private use, and the marks used with Latin letters and symbols. The others print as
+/// they are here and differ from Rust, among them common text in Hindi and Thai, and in Hebrew and
+/// Arabic with vowel marks.
 priv fn quoted(s: str) -> str {
     let out: str = "\""
     for c in std.text.chars(s) {

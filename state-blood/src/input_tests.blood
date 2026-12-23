@@ -11,7 +11,7 @@ priv fn why(text: str) -> str fails { canon.BadJson } {
     ]
     let v = value(text)?
     try {
-        let _ = input.read(v, "StateSetInput", fields)?
+        let _ = input.read(move v, "StateSetInput", fields)?
         "no failure"
     } catch {
         input.BadInput { why } => why,
@@ -33,7 +33,7 @@ test "reads the fields from an object or from a list" {
     let fields = [input.required("scope", .Text), input.Field { name: "value", alias: .Some("data"), required: true, kind: .Any }]
     for text in [r#"{"scope":"s","data":1,"x":2}"#, r#"["s",1]"#] {
         let v = value(text)?
-        let got = input.read(v, "T", fields)?
+        let got = input.read(move v, "T", fields)?
         assert encoded(got) == [r#""s""#, "1"]
     }
 }
@@ -42,7 +42,7 @@ test "an optional field may be absent" {
     let fields = [input.Field { name: "a", alias: .None, required: false, kind: .Any }]
     for text in ["{}", "[]"] {
         let v = value(text)?
-        let got = input.read(v, "T", fields)?
+        let got = input.read(move v, "T", fields)?
         assert encoded(got) == ["absent"]
     }
 }
@@ -78,11 +78,47 @@ test "a field of another type has the text of that type" {
         let fields = [input.required("f", kind)]
         let v = value("{\"f\":$text}")?
         let got = try {
-            let _ = input.read(v, "T", fields)?
+            let _ = input.read(move v, "T", fields)?
             "no failure"
         } catch {
             input.BadInput { why } => why,
         }
         assert got == expected
     }
+}
+
+/// A JSON list whose copy takes far more heap than what reading it needs.
+priv fn large() -> str {
+    let out: str = "["
+    for i in 0..10_000 {
+        if i > 0 { out.push(",") }
+        out.push("\"item ${i}\"")
+    }
+    out.push("]")
+    out
+}
+
+/// Far more than the field tables and far less than one copy of large().
+priv const NO_COPY_BYTES: u64 = 16_384
+
+test "read does not copy the values" {
+    let big = large()
+    let ops = "[{\"type\":\"set\",\"path\":\"a\",\"value\":$big}]"
+    let v = value("{\"a\":$big,\"ops\":$ops}")?
+    let fields = [input.required("a", .Any), input.required("ops", .Ops)]
+    let before = std.perf.heap_bytes()
+    let got = input.read(move v, "T", fields)?
+    let used = std.perf.heap_bytes() - before
+    assert used < NO_COPY_BYTES
+    assert got.len() == 2
+}
+
+test "parse_ops does not copy the values" {
+    let big = large()
+    let v = value("[{\"type\":\"set\",\"path\":\"a\",\"value\":$big},[\"append\",\"b\",$big]]")?
+    let before = std.perf.heap_bytes()
+    let ops = update_ops.parse_ops(v)?
+    let used = std.perf.heap_bytes() - before
+    assert used < NO_COPY_BYTES
+    assert ops.len() == 2
 }

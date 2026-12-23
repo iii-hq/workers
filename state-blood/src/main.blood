@@ -338,7 +338,7 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
         if stopped(signals, 0) { return .Some(End.Stopped) }
         match link.next(turn_ms(w)) {
             .Call(invoke) => {
-                let reply = answer(mut w.store, invoke, link.v2())
+                let reply = answer(mut w.store, mut invoke, link.v2())
                 if invoke.invocation_id is .Some(_) { link.enqueue(move reply) }
             },
             // Nothing here makes a call yet.
@@ -356,10 +356,12 @@ priv fn talk(mut w: Worker, mut link: session.Session, signals: std.sys.SignalWa
     }
 }
 
-priv fn answer(mut store: store.Store, invoke: wire.Invoke, v2: bool) -> str {
+priv fn answer(mut store: store.Store, mut invoke: wire.Invoke, v2: bool) -> str {
     let id = invoke.invocation_id ?? ""
+    // Nothing reads the input after the call.
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
     try {
-        wire.result_ok(id, invoke.function_id, handlers.dispatch(mut store, invoke.function_id, invoke.data)?, v2)
+        wire.result_ok(id, invoke.function_id, handlers.dispatch(mut store, invoke.function_id, move data)?, v2)
     } catch {
         e => wire.result_err(id, invoke.function_id, e.code, e.message),
     }
