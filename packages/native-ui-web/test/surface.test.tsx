@@ -2,8 +2,9 @@
 /** Catalogue 7 in the browser: what a Canvas says and draws, the small pieces, a page of its own size, files that go out. */
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type CallHandler, HostError, type Json, typesByName } from '../src/host'
+import { type CallHandler, catalog, HostError, type Json, typesByName } from '../src/host'
 import { ALL_COMPONENTS } from '../src/render/components'
+import { createInlineVm } from './helpers'
 import { type Rendered, renderApp } from './render-helpers'
 
 /** Every box measures this, as under jsdom nothing does. */
@@ -49,8 +50,8 @@ const told = (...args) => say((all) => [...all, args.join(' ')])
 const Said = () => <Text testTag="said">{said().join(' | ')}</Text>
 ${body}
 `
-const show = async (body: string, options: Parameters<typeof renderApp>[1] = {}) => {
-  r = await renderApp(app(body), { calls: { 'test::file': file }, ...options })
+const show = async (body: string, options: Parameters<typeof renderApp>[1] = {}, imports = '') => {
+  r = await renderApp(app(body, imports), { calls: { 'test::file': file }, ...options })
   expect(r.host.tree.violations).toEqual([])
   return r
 }
@@ -312,6 +313,14 @@ describe('HtmlView', () => {
     await soon(() => expect(frame().style.width).toBe('624px'))
   })
 
+  it('is never narrower nor wider than a page may be, whatever the script allows', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <HtmlView testTag="page" weight={1} label="Cart" src={file('cart.html')} page={{ w: 390 }} resize={{ min: 1, max: 9999 }} onEnd={(w) => told(w)} /><Said /></Page> } })`)
+    await soon(() => expect(r.byTag('page').querySelector('[role="slider"]')).not.toBeNull())
+    for (const name of ['Home', 'End']) await key(r.byTag('page').querySelector('[role="slider"]') as Element, name)
+    await soon(() => expect(said()).toEqual([catalog.limits.minPageWidth, catalog.limits.maxPageWidth].map(String)))
+  })
+
   it('says why a page cannot be shown', async () => {
     await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
       <HtmlView testTag="page" label="Cart" src={file('a.png')} onError={(m) => told(m)} /><Said /></Page> } })`)
@@ -357,10 +366,181 @@ describe('files that go out', () => {
     ])
   })
 
+  const DOES = `
+    const raw = (method, args) => globalThis.__iiiui_request(method, args)
+    const does = (tag, ask) => <Button testTag={tag} text={tag} onPress={() => ask().then(() => told(tag), (e) => told(tag, e.code))} />
+    const a = { file: file('a.png'), filename: 'a.png' }
+    const bytes = { data: 'aGk=', mime: 'text/plain', filename: 'hi.txt' }`
+  const outcomes = async (tags: string[]) => {
+    for (const [i, tag] of tags.entries()) {
+      act(() => r.byTag(tag).click())
+      await soon(() => expect(said()).toHaveLength(i + 1))
+    }
+    return said()
+  }
+  const refusal = (name: string) => vi.fn(async () => Promise.reject(new DOMException('no', name)))
+
   it('is forbidden from a widget', async () => {
-    await show(OUT, { widget: { id: 'w' } })
-    act(() => r.byTag('copy').click())
-    await soon(() => expect(said()).toEqual(['copy forbidden']))
+    await show(
+      `${DOES}
+      defineApp({ catalog: 7, widgets: { w: defineWidget({ title: 'W', icon: 'copy', sizes: ['M'], view: () => <Widget>
+        {does('copy', () => iii.clipboard.writeFile(a.file, 'image'))}{does('share', () => iii.share(a))}{does('save', () => iii.saveFile(a))}<Said /></Widget> }) },
+        pages: { root: () => <Page /> } })`,
+      { widget: { id: 'w' } },
+    )
+    expect(await outcomes(['copy', 'share', 'save'])).toEqual(['copy forbidden', 'share forbidden', 'save forbidden'])
+  })
+
+  const ANSWERS = `${DOES}
+    defineApp({ catalog: 7, pages: { root: () => <Page>
+      {does('words', () => iii.clipboard.writeText('Pay'))}{does('picture', () => iii.clipboard.writeFile(a.file, 'image'))}
+      {does('html', () => iii.clipboard.writeFile(file('cart.html'), 'text'))}
+      {does('say', () => iii.share({ text: 'Pay' }))}{does('send', () => iii.share(a))}{does('bytes', () => iii.share(bytes))}<Said /></Page> } })`
+  const TAGS = ['words', 'picture', 'html', 'say', 'send', 'bytes']
+  class Item {
+    constructor(readonly items: Record<string, Blob>) {}
+  }
+
+  it.each<[string, object, string]>([
+    ['refuses', { clipboard: 'NotAllowedError', share: 'NotAllowedError' }, 'denied'],
+    ['has none of it', {}, 'unsupported'],
+  ])('is not said to be there when the browser %s', async (_, given, code) => {
+    const { clipboard, share } = given as { clipboard?: string; share?: string }
+    const no = refusal(clipboard ?? '')
+    vi.stubGlobal('ClipboardItem', Item)
+    vi.stubGlobal('navigator', {
+      clipboard: clipboard && { write: no, writeText: no },
+      share: share && refusal(share),
+      canShare: share && (() => true),
+    })
+    await show(ANSWERS)
+    expect(await outcomes(TAGS)).toEqual(TAGS.map((tag) => `${tag} ${code}`))
+  })
+
+  it('is cancelled when the person closes the share sheet, unsupported when it takes no such file', async () => {
+    vi.stubGlobal('navigator', { share: refusal('AbortError'), canShare: () => true })
+    await show(ANSWERS)
+    const tags = ['say', 'send', 'bytes']
+    expect(await outcomes(tags)).toEqual(tags.map((tag) => `${tag} cancelled`))
+    r.unmount()
+    const share = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { share, canShare: () => false })
+    await show(ANSWERS)
+    expect(await outcomes(tags)).toEqual(['say', 'send unsupported', 'bytes unsupported'])
+    expect(share).toHaveBeenCalledTimes(1)
+  })
+
+  /** Requests without the SDK's own checks: what this host answers then. */
+  const rawVm: typeof createInlineVm = (bundle, ...rest) =>
+    createInlineVm(`globalThis.__IIIUI_TEST_RAW__ = true;${bundle}`, ...rest)
+
+  it('is invalid with nothing to share, save or copy, and with bytes that are none; empty words are some', async () => {
+    const share = vi.fn(async (_: ShareData) => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText: async () => {} }, share, canShare: () => true })
+    await show(
+      `${DOES}
+      defineApp({ catalog: 7, pages: { root: () => <Page>
+        {does('share', () => raw(32, {}))}{does('save', () => raw(33, { filename: 'a.png' }))}{does('copy', () => raw(30, {}))}
+        {does('both', () => raw(32, { ...a, data: 'aGk=' }))}{does('nameless', () => raw(33, { file: a.file }))}
+        {does('garbled', () => iii.saveFile({ ...bytes, data: '%' }))}{does('garbled2', () => iii.share({ ...bytes, data: '%' }))}
+        {does('empty', () => iii.share({ text: '' }))}{does('none', () => iii.saveFile({ ...bytes, data: '' }))}<Said /></Page> } })`,
+      { vm: rawVm },
+    )
+    const wrong = ['share', 'save', 'copy', 'both', 'nameless', 'garbled', 'garbled2']
+    expect(await outcomes([...wrong, 'empty', 'none'])).toEqual([
+      ...wrong.map((tag) => `${tag} invalid`),
+      'empty',
+      'none',
+    ])
+    expect(share.mock.calls).toEqual([[{ text: '', title: undefined }]])
+  })
+
+  describe('needs a touch of the last minute', () => {
+    let late = 0
+    beforeEach(() => {
+      late = 0
+      const now = Date.now
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + late)
+      vi.stubGlobal('ClipboardItem', Item)
+      vi.stubGlobal('navigator', {
+        clipboard: { write: async () => {}, writeText: async () => {} },
+        share: async () => {},
+        canShare: () => true,
+      })
+    })
+    const ALL = `const all = async () => { for (const [name, ask] of [['copy', () => iii.clipboard.writeFile(a.file, 'image')], ['share', () => iii.share(a)], ['save', () => iii.saveFile(a)], ['bytes', () => iii.saveFile(bytes)]])
+      await ask().then(() => told(name), (e) => told(name, e.code)) }`
+    const FORBIDDEN = ['copy forbidden', 'share forbidden', 'save forbidden', 'bytes']
+    const FINE = ['copy', 'share', 'save', 'bytes']
+
+    it('long enough to draw it first, and no longer; none for bytes', async () => {
+      let drawn = () => {}
+      const draw = () => new Promise<Json>((done) => (drawn = () => done(null)))
+      await show(
+        `${DOES}
+        ${ALL}
+        defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="go" text="Go" onPress={() => void iii.call('test::draw').then(all)} /><Said /></Page> } })`,
+        { calls: { 'test::file': file, 'test::draw': draw } },
+      )
+      for (const [ms, says] of [
+        [59_000, FINE],
+        [60_500, FORBIDDEN],
+      ] as const) {
+        const before = said().length
+        act(() => r.byTag('go').click())
+        await r.settle()
+        late += ms
+        drawn()
+        await soon(() => expect(said().slice(before)).toEqual(says))
+      }
+    })
+
+    it('or a yes, an item of a menu, a toast’s button; a no and what the person types are none', async () => {
+      let ask = (_: Json) => {}
+      await show(
+        `${DOES}
+        ${ALL}
+        const asks = {
+          yes: () => iii.ui.confirm({ title: 'Copy?', confirm: 'Yes' }),
+          no: () => iii.ui.confirm({ title: 'Copy?', confirm: 'Yes' }),
+          item: () => iii.ui.actionMenu(null, { actions: [{ label: 'Item' }] }),
+          button: () => iii.ui.toast('Drawn', { action: 'Copy' }),
+        }
+        const Asks = () => {
+          iii.on('test::ask', {}, (what) => void asks[what]().then(all))
+          return <Page><TextField testTag="field" value="" onChange={() => void all()} /><Said /></Page>
+        }
+        defineApp({ catalog: 7, pages: { root: Asks } })`,
+        {
+          observers: {
+            'test::ask': (emit) => {
+              ask = emit
+            },
+          },
+        },
+        ', TextField',
+      )
+      for (const [what, button, says] of [
+        ['no', '.nui-dialog [data-kind="secondary"]', FORBIDDEN],
+        ['yes', '.nui-dialog [data-kind="primary"]', FINE],
+        ['item', '.nui-menu-item', FINE],
+        ['button', '.nui-toast-action', FINE],
+      ] as const) {
+        const before = said().length
+        act(() => ask(what))
+        await soon(() => expect(document.querySelector(button)).not.toBeNull())
+        act(() => (document.querySelector(button) as HTMLElement).click())
+        await soon(() => expect(said().slice(before)).toEqual(says))
+        late += 100_000
+      }
+      const before = said().length
+      const field = r.byTag('field').querySelector('input') as HTMLInputElement
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'Pay')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await soon(() => expect(said().slice(before)).toEqual(FORBIDDEN))
+    })
   })
 })
 

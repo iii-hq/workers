@@ -72,7 +72,9 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   `function_not_found`, a call times out after `timeoutMs`); `nav.push`/`pop`/`replace`/`popToRoot` move a deck of
   cards inside the preview; `toast` (its action answers whether it was tapped), `actionMenu`, `confirm` and
   `prompt` are small web dialogs; `openUrl` asks first and opens the address from that click; `clipboardWrite`,
-  `share` and `saveFile` use the browser's, with a file of the worker too; storage lives in memory with the catalogue's quotas; a fatal
+  `share` and `saveFile` use the browser's, with a file of the worker too, and answer what it did: `denied` when it
+  refused, `cancelled` when the person closed the share sheet, `unsupported` where it has none (no share sheet in most
+  browsers of a computer, no clipboard on a page that isn't https); storage lives in memory with the catalogue's quotas; a fatal
   `reportError` stops the app.
 
 ## Rendering
@@ -88,15 +90,16 @@ waveforms are SVG, with the readout and `select` of `design.md`. Timestamps use 
 A file of the worker (`{fn, payload, key}`) is read part by part through `calls`, with the limits and the codes of
 `catalog.json › media` (`src/host/files.ts`); one with a key is asked for once. A Canvas, and the size of an HtmlView's
 page, are worked out with `@iii-dev/native-ui/surface`, the arithmetic of `vectors/surface.json`. What is simpler here
-than in the iii app: a drag has no fling, a walk that is interrupted ends at once, a clipboard file needs no touch of
-the last minute, a page that stops answering is not noticed, and a page is told the browser's light or dark, not the
+than in the iii app: a drag has no fling, a walk that is interrupted ends at once, a page that stops answering is not noticed, and a page is told the browser's light or dark, not the
 preview's `theme`.
 
 A page (an HtmlView's, a Canvas's `playing`) is a document in a sandboxed frame inside another sandboxed frame, which
-has the sealed page's Content-Security-Policy and `frame-src 'none'`. So the page opens no connection, sees nothing of
-the preview, and goes nowhere: in Chromium a `location` or a `<meta http-equiv="refresh">` puts the browser's own error
-in its box, and nothing is asked of the network. It was measured in Chromium alone, and a bare `preconnect` or a name
-looked up is not held: show here only pages you wrote.
+has the sealed page's Content-Security-Policy and `frame-src 'none'`. So the page asks nothing of the network, sees
+nothing of the preview, and goes nowhere: a `location` or a `<meta http-equiv="refresh">` puts the browser's own error
+in its box (`test/sealed.test.ts`, which runs where there is a Chrome). It is less sealed than in the iii app: Chrome
+opens a bare connection to where such a navigation would go before it refuses it, as `<link rel="preconnect">` does,
+with nothing in it but the host's name, and a page has no means to stop that. It was measured in Chromium alone. Show
+here only pages you wrote.
 
 Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
 site renders its pages with them on the server):
