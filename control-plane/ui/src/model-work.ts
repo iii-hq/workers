@@ -21,7 +21,7 @@ import {
   ticketTitle,
 } from './company'
 import { inOutsidePart, isOutside, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
-import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
+import { buildTree, didNotWord, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, Heavy, ProjectRow } from './types'
 import type { ScheduleSort } from './schedules-model'
 
@@ -188,6 +188,7 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
     const o = outsideStatus(a, ctx.terminalWaits)
     return base(o.tone, o.word, o.detail, { pulse: o.pulse, hollow: a.observed_state === 'unknown' })
   }
+  if (a.did_not && !ended) return base('warn', didNotWord(a.did_not.action), minutesWord(a.did_not.since, ctx.now))
   if (kind === 'terminal' && !ended) {
     const t = terminalStatus(a, ctx.terminalWaits)
     if (a.observed_state === 'unknown') return base('ghost', t.word, t.detail, { hollow: true })

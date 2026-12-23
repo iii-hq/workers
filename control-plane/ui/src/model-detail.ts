@@ -6,10 +6,10 @@
 
 import { formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, terminalStatus, ticketKey, ticketTitle } from './company'
-import { kindWord, managedByIii, pathOf, stateWord } from './model'
+import { didNotWord, kindWord, managedByIii, pathOf, stateWord } from './model'
 import { isScheduled, nextRun } from './model-work'
 import { isOutside, outsideKind, outsideTitle } from './model-outside'
-import type { ActivityDetail, Explain, GraphResponse, OriginLink, Preview, PreviewItem } from './types'
+import type { ActivityDetail, Explain, GraphResponse, HistoryEntry, OriginLink, Preview, PreviewItem } from './types'
 
 // --- message and the footer ------------------------------------------------
 
@@ -39,12 +39,35 @@ export function managementChip(activity: Pick<ActivityDetail, 'management'> & { 
 const ENDED_STATES = ['completed', 'stopped', 'failed']
 
 /** The word of the detail's mast: live words for what lives, the same ended words for what ended. */
-export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'health' | 'attention_count'> & { reason?: string | null }): string {
+export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'health' | 'did_not' | 'attention_count'> & { reason?: string | null }): string {
   const live = !ENDED_STATES.includes(activity.observed_state)
+  if (live && activity.did_not) return didNotWord(activity.did_not.action)
   if (live && isTerminalAgent(activity.kind)) return terminalStatus(activity, activity.attention_count > 0).word
   if (live && isScheduled(activity) && (activity.observed_state === 'waiting' || activity.observed_state === 'running')) return 'Scheduled'
   if (isScheduled(activity) && activity.observed_state === 'stopped') return 'Removed'
   return stateWord(activity.observed_state)
+}
+
+/** What a fix did with no approval, in turns: files changed, then the sending that took them (`sent`), when there was one. */
+export interface AloneTurn {
+  key: number
+  changes: number
+  sent: number | null
+}
+export function aloneTurns(entries: readonly HistoryEntry[]): AloneTurn[] {
+  const turns: AloneTurn[] = []
+  for (const e of [...entries].sort((a, b) => a.seq - b.seq)) {
+    const last = turns.at(-1)
+    const open = last && last.sent == null ? last : null
+    if (e.type === 'file_changed_by_the_fix') {
+      if (open) open.changes++
+      else turns.push({ key: e.seq, changes: 1, sent: null })
+    } else if (e.type === 'sent_by_the_fix') {
+      if (open) open.sent = e.at
+      else turns.push({ key: e.seq, changes: 0, sent: e.at })
+    }
+  }
+  return turns
 }
 
 /** How long it ran, or since when it is as it says. A schedule exists, it does not run: its age is not a duration. */

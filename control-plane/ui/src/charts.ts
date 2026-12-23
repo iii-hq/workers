@@ -5,7 +5,7 @@
  */
 
 import type { ActivitySummary, HistoryEntry } from './types'
-import { stateWord, toneOf, type Tone } from './model'
+import { didNotWord, stateWord, toneOf, type Tone } from './model'
 
 const clamp = (n: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, n))
 
@@ -209,6 +209,10 @@ export interface Marker {
   /** In words, never the internal type. */
   word: string
   activity_id: string | null
+  /** Until when it held: the end of the history when it still does. */
+  until?: number
+  /** A fix sent with no approval. */
+  sent?: boolean
   /** For a command: who asked. */
   origin?: string
   command?: TimelineCommand
@@ -240,7 +244,15 @@ export function eventWord(e: Pick<HistoryEntry, 'type' | 'from' | 'to' | 'detail
     case 'command':
       return `Command: ${e.to ?? 'run'}`
     case 'health':
-      return e.to === 'degraded' ? 'Stopped answering' : 'Health changed'
+      if (e.detail?.startsWith('did_not_')) {
+        const word = didNotWord(e.detail.slice('did_not_'.length))
+        return e.from === 'degraded' ? `${word}: over` : word
+      }
+      return e.to === 'degraded' ? 'Stopped answering' : e.from === 'degraded' ? 'Answers again' : 'Health changed'
+    case 'file_changed_by_the_fix':
+      return 'Changed a file without asking'
+    case 'sent_by_the_fix':
+      return 'Sent the fix without asking'
     case 'kept':
       return 'Kept running'
     case 'relation_added':
@@ -266,7 +278,9 @@ export function markerOf(e: HistoryEntry): Marker | null {
     if (e.to === 'awaiting_approval' || e.to === 'waiting') return { ...base, shape: 'diamond', tone: 'wait', word: 'Asked you' }
     return null
   }
-  if (e.type === 'health') return { ...base, shape: 'diamond', tone: 'warn' }
+  // The end of a period is where its line ends (`buildTimeline`).
+  if (e.type === 'health') return e.to === 'degraded' && e.from !== 'degraded' ? { ...base, shape: 'diamond', tone: 'warn' } : null
+  if (e.type === 'sent_by_the_fix') return { ...base, shape: 'round', tone: 'ink', sent: true }
   if (e.type === 'attention') return { ...base, shape: 'diamond', tone: 'wait' }
   return null
 }
@@ -363,6 +377,12 @@ export function buildTimeline({ activities, history, commands, now, by, projectN
   for (const e of history) {
     const m = markerOf(e)
     if (!m) continue
+    if (e.type === 'health') {
+      // It holds until the entry that ends it, or until now while the activity says so.
+      const ends = history.flatMap((x) => (x.type === 'health' && x.from === 'degraded' && x.detail === e.detail && x.activity_id === e.activity_id && x.seq > e.seq && x.at != null ? [x.at] : []))
+      const did_not = byId.get(e.activity_id ?? '')?.did_not
+      m.until = ends.length ? Math.min(...ends) : did_not && e.detail === `did_not_${did_not.action}` ? now : undefined
+    }
     const lane = laneOf(e.activity_id ? byId.get(e.activity_id) : undefined, null)
     addMarker(lane.key, lane.label, m)
   }

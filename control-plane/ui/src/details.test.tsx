@@ -16,6 +16,7 @@ vi.mock('@iii-dev/console-ui', async () => {
   return new Proxy(known, { get: (t, k) => (k === 'then' ? undefined : (t[k as string] ?? none)), has: (_, k) => k !== 'then' })
 })
 vi.mock('./filters', () => ({ FilterBar: (p: { messages: number }) => `Messages ${p.messages}.` }))
+import { DoneAlone } from './alone'
 import { Briefing } from './briefing'
 import { ChatFromCloudPanel } from './channels'
 import { CHANNEL_ICON, MessageRow } from './messages'
@@ -145,4 +146,21 @@ it('the warning on a message never takes the place of what it says (D-86)', asyn
     expect(seal?.classList.contains('is-warn')).toBe(true)
   }
   expect([riskWords('asks_for_secrets')?.tone, riskWords('destructive')?.tone]).toEqual(['alert', 'alert'])
+})
+
+it('what a fix did without asking is counted and in its order, and an unread list is not "nothing"', async () => {
+  const entry = (seq: number, type: string) => ({ seq, activity_id: 'a', at: seq * 60_000, type, from: null, to: null, detail: null })
+  const changed = 'file_changed_by_the_fix'
+  const sent = 'sent_by_the_fix'
+  // Newest first, as the worker answers.
+  await show(<DoneAlone agent alone={{ entries: [entry(5, sent), entry(4, changed), entry(3, sent), entry(2, changed), entry(1, changed)], cursor: null }} />)
+  const strip = box.querySelector('[role=img]')
+  expect(strip?.getAttribute('aria-label')).toMatch(/^In order: 2 file changes, sent at \d\d:\d\d, 1 file change, sent at \d\d:\d\d$/)
+  expect(box.querySelectorAll('.cp-ui-own-marks i')).toHaveLength(3)
+  expect(box.textContent).toContain('Always ask')
+  await show(<DoneAlone agent alone={{ entries: [], cursor: null }} />)
+  expect(box.textContent).toBe('')
+  // `StatusPanel` is mocked to nothing: what matters is that no count is said.
+  await show(<DoneAlone agent alone={null} />)
+  expect(box.querySelector('.cp-ui-pnl')).toBeNull()
 })

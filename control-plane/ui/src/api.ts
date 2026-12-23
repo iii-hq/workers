@@ -111,10 +111,15 @@ export interface DetailSnapshot {
   explain: Explain
   history: HistoryEntry[]
   usage: UsagePoint[]
+  /** What a fix did here with no approval, the newest 500; null when it couldn't be read. */
+  alone: { entries: HistoryEntry[]; cursor: string | null } | null
 }
 
+/** The entries of what a fix did with no approval. */
+const DONE_ALONE = ['file_changed_by_the_fix', 'sent_by_the_fix']
+
 export async function fetchDetail(iii: ExtensionIii, activityId: string): Promise<DetailSnapshot> {
-  const [get, explain, history, usage] = await Promise.all([
+  const [get, explain, history, usage, alone] = await Promise.all([
     iii.call<GetResponse>('control-plane::activities::get', { activity_id: activityId }),
     iii.call<Explain>('control-plane::activities::explain', { activity_id: activityId }),
     iii
@@ -123,8 +128,11 @@ export async function fetchDetail(iii: ExtensionIii, activityId: string): Promis
     iii
       .call<{ series: UsagePoint[] }>('control-plane::resources::usage', { activity_id: activityId, window: '30m' })
       .catch(() => null),
+    iii
+      .call<NonNullable<DetailSnapshot['alone']>>('control-plane::activities::history', { activity_id: activityId, types: DONE_ALONE, limit: 500 })
+      .catch(() => null),
   ])
-  return { get, explain, history: history?.entries ?? [], usage: usage?.series ?? [] }
+  return { get, explain, history: history?.entries ?? [], usage: usage?.series ?? [], alone }
 }
 
 export function requestPreview(
