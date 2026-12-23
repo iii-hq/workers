@@ -364,6 +364,7 @@ memory:
 - https://iii.dev/docs/reference/sdk-node
 - https://iii.dev/docs/reference/sdk-python
 - https://iii.dev/docs/reference/sdk-rust
+- https://iii.dev/docs/reference/sdk-go
 - https://iii.dev/docs/reference/sdk-browser
 - https://iii.dev/docs/reference/engine-protocol
 

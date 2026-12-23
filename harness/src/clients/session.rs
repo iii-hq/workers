@@ -540,17 +540,23 @@ impl SessionClient {
         }))
     }
 
-    /// Whether a session exists and, for one `session::fork` created, when:
-    /// `Ok(None)` when it does not exist, `Ok(Some(None))` for one the fork
-    /// did not create. One `session::get`, like [`Self::exists`].
-    pub async fn existing_forked_at(
+    /// What `harness::metrics` reads of a session, in one `session::get`: when
+    /// `session::fork` created it (`None` for one it did not create), and
+    /// whether another agent worker owns its status and wrote that it ended.
+    /// `Ok(None)` when the session does not exist.
+    pub async fn forked_at_and_agent_ended(
         &self,
         session_id: &str,
-    ) -> Result<Option<Option<i64>>, HarnessError> {
-        Ok(self
-            .meta(session_id)
-            .await?
-            .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
+    ) -> Result<Option<(Option<i64>, bool)>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| {
+            let agent_ended = matches!(meta.status.as_deref(), Some("done" | "error"))
+                && meta
+                    .metadata
+                    .as_ref()
+                    .is_some_and(crate::session_status::run_by_another_agent);
+            let forked_at = meta.forked_from.is_some().then_some(meta.created_at);
+            (forked_at, agent_ended)
+        }))
     }
 
     /// The session `session::fork` copied this one from, when it did, and this

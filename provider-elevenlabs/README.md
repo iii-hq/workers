@@ -3,8 +3,9 @@
 ElevenLabs speech behind [llm-router](https://github.com/iii-hq/workers/tree/main/llm-router): speech to text with
 Scribe and text to speech with the Eleven voices. The worker implements the
 speech half of the provider protocol, `provider::elevenlabs::transcribe`,
-`provider::elevenlabs::speak`, `provider::elevenlabs::voices` and
-`provider::elevenlabs::check`, so `router::transcribe`, `router::speak`,
+`provider::elevenlabs::transcribe_live`, `provider::elevenlabs::speak`,
+`provider::elevenlabs::voices` and `provider::elevenlabs::check`, so
+`router::transcribe`, `router::transcribe_live`, `router::speak`,
 `router::voices::list` and `router::provider::check` reach ElevenLabs without
 any caller knowing its API. The voice worker uses them with `stt.backend: router` / `tts.backend: router`.
 
@@ -36,19 +37,31 @@ the live list.
 | Text to speech | every model `GET /v1/models` marks `can_do_text_to_speech` (`eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_v3`, ...) | Each carries the language ids it speaks. `eleven_multilingual_v2` is the default, and the one marked `trait: "better"`; `eleven_flash_v2_5` is `"faster"`. |
 
 `router::models::list` with `modality: "stt"` or `"tts"` lists them;
-`router::models::supports` answers `stt`, `tts` and `streaming` (no: this
-worker serves batch requests only).
+`router::models::supports` answers `stt`, `tts` and `streaming`: whether
+`transcribe_live` writes with that model, which the speech-to-text ones do.
 
 ## Surfaces
 
 | Function | Request | Response |
 |---|---|---|
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
+| `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
+- `transcribe_live` writes speech while it is said, on their realtime
+  WebSocket, one connection a call. It writes with the realtime model of the
+  version asked for: `scribe_v3_live`, or `scribe_v2_realtime` for
+  `scribe_v2`. ElevenLabs bills all the sound sent, silence too, and starts
+  writing after two seconds of it. The text is asked for at a pause after 20
+  seconds, or after 30, and at the end: they settle it by themselves at 36.
+  Sound that stops for 15 seconds without ending makes them close. The
+  connection does not go through an HTTP proxy. It is left, with an error, when
+  they do not begin in 10 seconds, stop taking the sound for 10, do not write
+  the last text in 15, or write more than anybody says (256 KiB); and after 30
+  minutes, whatever still comes.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
 - `voices` lists the account's voices, the person's own and cloned ones
@@ -71,6 +84,11 @@ worker serves batch requests only).
   is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
+  MP3 comes at 128 kbps, or at 64 when the text may be read for longer than
+  about 50 minutes. The engine carries 64 MiB a message, so a text that a slow
+  voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
+  MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
+  with the characters that fit.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,
@@ -81,7 +99,8 @@ worker serves batch requests only).
   `provider/voice_not_found`, `provider/rate_limited`,
   `provider/invalid_input`, `provider/upstream_transient`,
   `provider/bad_response` (not what was asked for, or larger than an answer may
-  be). They never repeat the key, even when the service does.
+  be), `provider/cancelled` (the caller gave the sound up). When the service
+  repeats the key in what it says, it is taken out of the error.
 
 ## Configuration
 

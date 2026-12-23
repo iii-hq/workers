@@ -74,6 +74,24 @@ impl SessionLocks {
             .contains_key(session_id)
     }
 
+    /// [`Self::guard`] without waiting: `None` while someone holds the lock.
+    pub fn try_guard(&self, session_id: &str) -> Option<LockGuard> {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // Tried under the map's lock: a refused clone is gone before a holder's
+        // drop counts them, so that drop still removes the entry.
+        let guard = map
+            .entry(session_id.to_string())
+            .or_default()
+            .clone()
+            .try_lock_owned()
+            .ok()?;
+        Some(LockGuard {
+            guard: Some(guard),
+            key: session_id.to_string(),
+            map: self.map.clone(),
+        })
+    }
+
     /// Keys with an entry (held, waited for, or not yet cleaned).
     #[cfg(test)]
     fn len(&self) -> usize {
@@ -378,6 +396,22 @@ mod tests {
         drop(held);
         assert_eq!(locks.len(), 1, "kept while the waiter needs it");
         waiter.await.unwrap();
+        assert_eq!(locks.len(), 0);
+    }
+
+    /// Prevents: a refused try leaving an entry behind, or keeping the
+    /// holder's drop from removing it.
+    #[tokio::test]
+    async fn a_try_never_waits_and_leaves_no_entry() {
+        let locks = SessionLocks::new();
+        let held = locks.guard("s").await;
+        assert!(locks.try_guard("s").is_none());
+        drop(held);
+        assert_eq!(locks.len(), 0);
+        let tried = locks.try_guard("s");
+        assert!(tried.is_some());
+        assert!(locks.try_guard("s").is_none(), "a try holds the lock");
+        drop(tried);
         assert_eq!(locks.len(), 0);
     }
 

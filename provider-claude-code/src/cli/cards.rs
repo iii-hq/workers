@@ -123,6 +123,20 @@ impl Worker {
         self.call_void("harness::ask::withdraw", payload);
     }
 
+    /// Withdraws again a card whose turn ended while it opened (`answer`
+    /// says cancelled): that end's withdrawal may have reached the harness
+    /// before the card did. With the end's own reason.
+    fn withdraw_ended(&self, id: &str, question: &str, answer: Option<&CardAnswer>) {
+        if let Some(end) = answer.filter(|answer| answer.cancelled) {
+            let reason = if end.gone {
+                WITHDRAW_HOOK_GONE
+            } else {
+                WITHDRAW_TURN_STOPPED
+            };
+            self.withdraw_card(id, question, reason, None);
+        }
+    }
+
     /// Every open card of the conversation `id` (`harness::ask::list`, all
     /// its pages), as `{"entries": [...]}`. An error when a page fails, or
     /// when there are more than [`OPEN_PAGES`] pages: what was read is not
@@ -389,6 +403,7 @@ impl Worker {
         call: Option<(&str, &Value)>,
     ) -> Option<CardAnswer> {
         let mut asking_turn: Option<String> = None;
+        let mut late = false;
         let (tx, rx) = oneshot::channel();
         if let Some(open) = self.card_still_open(id, question).await {
             self.await_card(id, question, &request, tx)?;
@@ -433,7 +448,9 @@ impl Worker {
                     if self.take_waiter(id, question) {
                         return None;
                     }
-                    return rx.await.ok().flatten();
+                    let answer = rx.await.ok().flatten();
+                    self.withdraw_ended(id, question, answer.as_ref());
+                    return answer;
                 }
             };
             // Its dialog closed while the card opened: the tick's withdraw
@@ -443,6 +460,8 @@ impl Worker {
                 self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, None);
                 return None;
             }
+            // No waiter left: answered while it opened, or its turn ended.
+            late = self.with(id, |s| s.asks.iter().all(|(q, _)| q != question)) == Some(true);
             // After the stream's entries, so the card follows the call that asked.
             let chain = self.with(id, |s| s.chain.clone())?;
             let (me, sid, tid, q, r) = (
@@ -503,6 +522,13 @@ impl Worker {
             if !delegated {
                 self.end_turn(id, "completed", json!({}), true).await;
             }
+        }
+        // Not left to the select below: an aborted hook could win it, and
+        // the answer is here already (the waiter went with it).
+        if late {
+            let answer = rx.await.ok().flatten();
+            self.withdraw_ended(id, question, answer.as_ref());
+            return answer;
         }
         let watch = async {
             match call {
@@ -1163,9 +1189,18 @@ mod tests {
 
     /// Runs the hook for `event` until its card waits.
     async fn asked(w: &Arc<Worker>, event: Value) -> tokio::task::JoinHandle<Option<Value>> {
+        asked_with(w, event, Abort::default()).await
+    }
+
+    /// [`asked`], with an abort the test fires.
+    async fn asked_with(
+        w: &Arc<Worker>,
+        event: Value,
+        abort: Abort,
+    ) -> tokio::task::JoinHandle<Option<Value>> {
         let hook = {
             let w = w.clone();
-            tokio::spawn(async move { w.on_hook(event, Abort::default()).await })
+            tokio::spawn(async move { w.on_hook(event, abort).await })
         };
         for _ in 0..100 {
             if w.with("c1", |s| !s.asks.is_empty()) == Some(true) {
@@ -1432,6 +1467,178 @@ mod tests {
                 .iter()
                 .any(|p| p["question_id"] == "cc_p_r3" && p["reason"] == "turn_stopped"),
             "{withdrawn:?}"
+        );
+    }
+
+    // Prevents: a finished turn announced with a question still open, as the
+    // harness counts the open cards when the end is reported.
+    #[tokio::test]
+    async fn a_turns_end_is_reported_after_its_cards_are_withdrawn() {
+        use crate::cli::worker::tests_support::{calls, reply};
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        // A card of this turn that a previous worker opened.
+        reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_p_old", "turn_id": "t3", "state": "open" }] }),
+        );
+        // Answered a little later: the report waits for the answers, not
+        // only for the withdrawals to be sent.
+        reply(
+            &w,
+            "harness::ask::withdraw",
+            |_| json!({ "__wait_ms": 100 }),
+        );
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let order: Vec<String> = (calls(&w).into_iter())
+            .filter_map(|(function, p)| match function.as_str() {
+                "harness::ask::withdraw#answered" => p["question_id"].as_str().map(str::to_string),
+                "harness::turn::report" if p["turn_id"] == "t3" => Some("report".into()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order.last().map(String::as_str),
+            Some("report"),
+            "{order:?}"
+        );
+        let mut withdrawn = order[..order.len() - 1].to_vec();
+        withdrawn.sort();
+        assert_eq!(withdrawn, ["cc_p_old", "cc_p_r1"]);
+    }
+
+    // Prevents: one withdrawal the harness is slow to answer using up the
+    // wait of the turn's other cards, holding the turn's end past it, or
+    // being dropped once the end went out.
+    #[tokio::test]
+    async fn a_slow_withdrawal_holds_neither_the_other_cards_nor_the_end() {
+        use crate::cli::worker::tests_support::reply;
+        use std::sync::Mutex;
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        // The harness still lists the turn's own card beside an older one.
+        reply(&w, "harness::ask::list", |_| {
+            json!({ "entries": [
+                { "question_id": "cc_p_r1", "turn_id": "t3", "state": "open" },
+                { "question_id": "cc_p_old", "turn_id": "t3", "state": "open" },
+            ] })
+        });
+        let asked_for = Arc::new(Mutex::new(Vec::new()));
+        let at_report = Arc::new(Mutex::new(None));
+        let done = asked_for.clone();
+        // Answered well after the 3 s the end waits.
+        reply(&w, "harness::ask::withdraw", move |p| {
+            done.lock().unwrap().push(p["question_id"].clone());
+            let wait = if p["question_id"] == "cc_p_r1" {
+                4_500
+            } else {
+                0
+            };
+            json!({ "__wait_ms": wait })
+        });
+        let (done, seen) = (asked_for.clone(), at_report.clone());
+        reply(&w, "harness::turn::report", move |p| {
+            if p["turn_id"] == "t3" {
+                *seen.lock().unwrap() = Some(done.lock().unwrap().clone());
+            }
+            json!({})
+        });
+        let slow_answered = || {
+            (calls_to(&w, "harness::ask::withdraw#answered").iter())
+                .any(|p| p["question_id"] == "cc_p_r1")
+        };
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(!slow_answered(), "the end waited for the slow card");
+        // The own card is asked for again while the harness lists it: a
+        // withdrawal that ran ahead of its card's opening has a second try.
+        assert_eq!(
+            *at_report.lock().unwrap(),
+            Some(vec![json!("cc_p_r1"), json!("cc_p_r1"), json!("cc_p_old")])
+        );
+        // The slow withdrawal goes on behind the end.
+        for _ in 0..80 {
+            if slow_answered() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            slow_answered(),
+            "the slow withdrawal was dropped with the wait"
+        );
+    }
+
+    // Prevents: a card left open with nobody to answer it when its turn ends
+    // while the card is still opening: the end's withdrawal reaches the
+    // harness before the card does. Also when the open's answer is lost, and
+    // with the reason the end gave.
+    #[tokio::test]
+    async fn a_card_that_opens_after_its_turn_ended_is_withdrawn() {
+        use crate::cli::worker::tests_support::reply;
+        let ends = [
+            ("cancelled", json!({}), WITHDRAW_TURN_STOPPED),
+            (
+                "failed",
+                json!({ "error_kind": "agent_exited" }),
+                WITHDRAW_HOOK_GONE,
+            ),
+        ];
+        for (status, extra, reason) in ends {
+            for opened in [
+                json!({ "__wait_ms": 600 }),
+                json!({ "__wait_ms": 600, "__error": "timed out" }),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let w = worker(root.path());
+                let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+                let answer = opened.clone();
+                reply(&w, "harness::ask::open", move |_| answer.clone());
+                let abort = Abort::default();
+                let hook = asked_with(&w, bash_event(&cwd, "r1"), abort.clone()).await;
+                w.end_turn("c1", status, extra.clone(), false).await;
+                let at_end = calls_to(&w, "harness::ask::withdraw").len();
+                // What ended the turn drops Claude Code's hook as well.
+                abort.fire();
+                hook.await.unwrap();
+                let withdrawn = calls_to(&w, "harness::ask::withdraw");
+                assert_eq!(
+                    (at_end, withdrawn.len()),
+                    (1, 2),
+                    "{status} {opened}: {withdrawn:?}"
+                );
+                for call in &withdrawn {
+                    assert_eq!(call["question_id"], "cc_p_r1");
+                    assert_eq!(call["reason"], reason, "{status} {opened}");
+                }
+            }
+        }
+    }
+
+    // Prevents: a turn that never ends because the harness refused to list
+    // or withdraw its cards.
+    #[tokio::test]
+    async fn a_turn_ends_when_its_cards_cannot_be_withdrawn() {
+        use crate::cli::worker::tests_support::{reply, turn_reports};
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let _hook = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        for function in ["harness::ask::list", "harness::ask::withdraw"] {
+            reply(&w, function, |_| json!({ "__error": "refused" }));
+        }
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let reports = turn_reports(&w);
+        assert!(
+            reports.contains(&("t3".into(), "completed".into())),
+            "{reports:?}"
         );
     }
 
