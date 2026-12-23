@@ -35,6 +35,11 @@ pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
 pub const AUTO_DEPLOY_ID: &str = "iii-cloud::auto::deploy";
 pub const AUTO_FILL_ID: &str = "iii-cloud::auto::fill";
+pub const AUTO_ROLLBACK_ID: &str = "iii-cloud::auto::rollback";
+pub const AUTO_RETRY_ID: &str = "iii-cloud::auto::retry";
+pub const AUTO_CANCEL_ID: &str = "iii-cloud::auto::cancel";
+pub const AUTO_RESTART_ID: &str = "iii-cloud::auto::restart";
+pub const AUTO_SET_ID: &str = "iii-cloud::auto::set";
 pub const PROMOTE_ID: &str = "iii-cloud::promote";
 pub const PROPOSE_ID: &str = "iii-cloud::propose";
 pub const WATCH_ID: &str = "iii-cloud::watch";
@@ -86,6 +91,11 @@ pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes t
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
 pub const AUTO_DEPLOY_DESC: &str = "Deploy the automatic hand-off's newest ready check to its environment, only when the environment is not production (production is the person's, on the page) and `check {run: true}` said ready. Refuses with NOT_AUTOMATIC, PRODUCTION_IS_THE_PERSONS or NOT_READY. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.";
 pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
+pub const AUTO_ROLLBACK_DESC: &str = "Go back to an older version that served (`deployment_id`) in your hand-off's environment. Production needs the reach the person gave. `why`: one plain sentence they read. `expected_serving`: the deployment you saw serving; when another serves now it answers MOVED_ON and sends nothing. Going back is never counted. Data and secrets do not go back. Answers like a deploy; follow it with `iii-cloud::watch`.";
+pub const AUTO_RETRY_DESC: &str = "Try a failed deployment of your hand-off's environment again. In production only when it is of the commit your newest check found ready, and it counts as a deployment. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.";
+pub const AUTO_CANCEL_DESC: &str = "Stop a deployment on its way to your hand-off's environment. What serves stays. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.";
+pub const AUTO_RESTART_DESC: &str = "Restart a machine group (`group`) or the engine (`engine: true`) of your hand-off's environment. A restart hides a cause: read the logs first. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.";
+pub const AUTO_SET_DESC: &str = "Change a variable (`name`, `value`) of your hand-off's environment. Never a secret, nothing that reads like one, and no name iii cloud owns: SECRET_IS_THE_PERSONS means ask with `iii-cloud::secret`. The act keeps the value before it. `why` and `expected_serving` as in `iii-cloud::auto::rollback`.";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
@@ -170,6 +180,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
         spec::<AutoDeployRequest, Deploy>(AUTO_DEPLOY_ID, AUTO_DEPLOY_DESC),
         spec::<AutoFillRequest, AutoFilled>(AUTO_FILL_ID, AUTO_FILL_DESC),
+        spec::<AutoDeploymentRequest, Deploy>(AUTO_ROLLBACK_ID, AUTO_ROLLBACK_DESC),
+        spec::<AutoDeploymentRequest, Deploy>(AUTO_RETRY_ID, AUTO_RETRY_DESC),
+        spec::<AutoDeploymentRequest, AutoActed>(AUTO_CANCEL_ID, AUTO_CANCEL_DESC),
+        spec::<AutoRestartRequest, AutoActed>(AUTO_RESTART_ID, AUTO_RESTART_DESC),
+        spec::<AutoSetRequest, AutoActed>(AUTO_SET_ID, AUTO_SET_DESC),
         spec::<PromoteRequest, Promoted>(PROMOTE_ID, PROMOTE_DESC),
         spec::<ProposeRequest, Proposal>(PROPOSE_ID, PROPOSE_DESC),
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
@@ -478,6 +493,46 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         AUTO_FILL_DESC,
         false,
         |c, r: AutoFillRequest| async move { crate::auto::fill(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_ROLLBACK_ID,
+        AUTO_ROLLBACK_DESC,
+        false,
+        |c, r: AutoDeploymentRequest| async move { crate::acts::rollback(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_RETRY_ID,
+        AUTO_RETRY_DESC,
+        false,
+        |c, r: AutoDeploymentRequest| async move { crate::acts::retry(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_CANCEL_ID,
+        AUTO_CANCEL_DESC,
+        false,
+        |c, r: AutoDeploymentRequest| async move { crate::acts::cancel(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_RESTART_ID,
+        AUTO_RESTART_DESC,
+        false,
+        |c, r: AutoRestartRequest| async move { crate::acts::restart(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_SET_ID,
+        AUTO_SET_DESC,
+        false,
+        |c, r: AutoSetRequest| async move { crate::acts::set(&c, r).await },
     );
     register(
         iii,

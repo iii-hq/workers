@@ -77,6 +77,9 @@ pub struct Acted {
     /// The deployment it made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_id: Option<String>,
+    /// A variable's new value. Never a secret's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
     /// A variable's value before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
@@ -280,8 +283,8 @@ pub struct Action {
     pub expected_serving: Option<String>,
     /// The commit a deployment is of.
     pub commit: Option<String>,
-    /// A variable's value before.
-    pub was: Option<String>,
+    /// A variable's new value.
+    pub value: Option<String>,
 }
 
 fn ended() -> CloudError {
@@ -583,7 +586,10 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
                 ),
             ));
         }
-        undo = now.version.map(|v| v.deployment_id);
+        // A restart and a variable change no version: there is none to go back to.
+        if matches!(action.act, Act::Deploy | Act::Rollback | Act::Retry) {
+            undo = now.version.map(|v| v.deployment_id);
+        }
     }
     // Counted and written down in one step: two calls at once never both take the last one.
     let id = new_id();
@@ -619,7 +625,8 @@ pub async fn may(ctx: &Arc<Ctx>, handoff_id: &str, mut action: Action) -> Res<Pe
             production,
             undo,
             deployment_id: None,
-            was: action.was.clone(),
+            value: action.value.clone(),
+            was: None,
             note: None,
         });
         Ok(())
@@ -719,6 +726,40 @@ impl Permit {
         *self.sent.lock().unwrap() = Sent::Landed(what.into());
     }
 
+    pub fn target(&self) -> &str {
+        &self.action.target
+    }
+
+    pub fn why(&self) -> &str {
+        self.action
+            .why
+            .as_deref()
+            .unwrap_or("A fix that was checked.")
+    }
+
+    /// The key its write goes with: the same act sent twice is one.
+    pub fn key(&self) -> String {
+        format!("iii-cloud:act:{}", self.act)
+    }
+
+    /// Something to say with an act that went well.
+    pub fn note(&self, text: &str) {
+        self.ctx.store.update(|s| {
+            if let Some(a) = act_mut(s, &self.act) {
+                a.note = Some(crate::moment::clean(text, &[], 400));
+            }
+        });
+    }
+
+    /// What a variable was before, once that is known.
+    pub fn was(&self, value: Option<String>) {
+        self.ctx.store.update(|s| {
+            if let Some(a) = act_mut(s, &self.act) {
+                a.was = value;
+            }
+        });
+    }
+
     /// Who made what this permit makes.
     pub fn by(&self) -> DeployBy {
         DeployBy {
@@ -727,7 +768,7 @@ impl Permit {
     }
 
     /// It is over: kept as it is, and told. `made`: the deployment it made.
-    pub fn ended(self, out: Result<Option<&Deploy>, &CloudError>) {
+    pub fn ended(self, out: Result<Option<&Deploy>, &CloudError>) -> Option<Acted> {
         let (outcome, note) = match out {
             Ok(Some(d)) => (outcome_of(d), None),
             Ok(None) => (ActOutcome::Done, None),
@@ -735,6 +776,7 @@ impl Permit {
         };
         let made = out.ok().flatten().map(|d| d.id.clone());
         self.keep(outcome, note, made);
+        self.ctx.store.update(|s| act_mut(s, &self.act).cloned())
     }
 
     /// What a failure leaves: nothing, something, or nobody knows.
@@ -764,7 +806,9 @@ impl Permit {
             {
                 a.outcome = outcome;
                 a.deployment_id = made;
-                a.note = note.map(|n| crate::moment::clean(&n, &secrets, 400));
+                if let Some(n) = note {
+                    a.note = Some(crate::moment::clean(&n, &secrets, 400));
+                }
             }
         });
         crate::history::tell(&self.ctx, &self.handoff.id);

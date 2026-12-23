@@ -352,6 +352,19 @@ pub fn origin(s: &crate::store::State, h: &Handoff) -> Option<DeployOrigin> {
     })
 }
 
+/// The GitHub repository a hand-off's deploys are of: its own project's, else the selected one's.
+pub fn repository(ctx: &Ctx, handoff_id: Option<&str>) -> Option<String> {
+    ctx.store.read(|s| {
+        let own = handoff_id
+            .and_then(|id| s.handoffs.iter().find(|h| h.is(id)))
+            .and_then(|h| h.live.home.as_ref());
+        match own {
+            Some(home) => home.repository.clone(),
+            None => s.project.as_ref().map(|p| p.repository.clone()),
+        }
+    })
+}
+
 /// Remember it for a deployment nobody placed yet.
 pub fn keep_origin(ctx: &Ctx, handoff_id: Option<&str>, deployment_id: &str) {
     let Some(id) = handoff_id else { return };

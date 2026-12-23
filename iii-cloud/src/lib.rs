@@ -4,6 +4,7 @@
 //! person saw, and follow the deploy to Ready. The binary is a thin wiring
 //! shim; all logic lives here so `tests/` can exercise the contract.
 
+pub mod acts;
 pub mod alerts;
 pub mod api;
 pub mod auto;
@@ -32,6 +33,7 @@ pub mod problems;
 pub mod project;
 pub mod promote;
 pub mod propose;
+pub mod pull;
 pub mod redact;
 pub mod run;
 pub mod secret;

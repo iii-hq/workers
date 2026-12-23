@@ -22,7 +22,7 @@ fn back_to_v1() -> Action {
         why: Some("The smaller pool broke orders.".into()),
         expected_serving: Some(V2.into()),
         commit: None,
-        was: None,
+        value: None,
     }
 }
 
@@ -614,7 +614,7 @@ async fn it_does_not_go_on_for_ever() {
     let mut done = 0;
     let last = loop {
         match ask(&s, &chat, &id, restart.clone()).await {
-            Ok(p) => p.ended(Ok(None)),
+            Ok(p) => drop(p.ended(Ok(None))),
             Err(e) => break e,
         }
         done += 1;

@@ -38,23 +38,32 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
             why: request.why,
             expected_serving: request.expected_serving,
             commit,
-            was: None,
+            value: None,
         },
     )
     .await?;
-    let out = crate::deploy::deploy_for(
+    let out = send(ctx, &permit, check_id.unwrap_or_default()).await;
+    permit.ended(out.as_ref().map(Some));
+    out
+}
+
+/// Production takes the commit by a pull request, any other environment as an assisted deploy.
+async fn send(ctx: &Arc<Ctx>, permit: &power::Permit, check_id: String) -> Res<Deploy> {
+    let pr = match permit.production {
+        true => crate::pull::number_for(ctx, permit, permit.target()).await?,
+        false => None,
+    };
+    crate::deploy::deploy_for(
         ctx,
         DeployRequest {
             handoff_id: Some(permit.handoff.id.clone()),
-            check_id: check_id.unwrap_or_default(),
-            pr: None,
+            check_id,
+            pr,
             deployment_id: None,
         },
-        &permit,
+        permit,
     )
-    .await;
-    permit.ended(out.as_ref().map(Some));
-    out
+    .await
 }
 
 /// Write generated values and placeholders, as secrets, for names the app reads and iii cloud

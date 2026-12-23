@@ -26,9 +26,9 @@ const INVALID_NAME: &str = "iii cloud takes names of A-Z, 0-9 and _ (at most 128
 
 /// What iii cloud stores for a name (`GET .../variables`).
 pub(crate) struct Stored {
-    kind: String,
+    pub(crate) kind: String,
     pub(crate) set: bool,
-    value: Option<String>,
+    pub(crate) value: Option<String>,
     updated_at: Option<String>,
 }
 
@@ -800,7 +800,7 @@ fn refused(ctx: &Ctx, e: &CloudError) -> WorkerError {
 
 /// Whether this connection may write `sel`'s values: not with an API key, and
 /// production's only as the team's Owner or Admin.
-fn may_save(conn: &Connection, sel: &Selected) -> SaveAllowed {
+pub(crate) fn may_save(conn: &Connection, sel: &Selected) -> SaveAllowed {
     if conn.method == Some(Method::ApiKey) {
         SaveAllowed::ApiKey
     } else if sel.env.production

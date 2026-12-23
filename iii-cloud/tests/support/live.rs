@@ -65,6 +65,8 @@ pub struct Cloud {
     pub writes: Vec<(String, Value)>,
     /// The next id a deployment gets.
     pub next: u32,
+    /// What it answers the next write with, instead of doing it.
+    pub refuse: Option<u16>,
 }
 
 pub fn deployment(id: &str, number: u64, sha: &str, since: DateTime<Utc>, current: bool) -> Value {
@@ -88,6 +90,9 @@ impl Cloud {
         if self.down.contains(last.as_str()) || self.down.contains("everything") {
             return ResponseTemplate::new(503)
                 .set_body_json(json!({"code": "DOWN", "message": "down"}));
+        }
+        if path.ends_with(&format!("/projects/{COURIER_PROJECT}/environments")) {
+            return ok(json!({"environments": [self.env, self.staging]}));
         }
         if path.ends_with(&format!("/projects/{COURIER_PROJECT}")) {
             return ok(self.project.clone());
@@ -187,6 +192,10 @@ impl Cloud {
 
     fn write(&mut self, verb: &str, rest: &str, body: Value) -> ResponseTemplate {
         self.writes.push((format!("{verb} /{rest}"), body.clone()));
+        if let Some(status) = self.refuse.take() {
+            return ResponseTemplate::new(status)
+                .set_body_json(json!({"code": "REFUSED", "message": "Not now."}));
+        }
         let parts: Vec<&str> = rest.split('/').collect();
         let sha = |c: &Cloud, id: &str| {
             c.deployments
@@ -286,7 +295,9 @@ fn courier_repo(root: &Path) -> (PathBuf, PathBuf, String, String, String) {
     let origin = root.join("courier.git");
     std::fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "-q", "--bare", "-b", "main"]);
-    let dir = root.join("courier");
+    // As deep as the fake `gh` looks for its state (`<root>/fakegh`).
+    let dir = root.join("work").join("courier");
+    std::fs::create_dir_all(root.join("fakegh")).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q", "-b", "main"]);
     let url = "https://github.com/acme/courier.git";
@@ -417,6 +428,7 @@ pub async fn setup() -> Setup {
         down: HashSet::new(),
         writes: vec![],
         next: 0,
+        refuse: None,
     }));
     Mock::given(path_regex(format!(
         "({COURIER}|{STAGING}|{COURIER_PROJECT})"
@@ -448,6 +460,28 @@ pub async fn setup() -> Setup {
     h.ctx
         .store
         .update(|s| s.recent_projects.push(recent(&checkout)));
+    // Ana, an owner of acme, signed in with the browser.
+    h.fake
+        .secrets
+        .lock()
+        .unwrap()
+        .insert("IIICLOUD_SESSION".into(), "iiia_tok".into());
+    let mut conn = h.ctx.conn().await;
+    conn.method = Some(Method::Browser);
+    conn.teams = vec![TeamRole {
+        id: TEAM.into(),
+        name: "acme".into(),
+        slug: "acme".into(),
+        role: "owner".into(),
+    }];
+    h.ctx.set_connection(conn);
+    *h.ctx.cred.lock().unwrap() = None;
+    // The `gh` of the deploy tests: what it answers is in `<root>/fakegh`.
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bin/gh"),
+        h.dir.path().join("gh"),
+    )
+    .unwrap();
     let chats = Arc::new(Mutex::new(Chats {
         status: "working".into(),
         ..Default::default()

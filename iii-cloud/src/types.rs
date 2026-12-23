@@ -640,6 +640,56 @@ pub struct AutoDeployRequest {
     pub expected_serving: Option<String>,
 }
 
+/// `iii-cloud::auto::rollback`, `auto::retry` and `auto::cancel` input.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDeploymentRequest {
+    pub handoff_id: String,
+    pub deployment_id: String,
+    /// Why, in one plain sentence. The person reads it.
+    pub why: String,
+    /// The deployment you saw serving (its id, or `none`). Required in production.
+    #[serde(default)]
+    pub expected_serving: Option<String>,
+}
+
+/// `iii-cloud::auto::restart` input: `group`, or `engine: true`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoRestartRequest {
+    pub handoff_id: String,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub engine: Option<bool>,
+    /// Why, in one plain sentence. The person reads it.
+    pub why: String,
+    /// The deployment you saw serving (its id, or `none`). Required in production.
+    #[serde(default)]
+    pub expected_serving: Option<String>,
+}
+
+/// `iii-cloud::auto::set` input: a variable, never a secret.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoSetRequest {
+    pub handoff_id: String,
+    pub name: String,
+    pub value: String,
+    /// Why, in one plain sentence. The person reads it.
+    pub why: String,
+    /// The deployment you saw serving (its id, or `none`). Required in production.
+    #[serde(default)]
+    pub expected_serving: Option<String>,
+}
+
+/// `iii-cloud::auto::restart` and `auto::set` output: what was done, as the hand-off keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AutoActed {
+    pub environment: String,
+    pub act: crate::power::Acted,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutoFillItem {

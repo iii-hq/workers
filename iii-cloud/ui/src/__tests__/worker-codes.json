@@ -862,5 +862,17 @@
   {
     "code": "ASK_THE_PERSON",
     "message": "You deployed to production 3 times in this hand-off. Nothing was sent. Ask the person with `harness::ask`, and say what you would do."
+  },
+  {
+    "code": "SECRET_IS_THE_PERSONS",
+    "message": "PAY_KEY is a secret, or reads like one: only the person sets it. Ask with `iii-cloud::secret`. Nothing was changed."
+  },
+  {
+    "code": "PR_CHECKS",
+    "message": "Pull request #7 is open and its checks are still running, so it was not merged. Call again when they are done."
+  },
+  {
+    "code": "NOT_PUSHED",
+    "message": "GitHub does not have the commit your check found ready on iii-cloud/ready-live-1a2b3c4d. Push it, then call again."
   }
 ]
