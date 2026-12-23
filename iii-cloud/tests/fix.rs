@@ -2737,6 +2737,7 @@ async fn a_file_that_is_not_of_the_copy_asks() {
         format!("{}/../a.ts", ws.display()),
         "../a.ts".into(),
         "lib/../../a.ts".into(),
+        "not-there/../../a.ts".into(),
         "file-out".into(),
         "folder-out/open.ts".into(),
         "folder-out/new.ts".into(),
@@ -3002,6 +3003,15 @@ async fn a_fix_that_only_reads_or_that_the_person_paused_asks() {
     assert!(!w.may_send().await);
     to(Intent::Fix, false);
     assert!(w.may_send().await);
+
+    // Paused while the chat is read.
+    let ctx = w.h.ctx.clone();
+    w.h.fake.on("harness::status", move |_| {
+        ctx.store
+            .update(|s| s.handoffs[0].agent.intent = Intent::Ask);
+        Ok(json!({ "status": "running", "queued": [] }))
+    });
+    assert!(!w.may_send().await, "paused in the middle");
 }
 
 /// The word of the person comes before the press: what they wrote since is for them to read in
