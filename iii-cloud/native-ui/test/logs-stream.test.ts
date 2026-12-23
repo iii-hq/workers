@@ -248,6 +248,17 @@ describe('the hours above', () => {
     // The bars end with the stretch the present is in.
     expect(asked().slice(-1)[0].since).toBe(iso(at(0, 12, 20)))
   })
+  it('say how often it went wrong only once all of them were read', async () => {
+    const w = speaking()
+    const api = w.more['iii-cloud::api']
+    w.more['iii-cloud::api'] = (p, h) =>
+      String(p.path).endsWith('/logs/histogram') && (p.query as Json).since === iso(at(0, 13))
+        ? new Promise(() => undefined)
+        : api(p, h)
+    await open(w)
+    expect(read(host, 'standing')[0]).toBe('Reading these hours…')
+    expect((host.prop('hours-above', 'series') as unknown[][])[0]).toContain(null)
+  })
   it('stand at the moment a person came from', async () => {
     await open(speaking(), {}, { id: 'cour-prod', from: at(0, 14, 0), to: at(0, 14, 15) })
     expect(asked()[0].since).toBe(iso(at(0, 14, 0)))

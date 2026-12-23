@@ -66,6 +66,8 @@ interface Bars {
   span: Span
   every: number
   hour: Hour
+  /** Every stretch of it was read: only then can it be said how often it went wrong. */
+  whole: boolean
 }
 
 export interface Stream {
@@ -144,7 +146,7 @@ export function useStream(p: LogPlace, from: number | null): Stream {
     const to = live ? Math.ceil((w.to - phase) / every) * every + phase : all[all.length - 1] + long
     const count = Math.max(1, Math.round((live ? w.to - w.from : long * all.length) / every))
     const span = { from: to - count * every, to }
-    return { span, every, hour: tallies(known, span.from, every, count) }
+    return { span, every, hour: tallies(known, span.from, every, count), whole: known.every((t) => t !== null) }
   })
   const [stood, setStood] = createSignal<number | null>(from)
   const at = createMemo(() => {
@@ -355,9 +357,11 @@ export function Standing(props: { place: LogPlace; stream: Stream }) {
       <Column weight={1} gap={2}>
         <Text role="strong" maxLines={2}>
           {start() === null
-            ? times()
-              ? `It went wrong ${times() === 1 ? 'once' : `${grouped(times())} times`}`
-              : 'Nothing went wrong'
+            ? !s().bars().whole
+              ? 'Reading these hours…'
+              : times()
+                ? `It went wrong ${times() === 1 ? 'once' : `${grouped(times())} times`}`
+                : 'Nothing went wrong'
             : first()
               ? `${first()?.who}: ${first()?.text}`
               : countsText(s().bars().hour, s().at() as number)}

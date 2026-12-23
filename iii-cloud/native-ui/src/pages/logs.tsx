@@ -106,7 +106,7 @@ export function LogsPage(props: { params: JsonObject }) {
                 env={e}
                 hue={() => hue()(e().projectId)}
                 window={window}
-                view="said"
+                view={props.params.view === 'lines' ? 'lines' : 'said'}
                 onPlace={(p, s) => {
                   stream = s
                   setPlace(p)
@@ -193,9 +193,7 @@ function Log(props: {
         </Show>
       }
     >
-      {(l: Accessor<LogLine>) => (
-        <LineView place={p} line={l} onLines={p.view() === 'lines' ? undefined : toLines} onRequest={() => undefined} />
-      )}
+      {(l: Accessor<LogLine>) => <LineView place={p} line={l} onLines={p.view() === 'lines' ? undefined : toLines} />}
     </Show>
   )
   const Views = () => (

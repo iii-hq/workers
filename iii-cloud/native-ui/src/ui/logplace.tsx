@@ -57,6 +57,17 @@ export interface LogPlace {
 /** Never the red of an error, and the yellow of a warning last. */
 const VOICES: readonly Hue[] = ['blue', 'purple', 'teal', 'green', 'amber']
 
+const workersOf = (groups: readonly Group[]): string[] => [...new Set(groups.flatMap((g) => g.workers))].sort()
+/** The workers in turn; any other voice by its own name, so that it has one color in every view. */
+const hueIn = (names: readonly string[], who: string): Hue => {
+  const i = names.indexOf(who)
+  return VOICES[(i >= 0 ? i : names.length + (who === 'iii' ? 0 : who.length)) % VOICES.length]
+}
+export const huesIn = (groups: readonly Group[]) => {
+  const names = workersOf(groups)
+  return (who: string): Hue => hueIn(names, who)
+}
+
 export function useLogPlace(
   world: World,
   env: Accessor<Env>,
@@ -85,19 +96,10 @@ export function useLogPlace(
     return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker })
   })
   const said = () => (narrow().value ? narrow() : all())
-  const names = createMemo<readonly string[]>(
-    () => [...new Set((groups().value ?? []).flatMap((g) => g.workers))].sort(),
-    [],
-    { equals: sameList },
-  )
+  const names = createMemo<readonly string[]>(() => workersOf(groups().value ?? []), [], { equals: sameList })
   /** Once it said that it can't, it isn't asked again until the page opens anew. */
   const folds = createMemo((had: boolean) => had && !isMissing(all().error), true)
   const spoke = createMemo(() => voices(all().value?.sentences ?? []))
-  /** The workers in turn; any other voice by its own name, so that it has one color in every view. */
-  const hueOf = (who: string): Hue => {
-    const i = names().indexOf(who)
-    return VOICES[(i >= 0 ? i : names().length + (who === 'iii' ? 0 : who.length)) % VOICES.length]
-  }
   const shown = createMemo<readonly Sentence[]>(
     () => chosen(said().value?.sentences ?? [], filter(), quiet.ids()),
     [],
@@ -125,7 +127,7 @@ export function useLogPlace(
     folds,
     shown,
     voices: spoke,
-    hueOf,
+    hueOf: (who) => hueIn(names(), who),
     deployments: () => deployments().value ?? [],
     open,
     setOpen,

@@ -8,6 +8,7 @@ import {
   Divider,
   For,
   IconButton,
+  iii,
   ListRow,
   Row,
   Scroll,
@@ -19,11 +20,13 @@ import { iso } from '../model/api'
 import { isFar, type SaidLine, type Sentence, seconds, sinceLive, timesText } from '../model/logs'
 import { page } from '../model/logs-feed'
 import { type LogLine, offset, readLogLine } from '../model/logs-lines'
+import { type Request, requestTitle } from '../model/logs-request'
 import { HOUR, SECOND, why } from '../model/words'
 import { type Ask, now, useRead } from '../store'
 import { copy, type LogPlace } from './logplace'
+import { Rails, requestAsk, type Traced } from './logrequest'
 import { HandSentence, LevelMark, TONE } from './logsaid'
-import { Heading } from './parts'
+import { Heading, room } from './parts'
 
 /** A line of a sentence, as one of the log. */
 export const lineOf = (l: SaidLine, s: Sentence): LogLine =>
@@ -64,12 +67,16 @@ export function LineView(props: {
   line: Accessor<LogLine>
   /** To this moment among every line; missing where the page stands there already. */
   onLines?: (at: number) => void
-  onRequest: (trace: string, at: number) => void
 }) {
   const p = () => props.place
   const l = () => props.line()
   const said = createMemo(() => p().sentenceOf(l()))
   const around = useRead(() => aroundAsk(p(), l()))
+  // Beside the log there is room for the whole request; a phone has a page for it.
+  const traced = useRead<Traced>(() =>
+    room() !== 'phone' && l().trace ? requestAsk(p().env(), l().trace as string, l().at) : null,
+  )
+  const r = () => traced().value?.request
   const version = () =>
     p()
       .deployments()
@@ -124,11 +131,18 @@ export function LineView(props: {
         <Show when={l().trace}>
           <ListRow
             testTag="line-request"
-            title="Its request"
-            subtitle="From start to end, through every worker"
+            title={
+              r() ? `One request${(r()?.who.length ?? 0) > 1 ? `, ${r()?.who.length} workers` : ''}` : 'Its request'
+            }
+            subtitle={r() ? requestTitle(r() as Request) : 'From start to end, through every worker'}
             chevron
-            onPress={() => props.onRequest(l().trace as string, l().at)}
+            onPress={() => void iii.nav.push('request', { id: p().env().id, trace: l().trace as string, at: l().at })}
           />
+          <Show when={r()}>
+            {(q: Accessor<Request>) => (
+              <Rails request={q()} hueOf={p().hueOf} open={l().key} onLine={(x) => p().setLine(x)} />
+            )}
+          </Show>
         </Show>
         <Column gap={4}>
           <Heading title="JUST BEFORE AND AFTER" />
