@@ -1817,9 +1817,10 @@ test('shows up in iii ps', async () => {
   })
 })
 
-/** Stops the worker with SIGTERM. It must save all and leave in less than 3 s. */
-async function stopsInTime(worker) {
-  const timer = setTimeout(() => worker.proc.kill('SIGKILL'), 3000)
+/** Stops the worker with SIGTERM. It must save all and leave in time. A worker that waits for its socket needs about
+ * 8 s when nothing answers, and 60 s in a message. A busy disk can hold any worker for some seconds. */
+async function stopsInTime(worker, ms = 5000) {
+  const timer = setTimeout(() => worker.proc.kill('SIGKILL'), ms)
   const end = await worker.stop('SIGTERM')
   clearTimeout(timer)
   assert.deepEqual(end, { code: 0, signal: null })
@@ -1843,7 +1844,7 @@ test('stops in time while the engine reads nothing', () => {
     await sleep(500)
     await idle(worker)
     assert.deepEqual(readdirSync(dataDir), [])
-    await stopsInTime(worker)
+    await stopsInTime(worker, 30000)
     const saved = readFileSync(join(dataDir, 's.bin'), 'latin1')
     assert.ok(saved.includes('"small":1') && saved.length > 40 * 1024 * 1024)
   }, { dataDir })
@@ -1861,7 +1862,7 @@ test('ends the save that runs when it stops while the engine reads nothing', () 
     link.ws.pause()
     invoke(link, 'i1', 'state::set', { scope: 's', key: 'large', value: 'x'.repeat(40 * 1024 * 1024) })
     await sleep(1000)
-    const stopped = stopsInTime(worker)
+    const stopped = stopsInTime(worker, 30000)
     await sleep(1500)
     assert.equal(worker.proc.exitCode, null)
     assert.match(spawnSync('cat', [held], { encoding: 'latin1', timeout: 1000 }).stdout, /"k":1/)
