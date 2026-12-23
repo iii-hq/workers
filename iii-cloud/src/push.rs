@@ -20,7 +20,7 @@ use crate::check::{
 };
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::handoff::{authorized, every_pair_at, own_worktree, retired};
+use crate::handoff::{NOTHING_CHANGED, authorized, every_pair_at, own_worktree, retired};
 use crate::leak::{self, Leak, Piece, Secrets, holds_secrets};
 use crate::tool::{gh, git};
 use crate::types::*;
@@ -43,7 +43,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let env = environment(ctx, &copy.sel).await?;
     if let Some(why) = nothing_new(ctx, &h, &copy, &request.files).await {
         let why = format!("Nothing was committed or sent. {why}");
-        return Err(CloudError::new("NOTHING_CHANGED", why));
+        return Err(CloudError::new(NOTHING_CHANGED, why));
     }
     crate::kept::take_in(ctx, &h.id, ws, &env.branch).await;
 

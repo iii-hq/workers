@@ -16,7 +16,7 @@ use crate::check::Selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
-use crate::handoff::{Turn, deliver_turn, function_policy, let_read, own_checks};
+use crate::handoff::{NOTHING_CHANGED, Turn, deliver_turn, function_policy, let_read, own_checks};
 use crate::queue;
 use crate::tool::git;
 use crate::types::*;
@@ -1214,6 +1214,7 @@ async fn go(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
         output: None,
     };
     crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
+    let at = chrono::Utc::now().timestamp_millis();
     // Refused, it is tried again at the next poll.
     if deliver_turn(ctx, session, &h.workspace_path, &turn)
         .await
@@ -1223,7 +1224,7 @@ async fn go(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
             let h = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
             h.agent.intent = Intent::Fix;
             // The turn has not begun yet: nothing is judged until it does.
-            h.continue_at_ms = Some(chrono::Utc::now().timestamp_millis());
+            h.continue_at_ms = Some(at);
             h.continue_refused = false;
             if let Some(fix) = h.fix.as_mut() {
                 fix.study = None;
@@ -1492,11 +1493,11 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     let opens = production && fix.said_no.is_none();
     let (code, what) = if unchanged && over {
         (
-            "NOTHING_CHANGED",
+            NOTHING_CHANGED,
             "This worktree has nothing that the ready fix before it does not have.",
         )
     } else if unchanged {
-        ("NOTHING_CHANGED", "Nothing is changed in the worktree.")
+        (NOTHING_CHANGED, "Nothing is changed in the worktree.")
     } else if opens && !opened {
         ("NO_PULL_REQUEST", "This fix has no pull request yet.")
     } else if check.plan.status == PlanStatus::NotPushed {

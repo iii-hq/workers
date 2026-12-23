@@ -48,6 +48,21 @@ struct Agent {
     unread: bool,
     /// Its last sign of life, when it is not now.
     quiet_since: Option<i64>,
+    /// When its last turn ended.
+    ended_at: Option<i64>,
+    turns: Turns,
+}
+
+/// What a message to the agent begins.
+#[derive(Default, PartialEq)]
+enum Turns {
+    /// A turn, which the test ends.
+    #[default]
+    Go,
+    /// One that is over before the worker looks again.
+    AreShort,
+    /// None yet.
+    Wait,
 }
 
 struct World {
@@ -249,8 +264,12 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         let mut a = a.lock().unwrap();
         a.sent.push(request.clone());
         a.at.push(now_ms());
-        a.status = "running".into();
         a.result = Value::Null;
+        match a.turns {
+            Turns::Go => a.status = "running".into(),
+            Turns::AreShort => a.ended_at = Some(now_ms()),
+            Turns::Wait => {}
+        }
         let session = request["session_id"].as_str().unwrap_or("chat-1");
         Ok(json!({"session_id": session, "turn_id": format!("t{}", a.sent.len())}))
     });
@@ -296,7 +315,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             .collect();
         messages.push(json!({"entry_id": "a1", "message": {
             "role": "assistant", "content": [{"type": "text", "text": "Reading."}],
-            "timestamp": a.quiet_since.unwrap_or_else(now_ms),
+            "timestamp": a.quiet_since.or(a.ended_at).unwrap_or_else(now_ms),
         }}));
         for result in &a.results {
             messages.push(json!({"entry_id": "r1", "message": result}));
@@ -365,6 +384,7 @@ impl World {
     fn ends(&self, result: Value) {
         let mut a = self.agent.lock().unwrap();
         (a.status, a.result) = ("completed".into(), result);
+        a.ended_at = Some(now_ms());
     }
 
     /// The agent's turn is over, and the hand-off is in this state.
@@ -5381,6 +5401,38 @@ async fn an_agent_that_changed_nothing_is_asked_once_and_is_not_told_to_send_it(
     let lost = w.until("given up", |f| f.state == FixState::Failed).await;
     assert_eq!(lost.why.as_deref(), Some("nothing_changed"));
     w.no_more_than(3).await;
+}
+
+/// D-171: the agent answered "nothing is changed" in two seconds, between two looks of the worker, and the
+/// next fix waited three minutes for a turn that was over. One that has not begun yet still holds it.
+#[tokio::test]
+async fn the_next_fix_begins_as_soon_as_the_turn_of_one_that_changed_nothing_ends() {
+    for turns in [Turns::AreShort, Turns::Wait] {
+        let short = turns == Turns::AreShort;
+        let w = world(&["boom"]).await;
+        github(&w);
+        std::fs::write(w.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+        git(&w.repo.checkout, &["add", "-A"]);
+        git(&w.repo.checkout, &["commit", "-m", "An app"]);
+        git(&w.repo.checkout, &["push", "origin", "main"]);
+        w.ask(w.deploy_fix(FAILED)).await;
+        assert!(w.press(w.deploy_fix(OTHER_FAILED)).await.waits);
+        w.ends(no_risk());
+        w.sends(2).await;
+        w.agent.lock().unwrap().turns = turns;
+        w.stops();
+        let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+        assert!(told.contains("NOTHING_CHANGED"), "{told}");
+        assert!(!told.contains("Keep going until"), "{told}");
+        // A third of what a turn that nobody sees begin is waited for.
+        tokio::time::sleep(w.h.ctx.secs(60)).await;
+        let now = w.handoff().deployment_id;
+        assert_eq!(
+            now.as_deref(),
+            Some(if short { OTHER_FAILED } else { FAILED })
+        );
+        assert_eq!(w.sent().len() > 3, short);
+    }
 }
 
 // --- what goes on with no OK ----------------------------------------------------------------

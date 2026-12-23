@@ -2367,6 +2367,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut current = agent.current.clone();
     let confirm_pending;
     let denied;
+    let mut spoke_at = None;
     // A failed read judges nothing (a pending folder confirmation could hide in it). A harness without the
     // function can't be read at all: its chat is unsupported, not unreachable.
     let mut unsupported = false;
@@ -2406,6 +2407,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             };
             if message.get("role").and_then(Value::as_str) == Some("assistant") {
                 obs.has_assistant = true;
+                spoke_at = spoke_at.max(message["timestamp"].as_i64());
                 // A call from before this hand-off (an old chat) is not what the agent does now.
                 let at = message
                     .get("timestamp")
@@ -2510,6 +2512,18 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 }
             });
         }
+    }
+    // The turn of our message may begin and end between two looks: what the agent said since is that turn.
+    let answered = obs.status != "working" && continue_at.is_some_and(|at| spoke_at >= Some(at));
+    if answered {
+        (local.idle_checked, local.retry_check_at) = (false, None);
+        continue_at = None;
+        ctx.store.update(|s| {
+            if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+                h.continue_at_ms = None;
+                h.continue_refused = false;
+            }
+        });
     }
     let continuing =
         continue_at.is_some_and(|at| now_ms() - at < ctx.secs(STALL_SECONDS).as_millis() as i64);
@@ -2986,6 +3000,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     Poll::Continue
 }
 
+/// What a fix whose worktree has nothing of its own is told.
+pub(crate) const NOTHING_CHANGED: &str = "NOTHING_CHANGED";
 const NO_SESSION_SECONDS: u64 = 90;
 /// How long a message left in a chat for the person to send keeps the hand-off starting.
 const DRAFT_SECONDS: u64 = 30 * 60;
@@ -3479,6 +3495,8 @@ async fn send_continue(
     let production = handoff.env.as_ref().is_none_or(|e| e.production);
     let opens = handoff.fix.as_ref().is_some_and(|f| f.said_no.is_none());
     let until = match opens && production {
+        // What it says is all there is to do.
+        _ if problems.iter().any(|(code, _)| code == NOTHING_CHANGED) => "",
         true => {
             "Keep going until its pull request is open, or its check is ready when the person asked for none, or you need them: `next_step` of `iii-cloud::handoff::brief` says how."
         }
@@ -3489,13 +3507,14 @@ async fn send_continue(
         handoff.marker,
         problem_lines(problems)
     );
-    let text = crate::run::redact(&text, secrets);
+    let text = crate::run::redact(text.trim_end(), secrets);
     let key = match notice {
         Some(Notice::Waiting(run)) => format!("{}-waiting-{run}", handoff.id),
         Some(Notice::Lacks(commit)) => format!("{}-lacks-{commit}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
     crate::leave::writes(ctx, &handoff.id, &key, &text);
+    let at = now_ms();
     let sent = deliver(
         ctx,
         session,
@@ -3507,7 +3526,7 @@ async fn send_continue(
     .await;
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
-            h.continue_at_ms = Some(now_ms());
+            h.continue_at_ms = Some(at);
             h.continue_refused = !sent;
             if sent {
                 match (notice, h.fix.as_mut()) {
