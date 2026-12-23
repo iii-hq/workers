@@ -348,9 +348,14 @@ where
     })?;
     if answer["resolved"] == false {
         return Err(Undone {
-            said: format!(
-                "Nothing was decided: {function_id} was already answered, or changed since you read it"
-            ),
+            said: match answer["standing"].as_str() {
+                Some("approved") => format!("{function_id} was already approved"),
+                Some("ran") => format!("{function_id} was already approved, and it ran"),
+                Some("denied") => format!("{function_id} was already denied"),
+                _ => format!(
+                    "Nothing was decided: {function_id} was already answered, or changed since you read it"
+                ),
+            },
             unanswered: false,
         });
     }
@@ -4681,6 +4686,26 @@ mod tests {
             let text = result.unwrap_or_else(|undone| undone.said);
             assert!(text.starts_with(said), "{text}");
             assert_eq!(calls.into_inner(), called);
+        }
+    }
+
+    /// Another answer came first: the person reads which, and allows nothing.
+    #[tokio::test]
+    async fn an_answer_that_came_second_is_told_the_one_that_stands() {
+        for (standing, said) in [
+            ("approved", "shell::exec was already approved"),
+            ("ran", "shell::exec was already approved, and it ran"),
+            ("denied", "shell::exec was already denied"),
+        ] {
+            let gate = |id: &'static str, _| async move {
+                assert_eq!(id, "approval::resolve");
+                Ok(json!({ "resolved": false, "standing": standing }))
+            };
+            let decision = Decision::AllowForSession;
+            let undone = settle(gate, decision, "shell::exec", Value::Null, Value::Null)
+                .await
+                .expect_err("nothing was decided");
+            assert_eq!((undone.said.as_str(), undone.unanswered), (said, false));
         }
     }
 
