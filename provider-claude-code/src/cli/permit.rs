@@ -25,7 +25,7 @@ use crate::cli::config::NS;
 use crate::cli::owner::{DOWN, DRAW_MS, UP, choose};
 use crate::cli::pane::{self, Pane};
 use crate::cli::permission::Decision;
-use crate::cli::sess::{Asked, FailedRelay};
+use crate::cli::sess::{Asked, FailedRelay, OpenCall};
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::Worker;
 
@@ -337,13 +337,112 @@ impl Worker {
     }
 
     /// The call `dialog` shows whose answer the person gave in the Chat:
-    /// None when it may be another's too that waits, or that they answered
-    /// the other way.
+    /// None when it may be another's too that waits, that they answered the
+    /// other way, or that they were not asked about.
     fn answered_call(&self, id: &str, dialog: &str) -> Option<Asked> {
         let about = self.asked_about(id, dialog);
         let first = about.first()?.clone();
-        (pane::dialog_shows_call(dialog, &first.tool, &first.input) && !split(&about))
-            .then_some(first)
+        (pane::dialog_shows_call(dialog, &first.tool, &first.input)
+            && !split(&about)
+            && !self.unasked_call(id, dialog))
+        .then_some(first)
+    }
+
+    /// Whether `dialog` may show an open call with no card known here: its
+    /// hook comes late, or never does. An answer is for one call only.
+    fn unasked_call(&self, id: &str, dialog: &str) -> bool {
+        self.with(id, |s| {
+            let shown: Vec<&OpenCall> = s
+                .open_calls
+                .iter()
+                .filter(|c| pane::dialog_shows_call(dialog, &c.tool, &c.input))
+                .collect();
+            shown.iter().any(|c| {
+                let same = |tool: &str, input: &Value| tool == c.tool && *input == c.input;
+                let open = shown.iter().filter(|o| same(&o.tool, &o.input)).count();
+                let asked = s.asked.iter().filter(|a| same(&a.tool, &a.input)).count();
+                let given = s.given.iter().filter(|(t, i)| same(t, i)).count();
+                open > asked + given
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// The conversation whose terminal asks for the calls of `id`: itself,
+    /// or the one its sub-agent works for.
+    fn asks_in(&self, id: &str) -> String {
+        let w = self.world();
+        let mut id = id;
+        // As deep as sub-agents go, and never around in a circle.
+        for _ in 0..16 {
+            match w.sessions.get(id).and_then(|s| s.parent.as_deref()) {
+                Some(parent) => id = parent,
+                None => break,
+            }
+        }
+        id.to_string()
+    }
+
+    /// Claude Code made the call `call` in the conversation `id`.
+    pub fn call_began(&self, id: &str, call: &str, tool: &str, input: &Value) {
+        // Only an MCP call is known by what its dialog shows.
+        if !tool.starts_with("mcp__") {
+            return;
+        }
+        self.with(&self.asks_in(id), |s| {
+            if s.open_calls.iter().any(|c| c.id == call) {
+                return;
+            }
+            s.open_calls.push(OpenCall {
+                id: call.to_string(),
+                tool: tool.to_string(),
+                input: input.clone(),
+            });
+            if s.open_calls.len() > ASKED_KEPT {
+                s.open_calls.remove(0);
+            }
+        });
+    }
+
+    /// The call `call` ended: the answer it had is no other's.
+    pub fn call_ended(&self, id: &str, call: &str) {
+        self.with(&self.asks_in(id), |s| {
+            let Some(at) = s.open_calls.iter().position(|c| c.id == call) else {
+                return;
+            };
+            let ended = s.open_calls.remove(at);
+            let same = |tool: &str, input: &Value| tool == ended.tool && *input == ended.input;
+            if let Some(at) = s.given.iter().position(|(t, i)| same(t, i)) {
+                s.given.remove(at);
+                return;
+            }
+            let waits = |question: &str| s.asks.iter().any(|(q, _)| q == question);
+            if let Some(at) = s
+                .asked
+                .iter()
+                .position(|a| same(&a.tool, &a.input) && !waits(&a.question))
+            {
+                s.asked.remove(at);
+            }
+        });
+    }
+
+    /// Keeps that the open call of the card `question` gets its answer in
+    /// its dialog (`given`), or that it did not after all.
+    fn note_given(&self, id: &str, question: &str, given: bool) {
+        self.with(id, |s| {
+            let Some(a) = s.asked.iter().find(|a| a.question == question) else {
+                return;
+            };
+            let same = |tool: &str, input: &Value| tool == a.tool && *input == a.input;
+            if !given {
+                if let Some(at) = s.given.iter().position(|(t, i)| same(t, i)) {
+                    s.given.remove(at);
+                }
+            } else if s.open_calls.iter().any(|c| same(&c.tool, &c.input)) {
+                s.given.push((a.tool.clone(), a.input.clone()));
+            }
+        });
     }
 
     /// [`Self::relay_permission`]; `retry`: Ok, the earlier relay of this
@@ -530,6 +629,8 @@ impl Worker {
             return Typed::Gone;
         }
         tracing::info!(session = %id, %tool, "Claude Code did not take the Chat's permission answer from its hook; answering its dialog");
+        // Before the keys: the call may end before its dialog is seen to go.
+        self.note_given(id, question, true);
         // Each key from a screen that still shows this dialog.
         let answered = if allow {
             choose(pane, "Yes", |o| o == "Yes", UP, same).await
@@ -539,6 +640,7 @@ impl Worker {
         let closed = answered.is_ok() && closes(pane, dialog).await;
         drop(_launching);
         if !closed {
+            self.note_given(id, question, false);
             return Typed::Failed(
                 answered
                     .err()
@@ -1911,6 +2013,96 @@ esac
         assert_eq!(w.with("c1", |s| s.asked.len()), Some(1), "just answered");
         tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS + 50)).await;
         w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
+        w.stop();
+    }
+
+    /// The transcript's line of a call of `tool` with `slug`, then its end.
+    async fn called(w: &Arc<Worker>, call: &str, tool: &str, slug: &str) {
+        w.on_assistant(
+            "c1",
+            &json!({ "type": "assistant", "uuid": call, "message": {
+                "id": format!("m_{call}"), "role": "assistant", "model": "claude-opus-5-6",
+                "content": [{ "type": "tool_use", "id": call, "name": tool, "input": { "slug": slug } }],
+            } }),
+        )
+        .await;
+    }
+
+    async fn call_over(w: &Arc<Worker>, call: &str) {
+        let over = json!([{ "type": "tool_result", "tool_use_id": call, "content": "done" }]);
+        w.on_tool_results("c1", &over).await;
+    }
+
+    // Prevents: "Allow once" for a call that ran given to a later one that
+    // reads the same, whose hook never came (PR #2554 review, CWE-863).
+    #[tokio::test]
+    async fn the_answer_of_a_call_that_ended_is_not_lent_to_the_next() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        crate::cli::worker::tests_support::record_calls(&w);
+        called(&w, "toolu_1", SHARED, "0000-demo").await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        assert_eq!(w.with("c1", |s| s.open_calls.len()), Some(1));
+        call_over(&w, "toolu_1").await;
+        assert_eq!(
+            w.with("c1", |s| (s.open_calls.len(), s.asked.len())),
+            Some((0, 0))
+        );
+        called(&w, "toolu_2", SHARED, "0000-demo").await;
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        assert!(ticked(&w, root).await, "a card asks");
+        assert!(chose(root).is_empty());
+        w.stop();
+    }
+
+    // Prevents: the same, for a call made along with the one answered (or
+    // another tool's, called with the same) whose hook comes late.
+    #[tokio::test]
+    async fn an_answer_waits_while_its_dialog_may_be_of_a_call_not_asked_about() {
+        for tool in [SHARED, "mcp__claude-artifacts__delete_artifact"] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            crate::cli::worker::tests_support::record_calls(&w);
+            called(&w, "toolu_1", SHARED, "0000-demo").await;
+            called(&w, "toolu_2", tool, "0000-demo").await;
+            asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+            std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+            attached(&w).await;
+            assert!(ticked(&w, root).await, "a card asks: {tool}");
+            assert!(chose(root).is_empty(), "{tool}");
+            w.stop();
+        }
+    }
+
+    // Prevents: the second of two equal calls losing its answer when the
+    // first, answered in its dialog, ends.
+    #[tokio::test]
+    async fn each_of_two_equal_calls_keeps_its_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        crate::cli::worker::tests_support::record_calls(&w);
+        called(&w, "toolu_1", SHARED, "0000-demo").await;
+        called(&w, "toolu_2", SHARED, "0000-demo").await;
+        asked(&w, "cc_p_1", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        asked(&w, "cc_p_2", SHARED, "0000-demo", Some(Decision::AllowOnce));
+        std::fs::write(root.join("held"), titled("0000-demo")).unwrap();
+        attached(&w).await;
+        assert!(!ticked(&w, root).await, "answered");
+        assert_eq!(
+            w.with("c1", |s| (s.asked.len(), s.given.len())),
+            Some((1, 1))
+        );
+        call_over(&w, "toolu_1").await;
+        assert_eq!(
+            w.with("c1", |s| (s.asked.len(), s.given.len())),
+            Some((1, 0))
+        );
+        call_over(&w, "toolu_2").await;
         assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
         w.stop();
     }
