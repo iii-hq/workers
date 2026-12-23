@@ -45,6 +45,7 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
+use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -2040,6 +2041,8 @@ pub struct OpenRequest {
 /// and everything a pump task needs.
 pub struct Sessions {
     pub(crate) render_slots: RenderSlots,
+    /// Draws other people's documents, in browsers apart from this one.
+    pub html_renderer: Renderer,
     /// Every tab in strip order, live or asleep.
     tabs: Mutex<Vec<Arc<Tab>>>,
     /// Tabs with a page open, by id.
@@ -2073,6 +2076,7 @@ impl Sessions {
         let data_dir = iii_worker_paths::resolve_path(&config.load().data_dir);
         let sessions = Arc::new(Self {
             render_slots: RenderSlots::new(config.load().render_pdf_max_concurrent),
+            html_renderer: Renderer::default(),
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
@@ -4264,6 +4268,7 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
+        self.html_renderer.close();
         for session in self.live_sessions() {
             self.sleep_inner(&session.id, "stopped", false).await;
         }
@@ -4370,7 +4375,10 @@ async fn launch_chromium(
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
 /// launch with `--no-sandbox`; remembers it for status and doctor.
-fn sandbox_abort_on_cache_copy(resolved: &crate::chromium::Resolved, error: &str) -> bool {
+pub(crate) fn sandbox_abort_on_cache_copy(
+    resolved: &crate::chromium::Resolved,
+    error: &str,
+) -> bool {
     let hit = crate::chromium::is_no_usable_sandbox(error)
         && crate::chromium::runs_without_sandbox(resolved.source, true);
     if hit {

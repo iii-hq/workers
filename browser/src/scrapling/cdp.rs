@@ -461,6 +461,11 @@ impl CdpClient {
         lock(&self.inner.process).status
     }
 
+    /// The pid of the browser this client launched, until it is reaped.
+    pub fn process_id(&self) -> Option<u32> {
+        lock(&self.inner.process).child.as_ref().map(Child::id)
+    }
+
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
         lock(&self.inner.pending).len()
@@ -724,6 +729,10 @@ fn reader_loop<R: Read>(reader: R, inner: Weak<Inner>) {
 struct NulFrames<R> {
     reader: R,
     pending: Vec<u8>,
+    /// How much of `pending` is known to hold no NUL. A picture is tens of
+    /// megabytes in one frame: looking from its start after each read would
+    /// take minutes.
+    searched: usize,
 }
 
 impl<R: Read> NulFrames<R> {
@@ -731,12 +740,16 @@ impl<R: Read> NulFrames<R> {
         Self {
             reader,
             pending: Vec::new(),
+            searched: 0,
         }
     }
 
     fn next(&mut self) -> Result<Option<Vec<u8>>, CdpError> {
         loop {
-            if let Some(end) = self.pending.iter().position(|byte| *byte == 0) {
+            let unseen = self.pending[self.searched..]
+                .iter()
+                .position(|byte| *byte == 0);
+            if let Some(end) = unseen.map(|at| self.searched + at) {
                 if end > MAX_CDP_MESSAGE_BYTES {
                     return Err(CdpError::InvalidMessage(format!(
                         "CDP message exceeds {MAX_CDP_MESSAGE_BYTES} bytes"
@@ -745,14 +758,16 @@ impl<R: Read> NulFrames<R> {
                 let mut remainder = self.pending.split_off(end + 1);
                 std::mem::swap(&mut remainder, &mut self.pending);
                 remainder.pop();
+                self.searched = 0;
                 return Ok(Some(remainder));
             }
+            self.searched = self.pending.len();
             if self.pending.len() > MAX_CDP_MESSAGE_BYTES {
                 return Err(CdpError::InvalidMessage(format!(
                     "CDP message exceeds {MAX_CDP_MESSAGE_BYTES} bytes"
                 )));
             }
-            let mut buffer = [0; 8192];
+            let mut buffer = [0; 65536];
             match self.reader.read(&mut buffer) {
                 Ok(0) if self.pending.is_empty() => return Ok(None),
                 Ok(0) => {
