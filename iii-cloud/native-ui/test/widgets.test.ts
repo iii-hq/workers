@@ -426,6 +426,22 @@ describe('what the log repeats', () => {
   })
 })
 
+describe('its day', () => {
+  it('says how old its own count is where it is refused, and takes the projects’ once they have a newer one', async () => {
+    const w = whole(mended())
+    // The projects were counted before it was.
+    w.cloud.counted = NOW - 5 * MINUTE
+    await home('day', 'M', { environment: 'cour-prod' }, w)
+    expect(frame('day').badge).toBeUndefined()
+    w.cloud.refused['/cour-prod/traffic'] = { status: 503, code: 'DOWN', message: 'x' }
+    await host.tick(10 * MINUTE)
+    expect(frame('day').badge).toMatch(/^\d+ min old$/)
+    w.cloud.counted = NOW + 8 * MINUTE
+    await host.tick(2 * MINUTE)
+    expect(frame('day').badge).toBeUndefined()
+  })
+})
+
 describe('the week', () => {
   const asked = () =>
     called(host, 'iii-cloud::api').filter((p) => /\/deployments$/.test(String(p.path)) && !!(p.query as Json)?.since)
