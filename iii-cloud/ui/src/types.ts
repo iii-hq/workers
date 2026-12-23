@@ -50,6 +50,8 @@ export type Status = {
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The ids of the worker's functions a screen may use: one that isn't here has no button. An older worker sends none. */
+  can?: string[]
   /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
   candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
