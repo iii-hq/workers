@@ -400,7 +400,11 @@ const PARTS: Record<string, string> = {
   variables: 'its values',
   config: 'its settings',
   settings: 'its settings',
+  commits: 'its commits',
+  handoffs: 'the agents',
 }
+/** Without an answer these say it in their own place, or there is none to have. */
+const TOLD_THERE = /^(log|said|problems|commits|handoffs)$/
 export interface Lost {
   parts: readonly string[]
   /** What is here of them is as old as this, or newer; null: nothing is. */
@@ -421,10 +425,9 @@ export function useLost(world: World, ids: () => readonly string[], tell: Tellin
       const [parts, times] = [new Set<string>(), [] as number[]]
       for (const { ask, kept, pages } of entries.values()) {
         const [kind, id] = ask.key.split(' ')
-        if (!pages || !kept.error || !PARTS[kind] || !ids().includes(id)) continue
-        if (tell.aside && (kind === 'traffic' || kind === 'vitals')) continue
-        // The log's own place says it where none of it was ever read.
-        if (kept.at === null ? !tell.every || PARTS[kind] === PARTS.log : !isLost(kept)) continue
+        if (!pages || !kept.error || !PARTS[kind] || (id && !ids().includes(id))) continue
+        if (tell.aside && /^(traffic|vitals|handoffs)$/.test(kind)) continue
+        if (kept.at === null ? !tell.every || TOLD_THERE.test(kind) : !isLost(kept)) continue
         const e = world.env(id)
         // Where its own day is shown (`every`) the projects count them too: only how long each took isn't known then.
         const all = kind === 'traffic' && !!tell.every && !!e && world.bars(e, kept as Kept<Bars>) !== kept.value

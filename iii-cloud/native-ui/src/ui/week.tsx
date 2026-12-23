@@ -4,7 +4,7 @@ import { createMemo, Row, Spacer, Text } from '@iii-dev/native-ui'
 import { iOf } from '../model/release'
 import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from '../model/week'
 import { and, called, DAY } from '../model/words'
-import { type Kept, now, unseenIn, useReads, type World } from '../store'
+import { isLost, type Kept, now, unseenIn, useReads, type World } from '../store'
 import { sentAsk } from '../week'
 import { along } from './along'
 import { Axis } from './clock'
@@ -29,7 +29,7 @@ export function useWeek(world: World) {
   /** Whose week can't be told: a team that wasn't read, and an environment that refuses. */
   const silent = createMemo(() => [
     ...unseenIn(world),
-    ...each().flatMap(({ env, kept }) => (kept?.error && !kept.value ? [called(env)] : [])),
+    ...each().flatMap(({ env, kept }) => (kept?.error && (!kept.value || isLost(kept)) ? [called(env)] : [])),
   ])
   /** Told once every one of them answered, or refused. */
   const all = createMemo((): Kept<WeekTold> => {

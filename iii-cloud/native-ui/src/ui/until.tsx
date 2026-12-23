@@ -27,9 +27,11 @@ export const Unread = (props: {
   testTag: string
   text: string
   at: number | null | undefined
+  /** Among what a page has, and not over it from edge to edge. */
+  inside?: boolean
   onAgain: () => void
 }) => (
-  <Row gap={12} align="center" padding={[8, 16]} testTag={props.testTag}>
+  <Row gap={12} align="center" padding={props.inside ? 0 : [8, 16]} testTag={props.testTag}>
     <Icon name="circle-alert" tone="warning" />
     <Column weight={1}>
       <Text role="smallStrong" maxLines={3}>
@@ -52,7 +54,7 @@ export const Unread = (props: {
   </Row>
 )
 /** The parts of these environments that a page reads and couldn't for some minutes. */
-export function LostOf(props: { world: World; envs: readonly Env[] } & Telling) {
+export function LostOf(props: { world: World; envs: readonly Env[]; inside?: boolean } & Telling) {
   const lost = useLost(props.world, () => props.envs.map((e) => e.id), props)
   // Where the whole team can't be read that is said already, and why.
   const quiet = () => props.world.silent().some((s) => props.envs.some((e) => e.teamId === s.team.id))
@@ -63,7 +65,8 @@ export function LostOf(props: { world: World; envs: readonly Env[] } & Telling) 
           testTag="lost"
           text={`Couldn’t read ${and(l().parts, 9)}`}
           at={l().at}
-          onAgain={() => again((k) => props.envs.some((e) => k.includes(e.id)))}
+          inside={props.inside}
+          onAgain={() => again((k) => k === 'handoffs' || props.envs.some((e) => k.includes(e.id)))}
         />
       )}
     </Show>

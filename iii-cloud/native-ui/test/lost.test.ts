@@ -1,10 +1,10 @@
 /** An environment whose own readings stop while the projects go on: what was counted last is right, and what is old is told. */
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, DESK, FOLD, PHONE, paths, read, tagged, type Worker, worker } from './fake'
-import { mended, withHands } from './hands'
+import { mended, watching, withHands } from './hands'
 import { giveInside, inside } from './inside'
-import { MINUTE, NOW } from './world'
+import { deployment, MINUTE, NOW } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -140,6 +140,47 @@ describe('what couldn’t be read of it for some minutes', () => {
     // How it is now comes from the projects, that count on.
     expect(read(host, 'activity-title')).toEqual([expect.stringMatching(/^It began /)])
     expect(said()).not.toMatch(/works again/)
+  })
+  it('has the agents and the commits in it, on their own pages', async () => {
+    const w = well()
+    const answers = w.more['iii-cloud::handoffs']
+    w.more['iii-cloud::handoffs'] = () => ({ handoffs: [watching()] })
+    host = await app(w, { env: PHONE })
+    const agents = await host.mount('agents', {})
+    await host.tick(1000)
+    expect(there('lost')).toBe(false)
+    w.more['iii-cloud::handoffs'] = () => {
+      throw new HostError('TIMEOUT', 'x')
+    }
+    await host.tick(10 * MINUTE)
+    expect(read(host, 'lost')[0]).toBe('Couldn’t read the agents')
+    w.more['iii-cloud::handoffs'] = answers
+    await host.unmount(agents)
+    await host.mount('versions', { project: 'courier' })
+    await host.tick(1000)
+    expect(there('lost')).toBe(false)
+    for (const id of ['cour-prod', 'cour-staging']) w.cloud.refused[`/${id}/commits`] = DOWN
+    await host.tick(10 * MINUTE)
+    expect(read(host, 'lost')[0]).toBe('Couldn’t read its commits')
+  })
+  it('is no part of a week that is told whole', async () => {
+    host = await app(well(), { env: PHONE })
+    await host.mount('week', {})
+    await host.tick(2000)
+    expect(read(host, 'week-title')[0]).toMatch(/^\d+ went live$/)
+    host.dispose()
+    const w = well()
+    host = await app(w, { env: PHONE })
+    await host.mount('week', {})
+    await host.tick(2000)
+    // Where nothing went up since, nothing is asked.
+    w.cloud.deployments['cour-prod'].unshift(
+      deployment({ env: 'cour-prod', n: 60, by: 'Leo', sha: 'c0ffee1', message: 'One more', asked: NOW, took: 200 }),
+    )
+    breaks(w, ['deployments'])
+    await host.tick(40 * MINUTE)
+    expect(read(host, 'week-title')[0]).toMatch(/^At least \d+ went live$/)
+    expect(read(host, 'week-text')).toEqual(['Couldn’t read courier production'])
   })
   it('is said once where its whole team can’t be read', async () => {
     const w = well()

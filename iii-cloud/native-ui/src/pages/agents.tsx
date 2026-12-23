@@ -36,6 +36,7 @@ import { DayBars } from '../ui/clock'
 import { AllPage } from '../ui/gate'
 import { openAgent } from '../ui/hand'
 import { Each, EnvTag, huesOf, room, Small } from '../ui/parts'
+import { LostOf } from '../ui/until'
 
 export function AgentsPage() {
   const world = useWorld()
@@ -99,6 +100,7 @@ export function Agents(props: { world: World; hue: (projectId: string) => Hue })
     >
       <Scroll weight={1} testTag="agents-list">
         <Column gap={12} padding={desk() ? [24, 28, 32, 28] : [20, 16, 32, 16]}>
+          <LostOf world={props.world} envs={[]} inside />
           <Column gap={4} testTag="headline" padding={[0, 0, 4, 0]}>
             <Text role="display" maxLines={2}>
               {head().title}

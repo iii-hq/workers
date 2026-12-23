@@ -32,6 +32,7 @@ import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
 import { Choice, Dated, Each, EnvTag, Heading, huesOf, room, ShortTag, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
+import { LostOf } from '../ui/until'
 import { WayUp } from '../ui/up'
 
 const LOOK: Record<Place, 'top' | 'stem' | ReleaseState | null> = {
@@ -311,6 +312,7 @@ function Board(props: {
           {ready() ? readyTitle(ready() as Ready, between(ready() as Ready)) : p().name}
         </Text>
       </Row>
+      <LostOf world={props.world} envs={envs()} aside inside />
       <Show when={envs().length} fallback={<Text tone="muted">It has no environment yet</Text>}>
         <Row gap={0} align="end">
           <Column {...commit()} />
