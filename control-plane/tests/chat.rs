@@ -3175,6 +3175,59 @@ async fn a_fix_that_waits_for_the_persons_answer_says_that_and_not_that_it_start
     }
 }
 
+/// A message the person did not send yet holds the line, in a chat that does not exist. The fix asked for
+/// from iii cloud was taken: it says that, is told as one that waits, and can be taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_behind_an_unsent_message_was_taken_and_is_told() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.view_where("the machine can fix", |v| {
+        v["machine"]["fixes"] == true && v["projects"][0]["cloud"] == json!([SHOP])
+    })
+    .await;
+    let waits_for =
+        json!({ "handoff_id": "h0", "position": 2, "asks": false, "risk": null, "draft": true });
+    let answer = Ok(
+        json!({ "id": "h2", "marker": "[m]", "delivered": false, "session_id": null,
+        "reused": true, "sent": false, "asks": false, "waits": true, "waits_for": waits_for }),
+    );
+    answers_with("iii-cloud.handoff", &answer);
+    linked.handoff.lock().unwrap().answer = answer;
+    let about = fix_of(json!({ "deployment_id": FAILED }));
+    let order = json!({ "message": "Fix #41 in production.", "fix": about });
+    let answer = w.offer("w1", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let at = answer["result"]["activity_id"].as_str().unwrap().to_owned();
+    let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&at].clone());
+    let entry = |state: &str| {
+        json!([{ "handoff_id": "h2", "session_id": "", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 0,
+            "checked_at": null, "pull_url": null, "risk": null, "waits_for": waits_for }])
+    };
+    // By the answer, and then by what the worker says of it.
+    for _ in 0..2 {
+        let view = w
+            .view_where("the fix is told", |v| {
+                told(v).is_some_and(|f| f[0]["waits_for"] == waits_for)
+            })
+            .await;
+        assert_eq!(told(&view).unwrap()[0]["deployment_id"], FAILED);
+        *linked.fixes.lock().unwrap() = entry("starting");
+        w.moved().await;
+    }
+    linked.stop.lock().unwrap().answer = Ok(json!({ "id": "h2", "stopping": false }));
+    let (_, answer) = w.chat("cancel_fix", json!({ "handoff_id": "h2" })).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+
+    // Nothing began, and nothing waits: that one failed.
+    let mut none = linked.handoff.lock().unwrap().answer.clone().unwrap();
+    (none["waits"], none["waits_for"]) = (json!(false), Value::Null);
+    linked.handoff.lock().unwrap().answer = Ok(none);
+    assert_eq!(reason(&w.offer("w2", &order).await), "start_failed");
+}
+
 /// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,
 /// and only the person puts it live, once.
 #[tokio::test(flavor = "multi_thread")]

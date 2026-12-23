@@ -1307,10 +1307,11 @@ async fn cancel_fix(asked: &Asked<'_>) -> Done {
     if asked.grants.remote_commands < Control::Respond {
         return Done::refused("", "grant_off");
     }
-    let Some(activity) = super::fixes::conversation_of(ctx, handoff) else {
+    let Some((activity, project)) = super::fixes::conversation_of(ctx, handoff) else {
         return Done::refused("", "not_found");
     };
-    if !super::remote::in_shared_project(ctx, &activity) {
+    let shared = super::shared(&ctx.store);
+    if !project.is_some_and(|p| shared.contains_key(&p)) {
         return Done::refused(activity, "project_not_shared");
     }
     match super::fixes::cancel(ctx, handoff).await {

@@ -163,16 +163,19 @@ pub(super) async fn start(
         Err(Error::Remote { code, message, .. }) => return refused_with(&code_of(&code), &message),
         Err(_) => return failed("start_failed"),
     };
-    let (Some(handoff), Some(session)) = (answer["id"].as_str(), answer["session_id"].as_str())
-    else {
+    let Some(handoff) = answer["id"].as_str() else {
         return failed("start_failed");
     };
-    let activity = activity_id(
-        &provider.namespace,
-        &provider.provider,
-        "agent.session",
-        session,
-    );
+    let activity = match answer["session_id"].as_str() {
+        Some(session) => activity_id(
+            &provider.namespace,
+            &provider.provider,
+            "agent.session",
+            session,
+        ),
+        None if answer["waits"] == true => no_conversation(handoff),
+        None => return failed("start_failed"),
+    };
     let now = now_ms();
     let _ = ctx.store.with_tx(|conn| {
         // A conversation that was there keeps the order it began with.
@@ -195,6 +198,7 @@ pub(super) async fn start(
             },
         };
         last.worker = ask.worker.clone();
+        last.project = answer["session_id"].is_null().then(|| project.to_owned());
         last.waits_for = serde_json::from_value(answer["waits_for"].clone())
             .ok()
             .map(WaitsFor::known);
@@ -290,6 +294,23 @@ pub struct Told {
     pub carries: Vec<String>,
 }
 
+/// Where a fix is told while it waits behind a message that the person did not send yet: that one has no
+/// conversation to be found in, and the fix gets its own when it begins.
+fn no_conversation(handoff: &str) -> String {
+    format!("fix:{handoff}")
+}
+
+/// The project here that has this environment. None: no one has it, or two do.
+fn project_of(seen: &BTreeMap<String, cloud::Status>, environment: &str) -> Option<String> {
+    let has = |status: &cloud::Status| {
+        let mut all = status.folders.iter().flat_map(|f| &f.projects);
+        all.any(|p| p.environments.iter().any(|e| e.id == environment))
+    };
+    let mut its = seen.iter().filter(|(_, status)| has(status));
+    let (project, _) = its.next()?;
+    its.next().is_none().then(|| project.clone())
+}
+
 /// What is kept of a fix in `fixes.last`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -310,6 +331,9 @@ struct Last {
     goes_with: Option<String>,
     carries: Vec<String>,
     deploy: Option<Deploy>,
+    /// The project here, while no conversation says it ([`no_conversation`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
 }
 
 /// The person's "Deploy the fix".
@@ -442,7 +466,15 @@ pub(super) fn keep(
             )?
             .query_row([&fix.session_id], |r| r.get(0))
             .optional()?;
-        let Some(activity) = session.or_else(|| before.map(|b| b.activity.clone())) else {
+        let at = session
+            .map(|activity| (activity, None))
+            .or_else(|| before.map(|b| (b.activity.clone(), b.last.project.clone())))
+            .or_else(|| {
+                let project = project_of(seen, &fix.environment_id)?;
+                let nowhere = fix.session_id.is_empty();
+                nowhere.then(|| (no_conversation(&fix.handoff_id), Some(project)))
+            });
+        let Some((activity, project)) = at else {
             continue;
         };
         // A refusal is of the check that was sent: it ends when the agent works on it again.
@@ -480,6 +512,7 @@ pub(super) fn keep(
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
             }),
+            project,
         };
         match before {
             Some(b) if b.activity == activity && b.last == last => continue,
@@ -608,8 +641,9 @@ pub(super) fn shown(
     now: i64,
 ) -> rusqlite::Result<Vec<(String, Vec<Entry>)>> {
     let mut statement = conn.prepare_cached(
-        "SELECT f.activity_id, f.environment_id, f.about, f.at, f.last, f.deployment_id, f.incident_id, a.project_id
-         FROM fixes f JOIN activities a ON a.id = f.activity_id
+        "SELECT f.activity_id, f.environment_id, f.about, f.at, f.last, f.deployment_id, f.incident_id,
+                COALESCE(a.project_id, json_extract(f.last, '$.project')) AS project_id
+         FROM fixes f LEFT JOIN activities a ON a.id = f.activity_id
          WHERE f.at >= ?1 ORDER BY f.at DESC, f.about",
     )?;
     let rows = statement
@@ -672,14 +706,16 @@ pub(super) fn shown(
 
 // --- taking one back -----------------------------------------------------------------------------
 
-/// The conversation where a fix is told.
-pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<String> {
+/// Where a fix is told, and the project it is of.
+pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<(String, Option<String>)> {
     ctx.store
         .with_conn(|conn| {
             conn.query_row(
-                "SELECT activity_id FROM fixes WHERE json_extract(last, '$.handoff_id') = ?1",
+                "SELECT f.activity_id, COALESCE(a.project_id, json_extract(f.last, '$.project'))
+                 FROM fixes f LEFT JOIN activities a ON a.id = f.activity_id
+                 WHERE json_extract(f.last, '$.handoff_id') = ?1",
                 [handoff],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
@@ -1141,6 +1177,64 @@ mod tests {
                     (&gone["state"], gone.get("waits_for")),
                     (&json!("stopped"), None)
                 );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Behind a message that nobody sent there is no conversation yet. The fix is told all the same,
+    /// of a shared project only, and goes to its own conversation when it begins.
+    #[test]
+    fn a_fix_nobody_saw_before_is_told_behind_an_unsent_message() {
+        store()
+            .with_tx(|c| {
+                let now = now_ms();
+                let mut seen = live_with("other");
+                let waits = Told {
+                    waits_for: Some(WaitsFor {
+                        handoff_id: "h0".into(),
+                        position: 1,
+                        draft: true,
+                        ..WaitsFor::default()
+                    }),
+                    ..told("h1", "", "starting")
+                };
+                let queue = std::slice::from_ref(&waits);
+                // Nobody knows whose it is, or it could be of two projects.
+                assert!(!keep(c, queue, &BTreeMap::new(), now)?);
+                let status = seen["p1"].clone();
+                seen.insert("p2".into(), status.clone());
+                assert!(!keep(c, queue, &seen, now)?);
+                seen.remove("p2");
+
+                assert!(keep(c, queue, &seen, now)?);
+                assert!(!keep(c, queue, &seen, now)?, "told once");
+                let said = all(c);
+                let entry = &said["fix:h1"][0];
+                assert_eq!(entry["waits_for"]["draft"], true, "{said}");
+                assert_eq!(entry["deployment_id"], D41);
+                assert_eq!(entry.get("project"), None, "it stays here");
+
+                // The person sent the message, and that agent ended: the fix has its chat.
+                agent(c, "s1", "p1");
+                assert!(keep(c, &[told("h1", "s1", "working")], &seen, now)?);
+                let said = all(c);
+                assert_eq!(said.as_object().unwrap().len(), 1, "{said}");
+                assert_eq!(said["s1"][0]["state"], "working");
+                assert_eq!(open_rows(c)?[0].last.project, None);
+
+                // Of a project that is not shared, nothing is told.
+                let hidden = BTreeMap::from([("p2".to_owned(), status)]);
+                assert!(keep(
+                    c,
+                    &[Told {
+                        handoff_id: "h2".into(),
+                        ..waits
+                    }],
+                    &hidden,
+                    now
+                )?);
+                assert_eq!(all(c).get("fix:h2"), None);
                 Ok(())
             })
             .unwrap();
