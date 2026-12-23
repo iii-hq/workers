@@ -1,6 +1,8 @@
 //! The conversations that can hear a canvas's notes, and the harnesses that
 //! can start one. Behind a trait: a canvas works without any.
 
+use std::path::PathBuf;
+
 use crate::error::{Res, codes, refuse};
 use crate::folder::model::Agent;
 
@@ -53,6 +55,10 @@ pub trait Agents: Send + Sync + 'static {
     /// The canvas is gone: what told its conversation goes too.
     async fn leave(&self, agent: &Agent);
 
+    /// The folder a conversation may read and nothing outside of it. `None`:
+    /// it isn't held to any. An error when nobody can tell.
+    async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>>;
+
     async fn harnesses(&self) -> Res<Vec<Harness>>;
 
     /// The open conversations, the last used first.
@@ -75,6 +81,9 @@ impl Agents for Nobody {
         nobody()
     }
     async fn leave(&self, _: &Agent) {}
+    async fn held_to(&self, _: &str) -> Res<Option<PathBuf>> {
+        Ok(None)
+    }
     async fn harnesses(&self) -> Res<Vec<Harness>> {
         nobody()
     }

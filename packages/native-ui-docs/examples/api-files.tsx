@@ -6,7 +6,7 @@
  */
 import { Button, Column, createSignal, defineApp, type IiiError, iii, Page, Text } from '@iii-dev/native-ui'
 
-const PICTURE = { fn: 'docs::shots::file', payload: { path: 'cart.png' }, key: '9f2c1ab' }
+const PICTURE = { fn: 'docs::shots::file', payload: { path: 'cart.webp' }, key: '9f2c1ab' }
 const HTML = { fn: 'docs::shots::file', payload: { path: 'cart.html' }, key: '9f2c1ab' }
 
 function Root() {
@@ -32,7 +32,7 @@ function Root() {
         <Button
           icon="share-2"
           text="Send to another app"
-          onPress={() => does(iii.share({ file: PICTURE, filename: 'cart.png' }), 'Sent')}
+          onPress={() => does(iii.share({ file: PICTURE, filename: 'cart.webp' }), 'Sent')}
         />
         <Button
           icon="download"

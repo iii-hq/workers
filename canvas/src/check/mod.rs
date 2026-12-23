@@ -1,5 +1,7 @@
 //! What looks wrong with a screen. What the page itself tells is found here;
-//! what only shows once it is drawn is measured in the browser.
+//! what only shows once it is drawn is measured in the browser (`measured`).
+
+pub mod measured;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ use crate::folder::Canvas;
 use crate::functions::boards::heavy;
 use crate::functions::view::leads_to;
 use crate::page::has_scheme;
+use measured::Measured;
 
 /// Findings of one screen in an answer.
 const MOST: usize = 40;
@@ -74,6 +77,12 @@ pub struct Checked {
     /// Findings left out.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: usize,
+    /// What nobody can tell without looking: colours over a picture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cant_tell: Vec<String>,
+    /// Why it wasn't drawn and measured, when it wasn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -81,17 +90,57 @@ fn is_zero(count: &usize) -> bool {
 }
 
 impl Checked {
-    pub fn new(board: String, title: String, mut findings: Vec<Finding>) -> Self {
+    /// What the page told, with what was measured once it was drawn.
+    pub fn new(
+        board: String,
+        title: String,
+        mut findings: Vec<Finding>,
+        measured: Res<Option<Measured>>,
+    ) -> Self {
+        let (mut more, mut cant_tell, mut why_not) = (0, Vec::new(), None);
+        match measured {
+            Ok(None) => {}
+            Ok(Some(measured)) => {
+                // The page told of the same address already, and why.
+                let known = |new: &Finding| {
+                    let mut wont = findings
+                        .iter()
+                        .filter(|had| had.what == FindingKind::WontLoad);
+                    let of = |finding: &Finding| {
+                        let address = finding.detail.split(WONT_LOAD).next();
+                        address.map(str::to_string)
+                    };
+                    new.what == FindingKind::WontLoad && wont.any(|had| of(had) == of(new))
+                };
+                let new: Vec<Finding> = measured
+                    .findings
+                    .into_iter()
+                    .filter(|new| !known(new))
+                    .collect();
+                findings.extend(new);
+                more = measured.more;
+                cant_tell = measured.unsure;
+            }
+            Err(refusal) => why_not = Some(refusal.message),
+        }
         findings.sort_by_key(|finding| finding.what);
-        let more = findings.len().saturating_sub(MOST);
+        more += findings.len().saturating_sub(MOST);
         findings.truncate(MOST);
         Self {
             board,
             title,
             findings,
             more,
+            cant_tell,
+            why_not,
         }
     }
+}
+
+const WONT_LOAD: &str = " won't load: ";
+
+fn wont_load(address: &str, why: &str) -> Finding {
+    finding(FindingKind::WontLoad, format!("{address}{WONT_LOAD}{why}"))
 }
 
 fn finding(what: FindingKind, detail: String) -> Finding {
@@ -115,8 +164,7 @@ pub fn of_page(canvas: &Canvas, id: &str) -> Res<Vec<Finding>> {
     };
     let whole = canvas.whole(&canvas.version(version)?)?;
     for wont in &whole.wont_load {
-        let detail = format!("{} won't load: {}", wont.address, wont.why);
-        found.push(finding(FindingKind::WontLoad, detail));
+        found.push(wont_load(&wont.address, wont.why));
     }
     if let Some(heavy) = heavy(&whole) {
         found.push(finding(FindingKind::TooHeavy, heavy));
@@ -170,9 +218,24 @@ mod tests {
     fn the_worst_comes_first_and_the_rest_is_counted() {
         let many = (0..60).map(|n| finding(FindingKind::DeadLink, n.to_string()));
         let mut many: Vec<_> = many.collect();
-        many.push(finding(FindingKind::ScriptError, "it".into()));
-        let checked = Checked::new("a".into(), "A".into(), many);
-        assert_eq!(checked.findings[0].what, FindingKind::ScriptError);
-        assert_eq!((checked.findings.len(), checked.more), (MOST, 21));
+        many.push(wont_load("https://a.test/x.png", "it is on the network"));
+        let measured = Measured {
+            findings: vec![
+                finding(FindingKind::ScriptError, "it".into()),
+                wont_load("https://a.test/x.png", "a script asked for it"),
+                wont_load("https://a.test/y.png", "a script asked for it"),
+            ],
+            unsure: vec!["the contrast of \"Hi\"".into()],
+            more: 2,
+        };
+        let checked = Checked::new("a".into(), "A".into(), many, Ok(Some(measured)));
+        let first = checked.findings.iter().take(4).map(|finding| finding.what);
+        use FindingKind::*;
+        assert_eq!(
+            first.collect::<Vec<_>>(),
+            [ScriptError, WontLoad, WontLoad, DeadLink]
+        );
+        assert_eq!((checked.findings.len(), checked.more), (MOST, 25));
+        assert_eq!((checked.cant_tell.len(), checked.why_not), (1, None));
     }
 }

@@ -1,0 +1,666 @@
+/* Catalogue 7 (catalog.json › surface): Canvas, Compare, Blocks, Pin, and HtmlView with a page of its own size. */
+
+.nui-root .nui-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  min-height: 44px;
+  padding: 8px;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-failure-retry {
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--nui-text);
+  cursor: pointer;
+}
+
+.nui-root .nui-label-only {
+  color: var(--nui-muted);
+}
+
+/* ── The hatch ───────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-hatch {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-hatch::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -8.485px;
+  background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 6px);
+  /* 12 px a second to the right; 6 px across the lines are 8.485 along the row. */
+  animation: nui-hatch 0.707s linear infinite;
+}
+
+.nui-root .nui-hatch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid currentColor;
+  border-radius: inherit;
+}
+
+@keyframes nui-hatch {
+  to {
+    transform: translateX(8.485px);
+  }
+}
+
+/* ── Pin ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-pin-node {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-pin {
+  display: block;
+  overflow: visible;
+}
+
+.nui-root .nui-pin[data-on="picture"] {
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.35));
+}
+
+.nui-root .nui-pin text {
+  font-family: var(--nui-font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.nui-root .nui-pin-turns {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nui-spin 1s linear infinite;
+}
+
+/* ── Blocks ──────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-blocks {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-block {
+  position: relative;
+  border-radius: 2px;
+  background: currentColor;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-blocks-tile .nui-block {
+  border-radius: 4px;
+}
+
+.nui-root .nui-block[data-state="past"] {
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-block[data-state="doing"] {
+  background: none;
+}
+
+.nui-root .nui-block[data-state="todo"] {
+  background: none;
+  border: 1.5px solid var(--nui-faint);
+}
+
+.nui-root .nui-blocks-more {
+  align-self: center;
+  flex-shrink: 0;
+  padding-left: 4px;
+  color: var(--nui-muted);
+}
+
+/* ── Compare ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-compare {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 0;
+}
+
+.nui-root .nui-compare[data-mode="side"],
+.nui-root .nui-compare[data-mode="fold"] {
+  align-items: flex-start;
+}
+
+.nui-root .nui-compare[data-mode="fold"] {
+  justify-content: flex-start;
+}
+
+.nui-root .nui-compare-leaf {
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-compare-apart {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+}
+
+.nui-root .nui-compare-apart > figcaption {
+  align-self: stretch;
+  min-height: 1lh;
+  text-align: center;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-compare-apart > figcaption[data-side="after"] {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-compare-frame {
+  position: relative;
+  display: block;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.nui-root .nui-compare-hold {
+  cursor: pointer;
+}
+
+.nui-root .nui-still-box {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--nui-text) 6%, transparent);
+}
+
+.nui-root .nui-compare-picture {
+  position: absolute;
+  inset: 0 0 auto;
+}
+
+.nui-root .nui-compare-picture > img {
+  display: block;
+  width: 100%;
+}
+
+.nui-root .nui-compare-picture[data-fit="cover"] > img {
+  min-height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.nui-root .nui-compare-picture[data-fit="cover"] {
+  min-height: 100%;
+}
+
+.nui-root .nui-compare-wipe {
+  cursor: ew-resize;
+}
+
+.nui-root .nui-compare-over {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 0 0 var(--nui-at));
+}
+
+.nui-root .nui-compare-line {
+  position: absolute;
+  inset: 0 auto 0 var(--nui-at);
+  width: 2px;
+  margin-left: -1px;
+  background: #0a0a0a;
+}
+
+.nui-root .nui-compare-knob {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: #0a0a0a;
+}
+
+.nui-root .nui-compare-knob path {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nui-root .nui-compare-chip {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  max-width: calc(100% - 24px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #0a0a0a;
+  color: #ffffff;
+}
+
+.nui-root .nui-compare-chip[data-side="before"] {
+  right: auto;
+  left: 12px;
+}
+
+/* ── Canvas ──────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-canvas {
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.nui-root .nui-canvas:focus-visible {
+  outline: 2px solid var(--nui-text-secondary);
+  outline-offset: -2px;
+}
+
+.nui-root .nui-canvas:active {
+  cursor: grabbing;
+}
+
+.nui-root .nui-canvas[data-mode="point"] {
+  cursor: crosshair;
+}
+
+.nui-root .nui-canvas[data-mode="still"] {
+  touch-action: auto;
+  cursor: default;
+}
+
+.nui-root .nui-canvas > * {
+  position: absolute;
+}
+
+.nui-root .nui-canvas-board {
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--nui-text) 6%, transparent);
+  color: var(--nui-text);
+  overflow: hidden;
+  cursor: inherit;
+}
+
+.nui-root .nui-canvas-board > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.nui-root .nui-canvas-board > .nui-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+.nui-root .nui-canvas-board > img[data-uncovers] {
+  animation: nui-uncovers 1.5s var(--nui-ease-out);
+}
+
+@keyframes nui-uncovers {
+  from {
+    clip-path: inset(0 0 100%);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+.nui-root .nui-canvas-board::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--nui-hairline);
+  border-radius: inherit;
+}
+
+.nui-root .nui-canvas-board[data-state="planned"] {
+  background: none;
+}
+
+.nui-root .nui-canvas-board[data-state="planned"]::after {
+  border: 1.5px dashed var(--nui-faint);
+}
+
+.nui-root .nui-canvas-board[data-state="drawing"] {
+  background: none;
+}
+
+.nui-root .nui-canvas-board[data-state="drawing"]::after {
+  content: none;
+}
+
+.nui-root .nui-canvas-board[data-state="drawing"] > img {
+  opacity: 0.25;
+}
+
+@media (hover: hover) {
+  .nui-root .nui-canvas[data-mode="point"] .nui-canvas-board:hover {
+    outline: 2px solid var(--nui-text);
+  }
+}
+
+.nui-root .nui-canvas [data-dim] {
+  opacity: 0.25;
+}
+
+.nui-root .nui-canvas-outline {
+  outline: 2px solid var(--nui-text);
+  pointer-events: none;
+}
+
+.nui-root .nui-canvas-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-canvas-title[data-selected] {
+  color: var(--nui-text);
+}
+
+.nui-root .nui-canvas-play {
+  flex-shrink: 0;
+  width: 7px;
+  height: 8px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.nui-root .nui-canvas-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--nui-text);
+  white-space: nowrap;
+}
+
+.nui-root .nui-canvas-label[data-place="below"] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.nui-root .nui-canvas-label > * {
+  max-width: 100%;
+}
+
+.nui-root .nui-canvas-label > .nui-t-small {
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-canvas-label i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+/* Outside a Canvas (a Compare's picture) too. */
+.nui-root .nui-canvas-pin {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.nui-root .nui-canvas-pin > .nui-pin {
+  transform: translate(-50%, -50%);
+}
+
+.nui-root .nui-canvas-cursor {
+  pointer-events: none;
+}
+
+.nui-root .nui-canvas-cursor > svg {
+  display: block;
+  margin: -1px 0 0 -1px;
+}
+
+.nui-root .nui-canvas-cursor path {
+  fill: var(--nui-text);
+  stroke: var(--nui-canvas);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.nui-root .nui-canvas-cursor > span {
+  position: absolute;
+  top: 18px;
+  left: 14px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+  background: var(--nui-text);
+  color: var(--nui-canvas);
+}
+
+.nui-root .nui-canvas-map {
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  cursor: pointer;
+}
+
+.nui-root .nui-canvas-map > svg {
+  display: block;
+  margin: -1px;
+  touch-action: none;
+}
+
+.nui-root .nui-canvas-map rect {
+  fill: var(--nui-muted);
+}
+
+.nui-root .nui-canvas-map rect[data-state="done"] {
+  fill: var(--nui-text);
+}
+
+.nui-root .nui-canvas-map rect[data-state="planned"] {
+  fill: none;
+  stroke: var(--nui-muted);
+}
+
+.nui-root .nui-canvas-map rect.nui-canvas-seen {
+  fill: none;
+  stroke: var(--nui-text);
+  stroke-width: 1.5;
+}
+
+.nui-root .nui-canvas-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-popover);
+  box-shadow: var(--nui-shadow-floating);
+  overflow-x: auto;
+  cursor: default;
+}
+
+.nui-root .nui-canvas-bar[data-hidden] {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.nui-root .nui-canvas-more {
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: var(--nui-muted);
+  pointer-events: none;
+}
+
+.nui-root .nui-canvas-page {
+  overflow: hidden;
+  cursor: default;
+}
+
+.nui-root .nui-canvas-failed {
+  display: flex;
+  overflow: hidden;
+}
+
+/* ── The sealed page, and HtmlView ───────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-page-frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 0;
+  background: #ffffff;
+  transform-origin: 0 0;
+}
+
+.nui-root .nui-html {
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-html-sheet {
+  position: absolute;
+  overflow: hidden;
+}
+
+.nui-root .nui-html-cover > img {
+  display: block;
+  width: 100%;
+}
+
+.nui-root .nui-html-fold {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 24px;
+  margin-left: -12px;
+  background: linear-gradient(90deg, transparent, rgb(0 0 0 / 0.09), transparent);
+  pointer-events: none;
+}
+
+.nui-root .nui-html-loading {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--nui-text-secondary);
+  opacity: 0.5;
+}
+
+.nui-root .nui-html-handle {
+  position: absolute;
+  width: 44px;
+  height: 104px;
+  touch-action: none;
+  cursor: ew-resize;
+}
+
+.nui-root .nui-html-handle::before {
+  content: "";
+  position: absolute;
+  inset: 16px 19px;
+  border-radius: 3px;
+  background: var(--nui-muted);
+}
+
+.nui-root .nui-html-handle:is(:hover, :active, :focus-visible)::before {
+  inset: 0 19px;
+  background: var(--nui-text);
+}
+
+/* ── What moves, but for who asked for less of it ────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .nui-root .nui-hatch::before,
+  .nui-root .nui-pin-turns,
+  .nui-root .nui-canvas-board > img[data-uncovers] {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nui-root .nui-canvas-cursor {
+    transition:
+      left 600ms ease-in-out,
+      top 600ms ease-in-out;
+  }
+
+  .nui-root .nui-canvas[data-moving]:not([data-walk]) .nui-canvas-cursor {
+    transition: none;
+  }
+
+  .nui-root
+    .nui-canvas[data-walk]
+    > :is(
+      .nui-canvas-board,
+      .nui-canvas-outline,
+      .nui-canvas-title,
+      .nui-canvas-label,
+      .nui-canvas-pin,
+      .nui-canvas-cursor
+    ) {
+    transition-property: left, top, width, height, max-width, border-radius;
+    transition-duration: var(--nui-walk);
+    transition-timing-function: ease-in-out;
+  }
+
+  .nui-root .nui-compare-wipe[data-glides] :is(.nui-compare-over, .nui-compare-line, .nui-compare-knob) {
+    transition:
+      left 200ms var(--nui-ease-out),
+      clip-path 200ms var(--nui-ease-out);
+  }
+
+  .nui-root .nui-canvas-bar {
+    transition: opacity 120ms;
+  }
+
+  .nui-root .nui-html-handle::before {
+    transition: inset 120ms;
+  }
+}

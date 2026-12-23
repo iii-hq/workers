@@ -76,7 +76,7 @@
       },
       "path": {
         "default": null,
-        "description": "A page or a picture on the engine's machine, by its full path. It is copied.",
+        "description": "A page or a picture on the engine's machine, by its full path. It is copied. A conversation held to a folder reads only what is in it.",
         "type": [
           "string",
           "null"

@@ -14,6 +14,7 @@ use crate::error::{Res, bad, codes, refuse};
 use crate::folder::MAX_FILE;
 use crate::page::version::Source;
 use crate::page::{MAX_CHARS, kind};
+use crate::pictures::Screen;
 use crate::worker::Worker;
 
 /// Bytes in one answer: what the iii app asks for at most.
@@ -76,9 +77,12 @@ async fn bytes(worker: &Arc<Worker>, ask: &FileRequest) -> Res<(Vec<u8>, &'stati
         return Ok((still, mime));
     }
     if let Some(width) = ask.width {
-        let shot = worker
-            .pictures
-            .shot(&worker.store, &ask.canvas_id, &id, &version, width);
+        let screen = Screen {
+            canvas_id: ask.canvas_id.clone(),
+            version_id: id,
+            version,
+        };
+        let shot = worker.pictures.shot(&worker.store, &screen, width);
         let (bytes, _) = shot.await?;
         if bytes.len() as u64 > MAX_FILE {
             return Err(refuse(codes::TOO_BIG, "this picture is over 8 MB"));

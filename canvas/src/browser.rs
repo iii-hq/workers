@@ -8,21 +8,20 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 
 use crate::error::{Refusal, Res, codes, refuse};
-use crate::pictures::{Browser, Render, Rendered};
+use crate::pictures::{Browser, Render, Rendered, UNMEASURED};
 
 const RENDER: &str = "browser::render-html";
 /// A page may wait 90 s for its turn there, and then has 30 s of its own.
 const PATIENCE_MS: u64 = 130_000;
 
 /// What a page can do wrong. It is the page's fault, and no other fails for it.
-const OF_THE_PAGE: [&str; 7] = [
+const OF_THE_PAGE: [&str; 6] = [
     "bad_request",
     "too_big",
     "timeout",
     "too_much_memory",
     "crashed",
     "left",
-    "measure_failed",
 ];
 
 pub struct Chromium(pub Arc<IIIClient>);
@@ -81,6 +80,7 @@ fn understand(error: &Error) -> Refusal {
             codes::BUSY,
             "the browser is busy with other pages: try again soon",
         ),
+        UNMEASURED => refuse(UNMEASURED, format!("this page can't be measured: {why}")),
         code if OF_THE_PAGE.contains(&code) => refuse(
             codes::UNSUPPORTED,
             format!("the browser can't draw this page ({code}): {why}"),
@@ -114,6 +114,8 @@ mod tests {
         let slow = of("invocation_failed", "timeout: 30 s went by");
         assert_eq!(slow.code, codes::UNSUPPORTED);
         assert!(slow.message.contains("30 s went by"));
+        let odd = of("invocation_failed", "measure_failed: x is not a function");
+        assert_eq!(odd.code, UNMEASURED);
         assert_eq!(of("function_not_found", "x").code, codes::OFFLINE);
         let other = of("invocation_failed", "no such thing: x");
         assert!(other.message.ends_with("no such thing: x"), "{other}");

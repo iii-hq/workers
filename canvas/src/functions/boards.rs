@@ -1,6 +1,5 @@
 //! Drawing screens, changing them and reading them.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -9,9 +8,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Book;
+use super::disk::from_path;
 use super::view::short;
 use crate::caller::Caller;
-use crate::error::{Refusal, Res, bad, codes, not_found, refuse};
+use crate::error::{Res, bad, codes, refuse};
 use crate::folder::boards::Draw;
 use crate::folder::model::Board;
 use crate::folder::{Canvas, MAX_FILE};
@@ -39,7 +39,7 @@ pub struct WriteRequest {
     #[serde(default)]
     pub image: Option<String>,
     /// A page or a picture on the engine's machine, by its full path. It is
-    /// copied.
+    /// copied. A conversation held to a folder reads only what is in it.
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -120,59 +120,27 @@ fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
         .map_err(|_| bad(format!("{what} isn't base64")))
 }
 
-/// A file somebody named on this machine. It becomes part of the canvas, which
-/// anybody who opens it can read: only pages and pictures are taken.
-pub fn from_path(path: &str, picture_only: bool) -> Res<Vec<u8>> {
-    let cant = |why: &str| -> Refusal {
-        let path: String = path.chars().take(200).collect();
-        refuse(codes::UNSUPPORTED, format!("{path}: {why}"))
-    };
-    let place = Path::new(path);
-    if !place.is_absolute() {
-        return Err(bad("`path` is a full path, from the root of the disk"));
-    }
-    let meta = std::fs::metadata(place).map_err(|error| {
-        not_found(format!(
-            "{}: {error}",
-            path.chars().take(200).collect::<String>()
-        ))
-    })?;
-    if !meta.is_file() {
-        return Err(cant("this is no file"));
-    }
-    if meta.len() > MAX_FILE {
-        return Err(refuse(codes::TOO_BIG, "a file has at most 8 MB"));
-    }
-    let bytes = std::fs::read(place).map_err(|error| cant(&error.to_string()))?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(refuse(codes::TOO_BIG, "a file has at most 8 MB"));
-    }
-    let page =
-        || !picture_only && std::str::from_utf8(&bytes).is_ok_and(crate::page::kind::is_page);
-    if crate::page::kind::picture(&bytes).is_none() && !page() {
-        return Err(cant(match picture_only {
-            true => "this is no PNG, JPEG, WebP or GIF: send the bytes of anything else in `data`",
-            false => "this is no HTML page, PNG, JPEG, WebP or GIF",
-        }));
-    }
-    Ok(bytes)
-}
-
 async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
     let session = Caller::now().session(ask.session_id.as_deref())?;
     let canvas_id = ask.canvas_id.clone();
+    let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
+    let within = match &session {
+        Some(session) if from_disk => worker.agents.held_to(session).await?,
+        _ => None,
+    };
     let draw = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
+        let within = within.as_deref();
         let bytes = match (ask.html, ask.image, ask.path) {
             (Some(html), None, None) => html.into_bytes(),
             (None, Some(image), None) => from_base64(&image, "`image`")?,
-            (None, None, Some(path)) => from_path(&path, false)?,
+            (None, None, Some(path)) => from_path(&path, false, within)?,
             _ => return Err(bad("give one of `html`, `image` and `path`")),
         };
         let assets = ask.assets.into_iter().map(|asset| {
             let bytes = match (&asset.data, &asset.path) {
                 (Some(data), None) => from_base64(data, &asset.name)?,
-                (None, Some(path)) => from_path(path, true)?,
+                (None, Some(path)) => from_path(path, true, within)?,
                 _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
             };
             Ok((asset.name, bytes))
@@ -417,7 +385,6 @@ pub fn write_down(book: &mut impl Book) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page::kind::tests::png;
 
     #[test]
     fn a_page_is_read_by_whole_lines() {
@@ -438,31 +405,6 @@ mod tests {
         let (text, to, _, cut) = part(&long, 2, 9).unwrap();
         assert_eq!((text.chars().count(), to, cut), (LETTERS, 2, true));
         assert_eq!(part(&long, 3, 9).unwrap().0, "b");
-    }
-
-    #[test]
-    fn only_pages_and_pictures_come_from_the_disk() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = |name: &str, bytes: &[u8]| {
-            let path = folder.path().join(name);
-            std::fs::write(&path, bytes).unwrap();
-            path.display().to_string()
-        };
-        assert!(from_path(&file("a.html", b"<p>x"), false).is_ok());
-        assert!(from_path(&file("a", &png(4, 4)), true).is_ok());
-        let code = |path: &str, picture| from_path(path, picture).unwrap_err().code;
-        assert_eq!(code(&file("a.html", b"<p>x"), true), codes::UNSUPPORTED);
-        assert_eq!(
-            code(&file("id.html", b"-----BEGIN KEY-----"), false),
-            codes::UNSUPPORTED
-        );
-        assert_eq!(code("a.html", false), codes::BAD_REQUEST);
-        assert_eq!(code("/no/such/file", false), codes::NOT_FOUND);
-        assert_eq!(code("/dev/zero", false), codes::UNSUPPORTED);
-        assert_eq!(
-            code(&folder.path().display().to_string(), false),
-            codes::UNSUPPORTED
-        );
     }
 
     #[test]

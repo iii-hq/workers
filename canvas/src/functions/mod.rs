@@ -3,15 +3,19 @@
 
 pub mod agents;
 pub mod arrange;
+pub mod block;
 pub mod boards;
 pub mod canvases;
+mod disk;
 pub mod export;
 pub mod files;
 pub mod list;
 pub mod looks;
 pub mod notes;
+mod places;
 pub mod rounds;
 pub mod settings;
+mod taking;
 pub mod view;
 
 use std::future::Future;

@@ -15,6 +15,7 @@ use crate::folder::model::{Scene, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
 use crate::worker::Worker;
+use crate::zone::{Clock, viewer};
 
 /// Rounds in the strip of `canvas::get`.
 pub(super) const STRIP: usize = 30;
@@ -44,6 +45,9 @@ pub struct AgentView {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// What people call the harness: "Claude Code".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -62,6 +66,7 @@ pub fn head(canvas: &Canvas) -> Head {
         agent: file.agent.as_ref().map(|agent| AgentView {
             session_id: agent.session_id.clone(),
             harness: agent.harness.clone(),
+            harness_name: agent.harness_name.clone(),
             title: agent.title.clone(),
         }),
     }
@@ -218,6 +223,10 @@ pub struct GetRequest {
     /// The screens as they were after this round. 0: before the first one.
     #[serde(default)]
     pub round: Option<u32>,
+    /// An IANA timezone, such as America/Sao_Paulo: the answer has its
+    /// `clock`.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -246,6 +255,9 @@ pub struct GetResponse {
     pub agreed: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
+    /// For its times, when `viewer_timezone` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Clock>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -255,8 +267,9 @@ pub struct OpenRound {
 }
 
 async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
+    let zone = viewer(ask.viewer_timezone.as_deref())?;
     let no_pictures = no_pictures(&worker);
-    let answer = worker
+    let mut answer = worker
         .on(&ask.canvas_id, move |canvas| {
             let now = canvas.now;
             let numbers = canvas.round_numbers()?;
@@ -301,11 +314,28 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
                 news,
                 agreed: agreed_lines(&canvas.agreed().unwrap_or_default()),
                 no_pictures,
+                clock: None,
             })
         })
         .await?;
+    answer.clock = zone.map(|zone| Clock::over(zone, times(&answer)));
     worker.bring_fonts(&answer.canvas.canvas_id);
     Ok(answer)
+}
+
+/// Every time in an answer that can be the oldest.
+fn times(answer: &GetResponse) -> impl Iterator<Item = i64> {
+    let open = || answer.drawing.iter().chain(&answer.waiting);
+    let rounds = answer.rounds.iter().chain(open().map(|open| &open.round));
+    let notes = answer
+        .notes
+        .iter()
+        .chain(open().flat_map(|open| &open.notes));
+    [answer.canvas.created_at, answer.canvas.updated_at]
+        .into_iter()
+        .chain(answer.boards.iter().filter_map(|board| board.drawn_at))
+        .chain(rounds.map(|round| round.created_at))
+        .chain(notes.map(|note| note.at))
 }
 
 pub fn agreed_lines(text: &str) -> usize {

@@ -1051,7 +1051,7 @@ export interface CompareProps extends CommonProps {
   before?: Prop<HostFile>
   /** The picture as it is (media.file). */
   after?: Prop<HostFile>
-  /** The before's name (Before, round 3). wipe and hold: on a small chip at the bottom of its side, 12 dp from the edges, #0A0A0A with white words in both themes, not drawn while its side is narrower than the chip and 24 dp. side and fold: in small over the picture, 10 dp from it, muted. */
+  /** The before's name (Before, round 3). wipe and hold: on a small chip at the bottom of its side, 12 dp from the edges, #0A0A0A with white words in both themes, not drawn while its side is narrower than the chip and 24 dp. side and fold: in small over the picture, 10 dp from it, muted; when only one of the two has a name, the line over the other stays empty, so that both pictures are as large. */
   beforeLabel?: Prop<string>
   /** The after's name: as beforeLabel, over the picture in the ink. */
   afterLabel?: Prop<string>

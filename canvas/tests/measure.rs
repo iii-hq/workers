@@ -1,0 +1,502 @@
+//! The script that looks at a drawn page (`src/check/measure.js`), in a real
+//! Chromium: what it finds, and as much what it leaves alone.
+//!
+//! Every page is in a frame of its own in one document, so that one browser
+//! draws them all. Without a Chromium the test passes and says so, unless
+//! `CANVAS_TEST_REQUIRE_CHROMIUM` is set, as in CI.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+const MEASURE: &str = include_str!("../src/check/measure.js");
+
+/// A page, and what is said of it: `kind: some of its words` each, in any
+/// order, and `unsure: …`.
+struct Case {
+    name: &'static str,
+    size: (i32, i32),
+    html: &'static str,
+    said: &'static [&'static str],
+}
+
+const PHONE: (i32, i32) = (390, 844);
+
+const CASES: &[Case] = &[
+    Case {
+        name: "a screen with nothing wrong",
+        size: PHONE,
+        html: "<style>body{margin:0;font:16px/1.4 sans-serif;color:#111;background:#fff}main{padding:20px}
+            button{width:100%;height:52px;border:0;border-radius:12px;background:#0a5;color:#fff;font:700 19px sans-serif}
+            .row{display:flex;justify-content:space-between;padding:12px;border:1px solid #ddd}</style>
+            <main><h1>Payment</h1><div class=row><span>Subtotal</span><b>$ 38.00</b></div>
+            <p>Read <a href=terms.html>the terms</a> before you pay.</p><button>Pay $ 38.00</button></main>",
+        said: &[],
+    },
+    // ---- the edges ----
+    Case {
+        name: "words past the right edge",
+        size: PHONE,
+        html: "<body style='margin:20px'><p style='white-space:nowrap'>A line that nobody broke and that goes on and on past the edge of the phone",
+        said: &["overflow: points past the right edge"],
+    },
+    Case {
+        name: "a picture wider than the phone",
+        size: PHONE,
+        html: "<p>Mug</p><img width=600 height=200 alt=Mug src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='>",
+        said: &["overflow: this img goes"],
+    },
+    Case {
+        name: "a row that is swiped, with the next card peeking",
+        size: PHONE,
+        html: "<style>.r{display:flex;gap:12px;overflow-x:auto}.c{flex:0 0 260px;height:120px}</style>
+            <div class=r><div class=c>First card of three</div><div class=c>Second card of three</div><div class=c>Third card</div></div>",
+        said: &[],
+    },
+    Case {
+        name: "a menu parked outside, and words for a screen reader",
+        size: PHONE,
+        html: "<style>nav{position:fixed;top:0;left:-300px;width:280px}
+            .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+            .far{position:absolute;left:-9999px}</style>
+            <nav>Menu of the shop</nav><p>Shop</p><span class=sr>Skip to the content</span><span class=far>Hidden</span>",
+        said: &[],
+    },
+    Case {
+        name: "a page longer than its screen",
+        size: PHONE,
+        html: "<body style='margin:0'><div style='height:900px'></div><p>Total to pay</p>",
+        said: &["overflow: make the screen taller"],
+    },
+    Case {
+        name: "a list that scrolls in its own box",
+        size: (390, 300),
+        html: "<body style='margin:0'><div style='height:300px;overflow-y:auto'><p style='margin:0;height:140px'>One</p>
+            <p style='margin:0;height:155px'>Two</p><p style='margin:0;height:200px'>Three</p></div>",
+        said: &[],
+    },
+    Case {
+        name: "a blurred shape that hangs over the edge",
+        size: PHONE,
+        html: "<style>i{position:absolute;right:-80px;bottom:-90px;width:300px;height:300px;border-radius:50%;background:#cdf;filter:blur(40px)}
+            body{overflow:hidden;height:844px;margin:0}</style><i></i><h1>Welcome</h1>",
+        said: &[],
+    },
+    // ---- cut words ----
+    Case {
+        name: "a title cut by its box",
+        size: PHONE,
+        html: "<div style='width:160px;overflow:hidden;white-space:nowrap;font-size:18px'>Checkout in one single page",
+        said: &["cut_text: is cut at its side"],
+    },
+    Case {
+        name: "an ellipsis on purpose, and a clamp",
+        size: PHONE,
+        html: "<div style='width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>Checkout in one single page</div>
+            <div style='width:160px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical'>One two three four five six seven eight nine ten eleven twelve thirteen</div>",
+        said: &[],
+    },
+    Case {
+        name: "an ellipsis that does nothing: the words are in a row of boxes",
+        size: PHONE,
+        html: "<div style='display:flex;width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis'>Checkout in one single page</div>",
+        said: &["cut_text: is cut at its side"],
+    },
+    Case {
+        name: "a paragraph with no room for its last lines",
+        size: PHONE,
+        html: "<div style='width:200px;height:50px;overflow:hidden;font:16px/20px sans-serif'>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen",
+        said: &["cut_text: is cut at the bottom"],
+    },
+    Case {
+        name: "a tight line isn't cut, nor what fades out, nor a closed panel",
+        size: PHONE,
+        html: "<div style='overflow:hidden;font:700 40px/1 sans-serif'>Agpqy</div>
+            <div style='width:200px;height:50px;overflow:hidden;mask-image:linear-gradient(#000,transparent)'>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</div>
+            <div style='height:0;overflow:hidden'>What is in the closed panel</div>",
+        said: &[],
+    },
+    Case {
+        name: "words that spill out of a button, and a badge that sticks out of its card",
+        size: PHONE,
+        html: "<style>.b{width:90px;height:48px;background:#024;color:#fff;white-space:nowrap}
+            .c{position:relative;width:200px;height:80px;background:#eee;margin:30px}.n{position:absolute;top:-12px;right:-20px}</style>
+            <div class=b>Finish the order now</div><div class=c>Cart<span class=n>12 new</span></div>",
+        said: &["overflow: out of its own box"],
+    },
+    Case {
+        name: "something fixed isn't cut by the box it is written in",
+        size: PHONE,
+        html: "<div style='width:50px;height:20px;overflow:hidden'><p style='position:fixed;top:100px;left:20px;margin:0'>A notice about the order</p></div>",
+        said: &[],
+    },
+    // ---- letters ----
+    Case {
+        name: "small letters are told once a kind",
+        size: PHONE,
+        html: "<style>small{font-size:9px;display:block}</style><small>8 % included</small><small>Ships today</small><small>·</small>
+            <p>H<sub style='font-size:9px'>2</sub>O</p>",
+        said: &["small_text: \"8 % included\" is 9 points: 11 is the least (1 more of its kind)"],
+    },
+    Case {
+        name: "letters made smaller or larger by a scale",
+        size: PHONE,
+        html: "<div style='transform:scale(.5);transform-origin:0 0'><p>Half of sixteen</p></div>
+            <div style='zoom:2'><p style='font-size:7px'>Twice seven</p></div>",
+        said: &["small_text: is 8 points"],
+    },
+    Case {
+        name: "the letters of a chart",
+        size: PHONE,
+        html: "<svg viewBox='0 0 780 400' width=390 height=200><rect width=780 height=400 fill='#fff'/><text x=20 y=60 font-size=16>Sales in March</text>
+            <text x=20 y=160 font-size=30 fill='#ccc'>Too pale</text></svg>",
+        said: &["small_text: \"Sales in March\" is 8 points", "low_contrast: \"Too pale\""],
+    },
+    // ---- colours ----
+    Case {
+        name: "grey on white",
+        size: PHONE,
+        html: "<p style='color:#999'>Optional</p><p style='color:#999;font-size:25px'>Large grey</p><p style='color:#777;font-size:24px'>Large enough</p>",
+        said: &[
+            "low_contrast: \"Optional\" is 2.8 to 1 against what is behind it (#999999 on #ffffff): 4.5",
+            "low_contrast: \"Large grey\" is 2.8 to 1 against what is behind it (#999999 on #ffffff): 3 ",
+        ],
+    },
+    Case {
+        name: "colours seen through others",
+        size: PHONE,
+        html: "<div style='background:#000'><div style='background:rgba(255,255,255,.1)'><p style='color:rgba(255,255,255,.4);margin:0'>Faint</p>
+            <p style='color:#fff;margin:0'>Clear</p><p style='color:#fff;opacity:.3;margin:0'>Faded</p></div></div>",
+        said: &["low_contrast: \"Faint\"", "low_contrast: \"Faded\""],
+    },
+    Case {
+        name: "over a picture nobody can say, over a gradient sometimes",
+        size: PHONE,
+        html: "<style>div{height:60px;color:#fff}</style>
+            <div style='background:url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=)'>On a picture</div>
+            <div style='background:linear-gradient(#000,#fff)'>Half and half</div><div style='background:linear-gradient(#fff,#eee)'>White on white</div>
+            <div style='background:linear-gradient(#000,#222)'>All dark</div>",
+        said: &[
+            "unsure: \"On a picture\", over a picture",
+            "unsure: \"Half and half\", over a gradient",
+            "low_contrast: \"White on white\"",
+        ],
+    },
+    Case {
+        name: "what is behind is what is drawn there, not what it is written in",
+        size: PHONE,
+        html: "<style>.h{position:relative;height:200px;background:#fff}.h i{position:absolute;inset:0;background:#123;pointer-events:none}
+            .h p{position:relative;color:#fff}</style><div class=h><i></i><p>Over the dark one</p></div>",
+        said: &[],
+    },
+    Case {
+        name: "behind a dialog nothing is judged, and what can't be used may be pale",
+        size: PHONE,
+        html: "<style>.v{position:fixed;inset:0;background:rgba(0,0,0,.5);pointer-events:none}.d{position:fixed;top:300px;left:40px;width:300px;height:160px;background:#fff}</style>
+            <p style='color:#888'>Behind</p><div class=v></div><div class=d><p>Delete it?</p><button disabled style='height:48px;width:200px;color:#ccc;background:#eee'>Delete</button></div>",
+        said: &[],
+    },
+    Case {
+        name: "colours of now",
+        size: PHONE,
+        html: "<p style='color:oklch(0.85 0.05 250)'>Pale blue</p><p style='color:color(display-p3 0 0 .5)'>Deep blue</p>",
+        said: &["low_contrast: \"Pale blue\""],
+    },
+    Case {
+        name: "a word made of a gradient",
+        size: PHONE,
+        html: "<h1 style='background:linear-gradient(#f0f,#00f);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>Bright</h1>",
+        said: &["unsure: \"Bright\", whose colours are blended"],
+    },
+    // ---- to press ----
+    Case {
+        name: "things too small to press",
+        size: PHONE,
+        html: "<style>body{margin:40px}.x{width:24px;height:24px;border:0;padding:0;display:block;margin:30px}</style>
+            <button class=x aria-label=Close></button><button class=x aria-label=Share></button>
+            <a href=a.html style='display:block;width:200px'>Forgot the password?</a>",
+        said: &[
+            "small_target: \"Close\" is 24 by 24 points to press: 44 by 44 is the least here (1 more like it)",
+            "small_target: \"Forgot the password?\" is 200 by",
+        ],
+    },
+    Case {
+        name: "an area larger than what is drawn, and a label that counts",
+        size: PHONE,
+        html: "<style>body{margin:60px}.x{position:relative;width:24px;height:24px;border:0;padding:0;display:block}.x::after{content:'';position:absolute;inset:-12px}
+            label{display:flex;align-items:center;height:48px;margin-top:40px}</style>
+            <button class=x aria-label=Close></button><label><input type=checkbox> Remember this card</label>",
+        said: &[],
+    },
+    Case {
+        name: "the same button on a computer",
+        size: (1_440, 900),
+        html: "<body style='margin:40px'><button style='width:90px;height:34px'>Save</button><p><button style='width:90px;height:24px'>Undo</button>",
+        said: &["small_target: \"Undo\" is 90 by 24 points to press: 32 by 32"],
+    },
+    // ---- the rest ----
+    Case {
+        name: "a page that draws nothing",
+        size: PHONE,
+        html: "<div id=root></div><script>document.getElementById('nobody')</script>",
+        said: &["trouble: shows nothing"],
+    },
+    Case {
+        name: "a page that hides what is asked of it",
+        size: PHONE,
+        html: "<img name=body><img name=querySelectorAll><form><input name=id><input name=getBoundingClientRect value=x style='height:50px'><input name=parentElement style='height:50px'>
+            <p style='color:#ccc'>Pale</p></form>",
+        said: &["low_contrast: \"Pale\"", "small_target: this input"],
+    },
+];
+
+fn chromium() -> Option<PathBuf> {
+    let named = std::env::var_os("CANVAS_TEST_CHROMIUM").map(PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let installed = std::env::split_paths(&path).flat_map(|folder| {
+        ["google-chrome", "google-chrome-stable", "chromium"].map(|name| folder.join(name))
+    });
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let mut playwright: Vec<PathBuf> = std::fs::read_dir(home.join(".cache/ms-playwright"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    // The newest first. The one without a window opens the soonest.
+    playwright.sort();
+    playwright.reverse();
+    let shell = "chrome-headless-shell-linux64/chrome-headless-shell";
+    let shells = playwright.iter().map(|folder| folder.join(shell));
+    let whole = playwright
+        .iter()
+        .map(|folder| folder.join("chrome-linux64/chrome"));
+    let mut all = named
+        .into_iter()
+        .chain(shells)
+        .chain(installed)
+        .chain(whole);
+    let found = all.find(|path| path.is_file());
+    let must =
+        std::env::var_os("CANVAS_TEST_REQUIRE_CHROMIUM").is_some_and(|value| !value.is_empty());
+    assert!(
+        found.is_some() || !must,
+        "CANVAS_TEST_REQUIRE_CHROMIUM is set and there is no Chromium"
+    );
+    found
+}
+
+/// Answers one connection: the page, or, when it is what the page sends
+/// back, that.
+fn converse(mut stream: TcpStream, page: &str) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())?
+    });
+    if head.starts_with("POST ") {
+        let mut body = vec![0; length?];
+        stream.read_exact(&mut body).ok()?;
+        return Some(body);
+    }
+    let answer = if head.starts_with("GET / ") { page } else { "" };
+    let size = answer.len();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n{answer}"
+    );
+    None
+}
+
+/// What the script says of each page.
+fn measure(pages: &[Value]) -> Option<Vec<Value>> {
+    let Some(chromium) = chromium() else {
+        eprintln!("skipped: no Chromium here");
+        return None;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    // `</script>` in a page would end this one's.
+    let data = |value: Value| value.to_string().replace("</", "<\\/");
+    let page = format!(
+        "<!doctype html><script>
+        const pages = {}, measure = {};
+        onload = async () => {{
+          const all = []
+          for (const page of pages) {{
+            const frame = document.createElement('iframe')
+            frame.style.cssText = `border:0;width:${{page.w}}px;height:${{page.h}}px`
+            frame.srcdoc = page.html
+            await new Promise((done) => {{ frame.onload = done; document.body.append(frame) }})
+            try {{
+              const does = frame.contentWindow.eval('(' + measure + ')')
+              all.push(does({{ w: page.w, h: page.h, press: page.press, points: page.points }}))
+            }} catch (error) {{ all.push({{ failed: String(error.stack ?? error) }}) }}
+            frame.remove()
+          }}
+          await fetch('/', {{ method: 'POST', body: JSON.stringify(all) }})
+        }}
+        </script>",
+        data(json!(pages)),
+        data(json!(MEASURE)),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut browser = Command::new(chromium)
+        .args([
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--window-size=1600,1000",
+        ])
+        .args([
+            "--no-first-run",
+            "--no-proxy-server",
+            "--disable-background-networking",
+        ])
+        .arg(format!(
+            "--user-data-dir={}",
+            folder.path().join("profile").display()
+        ))
+        .arg(format!("http://{}/", listener.local_addr().unwrap()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("Chromium runs");
+    let (send, answer) = std::sync::mpsc::channel();
+    let page = Arc::new(page);
+    std::thread::spawn(move || {
+        // A browser opens connections before it has anything to ask.
+        for stream in listener.incoming().flatten() {
+            let (page, send) = (page.clone(), send.clone());
+            std::thread::spawn(move || converse(stream, &page).map(|body| send.send(body)));
+        }
+    });
+    let answer = answer.recv_timeout(Duration::from_secs(60));
+    let _ = browser.kill();
+    let _ = browser.wait();
+    Some(serde_json::from_slice(&answer.expect("Chromium answers within a minute")).unwrap())
+}
+
+fn page(size: (i32, i32), html: &str, points: Value) -> Value {
+    let press = if size.0 >= 1_024 { 32 } else { 44 };
+    json!({ "w": size.0, "h": size.1, "html": format!("<!doctype html>{html}"), "press": press, "points": points })
+}
+
+#[test]
+fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
+    let pages: Vec<Value> = CASES
+        .iter()
+        .map(|case| page(case.size, case.html, json!([])))
+        .collect();
+    let Some(all) = measure(&pages) else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (case, answer) in CASES.iter().zip(&all) {
+        let mut said: Vec<String> = Vec::new();
+        if let Some(failed) = answer["failed"].as_str() {
+            said.push(format!("failed: {failed}"));
+        }
+        for finding in answer["found"].as_array().into_iter().flatten() {
+            said.push(format!(
+                "{}: {}",
+                finding["what"].as_str().unwrap(),
+                finding["detail"].as_str().unwrap()
+            ));
+        }
+        for unsure in answer["unsure"].as_array().into_iter().flatten() {
+            said.push(format!("unsure: {}", unsure.as_str().unwrap()));
+        }
+        let mut rest = said.clone();
+        let missing: Vec<&str> = case
+            .said
+            .iter()
+            .filter(|expected| {
+                let (kind, words) = expected.split_once(": ").unwrap();
+                let is =
+                    |line: &String| line.starts_with(&format!("{kind}: ")) && line.contains(words);
+                match rest.iter().position(is) {
+                    Some(at) => {
+                        rest.remove(at);
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .copied()
+            .collect();
+        if !missing.is_empty() || !rest.is_empty() {
+            wrong.push(format!(
+                "{}\n  missing {missing:?}\n  too much {rest:?}",
+                case.name
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_point_leads_to_the_element_somebody_meant() {
+    let html = "<style>body{margin:0;font:16px/20px sans-serif}*{margin:0}header{height:60px;background:#eee}li{height:50px;list-style:none}
+        ul{padding:0}button{display:block;width:390px;height:60px;border:0}svg{display:block}.veil{position:fixed;inset:0;opacity:0;pointer-events:none}</style>
+        <header><h1 class='title big'>Payment</h1></header>
+        <ul><li><b>Pix</b></li><li>Card <span>ending 1234</span></li><li><b>Boleto</b></li></ul>
+        <button id=pay><svg width=20 height=20><path d='M0 0h20v20H0z'/></svg></button>
+        <img src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' width=390 height=100><i class=veil></i>";
+    let points = json!([
+        [30, 10],
+        [10, 70],
+        [10, 120],
+        [200, 125],
+        [2, 172],
+        [200, 215],
+        [50, 300],
+        [200, 700],
+        [5000, -3]
+    ]);
+    let Some(all) = measure(&[page(PHONE, html, points)]) else {
+        return;
+    };
+    let under = all[0]["under"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", all[0]));
+    let selectors: Vec<_> = under
+        .iter()
+        .map(|it| it["selector"].as_str().unwrap_or("nothing"))
+        .collect();
+    assert_eq!(
+        selectors,
+        [
+            "h1.title.big",
+            "li:nth-of-type(1) > b",
+            "li:nth-of-type(2)",
+            "li:nth-of-type(2)",
+            "li:nth-of-type(3) > b",
+            "#pay",
+            "img",
+            "nothing",
+            "h1.title.big",
+        ]
+    );
+    assert_eq!(under[2]["text"], "Card ending 1234");
+    assert_eq!(
+        under[5]["place"],
+        json!({ "x": 0, "y": 210, "w": 390, "h": 60 })
+    );
+    assert_eq!(
+        under[6]["html"],
+        "<img src=\"data:…\" width=\"390\" height=\"100\">"
+    );
+}

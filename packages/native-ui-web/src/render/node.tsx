@@ -6,6 +6,7 @@
  */
 
 import { memo, type ReactNode, useContext } from 'react'
+import { catalog, typesByTag } from '../host/catalog'
 import type { HostNode } from '../host/tree'
 import { common, ItemContext, ParentContext, type ParentKind, type Props, propsOf, useHost, useNode } from './core'
 
@@ -38,9 +39,37 @@ export const NodeView = memo(function NodeView({ id }: { id: number }): ReactNod
     host.logOnce(`template:${name}`, `${name} can't be in a list template: a neutral placeholder draws it`)
     return <Placeholder p={p} parent={parent} why="not in a list template" />
   }
+  noteNewer(host, node, name)
   const C = registry[name] ?? Unknown
   return <C p={p} parent={parent} />
 })
+
+const NEWER = /^Catalogue [56]\b/
+/**
+ * What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot): not drawn here. HtmlView, all
+ * of catalogue 6, is.
+ */
+const NOT_DRAWN = new Map(
+  catalog.types.map((t) => [
+    t.tag,
+    {
+      props: new Map(t.props.filter((p) => NEWER.test(p.doc ?? '')).map((p) => [p.tag, p.name])),
+      slots: new Map(t.slots.filter((s) => NEWER.test(s.doc ?? '')).map((s) => [s.slot, s.name])),
+    },
+  ]),
+)
+
+/** Says once what a picture of this node lacks, so that nobody takes it for the whole of it. */
+function noteNewer(host: ReturnType<typeof useHost>, node: HostNode, name: string): void {
+  const newer = NOT_DRAWN.get(node.type)
+  if (!newer?.props.size && !newer?.slots.size) return
+  const said = [...node.props.keys()].map((tag) => newer.props.get(tag))
+  said.push(...[...node.slots.keys()].map((slot) => newer.slots.get(slot)))
+  for (const it of said) {
+    if (it)
+      host.logOnce(`newer:${name}.${it}`, `${name}.${it} is not drawn in the browser preview: the iii app draws it`)
+  }
+}
 
 /** Types a list template can't hold (design §5.5): one node draws every row, and these keep state of their own. */
 const NOT_IN_TEMPLATES = new Set(['TextField', 'List', 'RemoteScreen', 'Sheet', 'Lanes'])
@@ -71,9 +100,14 @@ export function slotIds(node: HostNode, slot: number): number[] {
   return node.slots.get(slot) ?? []
 }
 
-/** A type this host does not know: a neutral placeholder. */
+/** A type this host doesn't draw (most of what catalogues 5 and 6 added) or doesn't know: its name in its place. */
 function Unknown({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
-  host.logOnce(`type:${p.node.type}`, `unknown node type ${p.node.type}: drawn as a placeholder`)
-  return <Placeholder p={p} parent={parent} why={`Unsupported component (tag ${p.node.type})`} />
+  const name = typesByTag.get(p.node.type)?.name
+  const why = name ? `${name}: only in the iii app` : `Unsupported component (tag ${p.node.type})`
+  host.logOnce(
+    `type:${p.node.type}`,
+    name ? `${name} is not drawn in the browser preview` : `unknown node type ${p.node.type}`,
+  )
+  return <Placeholder p={p} parent={parent} why={why} />
 }

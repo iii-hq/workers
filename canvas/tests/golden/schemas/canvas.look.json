@@ -214,6 +214,13 @@
           "board": {
             "type": "string"
           },
+          "cant_tell": {
+            "description": "What nobody can tell without looking: colours over a picture.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "findings": {
             "items": {
               "$ref": "#/definitions/Finding"

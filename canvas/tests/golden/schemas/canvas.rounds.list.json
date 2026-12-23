@@ -27,6 +27,14 @@
           "integer",
           "null"
         ]
+      },
+      "viewer_timezone": {
+        "default": null,
+        "description": "An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -115,6 +123,53 @@
             "type": "string"
           }
         ]
+      },
+      "Clock": {
+        "description": "A timezone's clock over the times of an answer: local time = the time + the offset of the last entry that starts at or before it.",
+        "properties": {
+          "now": {
+            "description": "The worker's time when it answered, epoch ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "offsets": {
+            "description": "In order; the first covers the earliest time of the answer.",
+            "items": {
+              "$ref": "#/definitions/ClockOffset"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "description": "The IANA name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "now",
+          "offsets",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "ClockOffset": {
+        "description": "A stretch during which a zone's clock keeps one offset.",
+        "properties": {
+          "from": {
+            "description": "Where it starts, epoch ms. It ends where the next one starts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "seconds": {
+            "description": "Seconds to add to UTC to read the clock.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "seconds"
+        ],
+        "type": "object"
       },
       "Kind": {
         "description": "Where a round came from.",
@@ -326,6 +381,17 @@
       }
     },
     "properties": {
+      "clock": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Clock"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For its times, when `viewer_timezone` was given."
+      },
       "more": {
         "description": "There are older ones: ask again with `before`.",
         "type": "boolean"

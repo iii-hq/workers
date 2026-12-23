@@ -13,6 +13,7 @@ use crate::folder::model::{ChangeKind, Note, Round, Scene};
 use crate::folder::rounds::Finish;
 use crate::folder::{Canvas, line};
 use crate::worker::Worker;
+use crate::zone::{Clock, viewer};
 
 // ---- start ----
 
@@ -184,6 +185,10 @@ pub struct RoundsRequest {
     /// 30, 100 at most.
     #[serde(default)]
     pub limit: Option<usize>,
+    /// An IANA timezone, such as America/Sao_Paulo: the answer has its
+    /// `clock`.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -192,9 +197,13 @@ pub struct RoundsResponse {
     pub rounds: Vec<RoundHead>,
     /// There are older ones: ask again with `before`.
     pub more: bool,
+    /// For its times, when `viewer_timezone` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Clock>,
 }
 
 async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
+    let zone = viewer(ask.viewer_timezone.as_deref())?;
     let limit = ask.limit.unwrap_or(30).clamp(1, 100);
     let look = move |canvas: &mut Canvas| {
         let now = canvas.now;
@@ -208,7 +217,15 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
                 rounds.push(round_head(round, now));
             }
         }
-        Ok(RoundsResponse { rounds, more })
+        let clock = zone.map(|zone| {
+            let oldest = rounds.iter().map(|round| round.created_at);
+            Clock::over(zone, oldest)
+        });
+        Ok(RoundsResponse {
+            rounds,
+            more,
+            clock,
+        })
     };
     worker.on(&ask.canvas_id, look).await
 }
@@ -220,6 +237,10 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
 pub struct RoundRequest {
     pub canvas_id: String,
     pub round: u32,
+    /// An IANA timezone, such as America/Sao_Paulo: the answer has its
+    /// `clock`.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -234,6 +255,9 @@ pub struct RoundResponse {
     /// The bytes of its screens were dropped: it can't be brought back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// For its times, when `viewer_timezone` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Clock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -274,6 +298,7 @@ fn side(canvas: &Canvas, scene: &Scene, id: &str) -> Option<Side> {
 }
 
 async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
+    let zone = viewer(ask.viewer_timezone.as_deref())?;
     let look = move |canvas: &mut Canvas| {
         let mut round = canvas.round(ask.round)?.clone();
         let before = round.before.clone().unwrap_or_default();
@@ -295,9 +320,13 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
                 .iter()
                 .filter_map(|shown| shown.version.as_deref())
         };
+        let items = notes(canvas, &round.notes, Some(&round));
+        // Notes are written before the round they make is sent.
+        let times = items.iter().map(|note| note.at).chain([round.created_at]);
         Ok(RoundResponse {
+            clock: zone.map(|zone| Clock::over(zone, times)),
             head: round_head(&round, canvas.now),
-            items: notes(canvas, &round.notes, Some(&round)),
+            items,
             boards,
             dropped: round.status.is_over() && versions().any(|version| !canvas.is_kept(version)),
         })

@@ -70,6 +70,13 @@
               "null"
             ]
           },
+          "harness_name": {
+            "description": "What people call the harness: \"Claude Code\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session_id": {
             "type": "string"
           },

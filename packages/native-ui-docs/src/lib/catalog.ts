@@ -235,7 +235,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 5,
     title: 'Time and data',
     added:
-      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of the pieces of catalogues 5 to 7 show their source, and the iii app draws them.",
+      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws none of it: the pages of these pieces show their source, and the iii app draws them.",
   },
   {
     version: 6,
@@ -251,15 +251,29 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
   },
 ]
 
-/**
- * The catalogue the web preview draws (@iii-dev/native-ui-web): an example or a piece newer than it has its
- * source and its reference here, and no live preview.
- */
-export const WEB_CATALOG = 4
+/** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
+export const WEB_CATALOG = 7
+
+/** The types it has no drawing of: each has its source and its reference here, and no live preview. */
+export const WEB_MISSING = [
+  'Countdown',
+  'DataGrid',
+  'Dial',
+  'Diff',
+  'Flow',
+  'HeatGrid',
+  'Sentence',
+  'Slider',
+  'TimePicker',
+  'Timeline',
+  'Treemap',
+  'ValueView',
+  'Video',
+]
 
 /** Whether the web preview draws this type (a catalogue type's name). */
 export function webDraws(type: string): boolean {
-  return sinceOf(type) <= WEB_CATALOG
+  return !WEB_MISSING.includes(type)
 }
 
 /** The docs' groups, in the order the navigation shows them. */

@@ -46,9 +46,14 @@ percent-encoding = "2"
 serde_path_to_error = "0.1"
 # How wide and tall a picture is, from its first bytes.
 imagesize = "0.14"
+# The place a note points at, cut out of the picture of its screen.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # Google's fonts, the only thing this worker fetches.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 futures-util = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The tz database, compiled in: the times of an answer on the clock of who reads it.
+chrono-tz = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Its pure-Rust backend, named here as `browser` does.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

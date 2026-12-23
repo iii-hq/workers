@@ -12,6 +12,7 @@ use crate::export::{Item, folder, write_out, zip};
 use crate::folder::Canvas;
 use crate::folder::model::{Board, Shown};
 use crate::folder::names::slug;
+use crate::pictures::Screen;
 use crate::worker::Worker;
 
 /// Pictures made in one call.
@@ -286,9 +287,12 @@ async fn pages(worker: &Arc<Worker>, id: &str, boards: &[Board], kind: As) -> Re
         let of = version_id.clone();
         let version = worker.on(id, move |canvas| canvas.version(&of)).await?;
         let width = view::widths(version.w, version.h).pop().unwrap_or(780);
-        let shot = worker
-            .pictures
-            .shot(&worker.store, id, &version_id, &version, width);
+        let screen = Screen {
+            canvas_id: id.to_string(),
+            version_id,
+            version,
+        };
+        let shot = worker.pictures.shot(&worker.store, &screen, width);
         items.push(Item {
             name: format!("{name}.png"),
             bytes: shot.await?.0,

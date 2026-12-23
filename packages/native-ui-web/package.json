@@ -2,7 +2,7 @@
   "name": "@iii-dev/native-ui-web",
   "version": "0.1.0",
   "private": true,
-  "description": "A browser host for native-ui bundles: runs a worker's native app (the exact output of buildNativeUi) in a Web Worker and draws its tree with React components for every catalogue type, in the iii app's look. The docs site's live previews use it.",
+  "description": "A browser host for native-ui bundles: runs a worker's native app (the exact output of buildNativeUi) in a Web Worker and draws its tree with React components for the catalogue's types, in the iii app's look. The docs site's live previews use it.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": [
