@@ -104,6 +104,25 @@ export function heardHandoff(tab: OpenTab, next: (queue: readonly Handoff[]) => 
   tab.setHandoffs(next)
 }
 
+/** Answers on their way to the worker: a read may still list what they answer. */
+const answering = new Set<string>()
+
+/** The person did what `id` asked. It shows again if the worker was not reached. */
+export async function answerHandoff(tab: OpenTab, id: string): Promise<void> {
+  answering.add(id)
+  heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+  try {
+    await browser.handoffDone(tab.id, id)
+  } catch (err) {
+    iii.ui.toast(readable(err), 'error')
+  } finally {
+    answering.delete(id)
+    // A read that began before the answer arrived may list it still.
+    handoffNews++
+    void refresh()
+  }
+}
+
 /** Reads `sessions::list` now (one read at a time; a request meanwhile reads once more after). */
 export async function refresh(): Promise<void> {
   if (reading) {
@@ -158,7 +177,8 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean): void {
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
     // A handoff requested before this app looked, or over since.
-    if (handoffsCurrent && s.handoffs && !tab.closed()) tab.setHandoffs(s.handoffs.map(handoffOf))
+    if (handoffsCurrent && s.handoffs && !tab.closed())
+      tab.setHandoffs(s.handoffs.filter((h) => !answering.has(h.handoff_id)).map(handoffOf))
   }
   for (const id of [...openTabs.keys()]) {
     if (ids.has(id) || id === sel) continue

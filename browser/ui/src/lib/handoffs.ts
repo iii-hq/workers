@@ -3,7 +3,8 @@
  * page's bar, its tab strip and the floating previews. Two sources fill it.
  * The worker's events are at once but reach only whoever listens; a read of
  * `browser::sessions::list` has what was asked before, but may answer late.
- * So a read never undoes an event that arrived after the read began.
+ * So a read never undoes an event that arrived after the read began, nor
+ * what a read that began later already said.
  */
 
 import type { ExtensionIii, Host } from '@iii-dev/console-ui'
@@ -38,6 +39,9 @@ const arrived = new Map<string, number>()
 /** When the last request of each id ended. */
 const ended = new Map<string, number>()
 let events = 0
+let reads = 0
+/** The latest-begun read whose answer is in. */
+let lastRead = 0
 const listeners = new Set<() => void>()
 
 function set(next: readonly WaitingHandoff[]) {
@@ -89,7 +93,10 @@ function tabStopped(payload: unknown): void {
 /** A read of the tab list begins; hand its answer to what this returns. */
 export function handoffRead(): (sessions: readonly BrowserSessionInfo[]) => void {
   const begun = events
+  const mine = ++reads
   return (sessions) => {
+    if (mine < lastRead) return
+    lastRead = mine
     const read = sessions
       .flatMap((s) => (s.handoffs ?? []).map((h) => ({ ...h, session_id: s.session_id })))
       .filter((h) => h.timestamp > (ended.get(h.handoff_id) ?? -1))

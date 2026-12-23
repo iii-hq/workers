@@ -38,6 +38,13 @@ describe('what waits for a person', () => {
     expect(ids()).toEqual([])
   })
 
+  it('a slow read does not take away what a later one found', () => {
+    const slow = handoffRead()
+    handoffRead()([tab('b1', ask('h1', 1))])
+    slow([tab('b1')])
+    expect(ids()).toEqual(['b1:h1'])
+  })
+
   it('a late read does not bring back a request that ended', () => {
     const answer = handoffRead()
     handoffRequested({ session_id: 'b1', ...ask('h1', 1) })

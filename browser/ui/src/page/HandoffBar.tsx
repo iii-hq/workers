@@ -19,13 +19,15 @@ export const SWAP_MS = 1_000
  * second half of a double click. */
 export const UNREAD_MS = 600
 
-/** The requests answered here, and whether the worker took the answer yet. */
-export type Answers = Readonly<Record<string, 'sent' | 'heard'>>
+/** The requests answered here: on the way, taken by the worker, or too late. */
+export type Answers = Readonly<Record<string, 'sent' | 'heard' | 'late'>>
 
 export interface HandoffBarState {
   handoff: BrowserHandoff
   /** False once it is answered or over: the button is off. */
   waiting: boolean
+  /** The answer given here is on its way. */
+  sent: boolean
   /** The worker took the answer given here. */
   heard: boolean
   /** Requests queued behind this one. */
@@ -41,10 +43,11 @@ export function handoffBar(
 ): HandoffBarState | null {
   const open = handoffs.filter((h) => !answers[handoffKey(h)])
   if (open.length > 0) {
-    return { handoff: open[0], waiting: true, heard: false, more: open.length - 1 }
+    return { handoff: open[0], waiting: true, sent: false, heard: false, more: open.length - 1 }
   }
   if (!last) return null
-  return { handoff: last, waiting: false, heard: answers[handoffKey(last)] === 'heard', more: 0 }
+  const answer = answers[handoffKey(last)]
+  return { handoff: last, waiting: false, sent: answer === 'sent', heard: answer === 'heard', more: 0 }
 }
 
 export function HandoffBar({
@@ -62,6 +65,7 @@ export function HandoffBar({
   const handoff = bar?.handoff
   const key = handoff ? handoffKey(handoff) : null
   const waiting = bar?.waiting === true
+  const sent = bar?.sent === true
   const heard = bar?.heard === true
   // The request whose words have been up long enough to be answered.
   const [readable, setReadable] = useState(key)
@@ -74,18 +78,18 @@ export function HandoffBar({
       const timer = window.setTimeout(() => setReadable(key), UNREAD_MS)
       return () => window.clearTimeout(timer)
     }
+    // However long the answer takes, the bar stays until it is known.
+    if (sent) return
     const timer = window.setTimeout(() => setLast(null), heard ? HEARD_MS : SWAP_MS)
     return () => window.clearTimeout(timer)
-  }, [key, waiting, heard])
+  }, [key, waiting, sent, heard])
 
   const confirm = useCallback(() => {
     if (!handoff || !key) return
     setAnswers((all) => ({ ...all, [key]: 'sent' }))
     confirmBrowserHandoff(host.iii, sessionId, handoff.handoff_id).then(
       // Not taken: it was over already, and the bar goes with it.
-      (taken) => {
-        if (taken) setAnswers((all) => ({ ...all, [key]: 'heard' }))
-      },
+      (taken) => setAnswers((all) => ({ ...all, [key]: taken ? 'heard' : 'late' })),
       // Not delivered: the button comes back.
       () => setAnswers(({ [key]: _, ...others }) => others),
     )

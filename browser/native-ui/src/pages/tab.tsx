@@ -10,6 +10,7 @@ import {
   Button,
   Column,
   createEffect,
+  createMemo,
   createSignal,
   EmptyState,
   IconButton,
@@ -28,6 +29,7 @@ import { hostOf, isWebUrl, tabTitle } from '../address'
 import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
 import { readable, stamp } from '../format'
 import {
+  answerHandoff,
   closeTab,
   framed,
   type Handoff,
@@ -92,10 +94,12 @@ export function TabPage(props: { id: string }) {
   const handoff = () => tab.handoffs()[0] ?? null
   // A request that takes another one's place, whoever ended that, must not be
   // answered unread by a tap meant for the first.
+  // Only another front request counts, not every change of the queue behind it.
+  const front = createMemo(() => handoff()?.id)
   let last: string | null = null
   let unread = false
   createEffect(() => {
-    const id = handoff()?.id
+    const id = front()
     if (!id || id === last) return
     unread = last !== null
     last = id
@@ -107,8 +111,7 @@ export function TabPage(props: { id: string }) {
   })
   const done = (id: string) => {
     if (unread) return
-    heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
-    browser.handoffDone(tab.id, id).catch((err) => iii.ui.toast(readable(err), 'error'))
+    void answerHandoff(tab, id)
   }
 
   // The live view stopped: the person can try again (enabled off, then on).

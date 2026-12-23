@@ -2205,7 +2205,7 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // Park until: a confirm call fires the oneshot, the human
                 // clicks the in-page button (the binding event), or the
                 // timeout fires. Nothing re-reads the page meanwhile.
-                let via = tokio::select! {
+                let mut via = tokio::select! {
                     // Ok = a confirm call fired the sender; Err = the
                     // sender was dropped (session stopped mid-handoff).
                     res = &mut confirm_rx => if res.is_ok() { "confirm_call" } else { "cancelled" },
@@ -2214,6 +2214,10 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 sx.drop_handoff(&handoff_id);
+                // A confirm that came as the wait ended was told it counts.
+                if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
+                    via = "confirm_call";
+                }
                 sx.emitter
                     .emit(
                         EventKind::HandoffResolved,

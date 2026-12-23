@@ -3214,11 +3214,14 @@ impl Sessions {
         confirm_label: &str,
     ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
         let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let timestamp = now_ms();
         let waiting = WaitingHandoff {
-            handoff_id: format!("h{seq}"),
+            // The time keeps a restarted worker from giving an id again: an
+            // answer to the earlier request must not count for this one.
+            handoff_id: format!("h{timestamp}-{seq}"),
             instructions: instructions.to_string(),
             confirm_label: confirm_label.to_string(),
-            timestamp: now_ms(),
+            timestamp,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending_handoffs
@@ -3280,9 +3283,8 @@ impl Sessions {
             (None, None) => None,
         }?;
         let handoff = pending.remove(&key)?;
-        // A closed receiver (parked call already gone) is fine: the confirm
-        // still succeeds in removing the stale entry.
-        let _ = handoff.confirm.send(());
+        // A closed receiver: the parked call is gone, and nobody hears it.
+        handoff.confirm.send(()).ok()?;
         Some(key)
     }
 

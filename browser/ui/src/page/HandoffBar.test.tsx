@@ -74,7 +74,8 @@ describe('the bar over a tab that waits for a person', () => {
   it('says it was heard only once the worker took the answer', async () => {
     const h1 = handoff('h1')
     const key = handoffKey(h1)
-    expect(handoffBar([h1], { [key]: 'sent' }, h1)).toMatchObject({ waiting: false, heard: false })
+    expect(handoffBar([h1], { [key]: 'sent' }, h1)).toMatchObject({ waiting: false, sent: true, heard: false })
+    expect(handoffBar([], { [key]: 'late' }, h1)).toMatchObject({ waiting: false, sent: false, heard: false })
     expect(handoffBar([h1], { [key]: 'heard' }, h1)).toMatchObject({ waiting: false, heard: true })
     const answering = (ok: boolean) =>
       ({ call: async () => ({ ok }) }) as unknown as Host['iii']
