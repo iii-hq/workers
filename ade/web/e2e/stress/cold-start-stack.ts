@@ -31,7 +31,7 @@ export const LATENCY_MS = Number.parseInt(
 export interface ServedFile {
   path: string
   status: number
-  /** Response head and body, as sent. */
+  /** Response head and body, as the ADE sent them. */
   bytes: number
   start: number
   end: number
@@ -279,6 +279,15 @@ export async function startColdStartStack(options: {
       if (!settled) await sleep(400)
       return settled && assets.every((asset) => served.has(asset.path))
     })
+
+    // Another program may have taken a port between `freePort` and the start:
+    // then ours has exited, and something else answered above.
+    const gone = children.find(
+      (child) => child.exitCode !== null || child.signalCode !== null,
+    )
+    if (gone) {
+      throw new Error(`${gone.spawnfile} exited: see ${options.logDir}`)
+    }
 
     const proxy = recordingProxy(adePort)
     const port = await listen(proxy.server)
