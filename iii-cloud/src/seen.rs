@@ -68,7 +68,7 @@ pub struct SeenQueue {
     /// Messages that went through, and tries that failed, since the change.
     pub out: u64,
     pub failed: u64,
-    /// Messages that wait now.
+    /// Messages that wait now, also to be tried again.
     pub waiting: u64,
 }
 
@@ -86,31 +86,29 @@ pub struct Doubt {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they
+/// go once it was watched for long enough. The others are of the first watch, and stay as they were then.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DoubtKind {
+    /// Another version, or another value, took the place of what the agent changed: it is not looked at any more.
+    Replaced,
     /// It took longer to show the first time than it was looked at now.
     TookLonger,
     /// It shows so seldom that it may only not have shown yet.
     Rare,
-    /// Nothing that could show it came: no request, or no message through its queue.
-    Unused,
+    /// Requests fail, or messages of its queue wait.
+    StillFailing,
     /// Requests failed in the minutes that can't be put before or after the change.
     Around,
-    /// Requests fail, a queue has messages to try again, or more of them wait.
-    StillFailing,
     /// The log says an error that it did not say before the first change, or says one ten times as often. Any worker's.
     NewError,
-    /// Something restarted, or was scaled, and the agent did not ask for it.
+    /// Something restarted, and the agent did not ask for it.
     Restarted,
-    /// No request and no queue failed with it: a schedule may start it, and iii cloud doesn't say when one ran.
-    NoCause,
     /// The newest line of the log was old: it comes late, or nothing was written for a while.
     LateLog,
-    /// iii cloud did not count the requests until the end, or they could not be read.
-    NotCounted,
-    /// Another version, or another value, took the place of what the agent changed: it is not looked at any more.
-    Replaced,
 }
 
 /// iii cloud counts the requests this often, and tells them after that.

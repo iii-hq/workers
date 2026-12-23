@@ -69,7 +69,8 @@ pub struct Verify {
     /// When the problem was first there again, as iii cloud has it; else when it was seen. Only with `came_back`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub came_back_at: Option<String>,
-    /// What was seen, and from when to when. With `verifying`, so far.
+    /// What was seen, and from when to when. With `verifying`, so far. With `not_known` only when failed requests are all
+    /// that showed the problem: some still fail, and iii cloud doesn't say which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
     /// What a person should weigh. There may be none, and two of one kind.

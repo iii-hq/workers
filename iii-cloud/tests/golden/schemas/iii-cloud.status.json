@@ -1565,7 +1565,15 @@
         "type": "object"
       },
       "DoubtKind": {
+        "description": "In the order they are told in. The second, third and fourth are worked out from `seen` when it is answered, so they go once it was watched for long enough. The others are of the first watch, and stay as they were then.",
         "oneOf": [
+          {
+            "description": "Another version, or another value, took the place of what the agent changed: it is not looked at any more.",
+            "enum": [
+              "replaced"
+            ],
+            "type": "string"
+          },
           {
             "description": "It took longer to show the first time than it was looked at now.",
             "enum": [
@@ -1581,9 +1589,9 @@
             "type": "string"
           },
           {
-            "description": "Nothing that could show it came: no request, or no message through its queue.",
+            "description": "Requests fail, or messages of its queue wait.",
             "enum": [
-              "unused"
+              "still_failing"
             ],
             "type": "string"
           },
@@ -1595,13 +1603,6 @@
             "type": "string"
           },
           {
-            "description": "Requests fail, a queue has messages to try again, or more of them wait.",
-            "enum": [
-              "still_failing"
-            ],
-            "type": "string"
-          },
-          {
             "description": "The log says an error that it did not say before the first change, or says one ten times as often. Any worker's.",
             "enum": [
               "new_error"
@@ -1609,16 +1610,9 @@
             "type": "string"
           },
           {
-            "description": "Something restarted, or was scaled, and the agent did not ask for it.",
+            "description": "Something restarted, and the agent did not ask for it.",
             "enum": [
               "restarted"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "No request and no queue failed with it: a schedule may start it, and iii cloud doesn't say when one ran.",
-            "enum": [
-              "no_cause"
             ],
             "type": "string"
           },
@@ -1626,20 +1620,6 @@
             "description": "The newest line of the log was old: it comes late, or nothing was written for a while.",
             "enum": [
               "late_log"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "iii cloud did not count the requests until the end, or they could not be read.",
-            "enum": [
-              "not_counted"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Another version, or another value, took the place of what the agent changed: it is not looked at any more.",
-            "enum": [
-              "replaced"
             ],
             "type": "string"
           }
@@ -3947,7 +3927,7 @@
             "type": "integer"
           },
           "waiting": {
-            "description": "Messages that wait now.",
+            "description": "Messages that wait now, also to be tried again.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -4363,7 +4343,7 @@
                 "type": "null"
               }
             ],
-            "description": "What was seen, and from when to when. With `verifying`, so far."
+            "description": "What was seen, and from when to when. With `verifying`, so far. With `not_known` only when failed requests are all that showed the problem: some still fail, and iii cloud doesn't say which."
           },
           "since": {
             "description": "When what the agent changed went live.",
