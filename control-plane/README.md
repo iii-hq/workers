@@ -406,8 +406,8 @@ audit (`commands::list`: `browser.block`, `browser.allow`).
 **The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
 names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in
 auth mode under `iii-fleet-names-v1`): what each activity in the view is called, with its parents and roots and
-what changed in the last 48 hours, how what ended did (`ends[id]`: `line`, the last sentence of its agent, and
-`unfinished: true` when its source says the work was left undone), who wrote a message, the step that failed, the kind of risk, and what an
+what changed in the last 48 hours, how what ended did (`ends[id]`: `unfinished: true` when its source says
+the work was left undone, and, only with the chat on, `line`, the last sentence of its agent), who wrote a message, the step that failed, the kind of risk, and what an
 approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
 line may carry a command or a path; what anybody wrote and the whole arguments of a call are never in it. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty

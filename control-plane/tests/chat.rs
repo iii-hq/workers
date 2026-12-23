@@ -2354,21 +2354,32 @@ async fn what_ended_says_its_agents_last_sentence_and_that_it_was_left_undone() 
     .unwrap();
     assert_eq!(one["activity"]["unfinished"], true);
 
-    // iii cloud's browsers: sealed, and nowhere in the clear.
-    let view = until(10, || async {
-        let view = w.names(json!([])).await;
-        let ends = w.open_set(&a, &view)?["ends"].clone();
-        let wanted = json!({
-            ticket_id.clone(): { "unfinished": true },
-            agent_id.clone(): { "line": said, "unfinished": true },
-            done_id.clone(): { "line": said },
-        });
-        (ends == wanted).then_some(view)
-    })
-    .await
-    .expect("the set says how each ended");
-    let clear = view.to_string();
-    assert!(!clear.contains(&said) && !clear.contains("unfinished"));
+    // iii cloud's browsers: sealed, and nowhere in the clear. What an agent said is of its
+    // conversation, so it leaves only with the chat; what the ticket says always does.
+    let undone = json!({
+        ticket_id.clone(): { "unfinished": true },
+        agent_id.clone(): { "unfinished": true },
+    });
+    let whole = json!({
+        ticket_id.clone(): { "unfinished": true },
+        agent_id.clone(): { "line": said, "unfinished": true },
+        done_id.clone(): { "line": said },
+    });
+    let mut kept = json!([]);
+    for (chat, wanted) in [(false, &undone), (true, &whole), (false, &undone), (true, &whole)] {
+        w.share(json!({
+            "accept_work": { "enabled": true, "kinds": ["agent.session"] },
+            "chat": chat,
+        }))
+        .await;
+        // The browser has the set of before: the switch brings another in its place.
+        let view = w.names(kept.clone()).await;
+        let set = w.open_set(&a, &view).expect("another set");
+        assert_eq!(&set["ends"], wanted, "the chat: {chat}");
+        let clear = view.to_string();
+        assert!(!clear.contains(&said) && !clear.contains("unfinished"));
+        kept = json!(have(&view));
+    }
     // What an agent said is never kept on disk.
     for file in std::fs::read_dir(w.root.path()).unwrap() {
         let path = file.unwrap().path();

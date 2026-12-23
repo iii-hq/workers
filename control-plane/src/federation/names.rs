@@ -3,7 +3,7 @@
 //! step that failed, the kind of risk of a message, and what an approval asks
 //! for (the line the gate writes, with the command, path or address it is about,
 //! and whether the call has more to it); how the work that ended did: the last
-//! sentence of its agent, and that it was left undone when its source says so; and,
+//! sentence of its agent, with the chat on, and that it was left undone when its source says so; and,
 //! of the repositories of each project (§6.1.5), the branch, what is not live yet and
 //! which work made a commit. iii cloud stores and hands over ciphertext; it sees how
 //! big a set is and when it changed.
@@ -104,7 +104,7 @@ struct Item {
 /// How a work that ended did, when there is something to say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 struct End {
-    /// The last sentence of its agent.
+    /// The last sentence of its agent, while the chat from iii cloud is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<String>,
     /// Its source says the work was left undone. Absent is `false`.
@@ -338,7 +338,11 @@ fn named(
 }
 
 /// How an activity ended: `None` while it goes on, and when there is nothing to say of it.
-fn end_of(conn: &Connection, said: &started::State, id: &str) -> rusqlite::Result<Option<End>> {
+fn end_of(
+    conn: &Connection,
+    said: Option<&started::State>,
+    id: &str,
+) -> rusqlite::Result<Option<End>> {
     let (finished_at, unfinished) = conn
         .prepare_cached(&format!(
             "SELECT finished_at, {UNFINISHED} FROM activities WHERE id = ?1"
@@ -350,7 +354,7 @@ fn end_of(conn: &Connection, said: &started::State, id: &str) -> rusqlite::Resul
             ))
         })?;
     let end = End {
-        line: said.said(id, finished_at),
+        line: said.and_then(|said| said.said(id, finished_at)),
         unfinished,
     };
     Ok(Some(end).filter(|end| *end != End::default()))
@@ -455,14 +459,14 @@ fn item_of(
 /// Reads the set: the open items, then the work in the view that is active, each with its parent
 /// and root, then what is being fixed, the repositories of the projects and who made their commits, then the work that
 /// finished and what changed in the last 48 hours, as the synced history: nothing from before the
-/// project was shared. What does not fit in the parts stays with its kind and state on the screen.
+/// project was shared. `said` is `None` with the chat off. What does not fit in the parts stays with its kind and state on the screen.
 pub(super) fn read(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     activities: &[Value],
     items: &[Value],
     places: &BTreeMap<String, Vec<cloud::Place>>,
-    said: &started::State,
+    said: Option<&started::State>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
     let mut packer = Packer::new();
@@ -522,7 +526,7 @@ pub(super) fn read(
 fn names_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
-    said: &started::State,
+    said: Option<&started::State>,
     order: Vec<(String, Option<i64>)>,
     seen: &mut HashSet<String>,
     packer: &mut Packer,
@@ -857,7 +861,7 @@ mod tests {
                         &[json!({ "id": "leaf" }), json!({ "id": "child" })],
                         &[],
                         &BTreeMap::new(),
-                        &started::State::default(),
+                        None,
                         NOW,
                     )
                 })
@@ -881,7 +885,7 @@ mod tests {
                     &[],
                     &[],
                     &BTreeMap::new(),
-                    &started::State::default(),
+                    None,
                     NOW,
                 )
             })
@@ -976,7 +980,7 @@ mod tests {
                             item("i-t3", "message", "t3"),
                         ],
                         &BTreeMap::new(),
-                        &started::State::default(),
+                        None,
                         1_000,
                     )
                 })

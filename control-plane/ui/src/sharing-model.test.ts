@@ -165,11 +165,13 @@ describe('what leaves', () => {
   })
   it('says that what an approval would do goes too, with its command or path, and only encrypted', () => {
     expect(row('Needs you')?.note).toBe('The kind of each one, and the function an approval is for. What it would do, and on what, which may be a command or a path: encrypted, only for your browsers.')
-    expect(row('Names of the work')?.note).toContain('the last sentence of an agent that ended')
   })
   it('follows the switches: the chat and the history', () => {
     expect(row('Conversations', { chat: true })?.note).toContain('encrypted, only for that browser')
     expect(row('Conversations', { chat: false })?.lines).toEqual(['Off'])
+    // An agent's last sentence is of its conversation: it leaves only with it (D-145).
+    expect(row('Names of the work', { chat: true })?.note).toBe('What each one is called, the last sentence of an agent that ended, the step that failed and which work made which commit: encrypted, only for your browsers.')
+    expect(row('Names of the work', { chat: false })?.note).toBe('What each one is called, the step that failed and which work made which commit: encrypted, only for your browsers.')
     expect(row('History', { history_sync: false })?.lines).toEqual(['Off'])
   })
 })
