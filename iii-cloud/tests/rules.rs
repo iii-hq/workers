@@ -675,6 +675,20 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/teams/t/environments/e/resources/r/temporary-credential",
         Some(&json!({}))
     ));
+    // Whoever reads the path undoes its escapes and its `.`.
+    for written in [
+        "%74emporary-credential",
+        "./temporary-credential/",
+        "Temporary-Credential",
+    ] {
+        let path = format!("/teams/t/environments/e/resources/r/{written}");
+        assert!(refuses_secret(Post, &path, None), "{path}");
+    }
+    assert!(refuses_secret(
+        Put,
+        "/teams/t/environments/e/%76ariables/NAME",
+        Some(&secret)
+    ));
     assert!(valid_path("/teams/t/projects"));
     for bad in [
         "teams",
@@ -684,6 +698,9 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/a//b",
         "/a?x=1",
         "/a\\b",
+        // Read as an address, without its tabs and line breaks, each is `/a/../b`.
+        "/a/.\t./b",
+        "/a/.\n./b",
     ] {
         assert!(!valid_path(bad), "{bad}");
     }

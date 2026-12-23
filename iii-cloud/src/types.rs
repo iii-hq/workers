@@ -506,6 +506,8 @@ pub struct HandoffRequest {
     pub problem_ids: Option<Vec<String>>,
     /// The page leaves the message in a new chat for the person to send (after choosing the
     /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
+    /// `false` with a `deploy_fix`: the worker starts its chat itself, as it does for a `live_fix`, on
+    /// the model of the person's newest chat. Without it the caller opens the chat (`handoff::bind`).
     #[serde(default)]
     pub draft: Option<bool>,
     /// Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the

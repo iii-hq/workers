@@ -1144,6 +1144,13 @@
       },
       "Verify": {
         "properties": {
+          "came_back_at": {
+            "description": "When the problem was first there again, as iii cloud has it; else when it was seen. Only with `came_back`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deployment_id": {
             "description": "The deployment that brought it. Absent for a restart.",
             "type": [

@@ -1,0 +1,160 @@
+//! `iii-cloud::handoff::changes` and `iii-cloud::handoff::file`: what an agent's copy has, before it is a version.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use iii_cloud::copy::*;
+use iii_cloud::error::Res;
+use iii_cloud::version::{FileState, VersionFileTexts};
+use support::live::*;
+use support::repo::git;
+
+/// A live fix at work, and its copy of courier.
+struct Work {
+    s: Setup,
+    id: String,
+    ws: PathBuf,
+}
+
+async fn work() -> Work {
+    let s = setup().await;
+    let id = s.start(fix()).await.id;
+    let ws = PathBuf::from(s.handoff(&id).workspace_path);
+    Work { s, id, ws }
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+impl Work {
+    fn commit(&self, message: &str) -> String {
+        let who = ["-c", "user.name=Leo", "-c", "user.email=leo@example.test"];
+        git(&self.ws, &["add", "-A", "-f"]);
+        let args = [&who[..], &["commit", "-qm", message]].concat();
+        git(&self.ws, &args);
+        git(&self.ws, &["rev-parse", "HEAD"])
+    }
+    async fn changes(&self) -> Res<HandoffChanges> {
+        let handoff_id = self.id.clone();
+        changes(&self.s.h.ctx, HandoffChangesRequest { handoff_id }).await
+    }
+    async fn file(&self, path: &str) -> Res<VersionFileTexts> {
+        let request = HandoffFileRequest {
+            handoff_id: self.id.clone(),
+            path: path.into(),
+        };
+        file(&self.s.h.ctx, request).await
+    }
+}
+
+#[tokio::test]
+async fn what_the_agent_changed_before_it_is_a_version() {
+    let w = work().await;
+    let none = w.changes().await.unwrap();
+    assert_eq!((none.commits.len(), none.files.len()), (0, 0));
+    assert_eq!(
+        (none.base.clone(), none.uncommitted),
+        (none.commit, Some(0))
+    );
+    assert_eq!(none.base, w.s.v2);
+
+    let compose = "containers:\n  orders:\n    worker: path://./orders\n    scale: 2\n";
+    write(&w.ws, "worker-compose.yaml", compose);
+    write(&w.ws, "orders.js", "pool(10)\nretry(3)\n");
+    let commit = w.commit("A pool of 10");
+    // It is still at these.
+    write(&w.ws, "orders.js", "pool(12)\n");
+    write(&w.ws, "notes/a b.txt", "later\n");
+    let told = w.changes().await.unwrap();
+    assert_eq!(told.handoff_id, w.id);
+    assert_eq!(told.branch, w.s.handoff(&w.id).branch);
+    assert_eq!((&told.base, &told.commit), (&w.s.v2, &commit));
+    let titles: Vec<&str> = told.commits.iter().map(|c| c.message.as_str()).collect();
+    assert_eq!(titles, ["A pool of 10"]);
+    assert_eq!(told.undone, []);
+    let paths: Vec<&str> = told.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["orders.js", "worker-compose.yaml"]);
+    assert!(told.compose.is_some());
+    assert_eq!(told.uncommitted, Some(2));
+    assert!(!told.cut);
+
+    // A file of it is as it was committed.
+    let one = w.file("orders.js").await.unwrap();
+    assert_eq!(one.to.text.as_deref(), Some("pool(10)\nretry(3)\n"));
+    assert!(one.from.text.is_some_and(|t| t != "pool(10)\nretry(3)\n"));
+
+    // It took back what it started from: that is told too.
+    git(&w.ws, &["reset", "-q", "--hard", &w.s.v1]);
+    let told = w.changes().await.unwrap();
+    assert_eq!((told.commits.len(), told.undone.len()), (0, 1));
+    assert_eq!(told.undone[0].sha, w.s.v2);
+    let e = w.file("../.env").await.unwrap_err();
+    assert_eq!(e.code, "INVALID_REQUEST");
+}
+
+/// H13's rule for a version holds for a copy: by its name a secret file stays closed, and in any other a secret is
+/// hidden, also one that only the copy's own `.env` tells is one.
+#[tokio::test]
+async fn a_secret_in_the_copy_is_hidden_wherever_it_stands() {
+    let w = work().await;
+    let own = "tide-lamp-9431-orbit";
+    write(&w.ws, ".env", &format!("ORDERS_PASSWORD={own}\n"));
+    let text =
+        format!("const pay = [\"{SECRET}\"]\nconst own = [\"{own}\"]\nconst city = [\"Natal\"]\n");
+    write(&w.ws, "orders.js", &text);
+    write(&w.ws, "courier.pem", &format!("{own}\n"));
+    w.commit(&format!("Use {own} and {SECRET}"));
+    let one = w.file("orders.js").await.unwrap();
+    assert_eq!(
+        (one.to.text.as_deref(), one.to.hidden),
+        (
+            Some(
+                "const pay = [\"[redacted]\"]\nconst own = [\"[redacted]\"]\nconst city = [\"Natal\"]\n"
+            ),
+            2
+        )
+    );
+    for path in [".env", "courier.pem"] {
+        let closed = w.file(path).await.unwrap();
+        assert_eq!(
+            (closed.to.state, closed.to.text),
+            (FileState::Secret, None),
+            "{path}"
+        );
+    }
+    let told = serde_json::to_string(&w.changes().await.unwrap()).unwrap();
+    assert!(!told.contains(own) && !told.contains(SECRET), "{told}");
+    assert!(told.contains("courier.pem"), "it is named: {told}");
+}
+
+#[tokio::test]
+async fn a_copy_that_is_gone_or_of_another_says_so() {
+    let w = work().await;
+    write(&w.ws, "orders.js", "pool(10)\n");
+    let commit = w.commit("A pool of 10");
+    // Another took the folder: what this one committed is told, and nothing of the other's.
+    git(&w.ws, &["switch", "-qc", "iii-cloud/other"]);
+    write(&w.ws, "orders.js", "of another\n");
+    write(&w.ws, "other.js", "x\n");
+    w.commit("Of another");
+    let told = w.changes().await.unwrap();
+    assert_eq!((told.commit, told.commits.len()), (commit, 1));
+    assert_eq!(told.uncommitted, None);
+    let one = w.file("orders.js").await.unwrap();
+    assert_eq!(one.to.text.as_deref(), Some("pool(10)\n"));
+
+    w.s.h.ctx.store.update(|st| {
+        st.handoffs[0].workspace_path = w.s.root.path().join("gone").to_string_lossy().into();
+    });
+    assert_eq!(w.changes().await.unwrap_err().code, "NO_COPY");
+    assert_eq!(w.file("orders.js").await.unwrap_err().code, "NO_COPY");
+    let handoff_id = "00000000-0000-4000-8000-000000000000".to_string();
+    let e = changes(&w.s.h.ctx, HandoffChangesRequest { handoff_id })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "INVALID_REQUEST");
+}

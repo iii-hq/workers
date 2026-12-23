@@ -942,5 +942,13 @@
   {
     "code": "LOGS_BUSY",
     "message": "Other logs are being read. Try again in a moment."
+  },
+  {
+    "code": "NO_COPY",
+    "message": "This agent has no copy of the code on this computer."
+  },
+  {
+    "code": "PERSONS_DATA",
+    "message": "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
   }
 ]
