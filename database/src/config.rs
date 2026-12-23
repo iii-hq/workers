@@ -15,8 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-use crate::row_changes::sqlite_watch::sqlite_file_path;
-
 pub const DEFAULT_DB_NAME: &str = "primary";
 pub const DEFAULT_SQLITE_URL: &str = "sqlite:./data/iii.db";
 
@@ -219,28 +217,45 @@ impl DatabaseConfig {
     }
 
     /// `journal` names the file sqlite uses for this entry, or why not. The
-    /// message gives the right value and never the one found.
+    /// message gives the right value and never the one found. Only for a plain
+    /// path, which sqlite takes as it is: it decodes a `file:` URL, whose query
+    /// can also ask for a database in memory.
     fn check_journal(&self, name: &str, journal: &str) -> Result<(), String> {
-        if self.driver != DriverKind::Sqlite {
+        let Some(url) = self.sqlite_url() else {
             return Err(format!(
                 "db `{name}`: `journal` does not apply to {}; only a sqlite file has one",
                 self.driver
             ));
-        }
-        let path = match (&self.url, &self.database) {
-            (Some(url), _) => sqlite_file_path(url),
-            (None, database) => database.as_deref().and_then(sqlite_file_path),
         };
-        let Some(path) = path else {
+        let configured = match &self.url {
+            Some(url) => url.strip_prefix("sqlite:"),
+            None => self.database.as_deref(),
+        };
+        let is_url = |path: &str| {
+            path.get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+        };
+        if configured.is_some_and(|path| {
+            path.starts_with(":memory:")
+                || is_url(path) && (path.contains(":memory:") || path.contains("mode=memory"))
+        }) {
             return Err(format!(
                 "db `{name}`: `journal` requires a file-backed sqlite database; one in memory \
                  writes no journal"
             ));
-        };
-        let expected = format!("{}-journal", path.display());
-        if iii_worker_paths::resolve_path(journal) != iii_worker_paths::resolve_path(&expected) {
+        }
+        let Some(file) = configured.filter(|path| !is_url(path) && !path.contains('?')) else {
             return Err(format!(
-                "db `{name}`: `journal` must be `{expected}`, the path of the database plus \
+                "db `{name}`: `journal` needs a plain path (`sqlite:PATH`), with no `file:` and \
+                 no `?`"
+            ));
+        };
+        // The path that the pool opens.
+        let opened = url.strip_prefix("sqlite:").unwrap_or(&url);
+        let expected = iii_worker_paths::resolve_path(format!("{opened}-journal"));
+        if iii_worker_paths::resolve_path(journal) != expected {
+            return Err(format!(
+                "db `{name}`: `journal` must be `{file}-journal`, the path of the database plus \
                  `-journal`"
             ));
         }
@@ -1334,8 +1349,12 @@ mod tests {
                 &abs("data/iii.db-journal"),
             ),
             (
-                json!({ "url": "sqlite:file:./x.db?mode=rwc" }),
-                "./x.db-journal",
+                json!({ "url": "sqlite:./my%20app.db" }),
+                "./my%20app.db-journal",
+            ),
+            (
+                json!({ "driver": "sqlite", "database": "sqlite:a.db" }),
+                "sqlite:a.db-journal",
             ),
             (
                 json!({ "url": "sqlite:///data/x.db" }),
@@ -1371,9 +1390,9 @@ mod tests {
                 "./data/iii.db-journal",
             ),
             (
-                json!({ "url": "sqlite:file:./x.db?mode=rwc" }),
-                "./x.db?mode=rwc-journal",
-                "./x.db-journal",
+                json!({ "driver": "sqlite", "database": "sqlite:a.db" }),
+                "a.db-journal",
+                "sqlite:a.db-journal",
             ),
             (
                 json!({ "driver": "sqlite", "database": "a.db" }),
@@ -1406,10 +1425,47 @@ mod tests {
         for entry in [
             json!({ "url": "sqlite::memory:" }),
             json!({ "url": "sqlite:file::memory:?cache=shared" }),
+            json!({ "url": "sqlite:file:memdb?mode=memory&cache=shared" }),
             json!({ "driver": "sqlite", "database": ":memory:" }),
+            json!({ "driver": "sqlite", "database": "file:memdb?mode=memory" }),
         ] {
-            let err = journal_of(entry.clone(), ":memory:-journal").unwrap_err();
+            let err = journal_of(entry.clone(), "memdb-journal").unwrap_err();
             assert!(err.contains("requires a file-backed"), "{entry}: {err}");
+        }
+    }
+
+    /// Sqlite reads these in another way than they are written, so no value of
+    /// `journal` is right for them.
+    #[test]
+    fn a_journal_needs_a_plain_path() {
+        for entry in [
+            json!({ "url": "sqlite:file:./x.db?mode=rwc" }),
+            json!({ "url": "sqlite:file:./my%20app.db" }),
+            json!({ "url": "sqlite:file:memdb?mode=%6demory" }),
+            json!({ "url": "sqlite:./x.db?mode=rwc" }),
+            json!({ "url": "SQLite:./x.db" }),
+            json!({ "driver": "sqlite", "database": "FILE:x.db" }),
+        ] {
+            for journal in ["x.db-journal", "my app.db-journal", "my%20app.db-journal"] {
+                let err = journal_of(entry.clone(), journal).unwrap_err();
+                assert!(err.contains("needs a plain path"), "{entry}: {err}");
+            }
+        }
+    }
+
+    /// A seed file with an entry that is not valid is refused whole, whatever
+    /// the error is.
+    #[test]
+    fn a_seed_with_an_invalid_entry_is_refused() {
+        for bad in [
+            "{ url: 'sqlite:b.db', ssh: { host: h, user: u, password: p } }",
+            "{ driver: sqlite, database: b.db, host: h }",
+            "{ url: 'sqlite::memory:', capture: native }",
+            "{ url: 'sqlite:b.db', journal: a.db-journal }",
+        ] {
+            let yaml = format!("databases:\n  good: {{ url: 'sqlite:a.db' }}\n  bad: {bad}\n");
+            let err = WorkerConfig::from_yaml(&yaml).unwrap_err();
+            assert!(err.contains("`bad`"), "{bad}: {err}");
         }
     }
 

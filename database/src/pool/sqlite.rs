@@ -5,6 +5,7 @@ use crate::error::DbError;
 use crate::fx::SqliteFile;
 use crate::fx::SqliteJournal;
 use crate::fx::SqliteUrlFile;
+use crate::row_changes::sqlite_watch::is_locked;
 use iii_sdk::fx::{Fx, Read, Write};
 use r2d2::{Pool as R2Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
@@ -169,7 +170,7 @@ impl SqlitePool {
                 match first {
                     // Another program has the database: it is there again
                     // later, as for an entry with no journal.
-                    Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                    Err(e) if is_locked(&e) => {
                         locked = true;
                     }
                     first => first.map_err(|e| DbError::ConfigError {
@@ -598,7 +599,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     async fn sql(pool: &SqlitePool, sql: &'static str) -> rusqlite::Result<()> {
         let conn = pool.acquire().await.unwrap();
         tokio::task::spawn_blocking(move || conn.with(|c| c.execute_batch(sql)))

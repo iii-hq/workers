@@ -313,43 +313,35 @@ pub(crate) struct WatchStart {
 
 /// Opens the watcher's connection on `path`, creates the changelog when it
 /// is missing, and reads where the watcher starts. Skips history: only
-/// changes committed after it returns are announced. `None` (logged) when
-/// the database cannot be opened. `journal`: the entry has one, see
-/// [`keep_journal`].
-pub(crate) fn open_watch(db_name: &str, path: &Path, journal: bool) -> Option<WatchStart> {
-    let conn = match Connection::open(path)
+/// changes committed after it returns are announced. `journal`: the entry has
+/// one, see [`keep_journal`].
+pub(crate) fn open_watch(path: &Path, journal: bool) -> rusqlite::Result<WatchStart> {
+    let conn = Connection::open(path)
         .fx::<Read<SqliteFile>>()
         .fx::<Read<SqliteUrlFile>>()
-        .fx::<Read<SqliteJournal>>()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not open database");
-            return None;
-        }
-    };
+        .fx::<Read<SqliteJournal>>()?;
     let _ = conn.busy_timeout(Duration::from_secs(5));
-    if journal && let Err(e) = keep_journal(&conn) {
-        tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not keep the journal file");
-        return None;
+    if journal {
+        keep_journal(&conn)?;
     }
     // The changelog may not exist yet (no observer added yet); create
     // it here too so MAX(id) and data_version have something to run against.
-    if let Err(e) = ensure_changelog(&conn)
+    ensure_changelog(&conn)
         .fx::<Write<SqliteFile>>()
         .fx::<Write<SqliteUrlFile>>()
-        .fx::<Write<SqliteJournal>>()
-    {
-        tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not ensure changelog");
-        return None;
-    }
+        .fx::<Write<SqliteJournal>>()?;
     let cursor = head(&conn, 0).unwrap_or(0);
     let data_version = pragma_data_version(&conn).unwrap_or(0);
-    Some(WatchStart {
+    Ok(WatchStart {
         conn,
         cursor,
         data_version,
     })
+}
+
+/// Another program holds the database: it is free later.
+pub(crate) fn is_locked(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
 }
 
 /// [`open_watch`], then [`watch`] on this thread.
@@ -363,7 +355,7 @@ fn run_watcher(
     observed: impl Fn() -> bool,
     on_event: impl FnMut(RowChangedEvent) -> bool,
 ) {
-    if let Some(start) = open_watch(db_name, path, false) {
+    if let Ok(start) = open_watch(path, false) {
         watch(
             db_name, path, start, stop, wake_tx, wake_rx, observed, on_event,
         );
@@ -885,7 +877,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (name, journal) in [("plain", false), ("kept", true)] {
             let path = dir.path().join(format!("{name}.db"));
-            let _start = open_watch(name, &path, journal).unwrap();
+            let _start = open_watch(&path, journal).unwrap();
             let left = dir.path().join(format!("{name}.db-journal"));
             assert_eq!(left.exists(), journal, "{name}");
         }
@@ -909,7 +901,7 @@ mod tests {
             .execute_batch("INSERT INTO items (n) VALUES (1)")
             .unwrap();
 
-        let start = open_watch("primary", &db_path, false).unwrap();
+        let start = open_watch(&db_path, false).unwrap();
         external
             .execute_batch("INSERT INTO items (n) VALUES (2)")
             .unwrap();
@@ -1039,7 +1031,7 @@ mod tests {
         external
             .execute_batch(&install_sql("items", &["id".into()]).unwrap())
             .unwrap();
-        let start = open_watch("primary", &db_path, false).unwrap();
+        let start = open_watch(&db_path, false).unwrap();
         // Unobserved: this write wakes the first pass and is skipped.
         external
             .execute_batch("INSERT INTO items (n) VALUES (1)")

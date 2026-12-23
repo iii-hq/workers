@@ -55,6 +55,8 @@ This is seeded into the `configuration` worker on first register and used as a r
 
 Pass `--config <path>` to supply a YAML seed file. When present, the whole value is passed as `initial_value` on `configuration::register` (overriding the built-in default for first-time registration). See [`config.yaml.example`](config.yaml.example).
 
+One invalid entry refuses the whole seed file, whatever its error is: the worker logs it, and uses the stored configuration or the built-in default. In the stored configuration, an invalid entry stops only its own connection.
+
 Engine-managed deployments can inline config under the worker entry; the engine delivers it via `--config` as before.
 
 ### Value shape
@@ -134,7 +136,7 @@ containers:
 
 - Keep the name `primary` for one connection. The worker stores a default connection with this name at its first start, and the next sealed start is refused with `FX_SEAL_NOT_COMPILED` when `config_override` has no `primary`. If your database has another name, add `primary: { url: "sqlite::memory:" }`. Do not use `primary: null`: the worker does not start with it.
 - Without `journal`, a read passes in a sealed run, and each write fails with `unable to open database file`.
-- `journal` must be the path of the database plus `-journal`. For another value, the connection gets no pool, and its error gives the correct value. The key is also refused for a Postgres or MySQL entry and for a database in memory: they have no journal.
+- `journal` must be the path of the database plus `-journal`. For another value, the connection gets no pool, and its error gives the correct value. The key is also refused for a Postgres or MySQL entry and for a database in memory: they have no journal. Write the database as a plain path: with `journal`, a `file:` URL and a path with `?` are refused.
 - The two files must be in the folder of the compose file. The file of the database must exist before the sealed start. An empty file is sufficient. Compose makes a missing journal. A Compose without this rule refuses the start and names the file: then make an empty file with that name.
 - With `journal`, the worker keeps the journal file between writes (`PRAGMA journal_mode = PERSIST`) and does not delete it, also with no seal. For this it reads the database when it connects. So a file that is not a SQLite database is an error at the start, and not at the first call. When another program holds the database at the start, the worker connects later.
 - With `journal`, a call cannot set `PRAGMA journal_mode`: it fails with `not authorized`, also with no seal. Another mode would stay on the connection and stop the later writes. Without the key a call can set it.
