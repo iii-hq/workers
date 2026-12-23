@@ -319,7 +319,7 @@ describe('taking one away', () => {
     await pick(KEY, 'shop-prod')
     await host.press('away')
     expect(read(host, 'away-says')).toEqual([
-      'stock reads it and can’t start without it. What serves goes on as it is until app restarts or the next deploy. ' +
+      'Without it stock can’t start. What serves goes on as it is until app restarts or the next deploy. ' +
         'The next deploy waits until it has one again. #214 is the last version that has it. ' +
         'Nobody can read it, so nobody can bring it back: it has to be given again.',
     ])
