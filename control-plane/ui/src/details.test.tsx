@@ -110,6 +110,25 @@ it('the number of Messages is of the project on screen', async () => {
   expect(box.textContent).toContain('Messages 2.')
 })
 
+it('what the list shows never changes what waits for the person (D-110)', async () => {
+  const waits = (id: string, kind: string, activity_kind: string) => ({ id, kind, activity_kind, activity_id: null, activity_label: id, project_id: null, source: 's', severity: 'warning', title: id, description: null, actions: [], state: 'open', created_at: 1, waits: true })
+  const row = { itemId: 'm', threadId: 't', who: 'Ana', channel: 'slack', where: '', firstLine: 'Is it live?', project: { id: 'p', name: 'p' }, at: 1, count: 1, risk: null } as MessageRowModel
+  const props = {
+    snapshot: { active: [], completed: [], attention: [waits('a', 'approval', 'agent.session'), waits('b', 'action_required', 'terminal.agent')], openAttention: 3, projects: [], status: {}, at: 1 },
+    summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: { projectName: () => null }, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
+    started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: { projects: [] }, messageRows: [row], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
+  } as unknown as WorkViewProps
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const seen: Record<string, unknown> = {}
+  for (const show_ of ['all', 'messages', 'schedules'] as const) {
+    await show(<WorkView {...props} filters={{ ...NO_FILTERS, show: show_ }} />)
+    const panel = box.querySelector('section[aria-label="Needs you"]')
+    seen[show_] = [panel?.querySelector('.cp-wk-needs-n')?.textContent, panel?.textContent?.includes('waits for you in the terminal'), panel?.textContent?.includes('more'), panel?.textContent?.includes('Ana')]
+  }
+  // The message is in the list right below when that is what the list shows.
+  expect(seen).toEqual({ all: ['3', true, false, true], messages: ['3', true, false, false], schedules: ['3', true, false, true] })
+})
+
 it('WhatsApp is a message, on the avatar as everywhere else', () => {
   expect(CHANNEL_ICON.whatsapp).toBe(MessageCircle)
 })

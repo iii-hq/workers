@@ -15,7 +15,7 @@ import { cloudView } from './cloud-line'
 import { type CloudHandlers, CloudRow } from './cloud-row'
 import { FilterBar } from './filters'
 import { machineCores } from './cores'
-import { countLine, countsOf, holds, startedAsks } from './first'
+import { countLine, countsOf, startedAsks } from './first'
 import { Counts, StripSkeleton } from './first-view'
 import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
 import { type GroupBy, type MessageRowModel, splitMessages } from './model-messages'
@@ -335,8 +335,8 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const here = project ? attention.filter((i) => i.project_id === project) : attention
   const startedAt = useMemo(() => startedAsks(started.items, attention, all), [started.items, attention, all])
   const above = new Set([...startedAt.values()].map((e) => e.item.id))
-  // Messages and Schedules take the screen, but not from an agent stopped until the person answers.
-  const asked = here.filter((i) => !above.has(i.id) && (!lens || holds(i)))
+  // What waits for the person is the same under any Show; only the messages are not said twice, right over their own list.
+  const asked = here.filter((i) => !above.has(i.id))
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
@@ -346,10 +346,10 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       {beside !== 'preview' && (
         <NeedsYouPanel
           items={asked}
-          messages={lens ? [] : messagesHere}
+          messages={messagesOnly ? [] : messagesHere}
           known={all}
-          total={lens ? asked.length : project ? (summary ? counts.wait : here.filter((i) => i.waits).length) : snapshot.openAttention}
-          above={lens ? 0 : here.filter((i) => above.has(i.id)).length}
+          total={project ? (summary ? counts.wait : here.filter((i) => i.waits).length) : snapshot.openAttention}
+          above={here.filter((i) => above.has(i.id)).length + (messagesOnly ? messagesHere.length : 0)}
           handlers={full}
           messageHandlers={msg}
           narrow={narrow}
