@@ -167,6 +167,14 @@ describe('every widget', () => {
     // What has no room is counted, never cut without a word.
     expect(tagged(host, 'lane:', 'home-everyone')).toHaveLength(8)
     expect(said('everyone').at(-1)).toBe('81 more')
+    host.dispose()
+    for (const [i, id] of cloud.projects
+      .slice(4)
+      .flatMap((p) => p.envs.map((e) => e.id))
+      .entries())
+      cloud.deployments[id][0].created_at = iso(at(-2) + i * MINUTE)
+    await home('week', 'L', {}, whole(cloud))
+    expect(read(host, 'week-text')[0]).toMatch(/ Of a day, the newest \d+ are drawn\.$/)
   })
 
   it('all of them on Home ask for a thing once, and fewer than ten a minute', async () => {

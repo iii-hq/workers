@@ -119,16 +119,52 @@ export function weekOf(all: readonly { env: Env; sent: readonly Sent[] }[]): Wee
   }
 }
 
-/** How far from the left each bar stands: at its time, or beside the one before it where that place is taken. */
-export function laid(
-  ats: readonly number[],
-  span: { from: number; to: number },
-  width: number,
-  each: number,
-): number[] {
-  const end = width - each
-  const xs = ats.map((at) => Math.round(((at - span.from) / (span.to - span.from)) * end))
-  for (let i = 0; i < xs.length; i++) xs[i] = Math.max(xs[i], i ? xs[i - 1] + each : 0)
-  for (let i = xs.length - 1; i >= 0; i--) xs[i] = Math.min(xs[i], i === xs.length - 1 ? end : xs[i + 1] - each)
-  return xs
+/**
+ * How tall each stands, of one: by how long it took. One that waited for hours stands as tall as three usual ones, or
+ * nobody would see the others; one that isn't over, as a usual one.
+ */
+export function tallOf(bars: readonly Bar[]): number[] {
+  const known = bars.flatMap((b) => (b.sent.took === null ? [] : [Math.max(0, b.sent.took)])).sort((a, b) => a - b)
+  const usual = known[known.length >> 1] || 1
+  const most = Math.max(1, Math.min(known[known.length - 1] ?? 1, 3 * usual))
+  return bars.map((b) => Math.min(1, Math.max(0, b.sent.took ?? usual) / most))
+}
+
+/** As many of a day as have room, side by side. */
+export interface Laid {
+  /** Of each bar that is drawn: which one it is, and how far from the left it stands. */
+  at: { i: number; x: number }[]
+  /** The room of each, with the gap after it. */
+  each: number
+  /** A day had more than so many, and shows its newest; null: all of them are drawn. */
+  cut: number | null
+}
+/** The narrowest and the widest a bar is, with its gap. */
+const [NARROW, WIDE] = [4, 10]
+/**
+ * Each bar at its time, or beside the one before it where that place is taken, and never out of its own twenty-four hours: a busy
+ * day gives way before it says that something happened on another. `ats`: the oldest first.
+ */
+export function laid(ats: readonly number[], span: { from: number; to: number }, width: number): Laid {
+  const days = Math.max(1, Math.round((span.to - span.from) / DAY))
+  const wide = width / days
+  const of: number[][] = Array.from({ length: days }, () => [])
+  ats.forEach((at, i) => {
+    of[Math.max(0, Math.min(days - 1, Math.floor(((at - span.from) / (span.to - span.from)) * days)))].push(i)
+  })
+  const most = Math.max(1, ...of.map((d) => d.length))
+  const each = Math.max(NARROW, Math.min(WIDE, Math.floor(wide / most)))
+  const room = Math.max(1, Math.floor(wide / each))
+  return {
+    each,
+    cut: most > room ? room : null,
+    at: of.flatMap((all, day) => {
+      const shown = all.slice(-room)
+      const [first, end] = [day * wide, (day + 1) * wide - each]
+      const xs = shown.map((i) => ((ats[i] - span.from) / (span.to - span.from)) * width)
+      for (let i = 0; i < xs.length; i++) xs[i] = Math.max(xs[i], i ? xs[i - 1] + each : first)
+      for (let i = xs.length - 1; i >= 0; i--) xs[i] = Math.min(xs[i], i === xs.length - 1 ? end : xs[i + 1] - each)
+      return shown.map((i, n) => ({ i, x: Math.round(xs[n]) }))
+    }),
+  }
 }

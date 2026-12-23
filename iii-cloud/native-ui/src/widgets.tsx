@@ -44,7 +44,7 @@ import { iOf } from './model/release'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import type { Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
-import { type Bar, joined, laid, newestOf, type Sent, sentOf, WEEK, type WeekTold, weekOf } from './model/week'
+import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
 import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, type Seen, seenNow } from './model/widgets'
 import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
@@ -151,7 +151,7 @@ function Frame(props: {
     <Widget
       testTag={`home-${props.tag}`}
       title={props.title ?? (env()?.production ? env()?.project : env() && called(env() as Env))}
-      subtitle={props.aside}
+      subtitle={props.none && !env() ? undefined : props.aside}
       badge={way() === null ? props.badge : undefined}
       tone={way() === null ? props.tone : undefined}
       open={way() === null || way() === props.empty ? props.open : 'root'}
@@ -757,7 +757,6 @@ function RepeatsView() {
 
 // ── The week ────────────────────────────────────────────────────────────────
 
-const BAR = 7
 /** Every project's deployments of seven days, each at its time: the taller, the longer it took. */
 function WeekView() {
   const h = useHome()
@@ -792,38 +791,40 @@ function WeekView() {
     }
   })
   const silent = () => moved().filter((e) => read(e)?.error && !read(e)?.value)
-  const each = () => Math.max(4, Math.min(BAR + 3, Math.floor(h.box().w / Math.max(1, all().value?.bars.length ?? 1))))
-  /** The newest that have room; the words tell them all. */
-  const bars = createMemo(() => (all().value?.bars ?? []).slice(-Math.floor(h.box().w / each())))
-  const xs = () =>
+  const told = () => all().value?.bars ?? []
+  const place = createMemo(() =>
     laid(
-      bars().map((b) => b.sent.at),
+      told().map((b) => b.sent.at),
       { from: from(), to: now() },
       h.box().w,
-      each(),
-    )
+    ),
+  )
+  const wide = () => place().each - (place().each > 6 ? 3 : 1)
   const tall = () => Math.max(48, h.box().h - 92)
-  const longest = () => Math.max(1, ...bars().map((b) => b.sent.took ?? 0))
-  const usual = () => bars().filter((b) => b.sent.took)[0]?.sent.took ?? longest()
-  const height = (b: Bar) => Math.round(18 + ((b.sent.took ?? usual()) / longest()) * (tall() - 18))
+  const shares = createMemo(() => tallOf(told()))
+  const bars = createMemo(() =>
+    place().at.map(({ i, x }) => ({ ...told()[i], x, tall: Math.round(18 + shares()[i] * (tall() - 18)) })),
+  )
   return (
     <Frame tag="week" home={h} from={all()} open="root">
       <Text role="strong" maxLines={1} testTag="week-title">
         {all().value?.title}
       </Text>
       <Line lines={2} testTag="week-text">
-        {silent().length ? `Couldn’t read ${and(silent().map((e) => called(e)))}` : (all().value?.detail ?? '')}
+        {silent().length
+          ? `Couldn’t read ${and(silent().map((e) => called(e)))}`
+          : `${all().value?.detail ?? ''}${place().cut ? ` Of a day, the newest ${place().cut} are drawn.` : ''}`}
       </Line>
       <Fill />
       <Row width={-1} height={tall()} align="end" a11yLabel={all().value?.title}>
         {along(
           bars().flatMap((b, i) => [
-            <Spacer size={xs()[i] - (i ? xs()[i - 1] + each() - 3 : 0)} />,
+            <Spacer size={b.x - (i ? bars()[i - 1].x + wide() : 0)} />,
             <Boxes
               color={b.went === 'failed' ? 'red' : (hue()(b.env.projectId) as InkColor)}
-              width={each() - 3}
-              height={height(b)}
-              of={iOf(b.went, each() - 3, height(b))}
+              width={wide()}
+              height={b.tall}
+              of={iOf(b.went, wide(), b.tall)}
             />,
           ]),
         )}
