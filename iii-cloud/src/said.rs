@@ -1737,8 +1737,9 @@ impl<'a> Reader<'a> {
     }
 
     /// How many lines there are, by iii cloud's own count. It tells it to a person's sign-in, not to an
-    /// API key. (Its histogram leaves out the beginning of the window.) It goes through all of them for that, three
-    /// times: so what was counted isn't again.
+    /// API key. It goes through all of them for that, twice, and through the errors once more: so what was counted
+    /// isn't again. Its histogram goes through them once, but its bars begin at multiples of their length: it leaves
+    /// out up to a 24th of the window at the beginning, and counts as much after the end.
     async fn total(&self, window: Window, level: Option<LogLevel>) -> Option<u64> {
         let asked = format!("{} {level:?} {:?}", self.place.environment, self.query);
         let known = {

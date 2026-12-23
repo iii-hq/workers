@@ -1888,8 +1888,9 @@ impl Respond for Busy {
             let lines = at.div_euclid(step) - (asked.since - 1).div_euclid(step);
             let mut scans = self.scans.lock().unwrap();
             scans.counts += 1;
-            // Two histograms and the last errors, each through all of it.
-            scans.count_lines += 3 * lines;
+            // By level and by deployment, each through all of it; and when each worker's last error was, through the
+            // errors alone: four of ten lines that say something went wrong.
+            scans.count_lines += 2 * lines + lines / 250;
             return ResponseTemplate::new(200)
                 .set_delay(self.delay)
                 .set_body_json(json!({"total": lines}));
@@ -2137,7 +2138,8 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
     // An hour later: only that hour, and as much of the time before the version. A word that waited is looked for.
     let (later, scans, through) = open(now + HOUR).await;
     assert!(through <= 3.2, "{through}");
-    assert_eq!(scans.count_lines, 3 * 200 * 3_600);
+    let hour = 200 * 3_600;
+    assert_eq!(scans.count_lines, 2 * hour + hour / 250);
     assert_eq!(later.total, Some(200 * 3_600 * (hours as u64 + 1)));
     assert_eq!((later.crashes_until.as_ref(), later.whole), (None, part));
     assert_eq!(state(&later, "KeyError: 'box'"), (SaidState::New, 1));
