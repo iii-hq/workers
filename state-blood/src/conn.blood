@@ -97,6 +97,23 @@ pub fn Conn.send_text(mut c: Conn, text: str, frame_ms: u64)
     c.send_parts(text, frame_ms)?
 }
 
+/// The same for several texts, in one write. After a failure nobody knows which ones the engine has.
+pub fn Conn.send_texts(mut c: Conn, texts: [str], frame_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    c.must_be_open()?
+    let frames = std.bytes.Bytes.new()
+    for text in texts {
+        loop (from: u64 = 0) {
+            let end = put_frame(mut frames, text, from, c.mask()?)
+            if end == text.len() { break }
+            continue(end)
+        }
+    }
+    c.write(frames.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
+}
+
 pub fn Conn.send_ping(mut c: Conn, frame_ms: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { ConnError }

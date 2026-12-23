@@ -38,6 +38,11 @@ pub linear struct Session {
     /// What the engine called this worker, to take over from the lost connection.
     priv worker_id: Option<str>
     priv reattach_token: Option<str>
+    /// The replies that go out together, soon, and their length. They stay here until the write has ended.
+    priv group: Vec<str>
+    priv group_len: u64
+    /// The group that went out last. The connection may have ended before, and a write does not always see that.
+    priv sent: Vec<str>
     /// The messages that did not go out, for the next connection.
     priv unsent: std.VecDeque<str>
     /// The calls of emit that did not go out: the function, and the message.
@@ -67,6 +72,10 @@ priv const CONNECT_TIMEOUT_MS: u64 = 10_000
 /// For each frame, not for the whole message.
 priv const SEND_TIMEOUT_MS: u64 = 60_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
+/// Replies that are longer, in bytes, go out alone.
+priv const SMALL_MAX: u64 = 16_384
+/// A group of this length does not wait for more replies.
+priv const GROUP_MAX: u64 = 49_152
 /// How much of the reason why a message is broken goes to the log, in bytes.
 priv const WHY_MAX: u64 = 80
 
@@ -78,6 +87,9 @@ pub fn Session.new(move cfg: Config) -> Session {
         link: .None,
         worker_id: .None,
         reattach_token: .None,
+        group: [],
+        group_len: 0,
+        sent: [],
         unsent: std.VecDeque.new(),
         held: std.VecDeque.new(),
         early: std.VecDeque.new(),
@@ -147,6 +159,34 @@ pub fn Session.enqueue(mut s: Session, move text: str)
     s.unsent.push_back(move text)
 }
 
+/// Sends a reply, together with the next ones while more messages are here already. If it does not go out, it
+/// waits as in enqueue. Nothing else goes out before it.
+pub fn Session.reply(mut s: Session, move text: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    if text.len() > SMALL_MAX { return s.enqueue(move text) }
+    s.group_len += text.len()
+    s.group.push(move text)
+    if !s.has_more() || s.group_len >= GROUP_MAX { s.flush() }
+}
+
+/// Sends the replies that wait for more of them. If the write fails, or the connection ends before the next group,
+/// all of them go out on the next connection. The engine ignores a reply that it has.
+pub fn Session.flush(mut s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if s.group.is_empty() { return }
+    let group = std.mem.take(mut s.group)
+    s.group_len = 0
+    if s.link.take() is .Some(link) {
+        let sent = (try link.conn.send_texts(group, SEND_TIMEOUT_MS)) is .Ok(_)
+        s.keep(move link)
+        if sent {
+            s.sent = move group
+            return
+        }
+    }
+    for text in move group { s.unsent.push_back(text) }
+}
+
 /// Calls one of our own functions for who observes it, without an answer. What does not go out waits until
 /// the engine has taken the function on the next connection: before that nobody observes it. from is the
 /// call that makes this one.
@@ -202,6 +242,7 @@ pub fn Session.v2(s: Session) -> bool { s.v2 }
 pub fn Session.ns(s: Session) -> Option<str> { s.cfg.ns.clone() }
 
 pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    s.flush()
     let Session { link, .. } = move s
     if move link is .Some(l) { l.close() }
 }
@@ -265,15 +306,23 @@ priv fn Session.receive(mut s: Session, deadline: u64) -> Event
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     loop {
+        // The replies must not wait with us.
+        if !(s.link is .Some(l) && l.conn.has_more()) { s.flush() }
         let .Some(link) = s.link.take() else { return Event.Lost { why: "not connected" } }
-        match move (try link.next_text(deadline)) {
-            .Ok(text) => {
+        match move (try link.hear(deadline)) {
+            .Ok(heard) => {
                 s.keep(move link)
-                if text is .None { return Event.Idle }
-                if s.act_on(text ?? "") is .Some(event) { return event }
+                match move heard {
+                    .Text(text) => { if s.act_on(text) is .Some(event) { return event } },
+                    .Other => {},
+                    .Nothing => return Event.Idle,
+                }
             },
             .Err(e) => {
                 link.close()
+                // The connection can end with replies in the group: its end was read with the last calls.
+                s.flush()
+                while (try s.sent.pop()) is .Ok(text) { s.unsent.push_front(text) }
                 return Event.Lost { why: e.why }
             },
         }
@@ -372,6 +421,7 @@ priv fn Session.keep(mut s: Session, move link: Link) needs { std.sys.Net, std.s
 /// false when the text did not go out whole. Then nothing else can, and receive says why after what
 /// the engine sent before.
 priv fn Session.send(mut s: Session, text: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    s.flush()
     let .Some(link) = s.link.take() else { return false }
     let sent = (try link.conn.send_text(text, SEND_TIMEOUT_MS)) is .Ok(_)
     s.keep(move link)
@@ -386,22 +436,23 @@ priv fn fits(text: str) -> bool needs { std.sys.Stdio } {
     false
 }
 
-/// The next text, or .None when the deadline comes first.
-priv fn Link.next_text(mut l: Link, deadline: u64) -> Option<str>
+/// What came. Nothing: the deadline came first. Other: a ping, say, which needs no action here.
+priv enum Heard { Text { text: str }, Other, Nothing }
+
+/// Waits once at most, and only when has_more is false.
+priv fn Link.hear(mut l: Link, deadline: u64) -> Heard
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { state_blood.conn.ConnError }
 {
-    loop {
-        let .Some(event) = l.conn.next_event(deadline)? else {
-            l.keep_alive()?
-            return .None
-        }
-        l.heard = std.sys.Clock.now()
-        match move event {
-            .Message(.Text(text)) => return .Some(text),
-            .Closed(_) => fail state_blood.conn.ConnError { why: "the engine closed the connection" },
-            _ => {},
-        }
+    let .Some(event) = l.conn.next_event(deadline)? else {
+        l.keep_alive()?
+        return Heard.Nothing
+    }
+    l.heard = std.sys.Clock.now()
+    match move event {
+        .Message(.Text(text)) => Heard.Text { text: move text },
+        .Closed(_) => fail state_blood.conn.ConnError { why: "the engine closed the connection" },
+        _ => Heard.Other,
     }
 }
 

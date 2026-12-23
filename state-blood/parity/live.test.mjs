@@ -1952,3 +1952,97 @@ test('goes on saving while many calls wait', async () => {
     assert.ok(before < 20, before + ' replies came before the save')
   }, { dataDir, saveMs: 100 })
 })
+
+test('every caller gets an answer when the connection ends in a group of replies', async () => {
+  // After a normal end, one more write seems to work, and what it holds is gone. A reply can go out again, an event
+  // cannot.
+  for (const [end, observed] of [['terminate', false], ['reset', false], ['reset', true]]) {
+    await withFakeEngine(async (fake, first, worker) => {
+      invoke(first, 'before', 'state::set', { scope: 's', key: 'k', value: 'x'.repeat(2000) })
+      if (observed) first.send(observing('observeradded', 'on-changed', { observer: { id: 'o1' } }))
+      await replyTo(first, 'before')
+      // Small calls with small replies, and each tenth one leaves a mark. The engine reads no more, so one of the
+      // writes stops halfway.
+      first.ws.pause()
+      first.ws._socket.cork()
+      const total = 10_000
+      for (let i = 0; i < total; i++) {
+        if (i % 10) invoke(first, 'i' + i, 'state::get', { scope: 's', key: 'k' })
+        else invoke(first, 'i' + i, 'state::set', { scope: 'marks', key: 'm' + i, value: i })
+      }
+      first.ws._socket.uncork()
+      await sleep(500)
+      await idle(worker)
+      // The worker stands still while the engine reads all that did go out. So nothing is lost on the way.
+      worker.proc.kill('SIGSTOP')
+      first.ws.resume()
+      for (let seen = -1; seen !== (seen = first.messages.length); ) await sleep(500)
+      if (end === 'reset') first.ws._socket.resetAndDestroy()
+      else first.ws.terminate()
+      worker.proc.kill('SIGCONT')
+      const second = await fake.link(1)
+      if (observed) second.send(taken('on-changed', 'o1'))
+      invoke(second, 'marks', 'state::list_keys', { scope: 'marks' })
+      const { keys } = await replyTo(second, 'marks')
+      const last = Math.max(...keys.map((key) => Number(key.slice(1))))
+      const answered = [first, second].map((link) => new Set(link.replies().map(({ invocation_id }) => invocation_id)))
+      assert.ok(answered[1].size > 1 && last < total - 10, 'the connection did not end in the middle')
+      const missing = Array.from({ length: last + 1 }, (_, i) => 'i' + i).filter((id) => !answered.some((ids) => ids.has(id)))
+      assert.deepEqual(missing, [], end)
+      const events = [first, second].flatMap(({ messages }) => messages.filter(({ type, function_id }) => type === 'invokefunction' && function_id === 'state::on-changed'))
+      assert.deepEqual(events.map(({ data }) => data.key).sort(), observed ? keys.sort() : [])
+    })
+  }
+})
+
+test('a reply does not wait for a timer', () =>
+  withFakeEngine(async (_, link) => {
+    const times = []
+    for (let i = 0; i < 9; i++) {
+      // The worker reads both at once, and the ping has no reply that would take the first one along.
+      link.ws._socket.cork()
+      invoke(link, 'i' + i, 'state::get', { scope: 's', key: 'k' })
+      link.ws.pong()
+      const from = performance.now()
+      link.ws._socket.uncork()
+      while (link.replies().length === i) await sleep(1)
+      times.push(performance.now() - from)
+    }
+    const median = times.sort((a, b) => a - b)[4]
+    assert.ok(median < 100, median + ' ms')
+  }))
+
+test('answers after the reconnection what came with the end of a connection', () =>
+  withFakeEngine(async (fake, first) => {
+    const ids = Array.from({ length: 5 }, (_, i) => 'i' + i)
+    first.ws._socket.cork()
+    for (const id of ids) invoke(first, id, 'state::get', { scope: 's', key: 'k' })
+    first.ws.close()
+    first.ws._socket.uncork()
+    const second = await fake.link(1)
+    assert.deepEqual([first, second].map((link) => link.replies().map(({ invocation_id }) => invocation_id)), [[], ids])
+    // As all that did not go out: before the worker says what it is.
+    const types = second.messages.map(({ type }) => type)
+    assert.ok(types.lastIndexOf('invocationresult') < types.indexOf('invokefunction'), types.join())
+  }))
+
+test('events and other messages keep their place among the replies', () =>
+  withFakeEngine(async (_, link) => {
+    const from = link.messages.length
+    const set = (id) => invoke(link, id, 'state::set', { scope: 's', key: 'k', value: id })
+    // The worker reads all of it at once.
+    link.ws._socket.cork()
+    set('i0')
+    set('i1')
+    link.send({ type: 'ping' })
+    set('i2')
+    link.send(observing('observeradded', 'on-changed', { observer: { id: 'o1' } }))
+    set('i3')
+    set('i4')
+    link.ws._socket.uncork()
+    await replyTo(link, 'i4')
+    assert.deepEqual(link.messages.slice(from).map(({ type, invocation_id, data }) => [type, invocation_id ?? data?.new_value ?? ''].join(' ').trim()), [
+      'invocationresult i0', 'invocationresult i1', 'pong', 'invocationresult i2', 'observerack', 'invokefunction i3', 'invocationresult i3',
+      'invokefunction i4', 'invocationresult i4',
+    ])
+  }))

@@ -207,11 +207,13 @@ priv fn serve(
 ) -> End
     needs { std.sys.Host, http.HostLookup }
 {
-    defer session.Session.close(move link)
-    loop {
-        if talk(mut w, mut link, asked, writer, found) is .Some(end) { return end }
-        if !connect(mut w, mut link, asked, writer) { return End.Stopped }
+    let end = loop {
+        if talk(mut w, mut link, asked, writer, found) is .Some(end) { break end }
+        if !connect(mut w, mut link, asked, writer) { break End.Stopped }
     }
+    // Not with defer: there the waits would not end when the scope is cancelled.
+    session.Session.close(move link)
+    end
 }
 
 /// Tries until it connects. false when it is asked to stop first.
@@ -268,6 +270,8 @@ priv fn talk(
         if asked.is_set() { return .Some(End.Stopped) }
         // Not for each message that was read with others. But a save must not wait for all of them.
         if !link.has_more() || std.sys.Clock.now() >= due {
+            // To copy a large scope takes long.
+            link.flush()
             save(mut w, mut link, writer)
             give_up(mut w, mut link)
             reload_again(mut w, mut link)
@@ -281,7 +285,11 @@ priv fn talk(
             .Call(invoke) => {
                 let (reply, change) = answer(mut w, mut invoke, link.v2())
                 if change is .Some(c) { link.emit(specs.ON_CHANGED, handlers.event(c), invoke) }
-                if reply is .Some(text) && invoke.invocation_id is .Some(_) { link.enqueue(text) }
+                if reply is .Some(text) && invoke.invocation_id is .Some(_) {
+                    // The write that meets the end of the connection can be lost. A group goes out again, but an
+                    // event must not. After a group it would more often be the event, so there are none with events.
+                    if w.watchers.any() { link.enqueue(text) } else { link.reply(text) }
+                }
             },
             .Answer { invocation_id, reply } => {
                 if w.calls.take(invocation_id) is .Some(why) { finish(mut w, mut link, move why, reply) }
