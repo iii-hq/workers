@@ -1,0 +1,217 @@
+/// The start of the worker: the manifest, the seed and what the engine and the disk say before it serves.
+namespace state_blood
+
+/// The release of the Rust worker that this one stands in for.
+priv const VERSION: str = "0.23.0"
+/// For one call to the configuration worker.
+priv const CALL_MS: u64 = 10_000
+priv const LIST_MS: u64 = 5_000
+priv const ATTEMPTS: u64 = 3
+/// Before the second attempt; before the third it is twice this.
+priv const RETRY_STEP_MS: u64 = 250
+
+/// Why the worker cannot start. code is there when the engine gave one.
+priv struct CannotStart { why: str, code: str = "" }
+
+/// The same as the Rust worker says, also its name there.
+priv fn manifest() -> str needs { std.sys.Env } {
+    let arch = if std.os.host_arch() is .Some(.Aarch64) { "aarch64" } else { "x86_64" }
+    let defaults = config.to_json(config.defaults()).encode()
+    let text = "{\"name\":\"iii-state\",\"version\":\"$VERSION\",\"description\":\"Key-value state with an observable change event (state::on-changed).\",\"default_config\":$defaults,\"supported_targets\":[\"$arch-unknown-linux-gnu\"]}"
+    std.json.format_pretty(text) ?? text
+}
+
+/// .None when it is not usable: the worker can start without it.
+priv fn read_seed(path: str) -> Option<config.Config> needs { std.sys.Fs, std.sys.Stdio } {
+    let why = try { return .Some(config.seed(std.sys.Fs.read_text(path)?)?) } catch {
+        config.BadConfig { why } => why.clone(),
+        std.sys.IoError { kind, .. } => "$kind",
+        std.Malformed { .. } => "not UTF-8",
+    }
+    note("failed to load --config seed; continuing without seed: $path: $why")
+    .None
+}
+
+/// The start, in the order of the Rust worker. The functions come later, when there is something to serve.
+priv fn boot(mut link: session.Session, url: str, seed: Option<config.Config>) -> Worker
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let id = trimmed("III_CONFIG_NAME") ?? "state"
+    try {
+        ensure_entry(mut link, id, seed ?? config.defaults())?
+        migrate_entry(mut link, id)?
+    } catch { e => fail CannotStart { why: "registering state configuration schema: ${e.why}" } }
+    let settings = try { read_entry(mut link, id)? } catch {
+        e => fail CannotStart { why: "loading state configuration: ${e.why}" },
+    }
+    refuse_builtin(mut link)?
+    let here = std.sys.Fs.resolve(".") ?? "."
+    let kv = try { config.kv(settings, std.sys.Env.var("III_COMPOSE_DIR"), here, home())? } catch {
+        e => fail CannotStart { why: e.why.clone() },
+    }
+    let loaded = open_dir(settings, kv)?
+    Worker {
+        url: url.clone(),
+        save_at: after(kv.save_ms),
+        kv: move kv,
+        events_enabled: settings.events_enabled ?? true,
+        max_value_bytes: settings.max_value_bytes,
+        store: store.Store.from_loaded(move loaded),
+        saver: saver.Saver.new(),
+    }
+}
+
+/// Creates the entry, or gives the one that is there the schema of this release. Its value stays.
+priv fn ensure_entry(mut link: session.Session, id: str, initial: config.Config)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let entry: str = "{\"id\":${std.json.encode(id)},\"name\":\"State\",\"description\":\"State store settings — storage adapter (kv/redis), the state::on-changed event gate, max value size, and file-store flush cadence.\",\"schema\":${config.SCHEMA},\"metadata\":{\"ui_form\":\"state\"}"
+    let seeded = canon.Json { text: "$entry,\"initial_value\":${config.to_json(initial).encode()}}" }
+    try {
+        let _ = ask(mut link, "configuration::ensure", seeded)?
+        return
+    } catch {
+        CannotStart { code, .. } if code == "function_not_found" => {},
+        _ => ?
+    }
+    note("engine lacks configuration::ensure; using non-atomic legacy initialization; upgrade to >=0.24.1 for concurrent-write safety")
+    let empty = true
+    if get_entry(mut link, id, true)? is .Some(got) {
+        let .Some(value) = got.get_view("value") else {
+            fail CannotStart { why: "configuration::get returned no `value` field" }
+        }
+        empty = value.is_null()
+    }
+    // With a value there, register must not get another one: it would replace it.
+    let request = if empty { move seeded } else { canon.Json { text: "$entry}" } }
+    let _ = ask(mut link, "configuration::register", request)?
+}
+
+/// Rewrites a value that an earlier release stored. The new schema would refuse to read it.
+priv fn migrate_entry(mut link: session.Session, id: str)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let .Some(got) = get_entry(mut link, id, true)? else { return }
+    let .Some(old) = got.get_view("value") else { return }
+    let (value, changed) = config.migrate(old.to_owned())
+    if !changed { return }
+    let request = canon.Json { text: "{\"id\":${std.json.encode(id)},\"value\":${value.encode()}}" }
+    try { let _ = ask(mut link, "configuration::set", request)? } catch {
+        e => fail CannotStart { why: "migrating the stored `$id` configuration entry: ${e.why}" },
+    }
+    note("stored configuration entry $id migrated: triggers_enabled is events_enabled")
+}
+
+priv fn read_entry(mut link: session.Session, id: str) -> config.Config
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    if get_entry(mut link, id, false)? is .Some(got) && got.get_view("value") is .Some(value) && !value.is_null() {
+        return try { config.from_json(value)? } catch { e => fail CannotStart { why: e.why.clone() } }
+    }
+    note("no $id configuration value stored; using built-in default")
+    config.defaults()
+}
+
+/// .None when the engine has no such entry. raw leaves the $${VAR} parts as they are.
+priv fn get_entry(mut link: session.Session, id: str, raw: bool) -> Option<std.json.Value>
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let more = if raw { ",\"raw\":true" } else { "" }
+    try { .Some(ask(mut link, "configuration::get", canon.Json { text: "{\"id\":${std.json.encode(id)}$more}" })?) } catch {
+        CannotStart { code, .. } if code == "NOT_FOUND" => .None,
+        _ => ?
+    }
+}
+
+/// The builtin state worker of the engine has the same functions.
+priv fn refuse_builtin(mut link: session.Session)
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let got = try { ask_once(mut link, "engine::workers::list", canon.Json { text: "{}" }, LIST_MS)? } catch {
+        e => fail CannotStart { why: "failed to query engine::workers::list: ${e.why}" },
+    }
+    let .Some(.List { items }) = got.get_view("workers") else { return }
+    for i in 0..items.len() {
+        for name in ["id", "name"] {
+            if items[i].get_view(name) is .Some(v) && v.as_str() == .Some("iii-state") {
+                fail CannotStart { why: "cannot start the state worker: the built-in iii-state worker is active and owns the state::* functions. Remove iii-state from the engine config (a config.yaml that doesn't list it won't run it), then start this worker. If the builtin used a file_based kv store, point this worker's adapter at the same file_path — the on-disk format is identical." }
+            }
+        }
+    }
+}
+
+/// Up to three calls. When the function or the entry does not exist, one is enough.
+priv fn ask(mut link: session.Session, function_id: str, data: canon.Json) -> std.json.Value
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    let last: str = ""
+    for attempt in 1..=ATTEMPTS {
+        try { return ask_once(mut link, function_id, data, CALL_MS)? } catch {
+            e => {
+                if e.code == "function_not_found" || e.code == "NOT_FOUND" || link.refused() { fail e }
+                last = e.why.clone()
+            },
+        }
+        if attempt < ATTEMPTS { std.sys.Clock.sleep(std.time.nanos(RETRY_STEP_MS * attempt * 1_000_000)) }
+    }
+    fail CannotStart { why: "$function_id failed after $ATTEMPTS attempts: $last" }
+}
+
+/// One call. A failure reads as in the Rust SDK.
+priv fn ask_once(mut link: session.Session, function_id: str, data: canon.Json, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Host, http.HostLookup }
+    fails { CannotStart }
+{
+    match link.call_and_wait(function_id, data, timeout_ms) {
+        .Ok(value) => value,
+        .Failed { code, message } => fail CannotStart { why: "remote error ($code): $message", code },
+        .TimedOut => fail CannotStart { why: "invocation timed out" },
+    }
+}
+
+/// What the folder has. Nothing with in_memory, which does not touch it.
+priv fn open_dir(settings: config.Config, kv: config.Kv) -> disk.Loaded
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { CannotStart }
+{
+    if kv.in_memory {
+        let blob = config.adapter_config(settings) ?? std.json.Value.Null
+        let method: str = "in_memory"
+        if blob.get_view("store_method") is .Some(v) { method = v.as_str() ?? method }
+        note(if method == "in_memory" {
+            "DO NOT USE IN_MEMORY STORE_METHOD IN PRODUCTION - DATA WILL BE LOST ON SHUTDOWN"
+        } else {
+            "unknown store_method $method, defaulting to in_memory"
+        })
+        return disk.Loaded { scopes: [], skipped: [] }
+    }
+    try { std.sys.Fs.make_dir_all(kv.dir)? } catch { e => note("cannot create ${kv.dir}: $e") }
+    let loaded = try { disk.load(kv.dir)? } catch {
+        e => fail CannotStart { why: "cannot read ${kv.dir}: $e" },
+    }
+    for file in loaded.skipped { note("skipped a file it cannot read: ${kv.dir}/$file") }
+    loaded
+}
+
+/// The value of a variable that is not blank.
+priv fn variable(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? return .None
+    if value.trim().len() == 0 { .None } else { .Some(value) }
+}
+
+priv fn trimmed(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = variable(name) ?? return .None
+    .Some(value.trim())
+}
+
+priv fn home() -> Option<str> needs { std.sys.Env } {
+    let first = std.sys.Env.var_non_empty("HOME")
+    if first is .Some(_) { first } else { std.sys.Env.var_non_empty("USERPROFILE") }
+}
