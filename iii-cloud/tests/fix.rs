@@ -34,6 +34,8 @@ struct Agent {
     result: Value,
     asks: Vec<Value>,
     said: Option<String>,
+    /// What the calls of the chat answered, in order.
+    results: Vec<Value>,
     stopped: bool,
     /// The worker cannot read the chat: what the test wrote of the hand-off stays.
     unread: bool,
@@ -277,6 +279,9 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             "role": "assistant", "content": [{"type": "text", "text": "Reading."}],
             "timestamp": a.quiet_since.unwrap_or_else(now_ms),
         }})];
+        for result in &a.results {
+            messages.push(json!({"entry_id": "r1", "message": result}));
+        }
         if let Some(said) = &a.said {
             messages.push(json!({"entry_id": "u1", "message": {
                 "role": "user", "content": [{"type": "text", "text": said}], "timestamp": now_ms() + 1,
@@ -1153,7 +1158,7 @@ async fn it_is_ready_with_a_change_that_passed_and_its_pull_request() {
     );
     let commit = w.passes(Some("fixed")).await;
     let fix = &w.fixes().await[0];
-    assert_eq!(fix.why.as_deref(), Some("no_pull_request"));
+    assert_eq!((fix.state, fix.why.as_deref()), (FixState::Asking, None));
 
     let h = w.h.ctx.store.read(|s| s.handoffs[0].clone());
     program(
@@ -1985,9 +1990,18 @@ impl World {
         self.commit()
     }
 
-    /// `iii-cloud::handoff::push` until its run passes, and what the last call answered.
+    /// `iii-cloud::handoff::push` as the brief says, until its run passes, and what the last call
+    /// answered.
     async fn sends_it(&self) -> HandoffPushed {
-        let request = self.request().await;
+        let pull_request = self.request().await.pull_request;
+        self.sends_it_with(pull_request).await
+    }
+
+    async fn sends_it_with(&self, pull_request: bool) -> HandoffPushed {
+        let request = HandoffPushRequest {
+            pull_request,
+            ..self.request().await
+        };
         self.push(request.clone()).await.unwrap();
         self.the_run_passed().await;
         self.push(request).await.unwrap()
@@ -2137,20 +2151,19 @@ async fn an_agent_that_ends_with_no_pull_request_gets_one_more_turn() {
 #[tokio::test]
 async fn it_is_told_once_and_a_pull_request_opened_in_the_chat_counts_as_well() {
     let w = fixing().await;
-    let mut request = {
-        w.write("worker-compose.yaml", APP);
-        w.request().await
-    };
-    // It passed here, and the agent asked for no pull request.
-    request.pull_request = false;
-    w.push(request).await.unwrap();
-    w.the_run_passed().await;
+    // It passed here, and its agent says nothing of the pull request.
+    w.write("worker-compose.yaml", APP);
+    w.sends_it_with(false).await;
+    let heard =
+        |s: &mut iii_cloud::store::State| s.handoffs[0].fix.as_mut().unwrap().said_no.take();
+    assert_eq!(w.h.ctx.store.update(heard), Some(SaidNo::PullRequest));
     let commit = w.commit();
     w.stops();
     w.sends(3).await;
     w.stops();
-    let lost = w.until("given up", |f| f.state == FixState::Failed).await;
-    assert_eq!(lost.why.as_deref(), Some("no_pull_request"));
+    // It is fixed and checked: that is no failure, and the person says what is next.
+    let waits = w.until("asking", |f| f.state == FixState::Asking).await;
+    assert_eq!((waits.why, waits.pull_url), (None, None));
     w.no_more_than(3).await;
 
     // Somebody writes in the chat, and its agent opens it with `gh`.
@@ -2161,6 +2174,133 @@ async fn it_is_told_once_and_a_pull_request_opened_in_the_chat_counts_as_well() 
     let fix = w.until("ready", |f| f.state == FixState::Ready).await;
     assert_eq!(fix.pull_request, Some(7));
     w.no_more_than(3).await;
+}
+
+#[tokio::test]
+async fn a_person_who_asks_for_no_pull_request_gets_none_until_they_ask_for_it() {
+    let w = fixing().await;
+    let step = w.brief().await.brief.next_step;
+    for said in [
+        "if the person asked for no pull request, in their message or in this chat, open none",
+        "send `pull_request: false`",
+        "the branch it is on, and that its pull request waits for them",
+    ] {
+        assert!(step.contains(said), "no {said:?} in {step}");
+    }
+
+    w.write("worker-compose.yaml", APP);
+    let done = w.sends_it_with(false).await;
+    let branch = w.handoff().branch;
+    assert!(
+        done.next.contains("open none") && done.next.contains(&branch),
+        "{}",
+        done.next
+    );
+    w.stops();
+    let waits = w.until("asking", |f| f.state == FixState::Asking).await;
+    assert_eq!((waits.why, waits.pull_url, waits.files), (None, None, 1));
+    // The agent is not told to open it, and the brief keeps the person's word.
+    w.no_more_than(2).await;
+    assert!(!w.asked_gh().contains("pr create"));
+    assert!(!w.request().await.pull_request);
+    let step = w.brief().await.brief.next_step;
+    assert!(
+        step.contains("The person asked for no pull request, so open none"),
+        "{step}"
+    );
+    assert!(!step.contains("and opens the pull request"), "{step}");
+
+    // What else is missing it still hears of: a commit that did not go.
+    w.agent.lock().unwrap().status = "running".into();
+    w.until("at work", |f| f.state == FixState::Working).await;
+    w.write("release.sh", "exit 0");
+    git(&w.worktree(), &["add", "release.sh"]);
+    git(&w.worktree(), &["commit", "-m", "One more"]);
+    w.stops();
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    assert!(
+        told.contains("Keep going until the check is ready"),
+        "{told}"
+    );
+    assert!(!told.contains("pull request"), "{told}");
+
+    // They ask for it in the chat.
+    let done = w.sends_it_with(true).await;
+    assert_eq!(done.pull_request.as_ref().unwrap().number, 7);
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+    w.stops();
+    w.until("ready", |f| f.state == FixState::Ready).await;
+    w.no_more_than(3).await;
+    assert!(w.request().await.pull_request);
+}
+
+const PUSH: &str = "iii-cloud::handoff::push";
+
+/// What the chat keeps of a call that the person, or a rule, denied.
+fn denied(by: &str, function: &str, args: Value) -> Value {
+    json!({
+        "role": "function_result", "function_call_id": "c1", "function_id": function, "is_error": true,
+        "content": [{"type": "text", "text": "Rejected."}], "timestamp": now_ms(),
+        "details": {"status": "denied", "denied_by": by, "function_id": function, "args_excerpt": args},
+    })
+}
+
+#[tokio::test]
+async fn after_a_denied_call_nobody_asks_the_agent_to_send_it() {
+    let w = fixing().await;
+    // Denied before anything was committed: the change is in the worktree only.
+    w.write("worker-compose.yaml", APP);
+    let call = denied("user", PUSH, json!({"pull_request": true}));
+    w.agent.lock().unwrap().results = vec![call.clone()];
+    w.stops();
+    let waits = w.until("asking", |f| f.state == FixState::Asking).await;
+    assert_eq!(waits.why, None);
+    w.no_more_than(2).await;
+
+    // They write, and the agent only answers: the denied call is far up in the chat, and still their word.
+    w.agent.lock().unwrap().status = "running".into();
+    w.until("at work", |f| f.state == FixState::Working).await;
+    w.agent.lock().unwrap().results = vec![];
+    w.stops();
+    w.until("asking", |f| f.state == FixState::Asking).await;
+    w.no_more_than(2).await;
+
+    // They approve it the next time.
+    w.agent.lock().unwrap().status = "running".into();
+    let done = w.sends_it_with(true).await;
+    assert_eq!(done.pull_request.as_ref().unwrap().number, 7);
+    let went = json!({"role": "function_result", "function_call_id": "c2", "function_id": PUSH,
+        "content": [], "timestamp": now_ms(), "details": {}});
+    w.agent.lock().unwrap().results = vec![call, went];
+    w.stops();
+    w.until("ready", |f| f.state == FixState::Ready).await;
+    w.no_more_than(2).await;
+}
+
+#[test]
+fn only_a_call_that_sends_a_fix_and_that_the_person_denied_is_their_word() {
+    let read = |results: &[Value]| {
+        let messages: Vec<Value> = results.iter().map(|r| json!({ "message": r })).collect();
+        iii_cloud::fix::denied_to_send(&messages, 0)
+    };
+    let shell = |command: &str| denied("user", "shell::exec", json!({ "command": command }));
+    let push = |by: &str| denied(by, PUSH, json!({}));
+    assert_eq!(read(&[]), None);
+    assert_eq!(read(&[push("user")]), Some(true));
+    assert_eq!(read(&[shell("gh pr create --fill")]), Some(true));
+    assert_eq!(read(&[shell("cd app && git push origin HEAD")]), Some(true));
+    let split = json!({"command": "gh", "args": ["pr", "create"]});
+    assert_eq!(read(&[denied("user", "shell::exec", split)]), Some(true));
+    assert_eq!(read(&[shell("npm test")]), None);
+    assert_eq!(read(&[push("permissions")]), Some(false));
+    assert_eq!(read(&[push("user"), shell("npm test")]), Some(true));
+    assert_eq!(read(&[push("user"), push("permissions")]), Some(false));
+    // Of an earlier fix of the same chat.
+    let earlier = [json!({ "message": push("user") })];
+    assert_eq!(
+        iii_cloud::fix::denied_to_send(&earlier, now_ms() + 1_000),
+        None
+    );
 }
 
 /// Between one look for the pull request and the next, the page still says there is none.

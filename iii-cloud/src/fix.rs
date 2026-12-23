@@ -157,6 +157,7 @@ async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<Hando
         pull: None,
         ready_in_turn: false,
         told_lacks: None,
+        said_no: None,
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -486,6 +487,7 @@ async fn join(
                 pull: None,
                 ready_in_turn: false,
                 told_lacks: None,
+                said_no: None,
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1225,8 +1227,42 @@ fn has_pull(ctx: &Ctx, handoff_id: &str, pull: FixPull, in_turn: bool) {
         {
             fix.pull = Some(pull);
             fix.ready_in_turn = in_turn;
+            fix.said_no = None;
         }
     });
+}
+
+/// What the person said no to, or `None` once they did not.
+pub(crate) fn hears(ctx: &Ctx, handoff_id: &str, said_no: Option<SaidNo>) {
+    ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == handoff_id);
+        if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
+            fix.said_no = said_no;
+        }
+    });
+}
+
+/// Whether the person denied the newest call of these messages that sends a fix or opens its pull
+/// request. `None`: there is no such call since `since_ms`.
+pub fn denied_to_send(messages: &[Value], since_ms: i64) -> Option<bool> {
+    let results = messages.iter().rev().filter_map(|m| m.get("message"));
+    results
+        .filter(|m| m["role"] == "function_result")
+        .filter(|m| m["timestamp"].as_i64().is_none_or(|at| at >= since_ms))
+        .find_map(|m| {
+            let details = &m["details"];
+            let denied = details["denied_by"] == "user";
+            let function = m["function_id"]
+                .as_str()
+                .or(details["function_id"].as_str());
+            // Only a denied call says here what it would have run.
+            let args = details["args_excerpt"].to_string();
+            let words: Vec<&str> = args.split(|c: char| !c.is_alphanumeric()).collect();
+            let runs = |command: &[&str]| command.iter().all(|word| words.contains(word));
+            let sends = function == Some(crate::functions::HANDOFF_PUSH_ID)
+                || denied && (runs(&["git", "push"]) || runs(&["gh", "pr", "create"]));
+            sends.then_some(denied)
+        })
 }
 
 /// The agent's own call opened it: whoever watches hears it now, not when the turn ends.
@@ -1264,9 +1300,10 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     let production = h.env.as_ref().is_none_or(|e| e.production);
     let unchanged = files_of(Path::new(&h.workspace_path), &check).await == Some(0);
     let opened = fix.pull.is_some_and(|p| p.commit == check.commit);
+    let opens = production && fix.said_no.is_none();
     let (code, what) = if unchanged {
         ("NOTHING_CHANGED", "Nothing is changed in the worktree.")
-    } else if production && !opened {
+    } else if opens && !opened {
         ("NO_PULL_REQUEST", "This fix has no pull request yet.")
     } else if check.plan.status == PlanStatus::NotPushed {
         ("NOT_PUSHED", "This fix is not on GitHub yet.")
@@ -1278,7 +1315,7 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     } else {
         return None;
     };
-    let then = match (unchanged, production) {
+    let then = match (unchanged, opens) {
         (true, _) => {
             "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is."
         }
@@ -1292,7 +1329,13 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     Some(Lacks {
         told: fix.told_lacks.as_ref() == Some(&check.commit),
         commit: check.commit,
-        line: (code.to_owned(), format!("{what} {then}")),
+        line: (
+            code.to_owned(),
+            match opens && !unchanged {
+                true => format!("{what} {then} {}", crate::handoff::THEIR_WORD),
+                false => format!("{what} {then}"),
+            },
+        ),
         unchanged,
     })
 }
@@ -1341,8 +1384,9 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             && let Some(n) = files_of(Path::new(&h.workspace_path), c).await
         {
             files = n;
-            // What passed is what is deployed already: the cause is not in the code.
-            if n == 0 {
+            // What passed is what is deployed already: the cause is not in the code. A denied call
+            // left the change in the worktree.
+            if n == 0 && fix.said_no != Some(SaidNo::Call) {
                 (state, why) = (FixState::Failed, Some("nothing_changed"));
             }
         }
@@ -1426,16 +1470,14 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         AgentPhase::Stalled => (FixState::Failed, Some("stalled")),
         // The person asked something instead: the fix goes on when they say so.
         AgentPhase::Done if agent.intent != Intent::Fix => (FixState::Asking, None),
-        AgentPhase::Done => {
-            let production = h.env.as_ref().is_none_or(|e| e.production);
-            match check {
-                Some(c) if c.ready => match production && !opened {
-                    true => (FixState::Failed, Some("no_pull_request")),
-                    false => (FixState::Ready, None),
-                },
-                _ => (FixState::Failed, Some("not_ready")),
-            }
-        }
+        AgentPhase::Done if opened => (FixState::Ready, None),
+        AgentPhase::Done if fix.said_no == Some(SaidNo::Call) => (FixState::Asking, None),
+        AgentPhase::Done => match check.is_some_and(|c| c.ready) {
+            // Fixed and checked: whether it gets a pull request is the person's to say.
+            true if h.env.as_ref().is_none_or(|e| e.production) => (FixState::Asking, None),
+            true => (FixState::Ready, None),
+            false => (FixState::Failed, Some("not_ready")),
+        },
     }
 }
 

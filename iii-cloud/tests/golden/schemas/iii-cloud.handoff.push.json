@@ -1,5 +1,5 @@
 {
-  "description": "Send your fix, in one call and instead of git and gh: commit the files it names in your worktree, push your fix branch, check and run that commit here and, on production with pull_request: true, open the pull request once the check is ready (an open one is updated by the push). The arguments but message come from `push` of iii-cloud::handoff::brief. It answers the check, the pull request and what to do next; when the check is not ready, fix it and call again: nothing is committed, sent or opened twice. Only your hand-off's own chat may call it. It refuses, with nothing committed or sent, when the arguments are not what would go, when a new file has a secret's name, and when the branch on GitHub has commits you don't have. It deploys nothing.",
+  "description": "Send your fix, in one call and instead of git and gh: commit the files it names in your worktree, push your fix branch, check and run that commit here and, on production with pull_request: true, open the pull request once the check is ready (an open one is updated by the push). With pull_request: false on production, you say that the person asked for none: the fix waits for them. The arguments but message come from `push` of iii-cloud::handoff::brief. It answers the check, the pull request and what to do next; when the check is not ready, fix it and call again: nothing is committed, sent or opened twice. Only your hand-off's own chat may call it. It refuses, with nothing committed or sent, when the arguments are not what would go, when a new file has a secret's name, and when the branch on GitHub has commits you don't have. It deploys nothing.",
   "function_id": "iii-cloud::handoff::push",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -34,8 +34,7 @@
         "type": "string"
       },
       "pull_request": {
-        "default": false,
-        "description": "Production only: open the pull request once the check is ready, or leave the open one, which the push updates.",
+        "description": "Production only: open the pull request once the check is ready, or leave the open one, which the push updates. False when the person asked for none, in their message or in the chat: the fix then waits for them.",
         "type": "boolean"
       },
       "repository": {
@@ -48,6 +47,7 @@
       "files",
       "handoff_id",
       "message",
+      "pull_request",
       "repository"
     ],
     "title": "HandoffPushRequest",

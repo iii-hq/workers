@@ -1387,6 +1387,19 @@ pub struct Fix {
     /// The commit whose agent was told what its fix still lacks.
     #[serde(default)]
     pub told_lacks: Option<String>,
+    /// What the person said no to, until they say otherwise.
+    #[serde(default)]
+    pub said_no: Option<SaidNo>,
+}
+
+/// What of sending a fix the person does not want. Their word comes before the worker's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SaidNo {
+    /// Its pull request: they asked for none, and the agent's call says so.
+    PullRequest,
+    /// The call that sends it or opens its pull request: they denied it.
+    Call,
 }
 
 /// The turn that only reads, before anything is changed.
@@ -1478,8 +1491,8 @@ pub struct HandoffPushRequest {
     /// line of the first one is its title.
     pub message: String,
     /// Production only: open the pull request once the check is ready, or leave the open one, which
-    /// the push updates.
-    #[serde(default)]
+    /// the push updates. False when the person asked for none, in their message or in the chat: the
+    /// fix then waits for them.
     pub pull_request: bool,
     /// Whether the cause was found, when that is no longer what the first turn said (as in
     /// `iii-cloud::check`).

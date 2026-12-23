@@ -2160,6 +2160,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let secrets = env_values(ctx);
     let mut current = agent.current.clone();
     let confirm_pending;
+    let denied;
     // A failed read judges nothing (a pending folder confirmation could hide in it). A harness without the
     // function can't be read at all: its chat is unsupported, not unreachable.
     let mut unsupported = false;
@@ -2192,6 +2193,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             obs.last_activity_ms = Some(ts);
         }
         confirm_pending = awaits_confirmation(&items);
+        denied = crate::fix::denied_to_send(&items, handoff.asked_at_ms - 2_000);
         for item in items.iter().rev() {
             let Some(message) = item.get("message") else {
                 continue;
@@ -2486,6 +2488,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
         } else if fixing(&handoff) {
+            // The person said no to sending the fix: what is next is theirs to say, and the agent
+            // hears nothing from here until they do.
+            let held_back = handoff.fix.as_ref().is_some_and(|fix| {
+                let before = fix.said_no == Some(SaidNo::Call);
+                let now = denied.unwrap_or(before);
+                if now != before {
+                    crate::fix::hears(ctx, id, now.then_some(SaidNo::Call));
+                }
+                now
+            });
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
@@ -2593,6 +2605,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 // Nothing to judge until it ends.
                 phase = AgentPhase::Working;
                 current = Some("the local run is going".to_string());
+            } else if held_back {
+                found_pull =
+                    crate::fix::note_pull(ctx, &handoff, &mut local.look_for_pull_at).await;
             } else if let Some((line, run)) = waiting {
                 // The first notice of a hand-off is information, outside the cap; later ones count.
                 let sent = send_continue(
@@ -3241,9 +3256,11 @@ async fn send_continue(
         return Continue::Spent;
     };
     // A fix with a target has nobody at its page to open the pull request.
-    let until = match handoff.fix.is_some() && handoff.env.as_ref().is_none_or(|e| e.production) {
+    let production = handoff.env.as_ref().is_none_or(|e| e.production);
+    let opens = handoff.fix.as_ref().is_some_and(|f| f.said_no.is_none());
+    let until = match opens && production {
         true => {
-            "Keep going until its pull request is open or you need the person: `next_step` of `iii-cloud::handoff::brief` says how."
+            "Keep going until its pull request is open, or its check is ready when the person asked for none, or you need them: `next_step` of `iii-cloud::handoff::brief` says how."
         }
         false => "Keep going until the check is ready or you need the person.",
     };
@@ -3614,14 +3631,22 @@ pub(crate) fn check_baseline(
     baseline
 }
 
-/// How a fix goes from the worktree to GitHub.
-fn way_out(pull_request: bool) -> String {
-    let opens = match pull_request {
+/// The person's word on the pull request comes before every text of this worker that asks for one.
+pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request, in their message or in this chat, open none, whatever `push` says: send `pull_request: false`, and end your turn by telling them what you did, the branch it is on, and that its pull request waits for them.";
+
+/// How a fix goes from the worktree to GitHub. `said_no`: the person asked for no pull request.
+fn way_out(production: bool, said_no: bool) -> String {
+    let opens = match production && !said_no {
         true => ", and opens the pull request once that is ready",
         false => "",
     };
+    let word = match (production, said_no) {
+        (false, _) => String::new(),
+        (true, false) => format!(" {THEIR_WORD}"),
+        (true, true) => " The person asked for no pull request, so open none: end your turn by telling them what you did, the branch it is on, and that its pull request waits for them. Only when they ask for it since, send `pull_request: true`.".to_string(),
+    };
     format!(
-        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`, instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again."
+        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`, instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{word}"
     )
 }
 
@@ -3722,7 +3747,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             },
         });
     let pushes_directly = env.is_some_and(|e| !e.production);
-    let way_out = way_out(!pushes_directly);
+    let said_no = h.fix.as_ref().and_then(|f| f.said_no);
+    let way_out = way_out(!pushes_directly, said_no == Some(SaidNo::PullRequest));
     let next_step = match h.kind {
         HandoffKind::Ready => format!("Fix the problems that are yours in the worktree. {way_out}"),
         HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. A variable that is not set is never yours: only the person sets variables, so say which one. {way_out}"),

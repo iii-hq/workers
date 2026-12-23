@@ -59,6 +59,9 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
 
     // The person may have stopped or paused it while git and iii cloud answered.
     own(ctx, &h.id, &callers)?;
+    // They approved this call: with no pull request, it says that they asked for none.
+    let none = env.production && !request.pull_request;
+    crate::fix::hears(ctx, &h.id, none.then_some(SaidNo::PullRequest));
     let committed = commit(ws, &changed, &request.message).await?;
     let commit = head(ws).await?;
     let sent = remote.as_deref() != Some(commit.as_str());
@@ -107,7 +110,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             Err(e) => done.error = Some(e.to_worker_error()),
         }
     }
-    done.next = next(&done, is_ready, request.pull_request, &env);
+    done.next = next(&done, is_ready, &h.branch, &env);
     Ok(done)
 }
 
@@ -117,6 +120,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
     let h = ctx
         .store
         .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())?;
+    let none = h.fix.as_ref().and_then(|f| f.said_no) == Some(SaidNo::PullRequest);
     if h.agent.intent != Intent::Fix {
         return None;
     }
@@ -129,7 +133,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
         repository: copy.repository,
         branch: h.branch,
         files: going.into_iter().collect(),
-        pull_request: copy.sel.env.production,
+        pull_request: copy.sel.env.production && !none,
     })
 }
 
@@ -565,7 +569,7 @@ async fn says(ws: &Path, base: &str, report: &str) -> Res<(String, String)> {
 }
 
 /// What the agent does with the answer.
-fn next(done: &HandoffPushed, ready: bool, wanted: bool, env: &EnvironmentInfo) -> String {
+fn next(done: &HandoffPushed, ready: bool, branch: &str, env: &EnvironmentInfo) -> String {
     let again = "call this again with `push` of a new `iii-cloud::handoff::brief`";
     let run = done.check.as_ref().and_then(|c| c.run.as_ref());
     if let Some(pull) = &done.pull_request {
@@ -580,11 +584,11 @@ fn next(done: &HandoffPushed, ready: bool, wanted: bool, env: &EnvironmentInfo) 
         );
     }
     if ready {
-        return match (env.production, wanted) {
-            (true, _) => format!(
-                "The check is ready, and no pull request was asked for. To open it, {again} and `pull_request: true`."
+        return match env.production {
+            true => format!(
+                "Done: the check is ready, and the person asked for no pull request, so open none. End your turn: tell them what you did, that it is on the branch {branch}, and that its pull request waits for them. Only when they ask for it, {again} and `pull_request: true`."
             ),
-            (false, _) => format!(
+            false => format!(
                 "Done: the check is ready. {} has no pull request: the checked commit is what gets deployed.",
                 env.name
             ),

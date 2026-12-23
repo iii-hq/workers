@@ -203,9 +203,14 @@ A second call finds the commit, the branch and the pull request of the first, an
 {push: true}` stays for work without a hand-off.
 
 A fix for production ends in a pull request. When the agent's turn ends without one, the worker tells it once, for that
-commit, what is missing and which call finishes it; only then does the fix count as failed (`no_pull_request`). An agent
-that changed nothing is asked once why. The fix is `ready` as soon as this call opens the pull request. One opened another
-way (`gh` in the chat, GitHub's page) counts too: it is looked for when the turn ends, and every ten seconds after that.
+commit, what is missing and which call finishes it. An agent that changed nothing is asked once why. The fix is `ready` as
+soon as this call opens the pull request. One opened another way (`gh` in the chat, GitHub's page) counts too: it is
+looked for when the turn ends, and every ten seconds after that.
+
+Your word comes first. Ask for no pull request, in your message or in the chat, and the agent sends the branch, opens
+none and tells you that it waits for you; deny the call that sends the fix, and the worker sends the agent no other
+message about it. The fix then waits for you (`asking`), as does any that passed its check and has no pull request: it is
+not a failure. Ask for the pull request in the chat and the agent opens it.
 
 ## Automatic mode
 
