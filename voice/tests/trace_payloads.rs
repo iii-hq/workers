@@ -144,6 +144,11 @@ impl Engine {
 
     /// Calls the worker as anybody on the bus does; the whole answer.
     async fn call(&self, number: u32, function_id: &str, data: Value) -> Value {
+        self.call_as(number, function_id, data, Value::Null).await
+    }
+
+    /// The same, with who the engine says that calls.
+    async fn call_as(&self, number: u32, function_id: &str, data: Value, caller: Value) -> Value {
         let id = format!("00000000-0000-4000-8000-{number:012}");
         self.to_worker
             .send(json!({
@@ -151,6 +156,7 @@ impl Engine {
                 "invocation_id": id,
                 "function_id": function_id,
                 "data": data,
+                "caller": caller,
             }))
             .unwrap();
         self.until(function_id, |engine| {
@@ -404,6 +410,27 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "{function_id}: {answer}"
         );
         answers.push(answer);
+    }
+    // The yes to a pipe is no yes to who hears the person.
+    let step = json!({ "worker_id": "c-fp", "worker_name": "fp" });
+    let choice = json!({ "for": "listening", "option": "off" });
+    let calls_of_a_step = [
+        ("voice::choices::set", choice.clone(), true),
+        ("voice::choices::check", choice.clone(), true),
+        ("voice::choices::remove", json!({ "option": "off" }), true),
+        (
+            "voice::voices::sample",
+            json!({ "option": "off", "voice": "any" }),
+            true,
+        ),
+        ("voice::choices::list", json!({}), false),
+    ];
+    for (number, (function_id, data, refused)) in (100..).zip(calls_of_a_step) {
+        let answer = engine
+            .call_as(number, function_id, data, step.clone())
+            .await;
+        let says = answer.to_string().contains("not supported as a step");
+        assert_eq!(says, refused, "{function_id}: {answer}");
     }
     let [.., spoken, doctor] = &answers[..] else {
         unreachable!()

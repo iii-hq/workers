@@ -761,10 +761,15 @@ them to an agent; the engine does not read that file by itself, and without its
 rules they wait for a yes too.
 
 A step of `fp::pipe` or `fp::batch` runs as `fp` and not as the agent, so a yes
-to the pipe would cover the choice as well. `fp` refuses `voice::choices::set`,
-`remove`, `check` and `voice::voices::sample` as steps in every version after
-0.4.15. Update it with this worker, and do not answer "Always allow" to
-`fp::batch` or `fp::pipe` of an older one.
+to the pipe would cover the choice as well. This worker refuses
+`voice::choices::set`, `remove`, `check` and `voice::voices::sample` as steps,
+whatever the version of `fp`. It goes by the connection the call came through
+and what that one has registered, not by a name, which a step can change, and
+asks the engine once for each connection and function. When the engine doesn't
+say within 5 seconds, the call does nothing and answers an error that says to try
+again. A step that comes over the mesh from another machine comes as the mesh:
+there only that machine's `fp` can refuse it, which it does in every version
+after 0.4.15.
 
 ## What the clean-up may change
 
