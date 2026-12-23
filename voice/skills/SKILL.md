@@ -19,7 +19,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
 - Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
-- In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
+- In a step of `fp::pipe` or `fp::batch`, settings and preset reads and writes, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
 - A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
@@ -40,12 +40,12 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone.
 - `voice::dictation::list` — open sessions.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for.
-- `voice::speak` — a matching preset can send text to a provider even with a local default. Use `local_only` to forbid provider calls.
+- `voice::speak` returns audio and its length in `duration_secs` when known. Pass `language` and optionally `preset`, or `voice` to bypass presets. Router voices and presets accept `speed` and `words: true` for word timings where available. A matching preset can send text to a provider even with a local default. Use `local_only` to forbid provider calls.
 - Agent access to speech settings and presets requires approval by default. Keep credentials in the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
-- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). With `download: true` give `size` too: the refusal without a download says it.
+- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first. With `download: true` give `size` too: the refusal without a download says it.
 - `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so it is for them to press: send the person to Voice's setup. Called by an agent it is refused, or waits for their yes.
 - `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
 - `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account: leave it to them, as with `check`.

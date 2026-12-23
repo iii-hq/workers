@@ -99,20 +99,15 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let id = entry_id(deployment);
-    let mut payload = json!({
-        "id": id,
-        "name": ENTRY_NAME,
-        "description": format!(
-            "Presets, language choices and dictation defaults of the Voice deployment \
-             `{deployment}`. Edit through Voice."
-        ),
-        "schema": schemars::schema_for!(SpeechEntry),
-    });
+    let mut payload = schema(&id, deployment);
     match stored_value(&mut call, &id).await? {
-        // The stored entry is authoritative. Older sources are not even read,
-        // so a broken leftover cannot stop the worker.
         Some(stored) => {
-            decode(stored).map_err(|e| format!("configuration `{id}`: {e}"))?;
+            if let Err(error) = decode(stored.clone()) {
+                if is_speech_record(&mut call, &id, &stored).await? {
+                    initialization::ensure_with(payload, call).await?;
+                }
+                return Err(format!("configuration `{id}`: {error}"));
+            }
         }
         None => {
             let speech = first_settings(deployment, seed, &mut call).await?;
@@ -120,6 +115,20 @@ where
         }
     }
     initialization::ensure_with(payload, call).await
+}
+
+// The engine forgets schemas on restart. Even a broken record needs its
+// schema back before configuration::set can repair it. Never seed a repair.
+fn schema(id: &str, deployment: &str) -> Value {
+    json!({
+        "id": id,
+        "name": ENTRY_NAME,
+        "description": format!(
+            "Presets, language choices and dictation defaults of the Voice deployment \
+             `{deployment}`. Edit through Voice."
+        ),
+        "schema": schemars::schema_for!(SpeechEntry),
+    })
 }
 
 /// What a new entry starts with: the entry of a preview build, else the
@@ -137,7 +146,13 @@ where
         && let Some(value) = stored_value(call, &preview).await?
     {
         if is_speech_record(call, &preview, &value).await? {
-            return decode(value).map_err(|e| format!("configuration `{preview}`: {e}"));
+            return match decode(value) {
+                Ok(record) => Ok(record),
+                Err(error) => {
+                    initialization::ensure_with(schema(&preview, deployment), call).await?;
+                    Err(format!("configuration `{preview}`: {error}"))
+                }
+            };
         }
         tracing::warn!(
             entry = %preview,
@@ -321,18 +336,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_invalid_stored_entry_is_refused_before_its_schema_changes() {
+    async fn only_a_broken_speech_record_gets_its_schema_back() {
         let id = entry_id("voice");
-        // The last value belongs to something other than Voice speech.
-        for stored in [dangling(), malformed(), json!({ "tts": {} })] {
+        for (name, stored, repair) in [
+            (ENTRY_NAME, dangling(), true),
+            (ENTRY_NAME, malformed(), true),
+            (ENTRY_NAME, json!({ "tts": {} }), false),
+            ("Voice", malformed(), false),
+        ] {
             let store = Store::with(&[
                 ("voice", "Voice", speech(1.5)),
-                (id.as_str(), ENTRY_NAME, stored.clone()),
+                (id.as_str(), name, stored.clone()),
             ]);
             let err = store.register("voice", None).await.unwrap_err();
             assert!(err.contains(&id), "{err}");
             assert_eq!(store.value(&id), stored);
-            assert!(store.ensured.borrow().is_empty());
+            let ensured = store.ensured.borrow();
+            assert_eq!(ensured.len(), usize::from(repair));
+            if repair {
+                assert_eq!(ensured[0]["id"], id);
+                assert!(ensured[0].get("initial_value").is_none());
+            }
         }
     }
 
@@ -351,7 +375,7 @@ mod tests {
             );
             assert!(!error.contains("private"));
             assert_eq!(store.value(id), broken);
-            assert!(store.ensured.borrow().is_empty());
+            assert_eq!(store.ensured.borrow().len(), usize::from(id != "voice"));
         }
     }
 
@@ -419,7 +443,11 @@ mod tests {
         ]);
         let err = store.register("voice", None).await.unwrap_err();
         assert!(err.contains("voice-speech"), "{err}");
-        assert!(store.ensured.borrow().is_empty());
+        assert_eq!(store.value("voice-speech"), dangling());
+        let ensured = store.ensured.borrow();
+        assert_eq!(ensured.len(), 1);
+        assert_eq!(ensured[0]["id"], "voice-speech");
+        assert!(ensured[0].get("initial_value").is_none());
     }
 
     /// `voice-speech` is a deployment here, even when it stores only `speech`.

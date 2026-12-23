@@ -8,23 +8,33 @@
 //! What a service answers when it fails becomes a [`Problem`]: its code picks
 //! the sentence, and its own words stay out of it.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use base64::Engine as _;
-use iii_sdk::CallRequest;
-use iii_sdk::IIIClient;
+use futures::StreamExt;
+use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
+use iii_sdk::{CallRequest, IIIClient, InputStream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use crate::audio;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::config::WorkerConfig;
 use crate::engine::{Segment, Transcript};
+use crate::live;
 use crate::problem::{Fault, Problem, Service, Side, WayOut};
 
 const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
+/// Longer than any sentence: who follows it has shorter limits of its own.
+const LIVE_TIMEOUT_MS: u64 = 1_800_000;
 const SPEAK_TIMEOUT_MS: u64 = 120_000;
 const LIST_TIMEOUT_MS: u64 = 10_000;
+/// A dictation starts without live words rather than later than this.
+const LIVE_LOOK: Duration = Duration::from_millis(700);
 /// What a chooser asks the router for, all at once: it draws without the late.
 const LOOK_TIMEOUT_MS: u64 = 5_000;
 /// The router gives a provider 10 seconds to list its voices.
@@ -100,6 +110,9 @@ pub struct RouterSpeech {
     pub languages: Vec<String>,
     #[serde(default, deserialize_with = "known_trait")]
     pub r#trait: Option<ModelTrait>,
+    /// Its provider writes with it while words are said.
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 /// What a provider says a model is best at, among its own.
@@ -355,6 +368,75 @@ pub fn dictation_model(cfg: &WorkerConfig) -> Option<&str> {
     transcribe_target(cfg, None).0
 }
 
+/// `router::transcribe_live`, one call a sentence.
+pub struct LiveSpeech {
+    iii: Arc<IIIClient>,
+    model: String,
+    language: Option<String>,
+}
+
+/// The text so far.
+#[derive(Deserialize)]
+struct WirePartial {
+    text: String,
+}
+
+impl LiveSpeech {
+    pub fn new(iii: Arc<IIIClient>, cfg: &WorkerConfig, language: Option<String>) -> Self {
+        Self {
+            iii,
+            model: cfg.stt.router.model.trim().to_string(),
+            language: language.or_else(|| non_empty(&cfg.stt.router.language).map(str::to_string)),
+        }
+    }
+}
+
+impl live::Writer for LiveSpeech {
+    fn write(
+        &self,
+        sound: live::Sound,
+        words: mpsc::UnboundedSender<String>,
+    ) -> BoxFuture<'static, Result<String, String>> {
+        const FUNCTION: &str = "router::transcribe_live";
+        const CREATE: &str = "engine::channels::create";
+        let (iii, model, language) = (self.iii.clone(), self.model.clone(), self.language.clone());
+        Box::pin(async move {
+            let pipe = json!({ "buffer_size": null });
+            let pipe = call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS).await?;
+            let read = serde_json::from_value(pipe["reader"].clone())
+                .map_err(|e| format!("{CREATE} answered an unexpected shape: {e}"))?;
+            let mut partials = InputStream::from_ref(read, &iii)
+                .map_err(|e| e.to_string())?
+                .messages::<WirePartial>();
+            let payload = json!({
+                "model": model,
+                "audio": InputStream::from_stream(sound),
+                "sample_rate": TARGET_SAMPLE_RATE,
+                "partials": pipe["writer"],
+                "language": language,
+            });
+            let writing = invoke(&iii, FUNCTION, payload, LIVE_TIMEOUT_MS);
+            tokio::pin!(writing);
+            let reply = loop {
+                tokio::select! {
+                    Some(Ok(partial)) = partials.next() => {
+                        let _ = words.send(partial.text);
+                    }
+                    reply = &mut writing => break reply,
+                }
+            };
+            let reply = reply.map_err(|e| problem_of(Side::Listening, &model, FUNCTION, &e))?;
+            let wire: WireTranscript = serde_json::from_value(reply)
+                .map_err(|e| format!("{FUNCTION} answered an unexpected shape: {e}"))?;
+            Ok(wire.text)
+        })
+    }
+
+    fn service(&self) -> Service {
+        service_of(&self.model)
+    }
+}
+
 /// Transcribe a whole buffer through `router::transcribe`. Returns the
 /// transcript and the `provider::model` that produced it.
 pub async fn transcribe(
@@ -559,6 +641,33 @@ pub async fn check(
     }
 }
 
+/// Whether `model` of `provider` writes while words are said.
+pub fn is_live(models: &[RouterSpeechModel], provider: &str, model: &str) -> bool {
+    let mut its = models.iter().filter(|model| model.provider == provider);
+    its.any(|it| it.speech.streaming && crate::choices::bare(provider, &it.id) == model)
+}
+
+/// Whether the live words that the settings ask of a service can come: a router
+/// or a provider of before has none, and one without a key writes nothing.
+/// `false` too when the router takes longer than a person waits to speak.
+pub async fn writes_live(iii: &IIIClient, cfg: &WorkerConfig) -> bool {
+    let model = cfg.stt.router.model.trim();
+    let (Some(id), Some((_, model))) = (cfg.live_service(), model.split_once("::")) else {
+        return false;
+    };
+    let look = async { tokio::join!(providers(iii), speech_functions(iii), models(iii, "stt")) };
+    let Ok((listed, serves, models)) = tokio::time::timeout(LIVE_LOOK, look).await else {
+        return false;
+    };
+    let serves = serves
+        .iter()
+        .any(|(it, name)| it == id && name == "transcribe_live");
+    let mut listed = listed.iter().flatten();
+    serves
+        && listed.any(|provider| provider.id == id && provider.configured)
+        && models.is_ok_and(|models| is_live(&models, id, model))
+}
+
 /// Every provider the router knows, speech or not. `None`: no router.
 pub async fn providers(iii: &IIIClient) -> Option<Vec<RouterProvider>> {
     let reply = invoke(iii, "router::provider::list", json!({}), LOOK_TIMEOUT_MS)
@@ -592,7 +701,7 @@ fn speech_functions_in(listed: &Value) -> Vec<(String, String)> {
         .filter_map(|row| {
             let id = row["function_id"].as_str()?.strip_prefix("provider::")?;
             let (provider, name) = id.split_once("::")?;
-            ["transcribe", "speak", "voices"]
+            ["transcribe", "transcribe_live", "speak", "voices"]
                 .contains(&name)
                 .then(|| (provider.to_string(), name.to_string()))
         })

@@ -111,7 +111,14 @@ export function Overview({
     }
   }
 
-  const liveWordsFact = (
+  const liveWordsFact = stt.live_service ? (
+    <Fact
+      label="Live words"
+      hint={`${stt.live_service} writes them while you speak, and charges for the sound it hears. Setup turns them off.`}
+    >
+      <span className="voice-row-value">{stt.live_service}</span>
+    </Fact>
+  ) : (
     <Fact
       label="Live words"
       hint={<>Shows words as you speak and decides where a sentence ends; it always runs on this machine.</>}
@@ -257,7 +264,7 @@ export function Overview({
                 value={tts.backend}
                 disabled={busy !== null}
                 onChange={(next) =>
-                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}. Language presets still take precedence.`)
+                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}.${route.presetLanguages ? ' Language presets still take precedence.' : ''}`)
                 }
                 options={[
                   {

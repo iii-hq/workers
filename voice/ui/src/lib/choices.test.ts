@@ -7,7 +7,7 @@ import {
   isChanged,
   keepKey,
   keyOf,
-  liveSourceOf,
+  liveSourcesOf,
   megabytes,
   problemMessage,
   setRequest,
@@ -25,7 +25,7 @@ const live = {
 const charged = { id: 'service:demo', name: 'Demo', says: 'Shows your words.', ready: true, charges: 'Demo charges for the sound.' }
 const service: Choice = {
   id: 'service:demo', kind: 'service', name: 'Demo', about: 'Writes each sentence.', ready: true, needs: [],
-  live_from: ['service:demo', 'engine:live'], model: 'demo-1',
+  live_from: ['engine:live', 'service:demo'], model: 'demo-1',
 }
 const accurate: Choice = {
   id: 'engine:accurate', kind: 'engine', name: 'Accurate', about: 'With punctuation.', ready: false, live_from: ['engine:live'],
@@ -48,16 +48,27 @@ describe('the choice of who listens and who reads', () => {
     expect(downloadSize(service, undefined)).toBe(0)
   })
 
-  it('never turns on a source that charges when there is another', () => {
-    expect(liveSourceOf(side, service)?.id).toBe('engine:live')
-    expect(liveSourceOf({ ...side, live_words: { on: true, from: 'service:demo', sources: [live, charged] } }, service)?.id)
-      .toBe('service:demo')
-    expect(liveSourceOf(side, { ...service, live_from: [] })).toBeUndefined()
+  it('offers the sources of an option, and no other', () => {
+    expect(liveSourcesOf(side, service).map((source) => source.id)).toEqual(['engine:live', 'service:demo'])
+    expect(liveSourcesOf(side, accurate).map((source) => source.id)).toEqual(['engine:live'])
+    expect(liveSourcesOf(side, { ...service, live_from: undefined })).toEqual([])
+    expect(liveSourcesOf(side, { ...service, live_from: ['service:gone'] })).toEqual([])
+  })
+
+  it('never turns on a source that charges by itself', () => {
+    expect(draftOf({ ...side, chosen: null }, service).live).toBe('')
+    expect(draftOf(side, { ...accurate, live_from: ['service:demo'] }).live).toBe('')
+    const on = { ...side, live_words: { on: true, from: 'service:demo', sources: [live, charged] } }
+    expect(draftOf(on, service).live).toBe('service:demo')
+    expect(isChanged(on, service, { ...draftOf(on, service), live: 'engine:live' })).toBe(true)
+    expect(setRequest('listening', service, draftOf(on, service), charged, 0)).toEqual({
+      for: 'listening', option: 'service:demo', model: 'demo-1', live_words: true, live_words_from: 'service:demo',
+    })
   })
 
   it('opens an option as it stands, with live words off for a service nobody chose', () => {
-    expect(draftOf(side, accurate).live).toBe(true)
-    expect(draftOf({ ...side, chosen: null, live_words: { on: true, sources: [live] } }, service).live).toBe(false)
+    expect(draftOf(side, accurate).live).toBe('engine:live')
+    expect(draftOf({ ...side, chosen: null, live_words: { on: true, sources: [live] } }, service).live).toBe('')
     expect(isChanged(side, service, draftOf(side, service))).toBe(false)
     expect(isChanged(side, service, { ...draftOf(side, service), model: 'demo-2' })).toBe(true)
     expect(isChanged(side, accurate, draftOf(side, accurate))).toBe(true)
@@ -71,9 +82,9 @@ describe('the choice of who listens and who reads', () => {
       for: 'listening', option: 'service:demo', model: 'demo-1', live_words: false,
     })
     // The empty voice is a choice too: the service's own.
-    expect(setRequest('reading', service, { live: false, voice: '' }, undefined, 0))
+    expect(setRequest('reading', service, { live: '', voice: '' }, undefined, 0))
       .toEqual({ for: 'reading', option: 'service:demo', voice: '' })
-    expect(setRequest('reading', { ...service, types_model: true }, { live: false, address: 'https://a.example/v1', model: 'm' }, undefined, 0))
+    expect(setRequest('reading', { ...service, types_model: true }, { live: '', address: 'https://a.example/v1', model: 'm' }, undefined, 0))
       .toEqual({ for: 'reading', option: 'service:demo', model: 'm', address: 'https://a.example/v1' })
   })
 
