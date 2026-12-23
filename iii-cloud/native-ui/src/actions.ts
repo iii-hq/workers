@@ -28,7 +28,7 @@ const [busy, setBusy] = createSignal<ReadonlySet<string>>(new Set())
 /** Whether an action is on its way: a second tap waits for the first. */
 export const isBusy = (key: string): boolean => busy().has(key)
 
-async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
+export async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
   if (untrack(busy).has(key)) return null
   if (!iii.env.online) {
     toast('The engine isn’t connected', 'error')
@@ -59,12 +59,12 @@ const keyOf = (change: string): string => {
   return fresh
 }
 /** Whether it may have happened although nobody said so. */
-const isLost = (error: unknown): boolean => {
+export const isLost = (error: unknown): boolean => {
   const e = error as { code?: unknown; status?: unknown } | null
   return e?.code === 'timeout' || (typeof e?.status === 'number' && e.status >= 500)
 }
 
-async function write(change: string, path: string, body?: JsonObject): Promise<unknown> {
+export async function write(change: string, path: string, body?: JsonObject): Promise<unknown> {
   try {
     const answer = answered(
       await iii.call(
