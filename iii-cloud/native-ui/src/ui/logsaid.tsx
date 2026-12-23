@@ -364,7 +364,7 @@ function VersionOver(props: { place: LogPlace }) {
             <Text role="codeSmall" maxLines={1}>
               {`#${c()?.number}`}
             </Text>
-            <Release size={16} state="live" hue={props.place.hue()} label={`#${c()?.number} went live here`} />
+            <Release state="live" label={`#${c()?.number} went live here`} />
           </Column>
         </AtMoment>
       </Column>
@@ -532,6 +532,20 @@ export function HandAll(props: { place: LogPlace; weight?: number }) {
   )
 }
 
+const LEVEL_WORD: Record<Level, string> = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
+/** How bad it is, as a shape and a word, and who said it. */
+export const LevelMark = (props: { level: Level; who: string }) => (
+  <>
+    <StateMark state={props.level === 'error' ? 'failing' : props.level === 'warn' ? 'part' : 'well'} size={14} />
+    <Text role="smallStrong" tone={TONE[props.level]} maxLines={1}>
+      {LEVEL_WORD[props.level]}
+    </Text>
+    <Text role="smallStrong" maxLines={1} weight={1}>
+      {props.who}
+    </Text>
+  </>
+)
+
 // ── One sentence ────────────────────────────────────────────────────────────
 
 interface LineRow {
@@ -544,15 +558,14 @@ interface LineRow {
   hue: Hue
   body: string
   hasBody: boolean
-  trace: string | null
+  line: SaidLine
 }
 
 /** A sentence, what stood in its places, and its lines. */
 export function SentenceView(props: {
   place: LogPlace
   sentence: Accessor<Sentence>
-  /** To the lines around one of its own. */
-  onLine: (at: number) => void
+  onLine: (line: SaidLine) => void
 }) {
   const p = () => props.place
   const s = () => props.sentence()
@@ -603,7 +616,7 @@ export function SentenceView(props: {
           hue: p().hueOf(l.who),
           body,
           hasBody: body.length > 0,
-          trace: l.trace,
+          line: l,
         }
       })
       if (fresh) rows.set(made)
@@ -630,19 +643,7 @@ export function SentenceView(props: {
       header={
         <Column gap={14} padding={16}>
           <Row gap={8} align="center">
-            <StateMark state={s().level === 'error' ? 'failing' : s().level === 'warn' ? 'part' : 'well'} size={14} />
-            <Text role="smallStrong" tone={TONE[s().level]} maxLines={1}>
-              {s().level === 'error'
-                ? 'Error'
-                : s().level === 'warn'
-                  ? 'Warning'
-                  : s().level === 'info'
-                    ? 'Info'
-                    : 'Debug'}
-            </Text>
-            <Text role="smallStrong" maxLines={1} weight={1}>
-              {s().who}
-            </Text>
+            <LevelMark level={s().level} who={s().who} />
             <IconButton testTag="copy-sentence" icon="copy" label="Copy it" onPress={() => void copy(sayText(s()))} />
             <IconButton testTag="quiet" icon="eye-off" label="Quiet it" onPress={() => hush(p(), s())} />
           </Row>
@@ -677,6 +678,7 @@ export function SentenceView(props: {
         (row: Bound<LineRow>) => (
           <Column gap={2}>
             <ListRow
+              testTag="sentence-line"
               title={row.text}
               titleLines={3}
               hue={row.hue}
@@ -694,7 +696,7 @@ export function SentenceView(props: {
                   onPress={(item: LineRow) => void copy(item.hasBody ? `${item.text}\n${item.body}` : item.text)}
                 />
               }
-              onPress={(item: LineRow) => props.onLine(item.at)}
+              onPress={(item: LineRow) => props.onLine(item.line)}
             />
             <Text
               role="codeSmall"
@@ -788,29 +790,36 @@ function When(props: { place: LogPlace; sentence: Sentence }) {
   )
 }
 
+export function HandSentence(props: { place: LogPlace; sentence: Accessor<Sentence>; second?: boolean }) {
+  const p = () => props.place
+  let anchor: NodeRef | undefined
+  return (
+    <Show when={p().world.canHand()}>
+      <Button
+        ref={(node) => (anchor = node)}
+        testTag="hand-sentence"
+        kind={props.second ? 'outline' : 'primary'}
+        small
+        icon="bot"
+        loading={isBusy(handKey(p().env()))}
+        onPress={() => void handOver(p().env(), problemFrom(p(), [props.sentence()]), anchor ?? null)}
+      >
+        Ask an agent
+      </Button>
+    </Show>
+  )
+}
+
 /** What a person does about a sentence. */
 export function SentenceSteps(props: { place: LogPlace; sentence: Accessor<Sentence>; onLines: () => void }) {
   const p = () => props.place
-  let anchor: NodeRef | undefined
   const guilty = () => props.sentence().state === 'new' && props.sentence().level === 'error'
   return (
     <Row gap={8} align="center" wrap padding={[12, 16]} testTag="sentence-steps">
       <Button testTag="in-stream" kind="outline" small icon="scroll-text" onPress={props.onLines}>
         Every line
       </Button>
-      <Show when={p().world.canHand()}>
-        <Button
-          ref={(node) => (anchor = node)}
-          testTag="hand-sentence"
-          kind={guilty() ? 'outline' : 'primary'}
-          small
-          icon="bot"
-          loading={isBusy(handKey(p().env()))}
-          onPress={() => void handOver(p().env(), problemFrom(p(), [props.sentence()]), anchor ?? null)}
-        >
-          Ask an agent
-        </Button>
-      </Show>
+      <HandSentence place={p()} sentence={props.sentence} second={guilty()} />
       <Show when={guilty()}>
         <BackButton env={p().env()} deployments={p().deployments()} small />
       </Show>
@@ -890,7 +899,7 @@ export function SaidDesk(props: { place: LogPlace }) {
                 />
               </Column>
               <Column align="center" padding={[12, 0, 0, 0]}>
-                <Release size={28} state="live" hue={p().hue()} label={`#${c()?.number ?? ''} went live`} />
+                <Release size="large" state="live" label={`#${c()?.number ?? ''} went live`} />
                 <Divider vertical weight={1} />
               </Column>
               <Column weight={1}>

@@ -10,11 +10,13 @@ import {
   type Filter,
   nameOf,
   type Sentence,
+  says,
   sections,
   type Voice,
   voices,
   wrong,
 } from '../model/logs'
+import type { LogLine } from '../model/logs-lines'
 import { between, isLive, type Quiet, saidAsk, type Told, useQuiet, type Window } from '../model/logs-read'
 import { sameList } from '../model/same'
 import { isMissing, LEVEL, many, why } from '../model/words'
@@ -45,6 +47,11 @@ export interface LogPlace {
   open: Accessor<string | null>
   setOpen: (id: string | null) => void
   sentence: Accessor<Sentence | undefined>
+  /** The line that is open, over the sentence. */
+  line: Accessor<LogLine | null>
+  setLine: (line: LogLine | null) => void
+  /** The sentence a line says, where the log was read for it. */
+  sentenceOf: (line: LogLine) => Sentence | undefined
 }
 
 /** Never the red of an error, and the yellow of a warning last. */
@@ -62,10 +69,11 @@ export function useLogPlace(
   const [window, setWindow] = createSignal<Window>(first.window)
   const [filter, setFilter] = createSignal<Filter>(ALL)
   const [picked, setOpen] = createSignal<string | null>(null)
+  const [line, setLine] = createSignal<LogLine | null>(null)
   const quiet = useQuiet(() => env().id)
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
-  const wanted = () => view() === 'said' || view() === 'both' || picked() !== null
+  const wanted = createMemo(() => view() === 'said' || picked() !== null || line() !== null || quiet.ids().size > 0)
   const search = () => filter().search
   // Everything first. Where not all of it fits in a reading, what a person asked for is read by itself: it reaches further back.
   const all = useRead<Told>(() => (wanted() ? saidAsk(env(), window(), { search: search() }) : null))
@@ -82,14 +90,14 @@ export function useLogPlace(
     [],
     { equals: sameList },
   )
+  /** Once it said that it can't, it isn't asked again until the page opens anew. */
+  const folds = createMemo((had: boolean) => had && !isMissing(all().error), true)
   const spoke = createMemo(() => voices(all().value?.sentences ?? []))
-  const hues = createMemo(() => {
-    const more = spoke()
-      .map((v) => v.who)
-      .filter((who) => !names().includes(who))
-      .sort()
-    return new Map([...names(), ...more].map((who, i) => [who, VOICES[i % VOICES.length]]))
-  })
+  /** The workers in turn; any other voice by its own name, so that it has one color in every view. */
+  const hueOf = (who: string): Hue => {
+    const i = names().indexOf(who)
+    return VOICES[(i >= 0 ? i : names().length + (who === 'iii' ? 0 : who.length)) % VOICES.length]
+  }
   const shown = createMemo<readonly Sentence[]>(
     () => chosen(said().value?.sentences ?? [], filter(), quiet.ids()),
     [],
@@ -107,20 +115,24 @@ export function useLogPlace(
     window,
     setWindow: (w) => {
       setOpen(null)
+      setLine(null)
       setWindow(w)
     },
     filter,
     ask: (part) => setFilter((f) => ({ ...f, ...part })),
     quiet,
     said,
-    folds: () => !isMissing(all().error),
+    folds,
     shown,
     voices: spoke,
-    hueOf: (who) => hues().get(who) ?? 'none',
+    hueOf,
     deployments: () => deployments().value ?? [],
     open,
     setOpen,
     sentence: createMemo(() => said().value?.sentences.find((s) => s.id === open())),
+    line,
+    setLine,
+    sentenceOf: (l) => said().value?.sentences.find((s) => s.who === l.who && s.level === l.level && says(s, l.text)),
   }
 }
 
