@@ -1,26 +1,23 @@
-//! Canvases as a whole: starting one, finding one, what it holds.
+//! A canvas as a whole: starting one, what it holds, what was agreed.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Book;
-use super::boards::BoardPlan;
-use super::view::{
-    self, BoardView, NoteView, PictureRef, RoundHead, SectionView, notes, round_head,
-};
+use super::arrange::BoardPlan;
+use super::list::{News, news};
+use super::view::{self, BoardView, NoteView, RoundHead, SectionView, notes, round_head};
 use crate::caller::Caller;
 use crate::error::{Res, bad};
-use crate::folder::library::Unreadable;
-use crate::folder::model::{ChangeKind, Kind, Scene, Shown, Status};
+use crate::folder::model::{Scene, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
 use crate::worker::Worker;
 
 /// Rounds in the strip of `canvas::get`.
-const STRIP: usize = 30;
+pub(super) const STRIP: usize = 30;
 
 /// A canvas without its screens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -78,7 +75,7 @@ pub struct NoPictures {
     pub why: String,
 }
 
-fn no_pictures(worker: &Worker) -> Option<NoPictures> {
+pub(super) fn no_pictures(worker: &Worker) -> Option<NoPictures> {
     worker.pictures.trouble().map(|refusal| NoPictures {
         code: match refusal.message.starts_with("chromium_missing") {
             true => "chromium_missing".to_string(),
@@ -210,273 +207,6 @@ fn tags_from(tags: &[String]) -> Res<Vec<String>> {
         return Err(bad("a canvas has at most 20 tags"));
     }
     Ok(kept)
-}
-
-// ---- list ----
-
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListRequest {
-    #[serde(default)]
-    pub project: Option<String>,
-    #[serde(default)]
-    pub tag: Option<String>,
-    /// Words of the title, the project or a tag. For words on the screens
-    /// there is canvas::find.
-    #[serde(default)]
-    pub text: Option<String>,
-    /// true: only the ones put away. Missing or false: only the others.
-    #[serde(default)]
-    pub archived: Option<bool>,
-    /// Canvases in one answer: 50, 200 at most.
-    #[serde(default)]
-    pub limit: Option<usize>,
-    /// `cursor` of the answer before.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    /// Screens shown of each: 12, 300 at most.
-    #[serde(default)]
-    pub boards: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ListResponse {
-    /// The last changed first.
-    pub canvases: Vec<Row>,
-    /// How many there are, in all the pages.
-    pub total: usize,
-    /// Missing: that was all.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-    /// Every project, whatever `project` and `tag` leave out.
-    pub projects: Vec<Count>,
-    pub tags: Vec<Count>,
-    /// How many are put away.
-    pub archived: usize,
-    /// Folders that hold a canvas nobody can read.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub unreadable: Vec<UnreadableFolder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub no_pictures: Option<NoPictures>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct Count {
-    pub name: String,
-    pub canvases: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct UnreadableFolder {
-    pub folder: String,
-    pub why: String,
-}
-
-impl From<Unreadable> for UnreadableFolder {
-    fn from(from: Unreadable) -> Self {
-        Self {
-            folder: from.folder,
-            why: from.why,
-        }
-    }
-}
-
-/// A canvas in a list.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct Row {
-    #[serde(flatten)]
-    pub head: Head,
-    /// The first screens, with their smallest picture.
-    pub boards: Vec<BoardSmall>,
-    /// How many screens it has.
-    pub board_count: usize,
-    /// Notes written and not sent.
-    pub drafts: usize,
-    /// The round being drawn, or whose notes nobody read yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open: Option<RoundHead>,
-    /// The last one that ended.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last: Option<RoundHead>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub news: Option<News>,
-}
-
-/// What the person hasn't seen: canvas::update `{seen_round}` says they did.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct News {
-    /// Rounds that ended since, and the last of them.
-    pub rounds: usize,
-    pub round: u32,
-    /// Screens they drew or changed.
-    pub boards: usize,
-    /// Questions the agent asks.
-    #[serde(default, skip_serializing_if = "is_none")]
-    pub questions: usize,
-}
-
-fn is_none(count: &usize) -> bool {
-    *count == 0
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-pub struct BoardSmall {
-    pub id: String,
-    pub title: String,
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub drawn: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<PictureRef>,
-}
-
-fn small(canvas_id: &str, shown: &Shown) -> BoardSmall {
-    let mut files = view::pictures(canvas_id, shown);
-    files.truncate(1);
-    BoardSmall {
-        id: shown.id.clone(),
-        title: shown.title.clone(),
-        x: shown.x,
-        y: shown.y,
-        w: shown.w,
-        h: shown.h,
-        drawn: shown.version.is_some(),
-        files,
-    }
-}
-
-fn news(canvas: &mut Canvas) -> Res<Option<News>> {
-    let seen = canvas.file.seen_round;
-    let mut news = News::default();
-    let mut boards = std::collections::BTreeSet::new();
-    for n in canvas.round_numbers()?.into_iter().rev().take(STRIP) {
-        if n <= seen {
-            break;
-        }
-        let Ok(round) = canvas.round(n) else { continue };
-        // The person brought it back themselves.
-        if !round.status.is_over() || round.kind == Kind::Brought {
-            continue;
-        }
-        news.rounds += 1;
-        news.round = news.round.max(n);
-        let drawn = |what| matches!(what, ChangeKind::New | ChangeKind::Changed);
-        let changed = round.changed.iter().filter(|change| drawn(change.what));
-        boards.extend(changed.map(|change| change.board.clone()));
-        let asked = round.notes.iter().filter(|note| note.question.is_some());
-        news.questions += asked.count();
-    }
-    news.boards = boards.len();
-    Ok((news.rounds > 0).then_some(news))
-}
-
-fn row(canvas: &mut Canvas, most: usize) -> Res<Row> {
-    let now = canvas.now;
-    let open = canvas.drawing().or_else(|| canvas.waiting());
-    let open = open.map(|round| round_head(round, now));
-    let mut last = None;
-    for n in canvas.round_numbers()?.into_iter().rev().take(5) {
-        match canvas.round(n) {
-            Ok(round) if round.status.is_over() => {
-                last = Some(round_head(round, now));
-                break;
-            }
-            _ => {}
-        }
-    }
-    let scene = canvas.scene();
-    Ok(Row {
-        head: head(canvas),
-        boards: scene
-            .boards
-            .iter()
-            .take(most)
-            .map(|shown| small(&canvas.id, shown))
-            .collect(),
-        board_count: scene.boards.len(),
-        drafts: canvas.file.notes.len(),
-        open,
-        last,
-        news: news(canvas)?,
-    })
-}
-
-/// Counts names that differ only in capitals and accents as one.
-fn count<'a>(names: impl Iterator<Item = &'a String>) -> Vec<Count> {
-    let mut counts: BTreeMap<String, Count> = BTreeMap::new();
-    for name in names {
-        let count = counts.entry(fold(name)).or_insert_with(|| Count {
-            name: name.clone(),
-            canvases: 0,
-        });
-        count.canvases += 1;
-    }
-    counts.into_values().collect()
-}
-
-async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
-    let no_pictures = no_pictures(&worker);
-    let most = ask.boards.unwrap_or(12).min(300);
-    let limit = ask.limit.unwrap_or(50).clamp(1, 200);
-    let (rows, unreadable) = worker
-        .off_thread(move |store| store.each(|canvas| row(canvas, most)))
-        .await?;
-    let away = rows.iter().filter(|row| row.head.archived).count();
-    let wanted = ask.archived.unwrap_or(false);
-    let mut rows: Vec<Row> = rows
-        .into_iter()
-        .filter(|row| row.head.archived == wanted)
-        .collect();
-    let projects = count(rows.iter().filter_map(|row| row.head.project.as_ref()));
-    let tags = count(rows.iter().flat_map(|row| &row.head.tags));
-    let like = |named: &Option<String>, name: &str| {
-        named
-            .as_ref()
-            .is_none_or(|named| fold(named.trim()) == fold(name))
-    };
-    let text = ask
-        .text
-        .as_deref()
-        .map(|text| fold(text.trim()))
-        .unwrap_or_default();
-    rows.retain(|Row { head, .. }| {
-        let project = head.project.as_deref().unwrap_or_default();
-        let has = |words: &str| fold(words).contains(&text);
-        (ask.project.is_none() || like(&ask.project, project))
-            && (ask.tag.is_none() || head.tags.iter().any(|tag| like(&ask.tag, tag)))
-            && (text.is_empty()
-                || has(&head.title)
-                || has(project)
-                || head.tags.iter().any(|t| has(t)))
-    });
-    rows.sort_by(|a, b| place_in_list(&b.head).cmp(&place_in_list(&a.head)));
-    let total = rows.len();
-    if let Some(cursor) = &ask.cursor {
-        let after = cursor
-            .split_once(':')
-            .and_then(|(at, id)| Some((at.parse::<i64>().ok()?, id)))
-            .ok_or_else(|| bad("`cursor` is the one an answer gave"))?;
-        rows.retain(|row| place_in_list(&row.head) < after);
-    }
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    let last = rows.last().filter(|_| more);
-    Ok(ListResponse {
-        cursor: last.map(|row| format!("{}:{}", row.head.updated_at, row.head.canvas_id)),
-        canvases: rows,
-        total,
-        projects,
-        tags,
-        archived: away,
-        unreadable: unreadable.into_iter().map(Into::into).collect(),
-        no_pictures,
-    })
-}
-
-fn place_in_list(head: &Head) -> (i64, &str) {
-    (head.updated_at, &head.canvas_id)
 }
 
 // ---- get ----
@@ -681,96 +411,6 @@ async fn delete(worker: Arc<Worker>, ask: DeleteRequest) -> Res<DeleteResponse> 
     })
 }
 
-// ---- find ----
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct FindRequest {
-    /// Words as they stand on a screen. Capitals and accents don't matter.
-    pub text: String,
-    /// Look only in this canvas.
-    #[serde(default)]
-    pub canvas_id: Option<String>,
-    /// Screens in the answer: 100, 500 at most.
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct FindResponse {
-    pub canvases: Vec<FoundIn>,
-    /// How many screens show them, in this answer.
-    pub found: usize,
-    /// There are more than `limit`.
-    pub more: bool,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct FoundIn {
-    pub canvas_id: String,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub archived: bool,
-    pub boards: Vec<FoundOn>,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct FoundOn {
-    pub board: String,
-    pub title: String,
-    /// The words with a few around them.
-    pub excerpt: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<PictureRef>,
-}
-
-async fn find(worker: Arc<Worker>, ask: FindRequest) -> Res<FindResponse> {
-    let text = ask.text.trim().to_string();
-    if text.is_empty() || text.chars().count() > 200 {
-        return Err(bad("say in `text` up to 200 letters to look for"));
-    }
-    let limit = ask.limit.unwrap_or(100).clamp(1, 500);
-    let look = move |canvas: &mut Canvas| {
-        let boards = canvas.find(&text)?.into_iter().map(|found| {
-            let shown = canvas.board(&found.board).map(Shown::from);
-            let files = shown.map(|shown| small(&canvas.id, &shown).files);
-            FoundOn {
-                board: found.board,
-                title: found.title,
-                excerpt: found.excerpt,
-                files: files.unwrap_or_default(),
-            }
-        });
-        Ok(FoundIn {
-            boards: boards.collect(),
-            canvas_id: canvas.id.clone(),
-            title: canvas.file.title.clone(),
-            project: canvas.file.project.clone(),
-            archived: canvas.file.archived,
-        })
-    };
-    let mut canvases = match ask.canvas_id {
-        Some(id) => vec![worker.on(&id, look).await?],
-        None => worker.off_thread(move |store| store.each(look)).await?.0,
-    };
-    canvases.retain(|canvas| !canvas.boards.is_empty());
-    let (mut found, mut more) = (0, false);
-    for canvas in &mut canvases {
-        let room = limit - found;
-        more |= canvas.boards.len() > room;
-        canvas.boards.truncate(room);
-        found += canvas.boards.len();
-    }
-    canvases.retain(|canvas| !canvas.boards.is_empty());
-    Ok(FindResponse {
-        canvases,
-        found,
-        more,
-    })
-}
-
 // ---- agreed ----
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -862,13 +502,6 @@ pub fn write_down(book: &mut impl Book) {
         create,
     );
     book.function(
-        "canvas::list",
-        "See every canvas",
-        "Every canvas of this engine, the last changed first, with its screens' places and pictures, what is being drawn \
-         and what the person hasn't seen, and how many there are per project and per tag.",
-        list,
-    );
-    book.function(
         "canvas::get",
         "Open a canvas",
         "All that is on a canvas: its screens, sections, notes not sent, the round being drawn and the last ones. With \
@@ -889,12 +522,6 @@ pub fn write_down(book: &mut impl Book) {
         "Deletes a canvas with its folder: screens, rounds and notes. Only a person does this; to put one away there is \
          canvas::update with `archived`.",
         delete,
-    );
-    book.function(
-        "canvas::find",
-        "Find words on any screen",
-        "The screens of every canvas on which these words can be read, with the words around them.",
-        find,
     );
     book.function(
         "canvas::agreed::read",

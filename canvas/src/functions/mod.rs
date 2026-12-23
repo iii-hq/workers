@@ -2,10 +2,12 @@
 //! engine, and gives `tests/schemas.rs` their schemas.
 
 pub mod agents;
+pub mod arrange;
 pub mod boards;
 pub mod canvases;
 pub mod export;
 pub mod files;
+pub mod list;
 pub mod looks;
 pub mod notes;
 pub mod rounds;
@@ -46,6 +48,8 @@ pub trait Book {
 /// All of them, in the order a person would look for one.
 pub fn every(book: &mut impl Book) {
     canvases::write_down(book);
+    list::write_down(book);
+    arrange::write_down(book);
     boards::write_down(book);
     looks::write_down(book);
     rounds::write_down(book);
