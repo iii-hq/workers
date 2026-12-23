@@ -849,12 +849,14 @@ steps, whatever the version of `fp`:
 
 Called by itself, each works as before. Voice goes by the connection the call
 came through and what that one has registered, not by a name, which a step can
-change. The first of these calls on a connection takes about 60 ms longer, as one
-that is only just there may still get its functions, and more when the engine is
-slow to answer or many connect at the same moment. When the engine can't say who
-calls, because it doesn't answer, the caller is gone or hasn't said its name
-within 5 seconds, the call does nothing and answers an error that says to try
-again. Every SDK says the name (`engine::workers::register`); a client of your
+change. A connection may still be getting its functions when it calls, so the
+first of these calls on it takes about 60 ms longer, and more when the engine is
+slow to answer or many connect at the same moment. Known limit: an `fp` whose
+functions come later than that can get a call through. It takes a step that
+breaks the connection of `fp` on purpose while some 100 MB wait to be sent. When
+the engine can't say who calls, because it doesn't answer, the caller is gone or
+hasn't said its name within 5 seconds, the call does nothing and answers an error
+that says to try again. Every SDK says the name (`engine::workers::register`); a client of your
 own that never does is always refused. An engine listener with access rules has
 to let this worker call `engine::workers::info`, `engine::workers::list` and
 `engine::functions::list`, and observe `engine::on-workers-changed`. A step that
