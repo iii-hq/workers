@@ -192,7 +192,9 @@ You say how far it goes, with `reach` when you start it or later with
 | `prepare` | Works in its copy, tries it here, and deploys what is not production. The default. |
 | `production` | Also acts on production: at most 3 deployments, then it asks you. Going back is always open. |
 
-An agent never raises its own reach. Before each write the worker reads everything
+You give more only on a screen: this page, or iii cloud in the iii app. Nothing
+else can: not an agent, a queue, a schedule, a request from outside nor
+`iii call`. Less, and Stop, work from anywhere. Before each write the worker reads everything
 again: that the hand-off goes on and is not paused by a question, that its reach is
 still what it takes, that the version serving is the one the agent saw
 (`MOVED_ON`), and that a deployment is of the commit its newest check found ready.
@@ -200,16 +202,38 @@ Lowering the reach or stopping the agent ends what was not sent. What it did sta
 in the hand-off (`acts`), with the version to go back to (`undo`), and
 `iii-cloud::handoffs` lists every hand-off of every environment. Once its change
 serves, the worker looks for the same problem for as long as it took to show, 5 to
-30 minutes, and says whether it held.
+30 minutes, and says whether it held. It also reads whether the workers run and how
+many requests fail: when that is worse than before, or can't be read, it does not
+say that it held.
 
-The worker refuses its own functions. An agent with a shell and your `gh` can
-still do outside the worker what your machine lets it do.
+When the agent is done, what it could do in production ends. It has it again when the
+problem comes back, within the same 3 deployments, or when you give it again.
+
+Only a chat in iii's own agent can act on production. A chat in Claude Code, or in
+another agent, does not say which chat a call is from, so there the agent prepares
+everything and production stays yours. The page and the hand-off say so
+(`reach_note`). A pull request into a branch with a merge queue is yours to merge too.
+
+### What this does not stop
+
+The worker knows a screen by the name it connects to iii with, and any program can
+give itself that name. So:
+
+- An agent that runs commands on this machine without asking you can write a program
+  that says it is a screen, and give itself `production`.
+- An agent that drives a browser where this page is open can press the buttons on it.
+- Such an agent can also use your `gh` and your git to merge or push, without this
+  worker.
+
+`given` on the hand-off keeps who said how far it goes, by that name, and when. To
+hold an agent that runs commands, keep it asking before each one, and protect the
+production branch on GitHub.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and, without the reach `production`, only while iii cloud says now that the environment is not production. With it: opens the pull request when there is none, waits for its checks, merges it with your `gh` and follows the deployment (`why` and `expected_serving` are required). It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON`, `PR_CHECKS` or `ASK_THE_PERSON`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and, without the reach `production`, only while iii cloud says now that the environment is not production. With it: opens the pull request when there is none, waits for its checks (up to a minute for them to start, when the production branch has workflows), merges it with your `gh` and follows the deployment (`why` and `expected_serving` are required). A branch with a merge queue is yours: `ASK_THE_PERSON`. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON`, `PR_CHECKS` or `ASK_THE_PERSON`. Answers like `iii-cloud::deploy`. |
 | `iii-cloud::auto::rollback` | `handoff_id`, `deployment_id`, `why`, `expected_serving` | Goes back to an older version that served. |
-| `iii-cloud::auto::retry` | the same | Tries a failed deployment again; in production only of the commit its newest check found ready. |
+| `iii-cloud::auto::retry` | the same | Tries a failed deployment again; in production only of the commit its newest check found ready, or of its merge. |
 | `iii-cloud::auto::cancel` | the same | Stops a deployment on its way. |
 | `iii-cloud::auto::restart` | `handoff_id`, `group` or `engine: true`, `why`, `expected_serving` | Restarts a machine group or the engine. |
 | `iii-cloud::auto::set` | `handoff_id`, `name`, `value`, `why`, `expected_serving` | Changes a variable. Never a secret or what reads like one, and never a name iii cloud owns. |

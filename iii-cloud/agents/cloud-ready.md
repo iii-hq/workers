@@ -103,7 +103,9 @@ serving).
 - Going back comes first when people are hurt and the version before was fine.
 - `MOVED_ON`: something else serves now. Read it again, then decide.
 - `ASK_THE_PERSON`: stop, and ask. Never do it another way (`gh pr merge`, raw
-  HTTP, a flag that skips the repository's rules).
+  HTTP, a queue, a flag that skips the repository's rules).
+- When you are done, what you could do in production ends. It is yours again when
+  the worker tells you that the problem is back, or when the person gives it again.
 - A restart hides a cause. Read the logs before it, and say what it did not fix.
 - What is a secret, deleting, domains, machine sizes and the team stay the
   person's at every reach.

@@ -581,6 +581,10 @@ export type HandoffResult = {
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
   session_id?: string | null
+  /** How far it goes. Absent when nobody said. */
+  reach?: 'look' | 'prepare' | 'production'
+  /** With `production`: what to know before leaving the agent alone. */
+  reach_note?: string
 }
 
 export type BriefProblem = {
@@ -916,7 +920,8 @@ export type AskAnswer = { header: string; choice?: string; choices?: string[]; o
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
 /** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
-export type AgentSent = { session_id: string; intent?: Intent }
+/** `note` (`handoff::bind`): this chat can't act on production, so the hand-off prepares only. */
+export type AgentSent = { session_id: string; intent?: Intent; note?: string }
 
 // ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
 // Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,
