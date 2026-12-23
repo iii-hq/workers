@@ -336,6 +336,20 @@ describe('a Canvas under the person’s hand', () => {
     expect(log(h)).toBe('')
   })
 
+  // Prevents: a worker's own tests that wrap `press` no longer passing the typecheck, as they did before a tap had a board.
+  it('is tapped through a press that waits first', async () => {
+    const h = await surface('root')
+    const press = h.press.bind(h)
+    h.press = async (...at) => {
+      await h.tick(500)
+      return press(...at)
+    }
+    await h.press('canvas', 'cart', 0.25, 0.8)
+    h.press = async (target, x, y) => press(target, x, y)
+    await h.press('canvas', 'addr')
+    expect(log(h)).toBe('press cart 0.25 0.8, press addr 0.5 0.5')
+  })
+
   it('has titles and labels to choose, and pins to open', async () => {
     const h = await surface('root')
     await h.select('canvas', 'pay')

@@ -247,7 +247,7 @@ mod unix {
                 .unwrap();
             socket
                 .send(Message::Text(
-                    json!({"id": 2, "result": {"frameTree": "ws"}, "sessionId": "page-ws"})
+                    json!({"id": 2, "result": {"frameTree": "ws".repeat(10 << 20)}, "sessionId": "page-ws"})
                         .to_string()
                         .into(),
                 ))
@@ -274,7 +274,11 @@ mod unix {
         let page_call = page.send("Page.getFrameTree", json!({})).unwrap();
         let (root, frame) = tokio::join!(root_call, page_call);
         assert_eq!(root.unwrap(), json!({"product": "WebSocketChrome"}));
-        assert_eq!(frame.unwrap(), json!({"frameTree": "ws"}));
+        // More than a WebSocket frame takes unless told: a big picture.
+        assert_eq!(
+            frame.unwrap()["frameTree"].as_str().map(str::len),
+            Some(20 << 20)
+        );
         assert_eq!(
             page_events.recv().await.unwrap().method,
             "Page.loadEventFired"
