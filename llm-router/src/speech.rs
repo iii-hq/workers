@@ -32,7 +32,7 @@ const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
 const SPEAK_TIMEOUT_MS: u64 = 120_000;
 /// Somebody talks for as long as this; the caller's own timeout is what ends
 /// a call sooner.
-const LIVE_TIMEOUT_MS: u64 = 1_800_000;
+pub const LIVE_TIMEOUT_MS: u64 = 1_800_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouterTranscribeRequest {
@@ -335,6 +335,33 @@ pub fn resolve_speech_target(
     }
 }
 
+/// [`resolve_speech_target`] for speech that is still being said: with
+/// nothing named, the first provider that writes it live comes before one
+/// that does not.
+fn resolve_live_target(
+    model: Option<&str>,
+    provider: Option<&str>,
+    registered: &[String],
+    catalog: &[Model],
+) -> Result<(String, Option<String>), RouterError> {
+    let named = [model, provider]
+        .into_iter()
+        .flatten()
+        .any(|name| !name.trim().is_empty());
+    if !named {
+        let live: Vec<Model> = catalog
+            .iter()
+            .filter(|m| m.speech.as_ref().is_some_and(|s| s.streaming))
+            .cloned()
+            .collect();
+        let target = resolve_speech_target(SpeechModality::Stt, None, None, registered, &live);
+        if target.is_ok() {
+            return target;
+        }
+    }
+    resolve_speech_target(SpeechModality::Stt, model, provider, registered, catalog)
+}
+
 async fn forward(
     iii: &IIIClient,
     provider: &str,
@@ -448,8 +475,7 @@ pub fn make_transcribe_live(
         Box::pin(async move {
             let registered = registry.ids().await;
             let models = catalog.all().await;
-            let (provider, model) = resolve_speech_target(
-                SpeechModality::Stt,
+            let (provider, model) = resolve_live_target(
                 req.model.as_deref(),
                 req.provider.as_deref(),
                 &registered,
@@ -927,5 +953,24 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, RouterCode::NoProviderForModel);
+    }
+
+    #[test]
+    fn with_nothing_named_speech_goes_to_a_provider_that_writes_it_live() {
+        let reg = registered(&["assembly", "elevenlabs"]);
+        let mut catalog = vec![
+            speech("universal", "assembly", SpeechModality::Stt),
+            speech("scribe", "elevenlabs", SpeechModality::Stt),
+        ];
+        let live = |model, provider, catalog: &[Model]| {
+            resolve_live_target(model, provider, &reg, catalog).unwrap()
+        };
+        // Nobody says that it does: the first, as everywhere else.
+        assert_eq!(live(None, None, &catalog), ("assembly".into(), None));
+        catalog[1].speech.as_mut().unwrap().streaming = true;
+        assert_eq!(live(None, None, &catalog), ("elevenlabs".into(), None));
+        // What the caller names stands.
+        assert_eq!(live(None, Some("assembly"), &catalog).0, "assembly");
+        assert_eq!(live(Some("universal"), None, &catalog).0, "assembly");
     }
 }
