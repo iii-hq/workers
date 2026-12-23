@@ -55,6 +55,8 @@ This is seeded into the `configuration` worker on first register and used as a r
 
 Pass `--config <path>` to supply a YAML seed file. When present, the whole value is passed as `initial_value` on `configuration::register` (overriding the built-in default for first-time registration). See [`config.yaml.example`](config.yaml.example).
 
+One invalid entry refuses the whole seed file, whatever its error is: the worker logs it, and uses the stored configuration or the built-in default. In the stored configuration, an invalid entry stops only its own connection.
+
 Engine-managed deployments can inline config under the worker entry; the engine delivers it via `--config` as before.
 
 ### Value shape
@@ -98,6 +100,7 @@ databases:
     user: app
     password: secret://DATABASE_SHOP_PASSWORD   # literal | secret://NAME | env://NAME
     database: shop                # sqlite: the file path on the engine host (or :memory:)
+    # journal: ./data/iii.db-journal   # sqlite in a sealed run; see "SQLite in a sealed run"
     tls:
       mode: verify-full
       ca_cert: secret://SHOP_CA   # path | inline PEM | secret://NAME | env://NAME
@@ -113,6 +116,34 @@ databases:
 - A `url` names its server in the authority, once: postgres urls may not carry `host`, `hostaddr`, `port`, `service` or `password` parameters or list several hosts, mysql urls may not carry `socket` or `password` (`CONFIG_ERROR`). Put the password in `password` (or the request's `credentials`); for several hosts or a socket, use one entry per server.
 - `saveConnection` and `testConnection` refuse keys an entry does not define (`pasword`, `tls.clientkey` — `CONFIG_ERROR` naming each path), so a mistyped credential is neither stored nor sent where its value would be traced. An entry already stored with unknown keys still loads; the worker logs a warning naming the paths (never their values).
 - A connection that cannot be built (an unresolvable secret, an SSH failure, an unreadable certificate — or a hand-edited entry that does not parse or validate) does **not** fail the configuration: it gets no pool, `database::listDatabases` reports its `error` and `error_stage`, and its calls fail with `CONFIG_ERROR` naming the cause. Every other connection keeps working, and the worker retries it every 15 s.
+
+### SQLite in a sealed run
+
+SQLite writes a second file beside the database, its journal. The name of the journal is the name of the database plus `-journal`. In a sealed run (`fx: { sealed: true }` in the compose file) the worker can use only the files that its configuration names. So name the journal too, in `config_override`:
+
+```yaml
+containers:
+  database:
+    worker: package://database
+    version: "^0.6"
+    fx: { sealed: true }
+    config_override:
+      databases:
+        primary: # one connection must have this name, see below
+          url: sqlite:./data/iii.db
+          journal: ./data/iii.db-journal
+```
+
+- Keep the name `primary` for one connection. The worker stores a default connection with this name at its first start, and the next sealed start is refused with `FX_SEAL_NOT_COMPILED` when `config_override` has no `primary`. If your database has another name, add `primary: { url: "sqlite::memory:" }`. Do not use `primary: null`: the worker does not start with it.
+- Without `journal`, a read passes in a sealed run, and each write fails with `unable to open database file`.
+- `journal` must be the path of the database plus `-journal`. For another value, the connection gets no pool, and its error gives the correct value. The key is also refused for a Postgres or MySQL entry and for a database in memory: they have no journal. Write the database as a plain path: with `journal`, a `file:` URL and a path with `?` are refused.
+- The two files must be in the folder of the compose file. The file of the database must exist before the sealed start. An empty file is sufficient. Compose makes a missing journal. A Compose without this rule refuses the start and names the file: then make an empty file with that name.
+- With `journal`, the worker keeps the journal file between writes (`PRAGMA journal_mode = PERSIST`) and does not delete it, also with no seal. For this it reads the database when it connects. So a file that is not a SQLite database is an error at the start, and not at the first call.
+- When another program holds the database at the start, a sealed start is refused, and the error names the file. With no seal, the worker starts and connects later. With `capture: native`, a write before the capture has started then gives no event.
+- With `journal`, a call cannot set `PRAGMA journal_mode`: it fails with `not authorized`, also with no seal. Another mode would stay on the connection and stop the later writes. Without the key a call can set it.
+- When a run stops inside a transaction, the next start of the worker uses the journal to put the old rows back.
+- A database in WAL mode uses other files, and a sealed run cannot open it. Change the mode on the host before the start: `PRAGMA journal_mode = DELETE`. The worker does not change the mode of a WAL database.
+- While the sealed run is up, a program of the host cannot open the database: `database is locked`. So `capture: native` reports only the writes of this worker. It gets no file events there, and looks for new rows every 2 seconds.
 
 ### Secrets
 
@@ -381,7 +412,7 @@ capture modes, chosen per database in the worker config (`capture:`):
 - **`native`** — reports committed writes from *any* client. Postgres: per-table
   database triggers + LISTEN/NOTIFY (the role needs TRIGGER on the table).
   File-backed SQLite: database triggers feeding a changelog table, drained on
-  filesystem wake-up.
+  filesystem wake-up (every 2 seconds in a sealed run, which has no file events).
   MySQL: the binlog replication stream (`REPLICATION SLAVE, REPLICATION CLIENT`
   grants, `binlog_row_metadata=FULL` for row identity). Observers must name a
   `table`. Events have no `caller.parent`: nothing in iii made the write.

@@ -221,6 +221,8 @@ impl Material {
 pub(crate) enum Kind {
     Sqlite {
         url: String,
+        /// The entry has a `journal`: see [`crate::pool::sqlite::keep_journal`].
+        journal: bool,
     },
     Postgres {
         config: Box<tokio_postgres::Config>,
@@ -281,6 +283,7 @@ impl Connector {
             DriverKind::Sqlite => (
                 Kind::Sqlite {
                     url: db.sqlite_url().unwrap_or_default(),
+                    journal: db.journal.is_some(),
                 },
                 None,
             ),
@@ -400,9 +403,13 @@ impl Connector {
 
     pub(crate) fn sqlite_url(&self) -> Option<&str> {
         match &self.kind {
-            Kind::Sqlite { url } => Some(url),
+            Kind::Sqlite { url, .. } => Some(url),
             _ => None,
         }
+    }
+
+    pub(crate) fn sqlite_journal(&self) -> bool {
+        matches!(self.kind, Kind::Sqlite { journal: true, .. })
     }
 
     /// The schema a mysql connector targets.

@@ -90,6 +90,13 @@
             "null"
           ]
         },
+        "journal": {
+          "description": "File-backed sqlite: the path of the database plus `-journal`, the file sqlite writes beside it. Only a sealed run needs the key: the seal gives files by their configured names. With it the worker keeps the file between writes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "password": {
           "description": "Structured form (postgres/mysql): password — a literal, `secret://NAME` (the secrets worker's vault) or `env://NAME` (an environment variable the secrets worker reads). Resolved through `secrets::resolve`; never echoed back.",
           "type": [

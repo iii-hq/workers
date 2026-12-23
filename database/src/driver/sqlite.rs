@@ -6,6 +6,7 @@ use crate::driver::{
 };
 use crate::error::DbError;
 use crate::fx::SqliteFile;
+use crate::fx::SqliteJournal;
 use crate::fx::SqliteUrlFile;
 use crate::pool::SqlitePool;
 use crate::value::{JsonParam, RowValue};
@@ -522,6 +523,7 @@ pub async fn execute(
                         .query(bound_refs.as_slice())
                         .fx::<Write<SqliteFile>>()
                         .fx::<Write<SqliteUrlFile>>()
+                        .fx::<Write<SqliteJournal>>()
                         .map_err(map_err)?;
                     while let Some(row) = rows.next().map_err(map_err)? {
                         let mut vals = Vec::with_capacity(n);
@@ -537,6 +539,7 @@ pub async fn execute(
                         .execute(bound_refs.as_slice())
                         .fx::<Write<SqliteFile>>()
                         .fx::<Write<SqliteUrlFile>>()
+                        .fx::<Write<SqliteJournal>>()
                         .map_err(map_err)?;
                     (affected as u64, vec![], vec![])
                 }
@@ -598,7 +601,7 @@ pub async fn transaction(
             };
             c.execute_batch(begin_sql).map_err(map_err)?;
 
-            let inner = run_tx_steps(c, &statements).fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>();
+            let inner = run_tx_steps(c, &statements).fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>().fx::<Write<SqliteJournal>>();
             match inner {
                 Ok(results) => {
                     c.execute_batch("COMMIT").map_err(|e| {
@@ -750,7 +753,8 @@ pub async fn tx_commit(
     run_simple_on_pinned(conn_slot, "COMMIT")
         .await
         .fx::<Write<SqliteFile>>()
-        .fx::<Write<SqliteUrlFile>>()?;
+        .fx::<Write<SqliteUrlFile>>()
+        .fx::<Write<SqliteJournal>>()?;
     Ok(())
 }
 
@@ -764,7 +768,8 @@ pub async fn tx_rollback(
     run_simple_on_pinned(conn_slot, "ROLLBACK")
         .await
         .fx::<Write<SqliteFile>>()
-        .fx::<Write<SqliteUrlFile>>()?; // back to the file as it was
+        .fx::<Write<SqliteUrlFile>>()
+        .fx::<Write<SqliteJournal>>()?; // back to the file as it was
     Ok(())
 }
 
@@ -856,7 +861,7 @@ pub async fn tx_execute(
                         let mut returned: Vec<Row> = Vec::new();
                         let mut rows = stmt
                             .query(bound_refs.as_slice())
-                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>().fx::<Write<SqliteJournal>>()
                             .map_err(map_err)?;
                         while let Some(row) = rows.next().map_err(map_err)? {
                             let mut vals = Vec::with_capacity(n);
@@ -869,7 +874,7 @@ pub async fn tx_execute(
                     } else {
                         let affected = stmt
                             .execute(bound_refs.as_slice())
-                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>().fx::<Write<SqliteJournal>>()
                             .map_err(map_err)?;
                         (affected as u64, vec![], vec![])
                     }
@@ -955,8 +960,8 @@ pub async fn run_prepared(
                 let mut rows_out: Vec<Row> = Vec::new();
                 let mut rows = stmt
                     .query(bound_refs.as_slice())
-                    .fx::<Read<SqliteFile>>().fx::<Read<SqliteUrlFile>>()
-                    .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                    .fx::<Read<SqliteFile>>().fx::<Read<SqliteUrlFile>>().fx::<Read<SqliteJournal>>()
+                    .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>().fx::<Write<SqliteJournal>>()
                     .map_err(map_err)?;
                 while let Some(row) = rows.next().map_err(map_err)? {
                     let mut vals = Vec::with_capacity(n);
