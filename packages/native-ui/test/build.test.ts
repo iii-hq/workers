@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { buildNativeUi } from '../src/build.mjs'
+import { type BuildOptions, buildNativeUi } from '../src/build.mjs'
+import { createTestHost, type TestHost } from '../src/testing/index.mjs'
 import { pkg } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'native-ui-build-'))
@@ -90,6 +91,57 @@ describe('buildNativeUi', () => {
     await expect(build(0)).rejects.toThrow(/failBytes must be a whole number of bytes above 0/)
     // The most it takes is a limit like another: here only the entry is missing.
     await expect(build(1024 * 1024)).rejects.toThrow(/no-such-file/)
+  })
+
+  describe('dropTestTags', () => {
+    const SHOWN = ['page', 'row-0', 'shown', 'renamed', 'handed-to-text']
+    const TOUCHED = [
+      'pressed',
+      'spread',
+      'handed-to-scroll',
+      'scroll',
+      'list',
+      'field',
+      'picture',
+      'button',
+      'own-card',
+    ]
+    const built = async (name: string, options: Partial<BuildOptions> = {}) => {
+      const outfile = join(dir, name)
+      const entry = join(pkg, 'test/fixtures/tags.tsx')
+      const r = await buildNativeUi({ entry, outfile, ns: 'demo', ...options, watch: false })
+      const host = await createTestHost({ bundle: readFileSync(outfile, 'utf8'), ns: 'demo' })
+      await host.mount('root')
+      return { ...r, host }
+    }
+    const found = (host: TestHost, tags: string[]) => tags.filter((t) => host.findAll(t).length > 0)
+
+    it('leaves every tag where it is unless it is asked for', async () => {
+      const usual = await built('tags.js')
+      expect(found(usual.host, [...SHOWN, ...TOUCHED])).toEqual([...SHOWN, ...TOUCHED])
+      expect((await built('tags-off.js', { dropTestTags: false })).sha256).toBe(usual.sha256)
+    })
+
+    it('takes them off what only shows something, and off nothing a person touches', async () => {
+      const usual = await built('tags.js')
+      const small = await built('tags-small.js', { dropTestTags: true })
+      expect(small.bytes).toBeLessThan(usual.bytes)
+      expect(found(small.host, SHOWN)).toEqual([])
+      expect(found(small.host, TOUCHED)).toEqual(TOUCHED)
+    })
+
+    it('takes nothing else: what is drawn, said and pressed is the same', async () => {
+      const [usual, small] = [await built('tags.js'), await built('tags-small.js', { dropTestTags: true })]
+      const drawn = (host: TestHost) =>
+        host.findAll({}).map(({ type, props: { testTag: _, ...props } = {} }) => ({ type, ...props }))
+      expect(drawn(usual.host).length).toBeGreaterThan(SHOWN.length + TOUCHED.length)
+      expect(drawn(small.host)).toEqual(drawn(usual.host))
+      for (const { host } of [usual, small]) {
+        for (const tag of ['pressed', 'spread', 'button', 'own-card']) await host.press(tag)
+        expect(host.findAll({ type: 'Text' }).map((n) => n.props?.text)).toContain('4 times')
+        expect(host.errors).toEqual([])
+      }
+    })
   })
 
   it('rebuilds in watch mode and leaves the last good bundle on a broken change', async () => {
