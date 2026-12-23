@@ -292,6 +292,18 @@ pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRo
     pick_strict(&agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
 }
 
+/// Those of the background sessions `ids` that the daemon of `config`'s
+/// folder no longer lists, not even as ended (`claude agents --all`, one
+/// call). A row that may be about one and cannot be read is no proof.
+pub async fn unlisted(config: &Config, ids: &[String]) -> Result<Vec<String>> {
+    let rows = agent_rows(config, true, AGENTS_TIMEOUT).await?;
+    Ok(ids
+        .iter()
+        .filter(|id| matches!(pick_strict(&rows, id), Ok(None)))
+        .cloned()
+        .collect())
+}
+
 /// [`find`], read from every row the daemon keeps (`claude agents --all`,
 /// one call), with whether it lists the session at all, running or ended
 /// (and its saved options with it): `Some(false)` when no row is about it

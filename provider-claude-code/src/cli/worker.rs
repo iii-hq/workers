@@ -54,6 +54,8 @@ pub struct World {
     pub sessions: HashMap<String, Sess>,
     /// Claude Code agent id -> the sub-agent's Chat session id.
     pub by_agent: HashMap<String, String>,
+    /// The deleted conversations a daemon may still list a session of.
+    pub deleted: Vec<crate::cli::sess::Deleted>,
 }
 
 pub struct Worker {
@@ -174,6 +176,7 @@ impl Worker {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
             return changed;
         };
+        self.world().deleted = saved.deleted;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -186,6 +189,7 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.left = saved.left;
             s.delegated = saved.delegated;
             s.steers = saved
                 .steers
@@ -386,6 +390,7 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                left: s.left.clone(),
                 delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
@@ -393,7 +398,10 @@ impl Worker {
                 switch_to: s.switch_to.clone(),
             });
         }
-        SavedState { sessions }
+        SavedState {
+            sessions,
+            deleted: w.deleted.clone(),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -767,6 +775,8 @@ impl Worker {
         self.spawn_loops();
         let me = self.clone();
         tokio::spawn(async move { me.in_use_after_boot().await });
+        let me = self.clone();
+        tokio::spawn(async move { me.sweep_conversation_settings().await });
         settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())

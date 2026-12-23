@@ -21,13 +21,48 @@
 //! and a move to another account's folder start on the same file. Claude
 //! Code's own sub-agents run in the session's process, with its ids. A
 //! conversation an agent started (`delegated.rs`) is one of its own.
+//!
+//! The file goes with its conversation, once no daemon lists a session that
+//! starts on it. `claude rm` is not run on every one (`bg::rm_safely`), so
+//! `sessions.json` keeps the deleted conversations with a session left
+//! (`sess::Deleted`), and each boot asks about them again.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::Result;
 use serde_json::json;
 
+use crate::cli::bg;
 use crate::cli::config::NS;
 use crate::cli::hooks;
-use crate::cli::worker::Worker;
+use crate::cli::sess::{Deleted, Left};
+use crate::cli::worker::{Worker, World};
+
+impl World {
+    /// The conversation `id`, deleted, has these sessions left.
+    pub(crate) fn leave(&mut self, id: &str, left: Vec<Left>) {
+        if left.is_empty() {
+            return;
+        }
+        let at = match self.deleted.iter().position(|d| d.session_id == id) {
+            Some(at) => at,
+            None => {
+                self.deleted.push(Deleted {
+                    session_id: id.to_string(),
+                    left: Vec::new(),
+                });
+                self.deleted.len() - 1
+            }
+        };
+        let known = &mut self.deleted[at].left;
+        for session in left {
+            if !known.contains(&session) {
+                known.push(session);
+            }
+        }
+    }
+}
 
 impl Worker {
     /// Writes the settings file the conversation `id` starts with.
@@ -44,8 +79,13 @@ impl Worker {
     /// Writes again, at the boot, the file of each conversation that starts
     /// on its own: its daemon may start it with no word from the worker (the
     /// person opens it in `claude agents`), and the proxy or the engine may
-    /// have another address since.
+    /// have another address since. With no settings made (the boot failed),
+    /// the files stay as they are: with only the ids, a session that runs
+    /// would lose its hooks.
     pub(crate) fn refresh_conversation_settings(&self) {
+        if self.settings.get().is_none() {
+            return;
+        }
         let own: Vec<String> = self
             .world()
             .sessions
@@ -60,10 +100,62 @@ impl Worker {
         }
     }
 
-    /// For a deleted conversation whose session no daemon can start again:
-    /// one still in a daemon's list keeps the file it starts with.
-    pub(crate) fn drop_conversation_settings(&self, id: &str) {
-        let _ = std::fs::remove_file(self.config.conversation_settings_file(id));
+    /// No daemon lists `gone` any more, sessions of the deleted conversation
+    /// `id`: when it has no other left, its settings file goes.
+    pub(crate) fn no_longer_left(self: &Arc<Self>, id: &str, gone: &[Left]) {
+        let mut w = self.world();
+        if let Some(at) = w.deleted.iter().position(|d| d.session_id == id) {
+            self.save_state();
+            w.deleted[at].left.retain(|l| !gone.contains(l));
+            if !w.deleted[at].left.is_empty() {
+                return;
+            }
+            w.deleted.remove(at);
+        }
+        if !w.sessions.contains_key(id) {
+            let _ = std::fs::remove_file(self.config.conversation_settings_file(id));
+        }
+    }
+
+    /// At the boot: asks the daemons about the sessions deleted
+    /// conversations left, and drops the settings files none of them starts
+    /// on any more. A daemon that does not answer keeps its own. A file
+    /// `sessions.json` says nothing of stays too: were the state lost, every
+    /// conversation's would be one.
+    pub(crate) async fn sweep_conversation_settings(self: &Arc<Self>) {
+        let deleted = self.world().deleted.clone();
+        let mut folders: BTreeMap<_, Vec<String>> = BTreeMap::new();
+        for Left { folder, bg } in deleted.iter().flat_map(|d| &d.left) {
+            folders.entry(folder).or_default().push(bg.clone());
+        }
+        let mut gone = Vec::new();
+        for (folder, ids) in folders {
+            let config = if *folder == self.config.config_dir {
+                self.config.clone()
+            } else {
+                self.config.on(Some(folder))
+            };
+            let unlisted = match folder.try_exists() {
+                // An account's that was removed, its daemon's list with it
+                // (`claude` would make the folder again).
+                Ok(false) => Ok(ids),
+                _ => bg::unlisted(&config, &ids).await,
+            };
+            match unlisted {
+                Ok(ids) => gone.extend(ids.into_iter().map(|bg| Left {
+                    folder: folder.clone(),
+                    bg,
+                })),
+                Err(error) => {
+                    tracing::warn!(folder = %folder.display(), %error, "listing the background sessions failed: the settings files of deleted conversations there stay until the next start")
+                }
+            }
+        }
+        for conversation in &deleted {
+            if conversation.left.iter().any(|l| gone.contains(l)) {
+                self.no_longer_left(&conversation.session_id, &gone);
+            }
+        }
     }
 }
 
@@ -111,6 +203,7 @@ case "$1" in
     echo "$bg [$III_SESSION_ID]" >> "$OUT/shells"
     echo "backgrounded · $bg" ;;
   agents)
+    [ -e "$OUT/broken" ] && exit 1
     rows=
     for f in "$OUT"/jobs/*; do
       [ -e "$f" ] || continue
@@ -251,10 +344,7 @@ esac
         // own) goes on as it was, not as a copy: with no id, not another's.
         std::fs::write(root.join("out/jobs/00000001"), shared.display().to_string()).unwrap();
         before(&w);
-        let job = root.join("claude-config/jobs/00000001/state.json");
-        let mut state: Value = serde_json::from_str(&read(job.clone())).unwrap();
-        state["worktreePath"] = json!("/w/tree");
-        std::fs::write(&job, state.to_string()).unwrap();
+        in_a_worktree(&root, "00000001");
         end(&w, &root, "s_ana");
         say(&w, &root, "s_ana", "four", "opus").await;
         assert_eq!(shells(&root)[2..], ["00000001 []"]);
@@ -302,6 +392,109 @@ esac
         again.forget("s_ana").await;
         assert!(!file.exists());
         again.stop();
+    }
+
+    /// The worker starts again on what `w` saved.
+    async fn again(w: &Arc<Worker>) -> Arc<Worker> {
+        w.save_now().await.unwrap();
+        w.stop();
+        let again = Worker::new(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            w.config.clone(),
+        );
+        tests_support::record_calls(&again);
+        again.load_state().await;
+        again
+    }
+
+    /// Has the background session `bg` work in a git worktree of its own.
+    fn in_a_worktree(root: &Path, bg: &str) {
+        let job = root.join(format!("claude-config/jobs/{bg}/state.json"));
+        let mut state: Value = serde_json::from_str(&read(job.clone())).unwrap();
+        state["worktreePath"] = json!("/w/tree");
+        std::fs::write(&job, state.to_string()).unwrap();
+    }
+
+    // Prevents: a session that runs through a failed boot reading its file
+    // again with only the ids in it: no hooks, so no permission gate.
+    #[tokio::test]
+    async fn with_no_settings_made_the_files_stay_as_they_are() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let mut s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
+        s.launch = Some(
+            serde_json::from_value(json!({
+                "version": 1, "hooks": true, "stream": true, "model": null, "effort": null,
+                "own_settings": true,
+            }))
+            .unwrap(),
+        );
+        w.world().sessions.insert("s_ana".into(), s);
+        let file = w.config.conversation_settings_file("s_ana");
+        let socket = w.config.hook_socket();
+        let made = |url| hooks::settings(Path::new("/bin/p"), Some(&socket), None, Some(url));
+        hooks::write_settings(&file, &made("ws://127.0.0.1:1")).unwrap();
+        let before = read(file.clone());
+        w.refresh_conversation_settings();
+        assert_eq!(read(file.clone()), before);
+        w.settings.set(made("ws://127.0.0.1:2")).unwrap();
+        w.refresh_conversation_settings();
+        let after: Value = serde_json::from_str(&read(file)).unwrap();
+        assert_eq!(after["env"]["III_URL"], "ws://127.0.0.1:2");
+        assert_eq!(after["env"]["III_SESSION_ID"], "s_ana");
+        assert!(after["hooks"]["PreToolUse"].is_array());
+    }
+
+    // Prevents: a file for good for each deleted conversation Claude Code
+    // kept a session of; and a session its daemon still lists, an older copy
+    // too, with no settings to start on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deleted_conversations_file_goes_once_no_session_starts_on_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        say(&w, &root, "s_ana", "one", "opus").await;
+        say(&w, &root, "s_leo", "two", "opus").await;
+        say(&w, &root, "s_mira", "three", "opus").await;
+        let file = |id: &str| w.config.conversation_settings_file(id);
+        // One no record names (as after a lost sessions.json).
+        std::fs::write(file("s_lost"), "{}").unwrap();
+        // Ana's goes on in a copy, and the first one stays in the list.
+        in_a_worktree(&root, "00000001");
+        say(&w, &root, "s_ana", "four", "sonnet").await;
+        assert_eq!(shells(&root)[3..], ["00000004 [s_ana]"]);
+        in_a_worktree(&root, "00000002");
+
+        let w = again(&w).await;
+        w.forget("s_ana").await;
+        w.forget("s_leo").await;
+        let rm = |bg: &str| std::fs::remove_file(root.join("out/jobs").join(bg));
+        assert!(rm("00000004").is_err(), "claude rm forgot the copy");
+        assert!(file("s_ana").exists() && file("s_leo").exists());
+
+        let w = again(&w).await;
+        w.sweep_conversation_settings().await;
+        assert!(file("s_ana").exists() && file("s_leo").exists());
+        // The person ran `claude rm` on both.
+        rm("00000001").unwrap();
+        rm("00000002").unwrap();
+        std::fs::write(root.join("out/broken"), "").unwrap();
+        w.sweep_conversation_settings().await;
+        assert!(file("s_ana").exists() && file("s_leo").exists());
+        std::fs::remove_file(root.join("out/broken")).unwrap();
+
+        let w = again(&w).await;
+        w.boot().await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while file("s_ana").exists() || file("s_leo").exists() {
+            assert!(std::time::Instant::now() < deadline, "the files stayed");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(file("s_mira").exists() && file("s_lost").exists());
+        w.save_now().await.unwrap();
+        assert!(!read(w.config.state_file()).contains("deleted\""));
+        w.stop();
     }
 
     #[test]

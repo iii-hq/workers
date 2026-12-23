@@ -13,7 +13,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
-use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
+use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
@@ -1128,9 +1128,15 @@ impl Worker {
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
+            let session = Left {
+                folder: target.config_dir.clone(),
+                bg: new_bg.clone(),
+            };
+            self.world().leave(id, vec![session.clone()]);
+            self.save_state();
             match bg::stop(&target, &new_bg).await {
                 Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
-                    Ok(bg::Forgot::Removed) => self.drop_conversation_settings(id),
+                    Ok(bg::Forgot::Removed) => self.no_longer_left(id, &[session]),
                     Ok(bg::Forgot::NotListed) => {
                         tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
                     }
@@ -3107,11 +3113,13 @@ impl Worker {
                         }));
                     }
                 }
-                Some((
-                    s.bg.clone(),
-                    self.config.on(s.config_dir.as_deref()),
-                    s.cwd.clone(),
-                ))
+                let config = self.config.on(s.config_dir.as_deref());
+                let running = s.bg.as_ref().map(|bg| Left {
+                    folder: config.config_dir.clone(),
+                    bg: bg.clone(),
+                });
+                w.leave(id, s.left.drain(..).chain(running.clone()).collect());
+                Some((running, config, s.cwd.clone()))
             }
         };
         self.save_state();
@@ -3119,9 +3127,10 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some((bg_id, config, cwd)) => {
+            Some((running, config, cwd)) => {
                 self.set_pane(id, None);
-                if let Some(b) = &bg_id {
+                if let Some(session) = running {
+                    let b = &session.bg;
                     let _ = bg::stop(&config, b).await;
                     // Its worktree, if it entered one, stays (`bg::rm_safely`).
                     let forgot = match &transcript {
@@ -3137,13 +3146,13 @@ impl Worker {
                         Ok(bg::Forgot::NotListed) => {
                             tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
                         }
-                        Ok(bg::Forgot::Removed) => self.drop_conversation_settings(id),
+                        Ok(bg::Forgot::Removed) => self.no_longer_left(id, &[session]),
                         Err(error) => {
                             tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
                         }
                     }
                 } else {
-                    self.drop_conversation_settings(id);
+                    self.no_longer_left(id, &[]);
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }

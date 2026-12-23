@@ -59,6 +59,7 @@ use crate::accounts::{AccountError, AccountHome};
 use crate::cli::accounts::{Failure, SessAccount};
 use crate::cli::bg;
 use crate::cli::config::{Config, home_dir};
+use crate::cli::sess::Left;
 use crate::cli::worker::{Worker, slug_for};
 
 /// What a turn's start does with the conversation's background session.
@@ -756,17 +757,22 @@ impl Worker {
                 false
             }
         };
-        if gone {
-            let marked = self.with(id, |s| {
-                if s.bg.as_deref() == Some(bg)
-                    && let Some(launch) = s.launch.as_mut()
-                {
-                    launch.forget();
-                }
-            });
-            if marked.is_some() {
-                self.save_state();
+        let session = Left {
+            folder: config.config_dir.clone(),
+            bg: bg.to_string(),
+        };
+        let marked = self.with(id, |s| {
+            s.left.retain(|l| *l != session);
+            if !gone {
+                s.left.push(session);
+            } else if s.bg.as_deref() == Some(bg)
+                && let Some(launch) = s.launch.as_mut()
+            {
+                launch.forget();
             }
+        });
+        if marked.is_some() {
+            self.save_state();
         }
         gone
     }
