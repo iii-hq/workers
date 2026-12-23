@@ -7,6 +7,7 @@
 import { iii } from '@iii-dev/native-ui'
 import { askOf } from './model/ask'
 import { type ButtonLook, buttonWidth, wordsWidth } from './model/letters'
+import { isPutAway } from './store'
 import { isRoomy, isTight, isWide } from './ui'
 
 /** The desktop has no setting for the size of the letters. */
@@ -66,6 +67,10 @@ export const roomyIcon = (icon: string): string | undefined => (isTight() && gro
 
 /** What stands beside a canvas. A tablet's is a little wider than a computer's: its largest letters need that. */
 export const sideWidth = (): number => (!isRoomy() ? 264 : grows() ? 356 : 340)
+/** The person put it away. A phone has it under the canvas, always. */
+export const noSide = (): boolean => isWide() && !!isPutAway()
+/** What it takes from the canvas, with the line between the two. */
+export const sideTakes = (): number => (noSide() ? 0 : sideWidth() + 1)
 /** The margin at both ends of it, and of what is under a canvas on a phone. */
 const [SIDE_PAD, PHONE_PAD] = [20, 16]
 export const sideRoom = (): number => sideWidth() - 2 * SIDE_PAD
@@ -101,19 +106,19 @@ const typingRoom = (): number =>
     iii.env.height || 844,
     pageTall() * (isRoomy() || (isWide() && pageTall() > UPRIGHT) ? TYPING.tablet : TYPING.phone),
   )
-/** What the keyboard took of a surface on pages that are so wide, and how tall that was before. */
+/** What the keyboard took on pages that are so wide, and how tall the surface was before, with what is over and under it. */
 const took = new Map<number, { by: number; of?: number }>()
 /** What it takes: as much as it was seen to, and until then as much as most do. */
 export const keysTake = (): number => took.get(iii.env.width)?.by ?? pageTall() - typingRoom()
-/** It came, and took `by` of a surface that was `of` tall. */
+/** It came, and took `by` of a surface that was `of` tall, with what is over and under it. */
 export const keysTook = (by: number, of: number): void => void took.set(iii.env.width, { by, of })
 /** None came where none was seen before: one types on a keyboard of its own there. */
 export const noKeys = (): void => {
   if (!took.has(iii.env.width)) took.set(iii.env.width, { by: 0 })
 }
-/** Whether it is open over a surface that is `high` by now, and would be all of the page but `bars`. */
-export const keysAreOpen = (high: number, bars: number): boolean =>
-  (took.get(iii.env.width)?.of ?? pageTall() - bars) - high > keysTake() / 2
+/** Whether it is open over a surface that is `high` by now, with what is over and under it. */
+export const keysAreOpen = (high: number): boolean =>
+  (took.get(iii.env.width)?.of ?? pageTall()) - high > keysTake() / 2
 /** What is left for words with the largest letters, over `rest` and the keyboard. */
 export const overKeys = (rest: Tall): number => typingRoom() - bar(largest()) - rest(largest())
 

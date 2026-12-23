@@ -23,7 +23,7 @@ import {
 import { copy, open, type Spot, seen, share } from './actions'
 import { useAsked, useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { grows, keysAreOpen, keysTake, keysTook, noKeys, sideWidth } from './fit'
+import { grows, keysAreOpen, keysTake, keysTook, noKeys, noSide, sideTakes, sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
 import {
@@ -40,7 +40,7 @@ import {
 } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { answer, type Unfinished, useNotebook } from './pen'
-import { atHome, keep, keepAtHome, kept, OnScreen, readHome, toast } from './store'
+import { atHome, keep, keepAtHome, kept, OnScreen, putAway, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
@@ -55,8 +55,10 @@ const MANY = 100
 const MOST_PINS = 390
 /** On a phone, how far from the middle a place may be that is seen over the keyboard, in dp: with large letters there is little. */
 const OFF_MIDDLE = 48
-/** Of a wide page: its two bars, and what the surface keeps free for the zoom. */
-const BARS = 141 + ZOOM_ROOM.bottom
+/** Of a wide page: its bar with what the surface keeps free for the zoom, and the rounds under that. */
+const [BARS, ROUNDS] = [56 + ZOOM_ROOM.bottom, 85]
+/** Of what one writes with over the surface: its margins, and as much to the place it is about. */
+const OVER = 2 * 12 + 16
 /** No keyboard comes that isn't there by then. */
 const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
@@ -143,6 +145,9 @@ export function useDesk(id: string, params: JsonObject) {
   /** Nothing of it is done yet: its screens come one by one, and there is only them to look at. */
   const born = createMemo(() => !!drawing()?.drawing && firstRound()?.status === 'drawing')
   const quiet = () => born() && !aiming() && !writing() && !drafts().length
+  /** Neither the notes nor the rounds are beside it. */
+  const isBare = () => noSide() || quiet()
+  const bars = () => BARS + (isBare() ? 0 : ROUNDS)
   /** Its screens in the order they were drawn. */
   const inOrder = createMemo((): readonly string[] => {
     const said = (firstRound()?.steps ?? []).map((s) => s.board).filter((of) => board(of))
@@ -270,13 +275,33 @@ export function useDesk(id: string, params: JsonObject) {
     return page && past() === null ? { board: playing() as string, src: page } : null
   })
 
+  /** What is about the place at x, over the surface at one of its ends, would lie on it. */
+  const isUnder = (x: number, end: 'start' | 'end'): boolean => {
+    const { w, zoom } = region()
+    const at = (x - region().x) * zoom
+    return (end === 'end' ? w * zoom - at : at) < sideWidth() + OVER
+  }
+  /**
+   * With the panel put away one writes over the surface, which keeps its size and its place then: where the panel would
+   * be, or at the other end when what is written about is there. It goes to that one only when it has to.
+   */
+  const over = createMemo((was: 'start' | 'end' | null) => {
+    const at = writing()?.spot
+    if (!at || !noSide()) return null
+    const [now, of] = [was ?? 'end', board(at.board)]
+    if (!of || !region().w) return now
+    const other = now === 'end' ? 'start' : 'end'
+    const { x } = placeOf(at, of)
+    return isUnder(x, now) && !isUnder(x, other) ? other : now
+  }, null)
+
   /** The small map, unless it would lie on the screen that is picked, or on the only one in view. */
   const map = createMemo(() => {
     const wide = iii.env.windowClass === 'wide'
     const mine = board(writing()?.spot.board ?? selected() ?? current()?.board ?? null)
     const on = inView(boards(), region())
     const kept = mine ? [mine] : on.length === 1 ? on : []
-    return !kept.some((b) => mapCovers(boards(), region(), b, wide))
+    return over() !== 'start' && !kept.some((b) => mapCovers(boards(), region(), b, wide))
   })
 
   // ── Where it goes ─────────────────────────────────────────────────────────
@@ -284,7 +309,7 @@ export function useDesk(id: string, params: JsonObject) {
   /** What is written about; the same one for as long as it is that place, also once it is a note. */
   const spot = createMemo(() => writing()?.spot ?? null)
   /** What was asked for the size the surface had, until something else is. */
-  let fitted: { to: (box: Size) => CanvasView; box: Size; view: CanvasView } | null = null
+  let fitted: { to: (box: Size) => CanvasView; box: Size; view: CanvasView; bare: boolean } | null = null
   const setView = (to: CanvasView) => {
     fitted = null
     ask(to)
@@ -292,7 +317,7 @@ export function useDesk(id: string, params: JsonObject) {
   /** Goes to what `to` says for the surface's size, also when that turns out to be another. */
   const fit = (to: (box: Size) => CanvasView) => {
     const box = room()
-    fitted = { to, box, view: to(box) }
+    fitted = { to, box, view: to(box), bare: isBare() }
     ask(fitted.view)
   }
   /** How large it is with no keyboard over the page. */
@@ -304,7 +329,7 @@ export function useDesk(id: string, params: JsonObject) {
     if (grows()) {
       // What goes while nobody writes is a notice's, or another window's.
       if (!at || Math.abs(size.w - whole.w) > 1 || size.h > whole.h) whole = size
-      else if (size.h < whole.h - 1) keysTook(whole.h - size.h, whole.h)
+      else if (size.h < whole.h - 1) keysTook(whole.h - size.h, whole.h + bars())
     }
     if (at && grows() && shown()) {
       if (!was.w) return toSpot(at)
@@ -316,8 +341,11 @@ export function useDesk(id: string, params: JsonObject) {
     const box = room()
     if (Math.abs(box.w - fitted.box.w) < 1 && Math.abs(box.h - fitted.box.h) < 1) return
     // Once the person moved it, it stays where they left it.
-    if (restsAt(fitted.view, now, boards())) fit(fitted.to)
-    else fitted = null
+    if (!restsAt(fitted.view, now, boards())) fitted = null
+    // The panel that comes or goes makes what is seen smaller or larger, and never something else.
+    else if (fitted.bare !== isBare() && 'all' in fitted.view !== 'all' in fitted.to(box))
+      fitted = { ...fitted, box, bare: isBare() }
+    else fit(fitted.to)
   }
   const all = () => setView({ all: true })
   const goTo = (of: readonly string[], pad = 24) => {
@@ -342,10 +370,10 @@ export function useDesk(id: string, params: JsonObject) {
     const { width, height, windowClass } = iii.env
     if (region().w) return sizeOf(region())
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
-    return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - BARS }
+    return { w: (width || 1200) - sideTakes(), h: (height || 844) - bars() }
   }
   /** The keyboard is open before one writes: it came with the words to find, or on the page before this one. */
-  const isTaken = (now: Region) => keysAreOpen(sizeOf(now).h, BARS)
+  const isTaken = (now: Region) => keysAreOpen(sizeOf(now).h + bars())
   /** To what is written about: a phone has it close, over the field. Beside the notes it only comes into view, unless it is there. */
   const toSpot = (to: Spot) => {
     const [of, now] = [board(to.board), region()]
@@ -576,6 +604,9 @@ export function useDesk(id: string, params: JsonObject) {
     startNote()
   }
   const press = (of: string | null, x: number, y: number) => {
+    const [on, end] = [board(of), over()]
+    // A host may let a tap on what one writes with go through it.
+    if (on && end && isUnder(on.x + x * on.w, end)) return
     if (playing() && playing() !== of) setPlaying(null)
     if (aiming() && stage() !== 'past') {
       if (of) write({ board: of, x: round3(x), y: round3(y) })
@@ -586,7 +617,11 @@ export function useDesk(id: string, params: JsonObject) {
   }
   const openPin = (pin: string) => {
     const i = notes().findIndex((n) => n.id === pin)
-    if (stage() === 'done' && i >= 0) return readNote(i)
+    if (stage() === 'done' && i >= 0) {
+      // Its answer is read in the panel.
+      if (noSide()) putAway(false)
+      return readNote(i)
+    }
     const draft = drafts().find((n) => n.id === pin)
     if (draft) return change(draft)
     const waits = aside().find((one) => one.key === pin)
@@ -733,6 +768,8 @@ export function useDesk(id: string, params: JsonObject) {
     looksGood,
     born,
     quiet,
+    isBare,
+    over,
     canWatch,
     watching: () => turn() !== null,
     watch,

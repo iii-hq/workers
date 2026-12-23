@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "description": "The canvas worker's screens in the iii app, built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
   "type": "module",
+  "nativeUi": {
+    "failBytes": 270336
+  },
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "watch": "node build.mjs --watch",

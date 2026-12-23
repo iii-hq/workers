@@ -27,16 +27,16 @@ import {
 } from '@iii-dev/native-ui'
 import { canvasMenu, openChat, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
-import { sideWidth } from '../fit'
+import { noSide, sideWidth } from '../fit'
 import type { Drawing } from '../model/api'
 import { ZOOM_ROOM } from '../model/look'
 import { agentLine, agentName, bornLine, screens } from '../model/words'
-import { PhonePanel, SidePanel } from '../panel'
+import { Over, PhonePanel, SidePanel } from '../panel'
 import { unsaid } from '../pen'
 import { toast } from '../store'
 import { RoundStrip } from '../strip'
 import { DeskSurface } from '../surface'
-import { Each, FLUSH, isRoomy, isWide, NoPicturesNotice, Notices, Waiting } from '../ui'
+import { Each, FLUSH, isRoomy, isWide, NoPicturesNotice, Notices, SideButton, Waiting } from '../ui'
 import { AgentRow } from './library'
 import { ZoomControl } from './table'
 
@@ -209,6 +209,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
             >
               {desk.playing() ? 'Stop' : 'Play'}
             </Button>
+            <SideButton what="the notes and the rounds" visible={!desk.quiet()} />
             <IconButton testTag="more" icon="ellipsis" label="More for this canvas" onPress={more} />
           </Row>
         </Show>
@@ -333,21 +334,28 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
             </Column>
           }
         >
-          <Box weight={1} contentAlign="bottomEnd">
-            <DeskSurface desk={desk} inset={ZOOM_ROOM} />
-            <ZoomControl
-              zoom={desk.region().zoom}
-              all="See every screen"
-              onStep={(n) => desk.setView({ by: n })}
-              onAll={desk.all}
-            />
+          <Box weight={1} contentAlign={desk.over() === 'end' ? 'bottomEnd' : 'bottomStart'}>
+            <Box width={-1} height={-1} contentAlign="bottomEnd">
+              <DeskSurface desk={desk} inset={ZOOM_ROOM} />
+              <Show when={desk.over() !== 'end'}>
+                <ZoomControl
+                  zoom={desk.region().zoom}
+                  all="See every screen"
+                  onStep={(n) => desk.setView({ by: n })}
+                  onAll={desk.all}
+                />
+              </Show>
+            </Box>
+            <Show when={noSide()}>
+              <Over desk={desk} />
+            </Show>
           </Box>
         </Show>
-        <Show when={!desk.quiet()}>
+        <Show when={!desk.isBare()}>
           <RoundStrip desk={desk} />
         </Show>
       </Column>
-      <Show when={!desk.quiet()}>
+      <Show when={!desk.isBare()}>
         <Divider vertical />
         <Column width={sideWidth()}>
           <SidePanel desk={desk} agent={<AgentRow inset={6} canvas={props.drawing.head} line={hears()} />} />

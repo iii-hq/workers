@@ -68,8 +68,9 @@ function noted(): World {
   Object.assign(w.canvases[0].rounds[3].notes[1], { state: 'asked', question: 'Before the total, or after it?' })
   return w
 }
-async function open({ env, page }: Place, letters = 1, w = noted()): Promise<void> {
+async function open({ env, page }: Place, letters = 1, w = noted(), storage = {}): Promise<void> {
   host = await app(w, {
+    storage,
     env: env as never,
     ui: {
       actionMenu: (args) =>
@@ -99,7 +100,10 @@ const VIEWS: Record<string, () => Promise<void>> = {
     await sight.enlarge(1.8)
     await sight.drag(-120, -90)
   },
+  'with nothing beside it': async () => {},
 }
+/** What is pressed in the panel. */
+const INSIDE = ['“Answer it”', 'a draft in the list', '“Go on” with words that wait']
 /** The next tap says where. */
 const point = async () => {
   if (has('add-note')) await host.press('add-note')
@@ -180,13 +184,17 @@ const went = (from: Region, to: Region) => ({
 const near = (a: number, b: number, by = 1.5) => expect(a).toBeCloseTo(b, -Math.log10(2 * by))
 
 describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
-  describe.each([
+  const looks: [look: string, letters: number][] = [
     ['as it opens', 1],
     ['moved and larger', 1],
     ['as it opens', 2],
-  ])('%s, with letters %i times the usual', (look, letters) => {
-    it.each(Object.entries(WAYS))('a note begun by %s stays in sight', async (way, begin) => {
-      await open(place, letters)
+  ]
+  if (isWide(place)) looks.push(['with nothing beside it', 1], ['with nothing beside it', 2])
+  describe.each(looks)('%s, with letters %i times the usual', (look, letters) => {
+    const isAlone = look === 'with nothing beside it'
+    const ways = Object.entries(WAYS).filter(([way]) => !isAlone || !INSIDE.includes(way))
+    it.each(ways)('a note begun by %s stays in sight', async (way, begin) => {
+      await open(place, letters, noted(), isAlone ? { side: 'away' } : {})
       await VIEWS[look]()
       await begin()
       const before = sight.region
@@ -198,6 +206,7 @@ describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
       expect(sight.asked.length - asked).toBe(1)
       const [field, begun] = [host.find('words')?.id, sight.region]
       expect(field).toBeDefined()
+      expect([has('over'), has('side')]).toEqual([isAlone, isWide(place) && !isAlone])
 
       // The keyboard comes: at no moment is the place out of sight, and it is where it has to be.
       sight.lost = 0

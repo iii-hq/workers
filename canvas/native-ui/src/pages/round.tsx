@@ -27,14 +27,28 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
-import { linesTall, phoneRoom, placeOf, plate, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
+import {
+  askIn,
+  linesTall,
+  noSide,
+  phoneRoom,
+  placeOf,
+  plate,
+  roomyIcon,
+  say,
+  sideRoom,
+  sideTakes,
+  sideWidth,
+  takes,
+} from '../fit'
 import type { Changed, Note } from '../model/api'
+import { questionsOf } from '../model/asked'
 import { fileFor, thumb } from '../model/library'
 import type { Size } from '../model/look'
 import { count, roundTitle } from '../model/words'
 import { Asks, notesTall } from '../notes'
 import { toast } from '../store'
-import { isWide, Notices, ROW, Shot, Under, Upto, Waiting } from '../ui'
+import { isWide, Notices, ROW, Shot, SideButton, Told, Under, Upto, Waiting } from '../ui'
 import { APART, nameIn, notesOf, replyOn, Said, saidOf, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
@@ -67,13 +81,16 @@ export function RoundPage(props: { params: JsonObject }) {
   )
   const book = () => iii.env.posture === 'book' && !!iii.env.hinge
   const isNow = () => drawing()?.rounds[0]?.round === n
+  /** With its panel put away: the question that waits, and the way to the other screens. */
+  const asks = () => questionsOf(view.value()?.notes ?? [], drawing()?.drafts ?? [])[0]
+  const hasLine = () => noSide() && (!!asks() || boards().length > 1)
   /** What each of the two has, about: the words and the buttons take the rest. */
   const room = createMemo((): Size => {
     const [w, h] = [iii.env.width || 390, iii.env.height || 844]
     if (book()) return { w: w / 2 - 48, h: h - 300 }
     if (!isWide()) return { w: w - 32, h: h - 340 }
-    const all = w - sideWidth() - 65
-    return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
+    const all = w - sideTakes() - 64
+    return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 - (hasLine() ? 8 : 0) }
   })
   const near = useNear(one, placed, room, () => 0.4)
   /** The names of the two: with the round where that has room, over the pictures or on them. */
@@ -172,9 +189,11 @@ export function RoundPage(props: { params: JsonObject }) {
       </Show>
     )
   }
+  /** Half of the line, for a question. */
+  const askRoom = () => ((iii.env.width || 1200) - 64) / 2 - 24
   /** Side by side, the two stand near each other: as wide as they are at the height there is. */
   const across = (): number => {
-    const all = (iii.env.width || 1200) - sideWidth() - 65
+    const all = (iii.env.width || 1200) - sideTakes() - 64
     if (mode() !== 'side') return all
     return Math.min(all, Math.round(2 * room().h * (near.shape() ?? 1)) + APART.gap)
   }
@@ -198,6 +217,7 @@ export function RoundPage(props: { params: JsonObject }) {
                   selected={mode() === 'side' ? 0 : 1}
                   onSelect={(i) => setMode(i === 0 ? 'side' : 'wipe')}
                 />
+                <SideButton what="the screens and the answers" visible={!!one()} />
               </Row>
             </Show>
           }
@@ -280,58 +300,80 @@ export function RoundPage(props: { params: JsonObject }) {
                   }
                 >
                   <Row weight={1} align="stretch">
-                    <Row weight={1} padding={[28, 32]} justify="center" align="stretch">
-                      {compare(b(), { width: across() })}
-                    </Row>
-                    <Divider vertical />
-                    <Column width={sideWidth()}>
-                      <Scroll testTag="boards" weight={1}>
-                        <For each={boards()}>
-                          {(each) => (
-                            <BoardRow
-                              board={each}
-                              notes={notesOf(view.value(), each.board).length}
-                              selected={each.board === b().board}
-                              onPress={() => setPicked(each.board)}
-                            />
-                          )}
-                        </For>
-                        <Column padding={[14, 20]} gap={8}>
-                          <Text role="small" tone="muted" visible={only(b()) !== null}>
-                            {only(b()) ?? ''}
-                          </Text>
-                          <Said notes={notes()} numbered onReply={reply} />
-                          <Text visible={!notes().length && !!view.value()?.round.about} tone="muted">
-                            {view.value()?.round.about ?? ''}
-                          </Text>
-                        </Column>
-                      </Scroll>
-                      <Divider />
-                      <Row gap={10} padding={[16, 20, 20, 20]}>
-                        <Button
-                          testTag="turn"
-                          icon={roomyIcon('rotate-ccw')}
-                          weight={b().after ? 0 : 1}
-                          visible={canTurn(b())}
-                          enabled={canNow() && !busy()}
-                          // Where an icon has no room, nothing turns in its place either.
-                          loading={busy() && !!roomyIcon('rotate-ccw')}
-                          onPress={() => void turn(b())}
-                        >
-                          {turnWord(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE[0])}
-                        </Button>
-                        <Button
-                          testTag="note"
-                          kind="primary"
-                          weight={1}
-                          visible={b().after !== null}
-                          a11yLabel={`Note on ${nameOf(b())}`}
-                          onPress={() => noteOn(b())}
-                        >
-                          {besideTurn(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE)}
-                        </Button>
+                    <Column weight={1}>
+                      {/* The line has the place of the free room around the two: they lose nothing for it. */}
+                      <Row weight={1} padding={hasLine() ? [12, 32, 8, 32] : [28, 32]} justify="center" align="stretch">
+                        {compare(b(), { width: across() })}
                       </Row>
+                      <Show when={hasLine()}>
+                        <Row gap={12} padding={[0, 32, 8, 32]}>
+                          <Show when={asks()}>
+                            {(note: Accessor<Note>) => (
+                              <Told
+                                asks
+                                words={askIn(note().question ?? '', askRoom(), 1, 12)}
+                                room={askRoom()}
+                                onPress={() => setPicked(note().board)}
+                              />
+                            )}
+                          </Show>
+                          <Column weight={1}>
+                            <Which boards={boards()} nameOf={nameOf} picked={b().board} onPick={setPicked} />
+                          </Column>
+                        </Row>
+                      </Show>
                     </Column>
+                    <Show when={!noSide()}>
+                      <Divider vertical />
+                      <Column width={sideWidth()}>
+                        <Scroll testTag="boards" weight={1}>
+                          <For each={boards()}>
+                            {(each) => (
+                              <BoardRow
+                                board={each}
+                                notes={notesOf(view.value(), each.board).length}
+                                selected={each.board === b().board}
+                                onPress={() => setPicked(each.board)}
+                              />
+                            )}
+                          </For>
+                          <Column padding={[14, 20]} gap={8}>
+                            <Text role="small" tone="muted" visible={only(b()) !== null}>
+                              {only(b()) ?? ''}
+                            </Text>
+                            <Said notes={notes()} numbered onReply={reply} />
+                            <Text visible={!notes().length && !!view.value()?.round.about} tone="muted">
+                              {view.value()?.round.about ?? ''}
+                            </Text>
+                          </Column>
+                        </Scroll>
+                        <Divider />
+                        <Row gap={10} padding={[16, 20, 20, 20]}>
+                          <Button
+                            testTag="turn"
+                            icon={roomyIcon('rotate-ccw')}
+                            weight={b().after ? 0 : 1}
+                            visible={canTurn(b())}
+                            enabled={canNow() && !busy()}
+                            // Where an icon has no room, nothing turns in its place either.
+                            loading={busy() && !!roomyIcon('rotate-ccw')}
+                            onPress={() => void turn(b())}
+                          >
+                            {turnWord(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE[0])}
+                          </Button>
+                          <Button
+                            testTag="note"
+                            kind="primary"
+                            weight={1}
+                            visible={b().after !== null}
+                            a11yLabel={`Note on ${nameOf(b())}`}
+                            onPress={() => noteOn(b())}
+                          >
+                            {besideTurn(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE)}
+                          </Button>
+                        </Row>
+                      </Column>
+                    </Show>
                   </Row>
                 </Show>
               )}

@@ -153,7 +153,7 @@ export class Sight {
   }
   /** The pin of the note being written: where it is in the world, and its screen. */
   pin(): { board: Rect; at: { x: number; y: number } } | null {
-    const pin = (this.host.prop('surface', 'pins') as CanvasPin[]).find((one) => one.id === 'writing')
+    const pin = ((this.host.prop('surface', 'pins') ?? []) as CanvasPin[]).find((one) => one.id === 'writing')
     const board = this.world.boards.find((b) => b.id === pin?.board)
     return pin && board ? { board, at: { x: board.x + pin.x * board.w, y: board.y + pin.y * board.h } } : null
   }

@@ -12,6 +12,7 @@ import {
   Divider,
   EmptyState,
   For,
+  IconButton,
   Image,
   iii,
   type JSX,
@@ -25,14 +26,28 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask } from './actions'
-import { type Place, pageTall } from './fit'
+import { largest, type Place, pageTall } from './fit'
 import type { NoPictures } from './model/api'
+import { wordsWidth } from './model/letters'
 import type { Picture } from './model/library'
-import { installPictures, LONG, OnScreen, pictures, useCanvases, usePictures, usePlace, waitingFor } from './store'
+import {
+  installPictures,
+  isPutAway,
+  LONG,
+  OnScreen,
+  pictures,
+  putAway,
+  readSide,
+  useCanvases,
+  usePictures,
+  usePlace,
+  waitingFor,
+} from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
   useCanvases()
+  readSide()
   // Each page learns it: the next one may come with the keyboard open.
   createEffect(pageTall)
   return (
@@ -47,6 +62,53 @@ export const isWide = (): boolean => iii.env.windowClass === 'wide'
 export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
 /** Wide, and what stands beside the canvas is narrow: a fold, or a small window. */
 export const isTight = (): boolean => isWide() && !isRoomy()
+
+/** Puts away what stands beside a drawing, so that the drawing has its room, and brings it back. */
+export const SideButton = (props: { what: string; visible?: boolean }) => (
+  <IconButton
+    testTag="put-away"
+    icon={isPutAway() ? 'panel-right' : 'panel-right-close'}
+    label={`${isPutAway() ? 'Show' : 'Hide'} ${props.what}`}
+    visible={props.visible}
+    onPress={() => putAway(!isPutAway())}
+  />
+)
+
+/**
+ * What stays of it over the drawing: what waits there for the person. A tap brings it back. No taller than the zoom at
+ * the other end of the line, and words that are too long for `room` end there.
+ */
+export const Told = (props: {
+  words: string
+  room: number
+  asks?: boolean
+  children?: JSX.Element
+  onPress?: () => void
+}) => (
+  <Card
+    testTag="told"
+    padding={[1, 12]}
+    tone={props.asks ? 'attention' : undefined}
+    a11yLabel={`${props.words}. Show it`}
+    onPress={() => {
+      putAway(false)
+      props.onPress?.()
+    }}
+  >
+    <Row gap={8} alignSelf="start">
+      <Text
+        testTag="told-words"
+        role="smallStrong"
+        maxLines={1}
+        padding={[10, 0]}
+        width={wordsWidth(props.words, 12) * largest() > props.room ? props.room : undefined}
+      >
+        {props.words}
+      </Text>
+      {props.children}
+    </Row>
+  </Card>
+)
 
 /** A row's own room is 14 dp: on a page its words begin where all the others do. */
 export const ROW: [number, number] = [0, 16]

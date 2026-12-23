@@ -275,5 +275,10 @@ export function boxes(page: Node, room: number, height: number, times: number): 
   walk(page, room, height)
   return found
 }
+/** How wide it is by itself. */
+export function width(node: Node, times: number): number {
+  letters = times
+  return needs(node)
+}
 export const heights = (page: Node, room: number, height: number, times: number): Map<string, number> =>
   new Map([...boxes(page, room, height, times)].map(([tag, [, h]]) => [tag, h]))

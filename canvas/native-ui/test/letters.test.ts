@@ -86,7 +86,23 @@ describe('no button is cut with the largest letters', () => {
   const type: Step = ['type', async () => has('words') && host.type('words', 'Smaller')]
   const typing = async () => has('words') && host.emit('words', 'focus', [true])
   const USES: [string, Stage, number, string, object, Step[]][] = [
-    ['writing a note', 'draft', 2, 'canvas', {}, [tap('note'), tap('add-note'), point, type, tap('add')]],
+    [
+      'writing a note',
+      'draft',
+      2,
+      'canvas',
+      {},
+      [
+        point,
+        ['say where', () => host.shortcut('n')],
+        tap('note'),
+        tap('add-note'),
+        point,
+        type,
+        tap('add'),
+        tap('stop'),
+      ],
+    ],
     ['changing one', 'draft', 2, 'canvas', {}, [['open', async () => host.open('surface', 'd0')], type]],
     ['many notes', 'draft', 12, 'canvas', {}, [tap('add-note')]],
     ['more than a hundred', 'draft', 120, 'canvas', {}, [tap('add-note')]],
@@ -98,8 +114,8 @@ describe('no button is cut with the largest letters', () => {
       'canvas',
       {},
       [
-        ['hold', () => host.hold('hold', 'start')],
-        ['let go', () => host.hold('hold', 'release')],
+        ['hold', async () => has('hold') && host.hold('hold', 'start')],
+        ['let go', async () => has('hold') && host.hold('hold', 'release')],
         tap('next'),
         tap('next'),
         tap('good'),
@@ -121,9 +137,14 @@ describe('no button is cut with the largest letters', () => {
     ['a page that plays', 'draft', 12, 'play', { board: 'pay' }, [['typing', typing], type]],
     ['a page that plays in its place', 'calm', 0, 'canvas', {}, [point, tap('play'), tap('bar-play')]],
   ]
-  for (const [where, env] of ALL)
+  type Kept = Record<string, string>
+  const BOTH = ALL.flatMap(([where, env]): [string, typeof env, Kept][] => [
+    [where, env, {}],
+    [`${where}, alone`, env, { side: 'away' }],
+  ])
+  for (const [where, env, storage] of BOTH)
     it.each(USES)(`on ${where}, in use: %s`, async (_, stage, n, page, params, steps) => {
-      host = await app(drafts(only(checkout(stage)), n), { env })
+      host = await app(drafts(only(checkout(stage)), n), { env, storage })
       await host.mount(page, { id: 'checkout', ...params } as never)
       await host.tick(300)
       noneIsCut('at first', env)

@@ -243,6 +243,10 @@ export const Drafts = (props: { of: Pick<Notebook, 'drafts' | 'change' | 'remove
   </NoteLines>
 )
 
+/** Of words begun and not added: where they are. */
+export const unfinished = (boards: readonly BoardView[], { writing: { spot } }: Unfinished): string =>
+  `Not finished, ${spot.board === null ? 'The whole canvas' : (boards.find((b) => b.id === spot.board)?.name ?? 'A screen')}`
+
 /** Words begun and not added: each waits at its place, and a tap goes on with it. */
 export function Waits(props: {
   of: Pick<Notebook, 'aside' | 'goOn'>
@@ -251,8 +255,6 @@ export function Waits(props: {
   brief?: boolean
 }) {
   const all = () => [...props.of.aside()].reverse()
-  const where = ({ writing: { spot } }: Unfinished) =>
-    spot.board === null ? 'The whole canvas' : (props.boards.find((b) => b.id === spot.board)?.name ?? 'A screen')
   const others = () => (props.brief ? all().length - 1 : 0)
   return (
     <Each each={props.brief ? all().slice(0, 1) : all()} key={(one) => one.key} atOnce={AT_ONCE}>
@@ -264,7 +266,7 @@ export function Waits(props: {
               {one().words}
             </Text>
             <Text testTag="waits-where" role="small" tone="muted" maxLines={2}>
-              {[`Not finished, ${where(one())}`, others() > 0 ? count(others(), 'other') : '']
+              {[unfinished(props.boards, one()), others() > 0 ? count(others(), 'other') : '']
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
@@ -406,6 +408,9 @@ export const wayTall =
     // How many more are next.
     16 * times
 
+export const stuckLine = (desk: Desk, { round }: OpenRound): string =>
+  desk.drawing()?.head.agent ? openLine(round) : 'Nobody hears your notes'
+
 /** Notes on their way: read or not, what is being drawn, and what to do when nobody answers. */
 export function UnderWay(props: { desk: Desk; open: OpenRound; room: number }) {
   const { desk } = props
@@ -423,7 +428,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound; room: number }) {
         <StatusPanel
           testTag="stuck"
           variant="warn"
-          headline={agent() ? openLine(round()) : 'Nobody hears your notes'}
+          headline={stuckLine(desk, props.open)}
           detail={
             agent()
               ? stuckText(round(), agent() as Agent, clock(), now())

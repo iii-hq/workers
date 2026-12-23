@@ -441,6 +441,20 @@ export function keepAtHome(of: AtHome | null): void {
   void keep(HOME, of && { ...of })
 }
 
+/** The panel beside a drawing, put away by the person: on this device, for every canvas. */
+const SIDE = 'side'
+const [isPutAway, setPutAway] = createSignal<boolean | undefined>(undefined)
+
+export { isPutAway }
+export function readSide(): void {
+  if (untrack(isPutAway) !== undefined) return
+  void kept(SIDE).then((said) => untrack(isPutAway) === undefined && setPutAway(said === 'away'))
+}
+export function putAway(is: boolean): void {
+  setPutAway(is)
+  void keep(SIDE, is ? 'away' : null)
+}
+
 // ── What takes long ─────────────────────────────────────────────────────────
 
 /** After this long a wait says what it is for. */

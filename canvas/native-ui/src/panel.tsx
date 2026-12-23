@@ -4,6 +4,7 @@ import {
   type Accessor,
   Box,
   Button,
+  Card,
   Column,
   createMemo,
   Divider,
@@ -27,6 +28,7 @@ import {
   largest,
   linesIn,
   linesTall,
+  noSide,
   overKeys,
   phoneRoom,
   placeOf,
@@ -34,10 +36,12 @@ import {
   roomyIcon,
   say,
   sideRoom,
+  sideWidth,
   type Tall,
   takes,
 } from './fit'
 import type { Note, OpenRound, Round } from './model/api'
+import { questionsOf } from './model/asked'
 import { buttonWidth, wordsWidth } from './model/letters'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
@@ -54,15 +58,19 @@ import {
   PIN,
   Question,
   questionTall,
+  stuckLine,
   UnderWay,
+  unfinished,
   Waits,
   WriteNote,
   wayTall,
 } from './notes'
 import { clock, now, toast } from './store'
-import { isTight, Under, Upto } from './ui'
+import { isTight, Told, Under, Upto } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
+const wayHead = (desk: Desk, open: OpenRound): string =>
+  open.round.status === 'drawing' ? `Drawing round ${open.round.round}` : wayTitle(desk, open)
 const wayCount = (open: OpenRound): string => {
   const { round, notes } = open
   if (notes.length) return `${notes.filter((n) => n.state === 'done').length} of ${notes.length}`
@@ -180,9 +188,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
               {(open: Accessor<OpenRound>) => (
                 <>
                   <Head
-                    title={
-                      open().round.status === 'drawing' ? `Drawing round ${open().round.round}` : wayTitle(desk, open())
-                    }
+                    title={wayHead(desk, open())}
                     line={[wayLine(open()), 'You can close this: the work goes on.'].filter(Boolean).join(' ')}
                   />
                   <UnderWay desk={desk} open={open()} room={sideRoom()} />
@@ -250,6 +256,8 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
   )
 }
 
+/** Around what stands over the surface. */
+const MARGIN = 12
 /** From all that one writes with to the least of it. The beginnings go before what one can't do without. */
 const LOW: readonly Low[] = [
   { lines: 3, begins: true },
@@ -259,7 +267,7 @@ const LOW: readonly Low[] = [
 const lowTall =
   (low: Low): Tall =>
   (times) =>
-    1 + 10 + 8 + fieldTall(low, isTight())(times) + 14
+    1 + 10 + 8 + fieldTall(low, isTight())(times) + 14 + (noSide() ? 2 * MARGIN : 0)
 /** Whether what one writes with has its place at the end of the panel. A phone that lies down has none: there it scrolls. */
 const hasRoomLow = (desk: Desk): boolean =>
   overKeys(lowTall(LOW[LOW.length - 1])) >= Math.min(askedTall(desk, sideRoom())(largest()), 2 * 20 * largest())
@@ -275,7 +283,7 @@ function WriteLow(props: { desk: Desk }) {
   const place = createMemo(() => placeOf(asked(), lowTall(low()), { typing: true, alone: true }))
   return (
     <>
-      <Divider />
+      <Divider visible={!noSide()} />
       <Column testTag="writing-low" gap={8} padding={[10, PAD, 14, PAD]}>
         <Upto testTag="low-asked" height={place().height} of={desk.asked() ?? undefined}>
           <Asked desk={desk} />
@@ -283,6 +291,87 @@ function WriteLow(props: { desk: Desk }) {
         <WriteNote desk={desk} low={low()} />
       </Column>
     </>
+  )
+}
+
+/** What the zoom has at the end of the surface, with what is around it. */
+const ZOOM = 200
+
+/** With the panel put away, over the surface: what waits for the person, where to point, and what one writes with. */
+export function Over(props: { desk: Desk }) {
+  const { desk } = props
+  const room = () =>
+    (iii.env.width || 1200) - ZOOM - 2 * MARGIN - (desk.aiming() ? 8 + takes('Stop', { small: true }) : 0)
+  const said = createMemo(() => {
+    const [stage, way, r] = [desk.stage(), desk.underWay(), desk.round.value()?.round]
+    const isAiming = desk.aiming()
+    // While one points, that is what the line is for.
+    const asked = isAiming ? [] : stage === 'draft' ? desk.questions() : questionsOf(desk.notes(), desk.drafts())
+    const isStuck = stage === 'sent' && !!way && (way.round.stuck || !desk.drawing()?.head.agent)
+    const point = `${pointing()} the spot`
+    const all = [
+      asked.length ? askIn(asked[0].question ?? '', room(), 1, 12) : '',
+      isStuck && way ? stuckLine(desk, way) : '',
+      desk.drafts().length ? unsent(desk) : desk.aside().length ? unfinished(desk.boards(), desk.aside()[0]) : '',
+      isAiming ? point : '',
+      stage === 'past' ? pastTitle(desk) : '',
+      stage === 'sent' && way && !isStuck ? wayHead(desk, way) : '',
+      stage === 'done' && r ? roundTitle(r) : '',
+    ].filter(Boolean)
+    const some = [isAiming ? [...all.slice(0, -1), `${point} that should change`] : all, all, all.slice(0, 1)]
+    return {
+      words: say(
+        room() + 20,
+        some.map((one) => one.join(' · ')),
+        { small: true },
+      ),
+      asks: isStuck || asked.length > 0,
+    }
+  })
+  return (
+    <Show when={desk.over()} fallback={<Show when={said().words && !desk.quiet()}>{told()}</Show>}>
+      <WriteOver desk={desk} />
+    </Show>
+  )
+  function told() {
+    return (
+      <Column align="start" padding={MARGIN}>
+        <Told words={said().words} room={room()} asks={said().asks}>
+          <Button testTag="stop" small visible={desk.aiming()} onPress={desk.stopNoting}>
+            Stop
+          </Button>
+        </Told>
+      </Column>
+    )
+  }
+}
+
+/** As wide as the panel, and all that is said in it fits here as it does there. */
+function WriteOver(props: { desk: Desk }) {
+  const { desk } = props
+  const low = createMemo(
+    on(
+      () => desk.writing()?.begun,
+      () => hasRoomLow(desk),
+    ),
+  )
+  return (
+    <Column testTag="over" width={sideWidth() + 2 * MARGIN} height={low() ? undefined : -1} padding={MARGIN}>
+      <Card padding={[1, 0]} height={low() ? undefined : -1}>
+        <Show
+          when={low()}
+          fallback={
+            <Scroll weight={1}>
+              <Column padding={[14, PAD]}>
+                <WriteNote desk={desk} />
+              </Column>
+            </Scroll>
+          }
+        >
+          <WriteLow desk={desk} />
+        </Show>
+      </Card>
+    </Column>
   )
 }
 
@@ -464,6 +553,8 @@ function DonePanel(props: { desk: Desk }) {
   )
 }
 
+const pastTitle = (desk: Desk) => `As it was after round ${desk.past() ?? 0}`
+
 function PastPanel(props: { desk: Desk }) {
   const { desk } = props
   const n = () => desk.past() ?? 0
@@ -471,7 +562,7 @@ function PastPanel(props: { desk: Desk }) {
   return (
     <>
       <Head
-        title={`As it was after round ${n()}`}
+        title={pastTitle(desk)}
         line={[round()?.title, round()?.doneAt ? momentText(clock(), round()?.doneAt ?? 0, now()) : '']
           .filter(Boolean)
           .join(' · ')}
@@ -583,7 +674,7 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
         <Under>
           <Row gap={10}>
             <Column weight={1}>
-              <Text role="heading">{`As it was after round ${desk.past() ?? 0}`}</Text>
+              <Text role="heading">{pastTitle(desk)}</Text>
               <Text role="small" tone={desk.pastError() ? 'danger' : 'muted'} maxLines={2}>
                 {desk.pastError() || (desk.roundOf(desk.past())?.title ?? '')}
               </Text>
