@@ -785,6 +785,10 @@ pub struct RespondResponse {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// With `not_open`: the decision that came first, when it is known
+    /// (`approved`, `ran` or `denied`, see [`crate::channel::decided_before`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
 }
 
 impl RespondResponse {
@@ -793,6 +797,7 @@ impl RespondResponse {
             status: CommandStatus::Completed,
             reason: None,
             message: None,
+            standing: None,
         }
     }
     pub fn refused(reason: &str, message: &str) -> Self {
@@ -800,6 +805,7 @@ impl RespondResponse {
             status: CommandStatus::Refused,
             reason: Some(reason.to_owned()),
             message: Some(message.to_owned()),
+            standing: None,
         }
     }
 }

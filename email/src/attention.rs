@@ -875,6 +875,7 @@ mod tests {
             Ok(ReplyResponse {
                 result: if self.applied { "applied" } else { "refused" }.into(),
                 reason: self.reason.lock().unwrap().clone(),
+                standing: None,
             })
         }
     }

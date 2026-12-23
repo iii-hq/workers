@@ -998,6 +998,7 @@ impl Provider {
                     status: CommandStatus::Failed,
                     reason: Some("tmux_failed".into()),
                     message: Some(error),
+                    standing: None,
                 };
             }
         };
@@ -1048,6 +1049,7 @@ impl Provider {
                 status: CommandStatus::Failed,
                 reason: Some("tmux_failed".into()),
                 message: Some(error),
+                standing: None,
             };
         }
         // The item is answered: what this agent waits for next is another one.
@@ -1057,6 +1059,7 @@ impl Provider {
             status: CommandStatus::Completed,
             reason: None,
             message: Some(format!("{what} in the pane.")),
+            standing: None,
         }
     }
 

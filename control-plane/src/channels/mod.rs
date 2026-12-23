@@ -490,6 +490,7 @@ fn refused(reason: &str) -> ReplyResponse {
     ReplyResponse {
         result: "refused".into(),
         reason: Some(reason.into()),
+        standing: None,
     }
 }
 
@@ -649,6 +650,7 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         None => ReplyResponse {
             result: "applied".into(),
             reason: None,
+            standing: None,
         },
         Some(reason) => refused(&reason),
     })

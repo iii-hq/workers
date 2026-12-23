@@ -46,7 +46,9 @@ The control plane finds providers with `engine::functions::list` (metadata key `
   plane closes an open item that a complete snapshot leaves out (it opens again if the provider sets it again).
 * Command: `{command_id, activity_id, external_id, kind, action, args, keep_external_ids?, lease_id?, authority}`
   -> `{status: completed|accepted|refused|failed, reason?, message?}`.
-* Respond: `{attention_id, action_id, input?, by: {origin, actor}}`. Inspect: `{activity_id, external_id, kind}` -> `{details}`.
+* Respond: `{attention_id, action_id, input?, by: {origin, actor}}` -> `{status, reason?, message?, standing?}`.
+  `standing` goes with the reason `not_open`: the decision that came first (`approved`, `ran` or `denied`), when it is
+  known; `channel::decided_before` has its words. Inspect: `{activity_id, external_id, kind}` -> `{details}`.
 * `origin` is `local`, `agent`, `cloud` or `channel` (the person answering in a paired channel: approvals and
   questions only).
 * A kind may say `adoptable: false` (shown, never adopted: an agent open in a terminal). An attention action may
@@ -73,7 +75,7 @@ both for the control plane only. The control plane sends a `ChannelItem` (a clos
 kind, severity, the kind's label, the function id of an approval, a question's text only when the channel is set to
 `answer`, actions). The worker calls `channel::pair` with a pairing code (`find_pairing_code`) that arrived through
 the platform's authenticated entry, and `channel::reply` with what the person answered and who they are, as the
-platform proved it.
+platform proved it. An answer refused as `item_closed` brings the same `standing`, when it is known.
 
 `pair` says why (`by`): the worker's configuration (`config`), a message that came while it knew of nowhere to send
 (`message`) or somebody asking (`request`: `/start`, or Connect in the Console). The person's Connect and Disconnect

@@ -437,6 +437,10 @@ pub struct ReplyResponse {
     /// the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// With `item_closed`: the decision that came first, when it is known. Its
+    /// words are [`decided_before`]'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
 }
 
 /// The input of `<c>::attention::status`.
@@ -872,6 +876,17 @@ pub const NOT_DECIDED: &str = "Nothing was decided: the machine did not respond.
 /// did nor that it did not. What it was given to closes by itself if it did.
 pub const MAYBE_DECIDED: &str = "The machine did not respond in time: your answer may or may not have counted. If this stays open, try again.";
 
+/// What a person is told whose answer came after another one, by the decision
+/// that stands: approval-gate's `standing`. `None` when it is not known.
+pub fn decided_before(standing: Option<&str>) -> Option<&'static str> {
+    match standing? {
+        "approved" => Some("It was already approved."),
+        "ran" => Some("It was already approved, and it ran."),
+        "denied" => Some("It was already denied."),
+        _ => None,
+    }
+}
+
 /// Whether an answer whose call failed may have counted all the same: it ran
 /// out of time, or whoever had it went away. A worker on the way passes on the
 /// failure of its own call as text (approval-gate does, of the harness), so
@@ -957,6 +972,20 @@ mod tests {
         ] {
             assert!(!may_have_counted(&refused), "{refused}");
             assert_eq!(unanswered(&refused), NOT_DECIDED);
+        }
+    }
+
+    /// Only what is known: a word of a newer gate, or none, says nothing.
+    #[test]
+    fn a_decision_that_came_first_is_said_as_far_as_it_is_known() {
+        for (standing, said) in [
+            (Some("approved"), Some("It was already approved.")),
+            (Some("ran"), Some("It was already approved, and it ran.")),
+            (Some("denied"), Some("It was already denied.")),
+            (Some("closed"), None),
+            (None, None),
+        ] {
+            assert_eq!(decided_before(standing), said);
         }
     }
 
