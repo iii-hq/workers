@@ -99,7 +99,9 @@ pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 /// Keys the harness writes on a spawned session. A fork copies them and a
 /// side chat must not keep them: deleting it would then notify the parent,
 /// and its approvals would route to the parent (the ADE's `SPAWN_LINK_KEYS`).
-const SPAWN_LINK_KEYS: [&str; 7] = [
+/// The lease a sub-agent was admitted with is the sub-agent's: a copy at rest
+/// would give it back while the sub-agent works.
+const SPAWN_LINK_KEYS: [&str; 8] = [
     "parent_session_id",
     "parent_turn_id",
     "function_call_id",
@@ -107,6 +109,7 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
     "depth",
     "spawned_by",
     "root_session_id",
+    crate::activity::admission::METADATA_KEY,
 ];
 
 /// Keys that name or describe the conversation itself. A side chat has its
@@ -796,6 +799,14 @@ async fn tag(
             patch.set.insert(SIDE_CHAT_QUOTES.into(), json!([quote]));
         }
         None => patch.unset.push(SIDE_CHAT_QUOTES.into()),
+    }
+    // The person opened it, whatever created its conversation: it is no other
+    // agent of that ticket, run or schedule.
+    let from_chat = iii_activity::ExecutionContext::default().started_from("chat", None);
+    if let Some(context) = crate::activity::context::creation_value(&from_chat) {
+        patch
+            .set
+            .insert(crate::activity::context::METADATA_KEY.into(), context);
     }
     if says_it_only_reads && seeded.options.keeps_to_folder() {
         patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));

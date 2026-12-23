@@ -288,8 +288,11 @@ pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> Activi
                 .unwrap_or_else(|| crate::functions::harnesses::III.to_owned()),
         ),
     );
-    // C3: only a root session of the harness carries the folder keys.
-    let is_root = !facts.metadata.contains_key("parent_session_id");
+    // C3: only a root session of the harness carries the folder keys. A side
+    // chat is there to talk while its conversation works in that folder: the
+    // two do not get in each other's way, and a commit is the conversation's.
+    let is_root = !facts.metadata.contains_key("parent_session_id")
+        && crate::side_chat::side_chat_parent(&facts.metadata).is_none();
     if is_root && let Some(key) = &facts.workspace.key {
         attributes.insert("workspace_key".into(), Value::String(key.clone()));
         attributes.insert(

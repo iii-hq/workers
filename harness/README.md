@@ -3047,7 +3047,8 @@ when something observes it.
   16 hex characters of the SHA-256 of the canonical working folder) and
   `workspace_ancestors` (the same for the folders above it, nearest first, at
   most 16), so two agents in one folder are found without a path leaving the
-  harness; `admission` and `lease_id` for a sub-agent that asked first.
+  harness (a side chat carries neither: it talks while its conversation works
+  there); `admission` and `lease_id` for a sub-agent that asked first.
 * Capabilities: `stop` (a session with a turn) and `inspect`. `stop` runs
   `harness::stop` with `quiet_deadlines: true` and the command's
   `keep_external_ids` as `keep_job_ids`: jobs the stop must leave running, passed
@@ -3068,7 +3069,8 @@ when something observes it.
 and `iii.message.id`. What a session was created under (a workflow node, the
 parent turn of a sub-agent) is stored once in its metadata under
 `activity_context` (the JSON of the creator's context) and is the parent of its
-activity; a session made by a person is its own root.
+activity; a session made by a person is its own root. So is a side chat, which
+takes neither the creator nor the lease of the conversation it copies.
 
 **Attention items.** Every item of the [Needs-you index](#needs-you-index) is
 one: ids `<ns>:harness:attention:ask:<session_id>:<question_id>` and
