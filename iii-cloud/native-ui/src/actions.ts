@@ -14,6 +14,7 @@ import {
   type Json,
   num,
   obj,
+  type Project,
   readDeployment,
   readDeployments,
   str,
@@ -621,11 +622,17 @@ export function suggestedPath(folders: readonly string[], repository: string): s
   return `${parent || '~'}/${name}`
 }
 
-/** Brings the code here; the folder it is in, or why not. */
-export async function clone(repository: string, path: string): Promise<{ path: string } | { failed: string }> {
+/** Brings the code of a project here, or takes the folder that has it; the folder it is in, or why not. */
+export async function clone(
+  project: Pick<Project, 'id'>,
+  repository: string,
+  path: string,
+): Promise<{ path: string; there: boolean } | { failed: string }> {
   try {
-    const answer = obj(await iii.call(FN.clone, { repository, path }, { timeoutMs: 120_000 }))
-    return { path: str(answer?.path) ?? path }
+    // With its project, the folder is known as that project's from now on, and an agent can work on it.
+    const asked = { repository, path, cloud_project_id: project.id }
+    const answer = obj(await iii.call(FN.clone, asked, { timeoutMs: 120_000 }))
+    return { path: str(answer?.path) ?? path, there: answer?.already_there === true }
   } catch (e) {
     if ((e as { code?: unknown }).code === 'timeout') {
       return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
