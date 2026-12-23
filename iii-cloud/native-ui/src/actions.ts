@@ -1,0 +1,270 @@
+/**
+ * What a person does here. What changes production sends what was on the
+ * screen: it is read again first, and when it moved meanwhile nothing is sent
+ * and the screen says what moved.
+ */
+
+import { createSignal, iii, type JsonObject, type NodeRef, untrack } from '@iii-dev/native-ui'
+import { type Agent, type Env, iso, obj, readDeployments, str } from './model/api'
+import { type Back, movedOn, type Ready } from './model/versions'
+import { called, isMissing, why } from './model/words'
+import { again, againEnv, answered, cloud, deploymentsAsk, envPath, FN, toast } from './store'
+
+// ── One at a time ───────────────────────────────────────────────────────────
+
+const [busy, setBusy] = createSignal<ReadonlySet<string>>(new Set())
+/** Whether an action is on its way: a second tap waits for the first. */
+export const isBusy = (key: string): boolean => busy().has(key)
+
+async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
+  if (untrack(busy).has(key)) return null
+  if (!iii.env.online) {
+    toast('The engine isn’t connected', 'error')
+    return null
+  }
+  setBusy((all) => new Set(all).add(key))
+  try {
+    return await act()
+  } finally {
+    setBusy((all) => {
+      const next = new Set(all)
+      next.delete(key)
+      return next
+    })
+  }
+}
+
+/**
+ * The key of a change, the same one until iii cloud said yes or no: asked
+ * again after an answer that got lost, it is one change and not two.
+ */
+const keys = new Map<string, string>()
+const keyOf = (change: string): string => {
+  const known = keys.get(change)
+  if (known) return known
+  const fresh = `native-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
+  keys.set(change, fresh)
+  return fresh
+}
+/** Whether it may have happened although nobody said so. */
+const isLost = (error: unknown): boolean => {
+  const e = error as { code?: unknown; status?: unknown } | null
+  return e?.code === 'timeout' || (typeof e?.status === 'number' && e.status >= 500)
+}
+
+async function write(change: string, path: string, body?: JsonObject): Promise<unknown> {
+  try {
+    const answer = answered(
+      await iii.call(
+        FN.write,
+        { method: 'POST', path, idempotency_key: keyOf(change), ...(body ? { body } : {}) },
+        { timeoutMs: 30_000 },
+      ),
+    )
+    keys.delete(change)
+    return answer
+  } catch (e) {
+    if (!isLost(e)) keys.delete(change)
+    throw e
+  }
+}
+
+// ── Production ──────────────────────────────────────────────────────────────
+
+export const backKey = (e: Env): string => `back ${e.id}`
+
+/** Goes back to the version that was on the screen, when what served then still serves. */
+export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
+  once(backKey(env), async () => {
+    const [to, from] = [`#${seen.target.number}`, `#${seen.serving.number}`]
+    try {
+      const now = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      const moved = movedOn(seen, now)
+      if (moved) {
+        toast(`${moved}. Nothing was sent.`, 'error')
+        againEnv(env.id)
+        return false
+      }
+      await write(
+        `rollback ${env.id} ${seen.target.id} ${seen.serving.id}`,
+        `${envPath(env)}/deployments/${seen.target.id}/rollback`,
+      )
+      toast(`${to} is coming back. ${from} serves until it is live.`, 'success')
+      againEnv(env.id)
+      return true
+    } catch (e) {
+      toast(
+        isLost(e)
+          ? `No answer about going back to ${to}. Look at what serves before you try again.`
+          : `Couldn’t go back to ${to}: ${why(e)}`,
+        'error',
+      )
+      againEnv(env.id)
+      return false
+    }
+  })
+
+export const startKey = (e: Env): string => `start ${e.id}`
+/** Turns a stopped environment on, with the version it had. */
+export const start = (env: Env): Promise<boolean | null> =>
+  once(startKey(env), async () => {
+    try {
+      await write(`start ${env.id}`, `${envPath(env)}/machines/start`)
+      toast(`${called(env)} is starting`, 'success')
+      return true
+    } catch (e) {
+      toast(`Couldn’t start ${called(env)}: ${why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+// ── The way up ──────────────────────────────────────────────────────────────
+
+/**
+ * The pull request from one environment's branch to production's, on GitHub:
+ * the worker opens one only for the project its own page has in use, which
+ * these screens never change. null: no repository, or one branch for both.
+ */
+export function pullRequest(ready: Ready): string | null {
+  const { project, from, to } = ready
+  if (!project.repository || !from.branch || !to.branch || from.branch === to.branch) return null
+  const branch = (b: string) => b.split('/').map(encodeURIComponent).join('/')
+  return `https://github.com/${project.repository}/compare/${branch(to.branch)}...${branch(from.branch)}`
+}
+
+// ── Agents ──────────────────────────────────────────────────────────────────
+
+export async function answer(agent: Agent): Promise<void> {
+  if (!agent.session) return toast('Its conversation isn’t here yet', 'error')
+  try {
+    await iii.chat.open(agent.session)
+  } catch (e) {
+    toast(`Couldn’t open the conversation: ${why(e)}`, 'error')
+  }
+}
+
+export type Reach = 'look' | 'prepare' | 'production'
+const REACH: readonly { reach: Reach; label: string; icon: string }[] = [
+  { reach: 'look', label: 'Look, and tell me why', icon: 'eye' },
+  { reach: 'prepare', label: 'Prepare a fix, I decide', icon: 'git-pull-request' },
+  { reach: 'production', label: 'Fix it, also in production', icon: 'rocket' },
+]
+export const isReach = (v: unknown): v is Reach => REACH.some((r) => r.reach === v)
+
+/** What the person looks at when they hand it over. */
+export interface Problem {
+  from: number
+  to: number
+  /** What is wrong, in the words of the screen. */
+  says: string
+  deployment: string | null
+  worker: string | null
+}
+
+/** Asks how far the agent may go, then hands it over. */
+export async function handOver(env: Env, problem: Problem, anchor: NodeRef | null): Promise<void> {
+  const i = await iii.ui.actionMenu(anchor, {
+    title: 'How far may the agent go?',
+    actions: REACH.map(({ label, icon }) => ({ label, icon })),
+  })
+  const reach = REACH[i]?.reach
+  if (reach) await hand(env, problem, reach)
+}
+
+export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
+
+export const hand = (env: Env, problem: Problem, reach: Reach): Promise<boolean | null> =>
+  once(handKey(env), async () => {
+    const text = `${called(env)}: ${problem.says}. ${
+      reach === 'look' ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'
+    }`
+    try {
+      const answer = obj(
+        await iii.call(
+          FN.handoff,
+          {
+            kind: 'live_fix',
+            environment_id: env.id,
+            intent: reach === 'look' ? 'ask' : 'fix',
+            reach,
+            text,
+            moment: {
+              from: iso(problem.from),
+              to: iso(problem.to),
+              ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
+              ...(problem.worker ? { worker: problem.worker } : {}),
+            },
+          },
+          { timeoutMs: 60_000 },
+        ),
+      )
+      const session = str(answer?.session_id)
+      again((k) => k === 'handoffs' || k === 'look')
+      if (session) await iii.chat.open(session)
+      else await iii.chat.start([str(answer?.marker), text].filter((x) => x).join('\n\n'))
+      return true
+    } catch (e) {
+      if ((e as { code?: unknown }).code === 'NO_FOLDER') {
+        void iii.nav.push('code', { env: env.id, reach, problem: { ...problem } })
+        return false
+      }
+      toast(`Couldn’t hand it over: ${why(e)}`, 'error')
+      return false
+    }
+  })
+
+// ── The code of a project ───────────────────────────────────────────────────
+
+/** Whether the worker can bring code here. Asked with nothing in it: it refuses that before it does anything. */
+export async function canClone(): Promise<boolean> {
+  try {
+    await iii.call(FN.clone, {})
+    return true
+  } catch (e) {
+    return !isMissing(e)
+  }
+}
+
+/** Beside the folders of the other projects, else in the home folder. */
+export function suggestedPath(folders: readonly string[], repository: string): string {
+  const name = repository.split('/').pop() ?? repository
+  const parent = folders[0]?.split('/').slice(0, -1).join('/')
+  return `${parent || '~'}/${name}`
+}
+
+/** Brings the code here; the folder it is in, or why not. */
+export async function clone(repository: string, path: string): Promise<{ path: string } | { failed: string }> {
+  try {
+    const answer = obj(await iii.call(FN.clone, { repository, path }, { timeoutMs: 120_000 }))
+    return { path: str(answer?.path) ?? path }
+  } catch (e) {
+    if ((e as { code?: unknown }).code === 'timeout') {
+      return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
+    }
+    return { failed: why(e) }
+  }
+}
+
+// ── Signing in ──────────────────────────────────────────────────────────────
+
+/** Opens the browser's sign-in; the code to type there comes with the next reading. */
+export const signIn = (): Promise<boolean | null> =>
+  once('sign in', async () => {
+    try {
+      await iii.call(FN.connect, { method: 'browser' }, { timeoutMs: 30_000 })
+      return true
+    } catch (e) {
+      toast(`Couldn’t sign in: ${why(e)}`, 'error')
+      return false
+    } finally {
+      again((k) => k === 'look')
+    }
+  })
+
+export const page = (url: string | null | undefined, env: Env, place = ''): string | null =>
+  url && env.page ? `${url}/${env.page}${place ? `/${place}` : ''}` : null
+/** Opens an address; the host asks nothing back. */
+export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)
+export { deploymentsAsk }

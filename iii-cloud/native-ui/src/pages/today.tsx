@@ -1,0 +1,379 @@
+/** The first page on a desk: a row for each environment, its day, and what it asks for at its end. */
+
+import {
+  type Accessor,
+  Button,
+  Card,
+  Column,
+  createMemo,
+  createSignal,
+  For,
+  type Hue,
+  iii,
+  Row,
+  Scroll,
+  Segmented,
+  Show,
+  Text,
+  Timeline,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { isBusy, start, startKey } from '../actions'
+import type { Act, Commit, Env } from '../model/api'
+import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
+import { failedText, goingOf, headline, type Need, needsOfAll } from '../model/needs'
+import { inOrder } from '../model/versions'
+import { doing, grouped, titleOf } from '../model/words'
+import { activityAsk, useReads, type World } from '../store'
+import { Axis, DayBars } from '../ui/clock'
+import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
+import { EnvName, Heading, HoldButton, toneOf } from '../ui/parts'
+import { ReleaseTag, Stages } from '../ui/release'
+import { worstFirst } from './day'
+import { briefly } from './home'
+
+const ORDERS = ['Needs first', 'By project', 'By environment'] as const
+const HOURS = [3, 6, 12, 24] as const
+
+interface Group {
+  key: string
+  title: string | null
+  envs: readonly Env[]
+}
+
+export function Today(props: {
+  world: World
+  hue: (projectId: string) => Hue
+  waiting: (projectId: string) => readonly Commit[] | null
+}) {
+  const w = () => props.world
+  const [order, setOrder] = createSignal(0)
+  const [hours, setHours] = createSignal<number>(24)
+  const [at, setAt] = createSignal<number | null>(null)
+  const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
+  const head = createMemo(() => headline(needs(), w().projects(), w().state))
+  const needOf = (e: Env) => needs().find((n) => n.env.id === e.id) ?? null
+  const groups = createMemo<Group[]>(() => {
+    if (order() === 1)
+      return w()
+        .projects()
+        .map((p) => ({ key: p.id, title: p.name, envs: inOrder(p.envs) }))
+    if (order() === 2) {
+      const names = [...new Set(inOrder(w().envs()).map((e) => e.name))]
+      return names.map((name) => ({
+        key: name,
+        title: name,
+        envs: worstFirst(
+          w()
+            .envs()
+            .filter((e) => e.name === name),
+          w(),
+        ),
+      }))
+    }
+    const wanted = (e: Env) => {
+      const i = needs().findIndex((n) => n.env.id === e.id)
+      return i < 0 ? needs().length : i
+    }
+    return [{ key: 'all', title: null, envs: [...worstFirst(w().envs(), w())].sort((a, b) => wanted(a) - wanted(b)) }]
+  })
+  const barsOf = (e: Env) => lastHours(w().bars(e), hours())
+  const frame = createMemo(() => {
+    const first = w().envs().map(barsOf).find(isCounted)
+    return first ? { from: first.from, to: startOf(first, first.requests.length), every: first.every } : null
+  })
+  return (
+    <Scroll weight={1} testTag="today">
+      <Column gap={12} padding={[24, 28, 32, 28]}>
+        <Row gap={16} align="end">
+          <Column weight={1} gap={4} testTag="headline">
+            <Text role="display" maxLines={1}>
+              {head().title}
+            </Text>
+            <Text role="large" tone="secondary" maxLines={2}>
+              {head().detail}
+            </Text>
+          </Column>
+          <Segmented
+            testTag="order"
+            compact
+            options={[...ORDERS]}
+            selected={order()}
+            onSelect={(i: number) => setOrder(i)}
+          />
+          <Segmented
+            testTag="hours"
+            compact
+            options={HOURS.map((h) => `${h} h`)}
+            selected={HOURS.indexOf(hours() as (typeof HOURS)[number])}
+            onSelect={(i: number) => setHours(HOURS[i] ?? 24)}
+          />
+        </Row>
+        <For each={groups()}>
+          {(g) => (
+            <Column gap={10} testTag={`group:${g.key}`}>
+              <Show when={g.title}>{(t) => <Heading title={t().toUpperCase()} />}</Show>
+              <For each={g.envs}>
+                {(e) => (
+                  <EnvLine
+                    env={e}
+                    world={w()}
+                    hue={props.hue(e.projectId)}
+                    state={w().state(e)}
+                    need={needOf(e)}
+                    commits={props.waiting(e.projectId)}
+                    hours={hours()}
+                    at={at()}
+                    onMoment={setAt}
+                  />
+                )}
+              </For>
+            </Column>
+          )}
+        </For>
+        <Show when={frame()}>
+          {(f) => (
+            <Row gap={20}>
+              <Column width={NAME} />
+              <Column weight={1}>
+                <Axis testTag="axis" span={f()} at={at()} every={f().every} />
+              </Column>
+              <Column width={COUNT + ACTION + 20} />
+            </Row>
+          )}
+        </Show>
+        <Show when={frame()}>{(f) => <Changes world={w()} span={f} />}</Show>
+      </Column>
+    </Scroll>
+  )
+}
+
+const NAME = 210
+const COUNT = 132
+const ACTION = 316
+
+function EnvLine(props: {
+  env: Env
+  world: World
+  hue: Hue
+  state: State
+  need: Need | null
+  commits: readonly Commit[] | null
+  hours: number
+  at: number | null
+  onMoment: (at: number) => void
+}) {
+  const bars = createMemo(() => lastHours(props.world.bars(props.env), props.hours))
+  const loud = () => props.state === 'failing'
+  const going = () => goingOf(props.world.projects()).find((g) => g.env.id === props.env.id)
+  const failed = () => failedText(bars())
+  const current = () => props.env.current
+  return (
+    <Row gap={20} align="center" padding={[4, 0]} testTag={`line:${props.env.id}`}>
+      <Column width={NAME} gap={4}>
+        <Row>
+          <EnvName env={props.env} hue={props.hue} state={props.state} strong />
+        </Row>
+        <Text
+          role="small"
+          tone={toneOf(props.state)}
+          maxLines={2}
+          testTag={`open:${props.env.id}`}
+          onPress={() => openEnv(props.env, props.at)}
+        >
+          {props.need ? WORD[props.state] : briefly(props.env, props.state, props.world)}
+        </Text>
+      </Column>
+      <Column weight={1}>
+        <Show
+          when={isCounted(bars())}
+          fallback={
+            <Text role="small" tone="faint">
+              {props.env.status === 'stopped' ? 'It is off' : !current() ? '' : 'Visits not counted'}
+            </Text>
+          }
+        >
+          <DayBars
+            testTag={`bars:${props.env.id}`}
+            bars={bars()}
+            hue={props.hue}
+            height={loud() ? 72 : 40}
+            at={props.at}
+            onMoment={props.onMoment}
+            label={`${props.env.project} ${props.env.name}, requests`}
+          />
+        </Show>
+      </Column>
+      <Column width={COUNT} gap={2}>
+        <Show when={current()}>{(d) => <ReleaseTag number={d().number} state="live" hue={props.hue} />}</Show>
+        <Text role="small" tone={failed() ? 'danger' : 'muted'} maxLines={2}>
+          {failed() ?? (isCounted(bars()) ? `${grouped(sum(bars().requests))} requests` : '')}
+        </Text>
+      </Column>
+      <Column width={ACTION} testTag={`does:${props.env.id}`}>
+        <Show
+          when={props.need}
+          fallback={
+            <Show when={going()} fallback={<Calm env={props.env} state={props.state} />}>
+              {(g) => (
+                <Column gap={6}>
+                  <Row gap={8} align="center">
+                    <Text role="smallStrong" weight={1} maxLines={1}>
+                      {`#${g().deployment.number} is ${doing(g().deployment)}`}
+                    </Text>
+                    <Timestamp
+                      at={g().deployment.startedAt ?? g().deployment.createdAt}
+                      style="elapsed"
+                      role="codeSmall"
+                      tone="muted"
+                    />
+                  </Row>
+                  <Stages
+                    done={g().deployment.stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
+                    of={g().deployment.stages.length}
+                    hue={props.hue}
+                    label={doing(g().deployment)}
+                  />
+                </Column>
+              )}
+            </Show>
+          }
+        >
+          {(n) => (
+            <Card
+              tone={n().kind === 'failing' ? 'danger' : n().kind === 'ready' ? 'default' : 'attention'}
+              gap={8}
+              testTag={n().key}
+            >
+              <Text role="strong" maxLines={3}>
+                {titleOfNeed(n(), n().ready ? props.commits : null)}
+              </Text>
+              <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
+                {n().detail}
+              </Text>
+              <Row gap={8} align="center" wrap>
+                <NeedActions need={n()} world={props.world} commits={props.commits} small />
+              </Row>
+            </Card>
+          )}
+        </Show>
+      </Column>
+    </Row>
+  )
+}
+
+/** Nothing is asked: the version there, or the way to turn it on. */
+function Calm(props: { env: Env; state: State }) {
+  const d = () => props.env.current
+  const canStart = () => props.env.status === 'stopped' && !props.env.ownerOnly
+  return (
+    <Show
+      when={canStart()}
+      fallback={
+        <Show when={d()}>
+          {(v) => (
+            <Row gap={6} align="center">
+              <Text role="small" tone="muted" maxLines={1} weight={1}>
+                {titleOf(v())}
+              </Text>
+              <Timestamp at={v().finishedAt} style="relative" role="small" tone="faint" />
+            </Row>
+          )}
+        </Show>
+      }
+    >
+      <Row>
+        <Show
+          when={props.env.production}
+          fallback={
+            <Button
+              testTag={`start:${props.env.id}`}
+              small
+              kind="outline"
+              icon="power"
+              loading={isBusy(startKey(props.env))}
+              onPress={() => void start(props.env)}
+            >
+              Start
+            </Button>
+          }
+        >
+          <HoldButton
+            testTag={`start:${props.env.id}`}
+            small
+            kind="outline"
+            icon="power"
+            loading={isBusy(startKey(props.env))}
+            onHeld={() => void start(props.env)}
+          >
+            Start
+          </HoldButton>
+        </Show>
+      </Row>
+    </Show>
+  )
+}
+
+/** Who changed something in the same hours: a lane for each person, and the last change in words. */
+function Changes(props: { world: World; span: Accessor<{ from: number; to: number; every: number }> }) {
+  const logs = useReads<readonly Act[]>(() => props.world.projects().slice(0, 8).map(activityAsk))
+  const acts = createMemo(() =>
+    [...logs().values()]
+      .flatMap((k) => k.value ?? [])
+      .filter((a) => a.at >= props.span().from && a.at <= Date.now() && a.summary)
+      .sort((a, b) => b.at - a.at),
+  )
+  const people = createMemo(() => [...new Set(acts().map((a) => a.who))].slice(0, 8))
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const shown = () => acts().find((a) => a.id === picked()) ?? acts()[0]
+  const where = (a: Act) => props.world.env(a.environmentId)
+  return (
+    <Show when={acts().length}>
+      <Column gap={8} padding={[16, 0, 0, 0]} testTag="changes">
+        <Heading title="WHO CHANGED SOMETHING" />
+        <Row gap={20} align="start">
+          <Column weight={1}>
+            <Timeline
+              testTag="people"
+              width={-1}
+              from={props.span().from}
+              to={props.span().to}
+              zone={iii.env.timeZone}
+              labelWidth={NAME + 20}
+              tracks={people().map((who) => ({
+                id: who,
+                label: who,
+                marks: acts()
+                  .filter((a) => a.who === who)
+                  .slice(0, 60)
+                  .map((a) => ({ at: a.at, id: a.id })),
+              }))}
+              onSelect={(who: string, mark: string | null) =>
+                setPicked(mark ?? acts().find((a) => a.who === who)?.id ?? null)
+              }
+            />
+          </Column>
+          <Column width={COUNT + ACTION + 20} gap={2} testTag="change-said">
+            <Show when={shown()}>
+              {(a) => (
+                <>
+                  <Row gap={6} align="center">
+                    <Text role="smallStrong" maxLines={1}>
+                      {a().who}
+                    </Text>
+                    <Timestamp at={a().at} style="relative" role="small" tone="muted" />
+                  </Row>
+                  <Text role="small" tone="secondary" maxLines={3}>
+                    {[where(a()) ? `${where(a())?.project} ${where(a())?.name}` : null, a().summary]
+                      .filter((x) => x)
+                      .join(': ')}
+                  </Text>
+                </>
+              )}
+            </Show>
+          </Column>
+        </Row>
+      </Column>
+    </Show>
+  )
+}

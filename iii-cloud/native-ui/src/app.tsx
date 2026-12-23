@@ -1,0 +1,30 @@
+/**
+ * The iii-cloud worker's native app for the iii app: every environment of
+ * every project at once. What needs the person, everybody's day, which
+ * version is where, and one environment at a moment. Published by
+ * src/native_ui.rs as iii-cloud/native.js; it needs catalogue 6 (`Text.size`,
+ * `Button.hold`, `Chart.zeros`, `iii.chat`).
+ *
+ * It reads iii cloud through `iii-cloud::api`, as the web page does, and
+ * never asks for the project that page has in use nor changes it. The host
+ * writes every time: the script carries epoch milliseconds.
+ */
+
+import { defineApp } from '@iii-dev/native-ui'
+import { CodePage } from './pages/code'
+import { DayPage } from './pages/day'
+import { EnvPage } from './pages/env'
+import { RootPage } from './pages/root'
+import { VersionsPage } from './pages/versions'
+import { screen } from './ui/parts'
+
+defineApp({
+  catalog: 6,
+  pages: {
+    root: screen(RootPage),
+    env: screen(EnvPage),
+    day: screen(DayPage),
+    versions: screen(VersionsPage),
+    code: { component: screen(CodePage), modal: true },
+  },
+})

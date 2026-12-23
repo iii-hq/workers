@@ -1,0 +1,124 @@
+/** What was true in an environment at one moment, from what was read of it. Nothing is guessed: what is missing is null. */
+
+import type { Bars, Deployment, Group, Line, Said, Usage, Vitals } from './api'
+import { indexAt, startOf } from './day'
+import { servedAt } from './versions'
+import { percent } from './words'
+
+/** A group's memory across the span, a reading each `every`: null where there was none. */
+export function memoryOf(usage: Usage, group: string, from: number, to: number): (number | null)[] {
+  const n = Math.max(1, Math.round((to - from) / usage.every))
+  const out: (number | null)[] = Array.from({ length: n }, () => null)
+  for (const p of usage.groups.find((g) => g.name === group)?.points ?? []) {
+    const i = Math.floor((p.at - from) / usage.every)
+    if (i >= 0 && i < n && p.memory !== null) out[i] = Math.max(out[i] ?? 0, p.memory)
+  }
+  return out
+}
+
+/** How full each group got in the span, the fullest first; one whose size isn't known is last. */
+export function fullest(
+  groups: readonly Group[],
+  usage: Usage,
+  from: number,
+  to: number,
+): { group: Group; peak: number | null }[] {
+  return groups
+    .map((group) => {
+      const read = memoryOf(usage, group.name, from, to).filter((m): m is number => m !== null)
+      return { group, peak: read.length && group.limit ? Math.max(...read) / group.limit : null }
+    })
+    .sort((a, b) => (b.peak ?? -1) - (a.peak ?? -1))
+}
+
+export interface Moment {
+  /** The stretch it is in. */
+  from: number
+  to: number
+  requests: number | null
+  errors: number | null
+  /** Of the timed ones, how many came back within 0.3 s, as a share; null when none was timed. */
+  quick: string | null
+  /** The fullest group then, and how full. */
+  memory: { group: string; share: string; limit: number; full: boolean } | null
+  /** What served. null: nothing, or it is older than what was read. */
+  serving: Deployment | null
+  /** How long it had served. */
+  served: number | null
+}
+
+export function momentAt(
+  at: number,
+  bars: Bars,
+  deployments: readonly Deployment[] | null,
+  usage: Usage | null,
+  groups: readonly Group[] | null,
+): Moment {
+  const i = indexAt(bars, at)
+  const from = i === null ? Math.floor(at / bars.every) * bars.every : startOf(bars, i)
+  const to = from + bars.every
+  const timed = i === null ? 0 : (bars.timed?.[i] ?? 0)
+  let memory: Moment['memory'] = null
+  if (usage && groups) {
+    const [top] = fullest(groups, usage, from, to)
+    if (top?.group.limit && top.peak !== null) {
+      memory = {
+        group: top.group.workers.length === 1 ? top.group.workers[0] : top.group.name,
+        share: percent(top.peak, 1),
+        limit: top.group.limit,
+        full: top.peak >= 0.9,
+      }
+    }
+  }
+  const serving = deployments ? servedAt(deployments, to - 1) : null
+  return {
+    from,
+    to,
+    requests: i === null || bars.asOf === null ? null : bars.requests[i],
+    errors: i === null || bars.asOf === null ? null : bars.errors[i],
+    quick: timed ? percent(bars.quick?.[i as number] ?? 0, timed) : null,
+    memory,
+    serving,
+    served: serving ? Math.max(0, Math.min(at, to) - (serving.finishedAt as number)) : null,
+  }
+}
+
+/** The restarts inside the span, oldest first. */
+export const restartsIn = (vitals: Vitals | null, from: number, to: number): number[] =>
+  (vitals?.events ?? [])
+    .filter((e) => e.type !== 'scale' && e.at >= from && e.at <= to)
+    .map((e) => e.at)
+    .sort((a, b) => a - b)
+    .slice(-40)
+
+const LOUD = { error: 0, warn: 1, info: 2, debug: 3 } as const
+
+/** What is new and what went wrong first, then what was said most; what is gone isn't said. */
+export const tellingFirst = (all: readonly Said[], most: number): Said[] =>
+  all
+    .filter((s) => s.state !== 'gone' && s.count > 0)
+    .sort(
+      (a, b) =>
+        LOUD[a.level] - LOUD[b.level] ||
+        Number(b.state === 'new') - Number(a.state === 'new') ||
+        b.count - a.count ||
+        a.id.localeCompare(b.id),
+    )
+    .slice(0, most)
+
+/** Lines that say the very same thing, once, with how often; problems first, then the newest. */
+export function foldLines(lines: readonly Line[], most: number): (Line & { count: number })[] {
+  const by = new Map<string, Line & { count: number }>()
+  for (const l of lines) {
+    const key = `${l.level} ${l.worker} ${l.text}`
+    const known = by.get(key)
+    if (known) {
+      known.count++
+      known.at = Math.max(known.at, l.at)
+    } else by.set(key, { ...l, count: 1 })
+  }
+  return [...by.values()].sort((a, b) => LOUD[a.level] - LOUD[b.level] || b.at - a.at).slice(0, most)
+}
+
+/** The day that a page of an environment shows: 3 hours, or all of it. */
+export const HOURS = [3, 24] as const

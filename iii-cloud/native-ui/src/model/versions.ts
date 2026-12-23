@@ -1,0 +1,144 @@
+/** Which version is where: what served at a moment, the way back, and what one environment has that another lacks. */
+
+import type { Bars, Commit, Deployment, Env, Project } from './api'
+
+const GOING = new Set(['queued', 'in_progress'])
+export const isGoing = (d: Deployment | null): boolean => !!d && GOING.has(d.status)
+
+/** Every version that ever served, newest first. */
+export const wentLive = (all: readonly Deployment[]): Deployment[] =>
+  all
+    .filter((d) => d.finishedAt !== null && (d.status === 'ready' || d.current))
+    .sort((a, b) => (b.finishedAt as number) - (a.finishedAt as number))
+
+/** What served at a moment. null: nothing did, or it is older than what was read. */
+export const servedAt = (all: readonly Deployment[], at: number): Deployment | null =>
+  wentLive(all).find((d) => (d.finishedAt as number) <= at) ?? null
+
+/** The change before a moment, when it is near enough to be worth a word. */
+export function changeBefore(all: readonly Deployment[], at: number, within: number): Deployment | null {
+  const d = servedAt(all, at)
+  return d && at - (d.finishedAt as number) <= within ? d : null
+}
+
+/** What serves, and the version before it. */
+export interface Back {
+  serving: Deployment
+  target: Deployment
+  /** How long the target served before the one that serves came. */
+  served: number | null
+}
+
+/**
+ * The version a person goes back to: the newest one that went live before the
+ * one serving. None while another is on its way or waits, as iii cloud's own
+ * page has it.
+ */
+export function wayBack(all: readonly Deployment[]): Back | null {
+  const serving = all.find((d) => d.current)
+  if (!serving || all.some((d) => isGoing(d) || d.status === 'needs_action')) return null
+  const target = all.find((d) => d.status === 'ready' && !d.current && d.number < serving.number)
+  if (!target) return null
+  const served =
+    serving.finishedAt !== null && target.finishedAt !== null ? serving.finishedAt - target.finishedAt : null
+  return { serving, target, served: served !== null && served > 0 ? served : null }
+}
+
+/**
+ * Whether what a person saw still holds: what serves and what they go back to
+ * are the same, and nothing else is on its way. The words when it isn't.
+ */
+export function movedOn(seen: Back, now: readonly Deployment[]): string | null {
+  const serving = now.find((d) => d.current)
+  if (serving?.id !== seen.serving.id) {
+    return serving ? `#${serving.number} serves now, not #${seen.serving.number}` : 'Nothing serves now'
+  }
+  const next = now.find((d) => isGoing(d) || d.status === 'needs_action')
+  if (next) return isGoing(next) ? `#${next.number} is on its way` : `#${next.number} waits for an answer`
+  const target = now.find((d) => d.id === seen.target.id)
+  return target?.status === 'ready' ? null : `#${seen.target.number} can’t come back any more`
+}
+
+// ── From one environment to another ─────────────────────────────────────────
+
+/** Production first, then the ones a version reaches before it, by name. */
+export const inOrder = (envs: readonly Env[]): Env[] => {
+  const rank = (e: Env) => (e.production ? 0 : /^(stag|preprod|pre-prod|uat|qa)/i.test(e.name) ? 1 : 2)
+  return [...envs].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+}
+
+/** A version that runs in one environment and not yet in production. */
+export interface Ready {
+  project: Project
+  from: Env
+  to: Env
+}
+
+/** The commit an environment runs. A way back runs an older one on purpose. */
+const shaOf = (e: Env): string | null => e.current?.sha ?? null
+
+/** What production lacks: the first environment before it with something newer. */
+export function aheadOf(project: Project): Ready | null {
+  const [to, ...rest] = inOrder(project.envs)
+  if (!to?.production || !to.current || !shaOf(to) || to.current.finishedAt === null) return null
+  for (const from of rest) {
+    const at = from.current?.finishedAt ?? null
+    if (from.production || from.status !== 'active' || !shaOf(from) || at === null) continue
+    if (shaOf(from) !== shaOf(to) && at > to.current.finishedAt && from.current?.type !== 'rollback') {
+      return { project, from, to }
+    }
+  }
+  return null
+}
+
+/** The same, when there is nothing else to wait for: a version on its way there, or held, is the news and not what comes after it. */
+export function readyOf(project: Project): Ready | null {
+  const ready = aheadOf(project)
+  const latest = ready?.to.latest
+  return latest && (isGoing(latest) || latest.status === 'needs_action') ? null : ready
+}
+
+/** The commits `from` runs and `to` doesn't, newest first; `more`: the list ended before it reached `to`'s. */
+export interface Between {
+  commits: readonly Commit[]
+  more: boolean
+}
+export function between(commits: readonly Commit[], from: string | null, to: string | null): Between {
+  const at = commits.findIndex((c) => c.sha === from)
+  const end = commits.findIndex((c) => c.sha === to)
+  if (at < 0) return { commits: [], more: true }
+  if (end < 0) return { commits: commits.slice(at), more: true }
+  return { commits: end > at ? commits.slice(at, end) : [], more: false }
+}
+
+/** What a commit is in an environment. */
+export type Place = 'serves' | 'has' | 'coming' | 'missing' | 'failed' | 'unknown'
+
+/** One commit across a project's environments. `commits` is the longest branch, newest first. */
+export function placeOf(commits: readonly Commit[], i: number, env: Env): Place {
+  const at = (d: Deployment | null) => (d?.sha ? commits.findIndex((c) => c.sha === d.sha) : -1)
+  const serving = at(env.current)
+  if (serving === i) return 'serves'
+  if (serving >= 0 && i > serving) return 'has'
+  const next = at(env.latest)
+  if (next >= 0 && i >= next) {
+    if (isGoing(env.latest) || env.latest?.status === 'needs_action') return 'coming'
+    if (env.latest?.status === 'failed' && i === next) return 'failed'
+  }
+  // What serves is older than the list goes: then this one isn't there.
+  if (serving < 0) return env.current?.sha ? 'missing' : env.current ? 'unknown' : 'missing'
+  return 'missing'
+}
+
+/** How far through its day a mark stands, 0 to 1; null outside. */
+export function fraction(at: number, from: number, to: number): number | null {
+  const f = (at - from) / (to - from)
+  return f >= 0 && f <= 1 ? f : null
+}
+
+/** The versions that went live, or tried to, inside a day: the marks of its axis. */
+export const marksIn = (all: readonly Deployment[], bars: Pick<Bars, 'from'>, to: number): Deployment[] =>
+  all.filter((d) => {
+    const at = d.finishedAt ?? (isGoing(d) ? to : null)
+    return at !== null && at >= bars.from && at <= to && ['ready', 'failed', 'in_progress', 'queued'].includes(d.status)
+  })

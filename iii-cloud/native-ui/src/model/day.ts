@@ -1,0 +1,176 @@
+/** Requests over time: what a stretch of a day says, when something began, and what a moment held. */
+
+import type { Bars, Env, Vitals } from './api'
+import { HOUR, MINUTE } from './words'
+
+/** A stretch where the requests failed. */
+export interface Bad {
+  from: number
+  to: number
+  errors: number
+  requests: number
+}
+
+/** Worth a red bar and a word: one in a hundred, and more than a stray one. */
+export const isBad = (requests: number, errors: number): boolean =>
+  errors >= 5 && errors / Math.max(1, requests) >= 0.01
+/** Failing, and not only a bad hour: one in twenty over the whole stretch. */
+const isFailing = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
+
+export const endOf = (b: Bars): number => b.from + b.requests.length * b.every
+
+/** The whole stretches from `from` to `to`. */
+export function slice(b: Bars, from: number, to: number): Bars {
+  const first = Math.max(0, Math.floor((from - b.from) / b.every))
+  const last = Math.max(first, Math.min(b.requests.length, Math.ceil((to - b.from) / b.every)))
+  return {
+    ...b,
+    from: b.from + first * b.every,
+    requests: b.requests.slice(first, last),
+    errors: b.errors.slice(first, last),
+    timed: b.timed?.slice(first, last) ?? null,
+    quick: b.quick?.slice(first, last) ?? null,
+  }
+}
+
+/** The last `hours`, up to the newest stretch: every environment's end together, so one clock crosses them all. */
+export const lastHours = (b: Bars, hours: number, end = endOf(b)): Bars => slice(b, end - hours * HOUR, end)
+
+export const sum = (of: readonly number[] | null): number => (of ?? []).reduce((a, n) => a + n, 0)
+
+/** The stretch that holds a moment, or null outside of the day. */
+export function indexAt(b: Bars, at: number): number | null {
+  const i = Math.floor((at - b.from) / b.every)
+  return i >= 0 && i < b.requests.length ? i : null
+}
+export const startOf = (b: Bars, i: number): number => b.from + i * b.every
+
+/** Every stretch of failing, oldest first; one without requests between two doesn't part them. */
+export function badStretches(b: Bars): Bad[] {
+  const out: Bad[] = []
+  let open: Bad | null = null
+  for (let i = 0; i < b.requests.length; i++) {
+    const [requests, errors] = [b.requests[i], b.errors[i]]
+    if (isBad(requests, errors)) {
+      if (!open) {
+        open = { from: startOf(b, i), to: 0, errors: 0, requests: 0 }
+        out.push(open)
+      }
+      open.to = startOf(b, i + 1)
+      open.errors += errors
+      open.requests += requests
+    } else if (requests > 0) open = null
+  }
+  return out
+}
+
+/** The stretch of failing that still goes on: the newest one is still being counted, so the one before may be the last word. */
+export function failingNow(b: Bars): Bad | null {
+  const all = badStretches(b)
+  const last = all[all.length - 1]
+  if (!last || !isFailing(last)) return null
+  for (let i = b.requests.length - 1; i >= 0 && startOf(b, i) >= last.to; i--) {
+    // A few requests that worked in the newest stretch are not yet a recovery.
+    if (b.requests[i] >= (i === b.requests.length - 1 ? 20 : 1)) return null
+  }
+  return endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
+}
+
+/**
+ * When it began: the first restart around the first failing stretch says it
+ * to the second, else the stretch's own start. Without requests, the first of
+ * the restarts that led here. null: nothing says when.
+ */
+export function beganAt(b: Bars | null, vitals: Vitals | null): number | null {
+  const bad = b && failingNow(b)
+  const restarts = (vitals?.events ?? []).filter((e) => e.type !== 'scale').map((e) => e.at)
+  if (b && bad) {
+    const near = restarts.filter((at) => at >= bad.from - 5 * MINUTE && at < bad.from + b.every)
+    return near.length ? Math.min(...near) : bad.from
+  }
+  if (!vitals?.workers.some((w) => w.looping)) return null
+  // Restarts that follow each other within the hour are one story.
+  let first: number | null = null
+  for (const at of restarts) {
+    if (first !== null && first - at > HOUR) break
+    first = at
+  }
+  return first
+}
+
+// ── How an environment is ───────────────────────────────────────────────────
+
+export type State = 'well' | 'failing' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'
+
+export const WORD: Record<State, string> = {
+  well: 'Well',
+  failing: 'Failing',
+  part: 'Partly up',
+  waits: 'Waits for you',
+  going: 'Going live',
+  stopped: 'Stopped',
+  empty: 'Nothing live yet',
+  unread: 'Not known',
+}
+/** The worst first. */
+export const WORST: readonly State[] = ['failing', 'waits', 'part', 'going', 'stopped', 'well', 'empty', 'unread']
+
+const isGoing = (e: Env): boolean => e.latest?.status === 'queued' || e.latest?.status === 'in_progress'
+
+/** How it is; `bars` is its day by the quarter of an hour when it was read, else the hours of the summary. */
+export function stateOf(e: Env, bars: Bars = e.bars): State {
+  if (e.status !== 'active') return 'stopped'
+  if (e.current) {
+    if (e.startFailure && !e.startFailure.retrying) return 'failing'
+    if (e.health?.looping.length || failingNow(bars)) return 'failing'
+    if (e.health?.status === 'down' && !e.starting) return 'failing'
+  }
+  if (e.latest?.status === 'needs_action') return 'waits'
+  if (isGoing(e)) return 'going'
+  if (!e.current) return 'empty'
+  if (e.health?.status === 'degraded') return 'part'
+  if (!e.health && !isCounted(e.bars)) return 'unread'
+  return 'well'
+}
+
+/** Whether anything was counted: a site of files is served elsewhere, and iii cloud counts none of its visits. */
+export const isCounted = (b: Bars): boolean => b.asOf !== null && b.requests.some((n) => n > 0)
+
+/** How tall a lane is: taller where more happens, by how many times and not by how many. */
+export function heightOf(requests: number, most: number, least = 24, tallest = 72): number {
+  if (requests <= 0 || most <= 0) return least
+  const share = Math.log10(1 + requests) / Math.log10(1 + most)
+  return Math.round(least + (tallest - least) * Math.max(0, Math.min(1, share)) ** 2)
+}
+
+/** A moment worth a look, in one line: `courier fails since`, `shop had a bad hour at`. */
+export interface Story {
+  key: string
+  envId: string
+  text: string
+  /** The time that ends the sentence. */
+  at: number
+  ongoing: boolean
+}
+/** What the day had, the ones that go on first, then the newest. */
+export function stories(all: readonly { env: Env; bars: Bars; began: number | null }[], most = 3): Story[] {
+  const out: Story[] = []
+  for (const { env, bars, began } of all) {
+    const now = failingNow(bars)
+    for (const bad of badStretches(bars)) {
+      const ongoing = bad === now || (now !== null && bad.from === now.from)
+      const name = env.production ? env.project : `${env.project} ${env.name}`
+      const long = bad.to - bad.from
+      out.push({
+        key: `${env.id}@${bad.from}`,
+        envId: env.id,
+        at: ongoing ? (began ?? bad.from) : bad.from,
+        ongoing,
+        text: ongoing
+          ? `${name} fails since`
+          : `${name} had a bad ${long < 45 * MINUTE ? 'moment' : long <= 90 * MINUTE ? 'hour' : 'time'} at`,
+      })
+    }
+  }
+  return out.sort((a, b) => Number(b.ongoing) - Number(a.ongoing) || b.at - a.at).slice(0, most)
+}

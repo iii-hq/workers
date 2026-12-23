@@ -45,6 +45,7 @@ packages:
   - sentinel/ui
   - github/ui
   - iii-cloud/ui
+  - iii-cloud/native-ui
   - llm-router/ui
   - provider-openai-codex/ui
   - provider-openai/ui

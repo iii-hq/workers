@@ -1,0 +1,198 @@
+/** The first page: what needs me on a phone, everybody beside one of them on a fold, everybody's day on a desk. */
+
+import {
+  Chart,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type Hue,
+  IconButton,
+  iii,
+  type JSX,
+  ListDetail,
+  type NodeRef,
+  Page,
+  Row,
+  Scroll,
+  Segmented,
+  Show,
+  Text,
+} from '@iii-dev/native-ui'
+import type { Env } from '../model/api'
+import { isCounted, lastHours } from '../model/day'
+import { headline, needsOfAll } from '../model/needs'
+import { many } from '../model/words'
+import { again, useWaiting, useWorld, type World } from '../store'
+import { Gate } from '../ui/gate'
+import { huesOf, room, Silence } from '../ui/parts'
+import { worstFirst } from './day'
+import { MomentView } from './env'
+import { EnvRow, Home } from './home'
+import { Today } from './today'
+import { Versions } from './versions'
+
+export function RootPage() {
+  const world = useWorld()
+  const hue = createMemo(() => huesOf(world.projects()))
+  const waiting = useWaiting(world)
+  const [tab, setTab] = createSignal(0)
+  let more: NodeRef | null = null
+
+  const subtitle = () => {
+    if (!world.ready() || !world.projects().length) return null
+    const teams = world.look().value?.teams ?? []
+    const whose = teams.length === 1 ? teams[0].name : many(teams.length, 'team')
+    return `${whose} · ${many(world.projects().length, 'project')}, ${many(world.envs().length, 'environment')}`
+  }
+  const menu = async () => {
+    const url = world.look().value?.url
+    const who = world.look().value?.who
+    const items: [string, string, () => unknown][] = [['Read it again', 'refresh-cw', () => again()]]
+    if (url) items.push(['Open iii cloud', 'external-link', () => iii.openUrl(url)])
+    const i = await iii.ui.actionMenu(more, {
+      ...(who ? { title: `Signed in as ${who}` } : {}),
+      actions: items.map(([label, icon]) => ({ label, icon })),
+    })
+    await items[i]?.[2]()
+  }
+  const actions = (): JSX.Element => (
+    <>
+      <Show when={world.projects().length > 0 && room() === 'desk'}>
+        <Segmented
+          testTag="tab"
+          compact
+          options={['Today', 'Versions']}
+          selected={tab()}
+          onSelect={(i: number) => setTab(i)}
+        />
+      </Show>
+      <Show when={world.projects().length > 0 && room() !== 'desk'}>
+        <IconButton
+          testTag="to-day"
+          icon="chart-column"
+          label="Everyone’s day"
+          onPress={() => void iii.nav.push('day')}
+        />
+        <IconButton
+          testTag="to-versions"
+          icon="git-commit-horizontal"
+          label="What is where"
+          onPress={() => void iii.nav.push('versions')}
+        />
+      </Show>
+      <IconButton
+        testTag="more"
+        icon="ellipsis-vertical"
+        label="More"
+        ref={(node) => {
+          more = node
+        }}
+        onPress={() => void menu()}
+      />
+    </>
+  )
+  return (
+    <Page testTag="root" title="iii cloud" subtitle={subtitle()} actions={actions()} top={<Silence world={world} />}>
+      <Gate world={world}>
+        <Show
+          when={room() === 'phone'}
+          fallback={
+            <Show when={room() === 'desk'} fallback={<Fold world={world} hue={hue()} />}>
+              <Show when={tab() === 0} fallback={<Versions world={world} />}>
+                <Today world={world} hue={hue()} waiting={waiting} />
+              </Show>
+            </Show>
+          }
+        >
+          <Home world={world} hue={hue()} waiting={waiting} />
+        </Show>
+      </Gate>
+    </Page>
+  )
+}
+
+/** A fold opened: everybody down one side with their last hours, the one chosen on the other. */
+function Fold(props: { world: World; hue: (id: string) => Hue }) {
+  const w = () => props.world
+  const envs = createMemo(() => worstFirst(w().envs(), w()))
+  const [chosen, setChosen] = createSignal<string | null>(null)
+  // The one that asks the most is open at first, and stays: a change elsewhere never takes the page away.
+  createEffect(() => {
+    if (chosen() === null && envs().length) setChosen(envs()[0].id)
+  })
+  const env = createMemo(() => envs().find((e) => e.id === chosen()) ?? envs()[0])
+  const head = createMemo(() =>
+    headline(needsOfAll(w().projects(), w().agents(), w().known), w().projects(), w().state),
+  )
+  return (
+    <ListDetail
+      testTag="fold"
+      showDetail
+      list={
+        <Scroll weight={1}>
+          <Column gap={4} padding={[16, 0]}>
+            <Column gap={2} padding={[0, 16, 12, 16]} testTag="headline">
+              <Text role="title">{head().title}</Text>
+              <Text role="small" tone="secondary">
+                {head().detail}
+              </Text>
+            </Column>
+            <For each={envs()}>
+              {(e) => (
+                <FoldRow
+                  env={e}
+                  world={w()}
+                  hue={props.hue(e.projectId)}
+                  selected={env()?.id === e.id}
+                  onPress={() => setChosen(e.id)}
+                />
+              )}
+            </For>
+          </Column>
+        </Scroll>
+      }
+      detail={
+        <Show when={env()?.id} keyed>
+          {(id: string) => (
+            <MomentView
+              named
+              world={w()}
+              env={() => (w().env(id) ?? env()) as Env}
+              hue={() => props.hue((w().env(id) ?? env())?.projectId ?? '')}
+            />
+          )}
+        </Show>
+      }
+    />
+  )
+}
+
+function FoldRow(props: { env: Env; world: World; hue: Hue; selected: boolean; onPress: () => void }) {
+  const bars = createMemo(() => lastHours(props.world.bars(props.env), 6))
+  const failed = () => bars().errors.some((n) => n > 0)
+  return (
+    <Column gap={0}>
+      <EnvRow env={props.env} world={props.world} selected={props.selected} onPress={props.onPress} named />
+      <Show when={isCounted(bars())}>
+        <Row padding={[0, 16, 8, 44]}>
+          <Chart
+            kind="bar"
+            width={-1}
+            height={24}
+            series={
+              failed()
+                ? [bars().requests.map((n, i) => n - bars().errors[i]), [...bars().errors]]
+                : [...bars().requests]
+            }
+            stack={failed() ? 'opposed' : 'beside'}
+            hues={[props.hue]}
+            tones={failed() ? [null, 'danger'] : null}
+            a11yLabel={`${props.env.project} ${props.env.name}, the last six hours`}
+          />
+        </Row>
+      </Show>
+    </Column>
+  )
+}

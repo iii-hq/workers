@@ -1,0 +1,230 @@
+/** The pieces the pages share. */
+
+import {
+  Badge,
+  Button,
+  Column,
+  type Component,
+  createSignal,
+  type Hue,
+  Icon,
+  type IconName,
+  iii,
+  type JSX,
+  type JsonObject,
+  onCleanup,
+  Row,
+  Show,
+  StatusPanel,
+  Text,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import type { Env, Project } from '../model/api'
+import { type State, WORD } from '../model/day'
+import { why } from '../model/words'
+import { again, OnScreen, toast, useNews, usePlace, type World } from '../store'
+
+/** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
+  <OnScreen.Provider value={usePlace()}>
+    <Heard>
+      <View params={props.params} />
+    </Heard>
+  </OnScreen.Provider>
+)
+function Heard(props: { children: JSX.Element }) {
+  useNews()
+  return <>{props.children}</>
+}
+
+/** Three layouts: a phone, a fold or a tablet held upright, a desk. */
+export type Room = 'phone' | 'fold' | 'desk'
+export function room(): Room {
+  if (iii.env.windowClass !== 'wide') return 'phone'
+  return iii.env.width >= 1080 ? 'desk' : 'fold'
+}
+
+// ── Projects and environments ───────────────────────────────────────────────
+
+/** Never the red of a failure. */
+const HUES: readonly Hue[] = ['purple', 'blue', 'green', 'amber', 'teal']
+/** A project's color: by the order they were made, so that a new one changes no other's. */
+export function huesOf(projects: readonly Project[]): (projectId: string) => Hue {
+  const all = [...projects].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+  const at = new Map(all.map((p, i) => [p.id, HUES[i % HUES.length]]))
+  return (id) => at.get(id) ?? 'blue'
+}
+
+const MARK: Record<State, { icon: IconName; tone: Tone }> = {
+  well: { icon: 'circle-check', tone: 'success' },
+  failing: { icon: 'square', tone: 'danger' },
+  part: { icon: 'circle-minus', tone: 'warning' },
+  waits: { icon: 'circle-dashed', tone: 'attention' },
+  going: { icon: 'loader-circle', tone: 'accent' },
+  stopped: { icon: 'circle', tone: 'faint' },
+  empty: { icon: 'circle', tone: 'faint' },
+  unread: { icon: 'circle-question-mark', tone: 'muted' },
+}
+/** How it is, as a shape: never a color alone. */
+export const StateMark = (props: { state: State; size?: number }) => (
+  <Icon
+    name={MARK[props.state].icon}
+    tone={MARK[props.state].tone}
+    size={props.size ?? 16}
+    a11yLabel={WORD[props.state]}
+  />
+)
+export const toneOf = (state: State): Tone =>
+  state === 'failing' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
+
+/** The environment's name: production is filled, the others are only written. */
+export function EnvTag(props: { env: Pick<Env, 'name' | 'production'> }) {
+  return (
+    <Show
+      when={props.env.production}
+      fallback={
+        <Text role="small" tone="muted" maxLines={1}>
+          {props.env.name}
+        </Text>
+      }
+    >
+      <Badge text={props.env.name} />
+    </Show>
+  )
+}
+
+/** A project and one of its environments, on one line; a long name gives way. */
+export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boolean }) {
+  return (
+    <Row gap={8} align="center" weight={1}>
+      <Show when={props.state}>{(s) => <StateMark state={s()} />}</Show>
+      <Text role={props.strong ? 'strong' : 'body'} maxLines={1}>
+        {props.env.project}
+      </Text>
+      <EnvTag env={props.env} />
+    </Row>
+  )
+}
+
+// ── Holding ─────────────────────────────────────────────────────────────────
+
+/** How long a finger stays before it counts, after the quarter of a second the host waits. */
+export const HOLD_MS = 700
+
+/**
+ * What changes production: held, not tapped. Letting go before the time, or
+ * moving away, does nothing; a tap says how it works.
+ */
+export function HoldButton(props: {
+  children: string
+  onHeld: () => void
+  kind?: 'primary' | 'destructive' | 'outline' | 'secondary'
+  icon?: IconName
+  small?: boolean
+  loading?: boolean
+  enabled?: boolean
+  weight?: number
+  testTag?: string
+}) {
+  const [holding, setHolding] = createSignal(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    clearTimeout(timer)
+    setHolding(false)
+  }
+  onCleanup(stop)
+  return (
+    <Button
+      testTag={props.testTag}
+      kind={props.kind ?? 'primary'}
+      icon={props.icon}
+      small={props.small}
+      weight={props.weight}
+      loading={props.loading}
+      enabled={(props.enabled ?? true) && !props.loading}
+      a11yLabel={`${props.children}. Press and hold.`}
+      onPress={() => toast('Press and hold: this changes production')}
+      onHold={(phase) => {
+        if (phase !== 'start') return void (phase === 'back' ? undefined : stop())
+        setHolding(true)
+        timer = setTimeout(() => {
+          stop()
+          props.onHeld()
+        }, HOLD_MS)
+      }}
+    >
+      {holding() ? 'Keep holding…' : props.children}
+    </Button>
+  )
+}
+
+// ── When it can't be read ───────────────────────────────────────────────────
+
+/** What couldn't be read, or is old, over a page that still works. */
+export function Silence(props: { world: World }) {
+  const old = () => props.world.silent()
+  const offline = () => !iii.env.online
+  return (
+    <Column visible={offline() || old().length > 0}>
+      <Show when={offline()}>
+        <StatusPanel
+          testTag="offline"
+          variant="warn"
+          padding={[8, 16]}
+          headline="This is from before"
+          detail="The engine isn’t connected. Nothing here moves until it is."
+        />
+      </Show>
+      <Show when={!offline() && old().length > 0}>
+        <Row gap={12} align="center" padding={[8, 16]} testTag="silent">
+          <Icon name="circle-alert" tone="warning" />
+          <Column weight={1}>
+            <Text role="smallStrong" maxLines={2}>
+              {`Couldn’t read ${old().length === 1 ? old()[0].team.name : `${old().length} teams`}: ${why(old()[0].error)}`}
+            </Text>
+            <Show when={old()[0]?.at}>
+              <Row gap={4}>
+                <Text role="small" tone="muted">
+                  What is here was read
+                </Text>
+                <Timestamp at={old()[0].at} style="relative" role="small" tone="muted" />
+              </Row>
+            </Show>
+          </Column>
+          <Button testTag="again" small kind="outline" onPress={() => again((k) => k.startsWith('summary'))}>
+            Try again
+          </Button>
+        </Row>
+      </Show>
+    </Column>
+  )
+}
+
+/** A name and what it is worth, one figure of a few side by side. */
+export function Figure(props: { value: string; label: string; tone?: Tone; testTag?: string }) {
+  return (
+    <Column gap={2} weight={1} testTag={props.testTag}>
+      <Text role="heading" tone={props.tone} maxLines={1}>
+        {props.value}
+      </Text>
+      <Text role="small" tone="muted" maxLines={2}>
+        {props.label}
+      </Text>
+    </Column>
+  )
+}
+
+/** A small heading over a part of a page. */
+export function Heading(props: { title: string; aside?: string }) {
+  return (
+    <Row gap={12} align="center">
+      <Text role="micro" tone="muted" maxLines={1}>
+        {props.title}
+      </Text>
+      <Text role="small" tone="muted" maxLines={1} weight={1} align="end" visible={!!props.aside}>
+        {props.aside ?? ''}
+      </Text>
+    </Row>
+  )
+}

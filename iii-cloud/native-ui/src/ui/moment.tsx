@@ -1,0 +1,604 @@
+/** An environment at one moment: its day, what was true then, the change before it and what the log said. */
+
+import {
+  type Accessor,
+  Badge,
+  Button,
+  Card,
+  Chart,
+  Column,
+  createMemo,
+  createSignal,
+  For,
+  type Hue,
+  Row,
+  Show,
+  Spinner,
+  StatusDot,
+  Text,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { handKey, handOver, isBusy, type Problem, start, startKey } from '../actions'
+import type { Act, Bars, Deployment, Env, Group, Problems, Usage, Vitals } from '../model/api'
+import { beganAt, isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
+import { foldLines, fullest, type Moment, memoryOf, momentAt, restartsIn, tellingFirst } from '../model/moment'
+import { troubleOf } from '../model/needs'
+import { changeBefore, marksIn, servedAt, wayBack } from '../model/versions'
+import { bytes, grouped, HOUR, LEVEL, lasting, percent, short, titleOf, why } from '../model/words'
+import {
+  activityAsk,
+  deploymentsAsk,
+  groupsAsk,
+  type Kept,
+  type LogThen,
+  logAsk,
+  now,
+  problemsAsk,
+  trafficAsk,
+  usageAsk,
+  useRead,
+  useStream,
+  vitalsAsk,
+  type World,
+} from '../store'
+import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
+import { BackButton, backLine } from './need'
+import { Figure, Heading, HoldButton, StateMark, toneOf } from './parts'
+import { Release } from './release'
+
+/** Everything a page of an environment reads, and the moment it stands at. */
+export interface Place {
+  env: Accessor<Env>
+  hue: Accessor<Hue>
+  world: World
+  hours: Accessor<number>
+  setHours: (hours: number) => void
+  /** The moment chosen; null: now. */
+  at: Accessor<number | null>
+  setAt: (at: number | null) => void
+  bars: Accessor<Bars>
+  span: Accessor<Span>
+  state: Accessor<State>
+  since: Accessor<number | null>
+  moment: Accessor<Moment>
+  deployments: Accessor<Kept<readonly Deployment[]>>
+  vitals: Accessor<Kept<Vitals>>
+  usage: Accessor<Kept<Usage>>
+  groups: Accessor<Kept<readonly Group[]>>
+  problems: Accessor<Kept<Problems>>
+  log: Accessor<Kept<LogThen>>
+  /** Who did it, by the project's own record: a deployment names nobody. */
+  who: (d: Deployment) => string | null
+}
+
+export function usePlaceOf(
+  world: World,
+  env: Accessor<Env>,
+  hue: Accessor<Hue>,
+  first: { at?: number | null; hours?: number } = {},
+  /** Whether the log's problems and every group are drawn: a phone has no room for them. */
+  whole: Accessor<boolean> = () => true,
+): Place {
+  const [hours, setHours] = createSignal(first.hours ?? 3)
+  const [at, setAt] = createSignal<number | null>(first.at ?? null)
+  const traffic = useRead<Bars>(() => trafficAsk(env()))
+  const deployments = useRead<readonly Deployment[]>(() => deploymentsAsk(env()))
+  const vitals = useRead<Vitals>(() => vitalsAsk(env()))
+  const usage = useRead<Usage>(() => usageAsk(env()))
+  const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
+  const activity = useRead<readonly Act[]>(() => activityAsk({ teamId: env().teamId, id: env().projectId }))
+  useStream(env)
+  const day = createMemo(() => traffic().value ?? env().bars)
+  const bars = createMemo(() => lastHours(day(), hours()))
+  const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
+  const moment = createMemo(() =>
+    momentAt(at() ?? newest(bars()), bars(), deployments().value, usage().value, groups().value),
+  )
+  const problems = useRead<Problems>(() => (whole() ? problemsAsk(env(), span().from, span().to) : null))
+  const log = useRead<LogThen>(() => logAsk(env(), moment().from, moment().to))
+  const people = createMemo(() => {
+    const names = new Map<string, string>()
+    for (const a of activity().value ?? []) if (a.person) names.set(a.person, a.who)
+    return names
+  })
+  return {
+    env,
+    hue,
+    world,
+    hours,
+    setHours,
+    at,
+    setAt,
+    bars,
+    span,
+    state: createMemo(() => world.state(env())),
+    since: createMemo(() => beganAt(day(), vitals().value)),
+    moment,
+    deployments,
+    vitals,
+    usage,
+    groups,
+    problems,
+    log,
+    who: (d) => (d.by ? (people().get(d.by) ?? null) : null),
+  }
+}
+
+/** Now is the newest stretch with something to say: the one being counted is often still empty. */
+function newest(b: Bars): number {
+  const last = b.requests.length - 1
+  const i = b.requests[last] || last < 1 ? last : last - 1
+  return startOf(b, Math.max(0, i)) + b.every / 2
+}
+
+// ── How it is ───────────────────────────────────────────────────────────────
+
+/** `Failing since 14:10, for 1 h 2 min`, and what fails. */
+export function StateLine(props: { place: Place; large?: boolean }) {
+  const p = () => props.place
+  const failing = () => p().state() === 'failing'
+  const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
+  const title = (): string => {
+    const env = p().env()
+    const latest = env.latest
+    switch (p().state()) {
+      case 'failing':
+        return troubleOf(env, known())
+      case 'waits':
+        return `#${latest?.number} waits for your answer`
+      case 'going':
+        return `#${latest?.number} is going live`
+      case 'stopped':
+        return env.status === 'deleting'
+          ? 'It is being deleted'
+          : env.ownerOnly
+            ? 'It is stopped. Ask an owner of the team'
+            : 'It is stopped'
+      case 'part':
+        return 'Not every worker is ready'
+      case 'empty':
+        return 'Nothing was deployed here yet'
+      case 'unread':
+        return 'iii cloud doesn’t say how it is'
+      default:
+        return 'It is well'
+    }
+  }
+  return (
+    <Column gap={6} testTag="state">
+      <Row gap={6} align="center" wrap>
+        <StateMark state={p().state()} />
+        <Text role="smallStrong" tone={toneOf(p().state())}>
+          {failing() && p().since() !== null ? 'Failing since' : WORD[p().state()]}
+        </Text>
+        <Show when={failing() && p().since()}>
+          {(since) => (
+            <>
+              <Timestamp at={since()} style="time" role="code" tone="danger" />
+              <Text role="small" tone="muted" testTag="for">
+                {`for ${lasting(now() - since())}`}
+              </Text>
+            </>
+          )}
+        </Show>
+      </Row>
+      <Text role={props.large ? 'display' : 'title'} maxLines={3} testTag="trouble">
+        {title()}
+      </Text>
+    </Column>
+  )
+}
+
+// ── The day ─────────────────────────────────────────────────────────────────
+
+export function RequestsChart(props: { place: Place; height: number }) {
+  const p = () => props.place
+  return (
+    <Show
+      when={isCounted(p().bars())}
+      fallback={
+        <Text role="small" tone="muted" padding={[8, 0]} testTag="uncounted">
+          {p().bars().asOf === null ? 'Its requests aren’t counted' : 'No requests in this time'}
+        </Text>
+      }
+    >
+      <DayBars
+        testTag="requests"
+        bars={p().bars()}
+        hue={p().hue()}
+        height={props.height}
+        at={p().at()}
+        onMoment={p().setAt}
+        label={`Requests, the last ${p().hours()} hours`}
+      />
+    </Show>
+  )
+}
+
+/** A group's memory against what its machine has, with a mark at each restart. */
+export function MemoryChart(props: { place: Place; group: Group; height: number }) {
+  const p = () => props.place
+  const points = createMemo(() => {
+    const u = p().usage().value
+    return u ? memoryOf(u, props.group.name, p().span().from, p().span().to) : []
+  })
+  const troubled = () =>
+    p()
+      .vitals()
+      .value?.workers.some((w) => w.group === props.group.name && w.looping) ?? false
+  const restarts = createMemo(() => {
+    const v = p().vitals().value
+    if (!v) return []
+    return restartsIn(
+      { ...v, events: v.events.filter((e) => e.group === props.group.name) },
+      p().span().from,
+      p().span().to,
+    )
+  })
+  return (
+    <Clocked at={p().at()} span={p().span()} height={props.height}>
+      <Chart
+        testTag={`memory:${props.group.name}`}
+        a11yLabel={`Memory of ${props.group.name}${props.group.limit ? `, of ${bytes(props.group.limit)}` : ''}`}
+        kind="area"
+        curve="straight"
+        width={-1}
+        height={props.height}
+        series={points()}
+        hues={[troubled() ? 'rose' : p().hue()]}
+        min={0}
+        max={props.group.limit ? props.group.limit * 1.08 : null}
+        thresholds={props.group.limit ? [{ value: props.group.limit, tone: 'danger' }] : null}
+      />
+      <For each={restarts()}>
+        {(at) => (
+          <AtMoment at={at} span={p().span()}>
+            <StatusDot tone="alert" size={5} a11yLabel="restarted" />
+          </AtMoment>
+        )}
+      </For>
+    </Clocked>
+  )
+}
+
+/** The group worth a chart where there is room for one: the one that restarts, else the fullest. */
+export const groupToShow = (p: Place): Group | null => {
+  const [groups, usage] = [p.groups().value, p.usage().value]
+  if (!groups?.length || !usage) return null
+  const looping = p.vitals().value?.workers.find((w) => w.looping)?.group
+  return groups.find((g) => g.name === looping) ?? fullest(groups, usage, p.span().from, p.span().to)[0]?.group ?? null
+}
+
+export function DayMarks(props: { place: Place }) {
+  const p = () => props.place
+  const versions = createMemo(() => marksIn(p().deployments().value ?? [], p().span(), p().span().to))
+  return (
+    <Show when={versions().length}>
+      <Marks
+        versions={versions()}
+        span={p().span()}
+        hue={p().hue()}
+        serving={p().env().current?.id ?? null}
+        onMoment={(at) => p().setAt(Math.max(p().span().from, at))}
+      />
+    </Show>
+  )
+}
+
+export const DayAxis = (props: { place: Place }) => (
+  <Axis testTag="axis" span={props.place.span()} at={props.place.at()} every={props.place.bars().every} />
+)
+
+// ── The moment ──────────────────────────────────────────────────────────────
+
+export function Figures(props: { place: Place /** Two and two, where a panel is narrow. */; narrow?: boolean }) {
+  const m = () => props.place.moment()
+  const requests = () => (
+    <Show when={m().requests !== null}>
+      <Show
+        when={m().errors}
+        fallback={<Figure value={grouped(m().requests ?? 0)} label="requests, none failed" testTag="f-requests" />}
+      >
+        <Figure
+          testTag="f-requests"
+          value={grouped(m().errors ?? 0)}
+          tone="danger"
+          label={`failed of ${grouped(m().requests ?? 0)}`}
+        />
+      </Show>
+    </Show>
+  )
+  const memory = () => (
+    <Show when={m().memory}>
+      {(mem) => (
+        <Figure
+          testTag="f-memory"
+          value={mem().share}
+          tone={mem().full ? 'danger' : undefined}
+          label={`of ${bytes(mem().limit)}, ${mem().group}`}
+        />
+      )}
+    </Show>
+  )
+  const quick = () => (
+    <Show when={m().quick}>{(q) => <Figure testTag="f-quick" value={q()} label="within 0.3 s" />}</Show>
+  )
+  const serving = () => (
+    <Show when={m().serving}>
+      {(d) => <Figure testTag="f-serving" value={`#${d().number}`} label={`for ${short(m().served ?? 0)}`} />}
+    </Show>
+  )
+  return (
+    <Show
+      when={props.narrow}
+      fallback={
+        <Row gap={16} align="start" testTag="figures">
+          {requests()}
+          {memory()}
+          {quick()}
+          {serving()}
+        </Row>
+      }
+    >
+      <Column gap={16} testTag="figures">
+        <Row gap={16} align="start">
+          {requests()}
+          {memory()}
+        </Row>
+        <Row gap={16} align="start">
+          {quick()}
+          {serving()}
+        </Row>
+      </Column>
+    </Show>
+  )
+}
+
+/** The version that changed before the trouble, or the one that serves at the moment. */
+export function ChangeCard(props: { place: Place }) {
+  const p = () => props.place
+  const change = createMemo(() => {
+    const all = p().deployments().value
+    if (!all) return null
+    const since = p().since()
+    if (p().state() === 'failing' && since !== null && p().at() === null) {
+      const before = changeBefore(all, since, 24 * HOUR)
+      if (before)
+        return { d: before, text: `went live ${lasting(since - (before.finishedAt as number))} before it began` }
+    }
+    const d = servedAt(all, p().moment().to - 1)
+    return d ? { d, text: 'was the change before' } : null
+  })
+  return (
+    <Show when={change()}>
+      {(c) => (
+        <Card testTag="change">
+          <Row gap={12} align="center">
+            <Release state={c().d.current ? 'live' : 'past'} hue={p().hue()} />
+            <Column weight={1} gap={2}>
+              <Text role="strong" maxLines={2}>{`#${c().d.number} ${c().text}`}</Text>
+              <Text role="small" tone="muted" maxLines={2}>
+                {[titleOf(c().d, p().deployments().value ?? []), p().who(c().d)].filter((x) => x).join(' · ')}
+              </Text>
+            </Column>
+            <Timestamp at={c().d.finishedAt} style="short" role="small" tone="muted" />
+          </Row>
+        </Card>
+      )}
+    </Show>
+  )
+}
+
+const LEVEL_TONE = { error: 'danger', warn: 'warning', info: 'muted', debug: 'faint' } as const
+
+/** What the log said in the moment: each sentence once, problems first. */
+export function LogCard(props: { place: Place; most: number }) {
+  const p = () => props.place
+  const rows = createMemo(() => {
+    const log = p().log().value
+    if (!log) return null
+    return log.kind === 'said'
+      ? tellingFirst(log.page.groups, props.most).map((s) => ({ ...s, at: s.last, isNew: s.state === 'new' }))
+      : foldLines(log.lines, props.most).map((l) => ({ ...l, id: `${l.at} ${l.text}`, isNew: false }))
+  })
+  const capped = () => {
+    const log = p().log().value
+    return log?.kind === 'said' && log.page.capped
+  }
+  return (
+    <Column gap={6} testTag="log">
+      <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+      <Show
+        when={rows()}
+        fallback={
+          <Show when={p().log().error} fallback={<Spinner padding={8} />}>
+            {(e) => (
+              <Text role="small" tone="muted" testTag="log-error">
+                {`Couldn’t read the log: ${why(e())}`}
+              </Text>
+            )}
+          </Show>
+        }
+      >
+        {(all) => (
+          <Show
+            when={all().length}
+            fallback={
+              <Text role="small" tone="muted" testTag="log-empty">
+                It said nothing in this time
+              </Text>
+            }
+          >
+            <For each={all()}>
+              {(l) => (
+                <Row gap={8} align="start">
+                  <Timestamp at={l.at} style="time" role="codeSmall" tone="faint" />
+                  <Column weight={1} gap={2}>
+                    <Text role="codeSmall" maxLines={3} selectable>
+                      {l.text}
+                    </Text>
+                    <Row gap={6} align="center">
+                      <Text role="small" tone={LEVEL_TONE[l.level]} maxLines={1}>
+                        {[l.worker, LEVEL[l.level], l.count > 1 ? `${grouped(l.count)} times` : null]
+                          .filter((x) => x)
+                          .join(' · ')}
+                      </Text>
+                      <Show when={l.isNew}>
+                        <Badge text="new" variant="warn" />
+                      </Show>
+                    </Row>
+                  </Column>
+                </Row>
+              )}
+            </For>
+          </Show>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+/** Each worker, whether it is ready and how often it restarted. */
+export function WorkersNow(props: { place: Place }) {
+  const v = () => props.place.vitals()
+  return (
+    <Column gap={6} testTag="workers">
+      <Heading title="WORKERS NOW" />
+      <Show
+        when={v().value}
+        fallback={
+          <Text role="small" tone="muted">
+            {v().error ? `Couldn’t read them: ${why(v().error)}` : 'Reading…'}
+          </Text>
+        }
+      >
+        {(vitals) => (
+          <For each={vitals().workers}>
+            {(w) => (
+              <Row gap={8} align="center">
+                <StateMark state={w.looping ? 'failing' : w.ready ? 'well' : 'part'} size={14} />
+                <Text weight={1} maxLines={1}>
+                  {w.worker}
+                </Text>
+                <Text role="small" tone={w.looping ? 'danger' : 'muted'} maxLines={1}>
+                  {w.looping
+                    ? `restarted ${grouped(w.restarts)} times`
+                    : w.ready
+                      ? w.restarts
+                        ? `ready, ${grouped(w.restarts)} restarts`
+                        : 'ready'
+                      : 'not ready'}
+                </Text>
+              </Row>
+            )}
+          </For>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+/** What the person looks at, for an agent. */
+export function problemOf(p: Place): Problem {
+  const m = p.moment()
+  const failing = p.state() === 'failing'
+  const since = p.since()
+  return {
+    from: p.at() === null && failing && since !== null ? since : m.from,
+    to: Math.min(m.to, Date.now()),
+    says: failing ? troubleOf(p.env(), { bars: p.bars(), vitals: p.vitals().value }) : 'Something happened here',
+    deployment: (m.serving ?? p.env().current)?.id ?? null,
+    worker: p.env().health?.looping[0] ?? null,
+  }
+}
+
+/** Hands it to an agent, or takes the version back; what each does is a line under them. */
+export function Steps(props: { place: Place; small?: boolean }) {
+  const p = () => props.place
+  const env = () => p().env()
+  const canStart = () => env().status === 'stopped' && !env().ownerOnly
+  const line = () =>
+    wayBack(p().deployments().value ?? []) && env().status === 'active'
+      ? backLine(p().deployments().value)
+      : canStart() && env().production
+        ? 'Press and hold.'
+        : null
+  let anchor: Parameters<typeof handOver>[2] = null
+  return (
+    <Column gap={6} testTag="steps">
+      <Row gap={8} align="center">
+        <Show when={p().world.canHand() && env().current}>
+          <Button
+            testTag="hand"
+            kind="outline"
+            icon="bot"
+            small={props.small}
+            weight={1}
+            loading={isBusy(handKey(env()))}
+            ref={(node) => {
+              anchor = node
+            }}
+            onPress={() => void handOver(env(), problemOf(p()), anchor)}
+          >
+            Hand to an agent
+          </Button>
+        </Show>
+        <Show when={env().status === 'active'}>
+          <BackButton env={env()} deployments={p().deployments().value} small={props.small} weight={1} />
+        </Show>
+        <Show when={canStart()}>
+          <Show
+            when={env().production}
+            fallback={
+              <Button
+                testTag="start"
+                kind="primary"
+                weight={1}
+                small={props.small}
+                loading={isBusy(startKey(env()))}
+                onPress={() => void start(env())}
+              >
+                Start it
+              </Button>
+            }
+          >
+            <HoldButton
+              testTag="start"
+              weight={1}
+              small={props.small}
+              loading={isBusy(startKey(env()))}
+              onHeld={() => void start(env())}
+            >
+              Start it
+            </HoldButton>
+          </Show>
+        </Show>
+      </Row>
+      <Show when={line()}>
+        {(l) => (
+          <Text role="small" tone="muted" align="center" maxLines={2} testTag="back-line">
+            {l()}
+          </Text>
+        )}
+      </Show>
+    </Column>
+  )
+}
+
+/** Whether there is anything a person can do here. */
+export const hasSteps = (p: Place): boolean =>
+  (p.world.canHand() && !!p.env().current) ||
+  (p.env().status === 'active' && !!wayBack(p.deployments().value ?? [])) ||
+  (p.env().status === 'stopped' && !p.env().ownerOnly)
+
+/** The whole of the moment's day, in words, for a wide page's rows. */
+export const dayTotals = (b: Bars): string => {
+  const [requests, errors] = [sum(b.requests), sum(b.errors)]
+  return errors ? `${grouped(requests)}, ${grouped(errors)} failed` : grouped(requests)
+}
+export const quickShare = (b: Bars): (number | null)[] =>
+  b.requests.map((_, i) => (b.timed?.[i] ? Math.round((100 * (b.quick?.[i] ?? 0)) / b.timed[i]) : null))
+export const quickTotal = (b: Bars): string | null => {
+  const timed = sum(b.timed)
+  return timed ? percent(sum(b.quick), timed) : null
+}

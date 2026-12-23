@@ -1,0 +1,540 @@
+/**
+ * What the pages share: one reading of each thing, kept fresh while somebody
+ * looks at it. A page asks for what it shows (`useRead`), and asking is all
+ * it does: the same question from two places is one call, at most four are on
+ * their way at once, and nothing is read when nobody is looking.
+ *
+ * Every reading names its team and its environment. The project the worker's
+ * own page has in use is never asked for and never changed.
+ */
+
+import {
+  type Accessor,
+  createContext,
+  createEffect,
+  createMemo,
+  createSignal,
+  iii,
+  type JsonObject,
+  onCleanup,
+  type Setter,
+  untrack,
+  useContext,
+} from '@iii-dev/native-ui'
+import {
+  type Act,
+  type Agent,
+  type Bars,
+  type Commit,
+  type Deployment,
+  type Env,
+  type Group,
+  type Line,
+  type Look,
+  obj,
+  type Problems,
+  type Project,
+  readActivity,
+  readCommits,
+  readDeployments,
+  readGroups,
+  readHandoffs,
+  readHistogram,
+  readLines,
+  readLook,
+  readSaid,
+  readSummary,
+  readTraffic,
+  readUsage,
+  readVitals,
+  type SaidPage,
+  type Summary,
+  str,
+  type Team,
+  type Usage,
+  type Vitals,
+} from './model/api'
+import { isCounted, type State, stateOf } from './model/day'
+import type { Known } from './model/needs'
+import { aheadOf } from './model/versions'
+import { isMissing, MINUTE, Refusal, SECOND } from './model/words'
+
+export const FN = {
+  status: 'iii-cloud::status',
+  api: 'iii-cloud::api',
+  write: 'iii-cloud::api::write',
+  connect: 'iii-cloud::connect',
+  promote: 'iii-cloud::promote',
+  handoff: 'iii-cloud::handoff',
+  handoffs: 'iii-cloud::handoffs',
+  clone: 'iii-cloud::clone',
+  said: 'iii-cloud::logs::said',
+  follow: 'iii-cloud::stream::follow',
+  unfollow: 'iii-cloud::stream::unfollow',
+  onChange: 'iii-cloud::on-change',
+  onStream: 'iii-cloud::on-stream',
+} as const
+
+// ── Who looks ───────────────────────────────────────────────────────────────
+
+/** Whether the calling view is on screen: not under another page. */
+export const OnScreen = createContext<Accessor<boolean>>(() => true)
+const [pages, setPages] = createSignal<readonly symbol[]>([])
+
+/** In a page: whether it is the one on top. */
+export function usePlace(): Accessor<boolean> {
+  const me = Symbol()
+  setPages((all) => [...all, me])
+  onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
+  return () => pages()[pages().length - 1] === me
+}
+
+/** This device's present, moved on with every reading: what is written relative to it is a minute late at most. */
+const [now, setNow] = createSignal(Date.now())
+
+export { now }
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+/** One question to the worker. Two with the same key are the same question. */
+export interface Ask<T> {
+  key: string
+  /** How old an answer may be while somebody looks at it. */
+  every: number
+  run: () => Promise<T>
+}
+
+/** What is known of it: an older value stays when a newer reading fails, and says since when. */
+export interface Kept<T> {
+  value: T | null
+  at: number | null
+  error: Error | null
+}
+const NOTHING: Kept<never> = { value: null, at: null, error: null }
+
+interface Entry {
+  ask: Ask<unknown>
+  kept: Accessor<Kept<unknown>>
+  set: Setter<Kept<unknown>>
+  /** Who looks at it now. */
+  watchers: number
+  /** Asked and not back yet. */
+  busy: boolean
+  /** When it was last tried, epoch ms. */
+  tried: number
+  /** How many times in a row it failed. */
+  failed: number
+}
+const entries = new Map<string, Entry>()
+/** iii cloud answers a person's few questions at a time: thirty projects wait their turn. */
+const AT_ONCE = 4
+/** What nobody looked at for so long is let go. */
+const KEPT = 200
+let flying = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+const queue: Entry[] = []
+
+function entryOf<T>(ask: Ask<T>): Entry {
+  let e = entries.get(ask.key)
+  if (!e) {
+    const [kept, set] = createSignal<Kept<unknown>>(NOTHING)
+    e = { ask, kept, set, watchers: 0, busy: false, tried: 0, failed: 0 }
+    entries.set(ask.key, e)
+    if (entries.size > KEPT)
+      for (const [k, old] of entries) if (!old.watchers && !old.busy && old !== e) entries.delete(k)
+  }
+  e.ask = ask
+  return e
+}
+
+/** When it is asked again: a failure waits longer each time, up to five minutes. */
+const dueAt = (e: Entry): number =>
+  e.tried + (e.failed ? Math.min(5 * MINUTE, 5 * SECOND * 2 ** (e.failed - 1)) : e.ask.every)
+
+function fly(): void {
+  while (flying < AT_ONCE && queue.length) {
+    const e = queue.shift() as Entry
+    if (!e.watchers) {
+      e.busy = false
+      continue
+    }
+    flying++
+    e.tried = Date.now()
+    e.ask
+      .run()
+      .then(
+        (value) => {
+          e.failed = 0
+          e.set(() => ({ value, at: Date.now(), error: null }))
+        },
+        (error: unknown) => {
+          // A function that isn't there comes back only with another worker.
+          e.failed = isMissing(error) ? 7 : e.failed + 1
+          e.set((k) => ({ ...k, error: error instanceof Error ? error : new Error(String(error)) }))
+        },
+      )
+      .finally(() => {
+        flying--
+        e.busy = false
+        setNow(Date.now())
+        fly()
+        plan()
+      })
+  }
+}
+
+/** Asks for what is due, and wakes again for what comes next. */
+function plan(): void {
+  clearTimeout(timer)
+  if (!untrack(() => iii.env.online)) return
+  const t = Date.now()
+  let next = Number.POSITIVE_INFINITY
+  for (const e of entries.values()) {
+    if (!e.watchers || e.busy) continue
+    if (dueAt(e) <= t) {
+      e.busy = true
+      queue.push(e)
+    } else next = Math.min(next, dueAt(e))
+  }
+  fly()
+  if (next < Number.POSITIVE_INFINITY) timer = setTimeout(plan, Math.max(SECOND, next - t))
+}
+
+/** Reads it again now, whatever its age: `of` says which. */
+export function again(of: (key: string) => boolean = () => true): void {
+  for (const e of entries.values()) {
+    if (!of(e.ask.key)) continue
+    e.tried = 0
+    e.failed = 0
+  }
+  plan()
+}
+/** Everything about an environment. */
+export const againEnv = (envId: string): void => again((key) => key.includes(envId) || key.startsWith('summary'))
+
+/** What several questions answer, kept fresh while the calling view is on screen. */
+export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<ReadonlyMap<string, Kept<T>>> {
+  const onScreen = useContext(OnScreen)
+  const looking = createMemo(() => iii.env.visible && onScreen())
+  const keys = createMemo(
+    () => asks(),
+    [],
+    // The same questions, whatever array they came in: nothing to do.
+    {
+      equals: (a: readonly Ask<T>[], b: readonly Ask<T>[]) =>
+        a.length === b.length && a.every((x, i) => x.key === b[i].key),
+    },
+  )
+  createEffect(() => {
+    if (!looking()) return
+    const mine = keys().map((ask) => entryOf(ask))
+    for (const e of mine) e.watchers++
+    // Coming back shows what was there, and asks for what grew old meanwhile.
+    untrack(plan)
+    onCleanup(() => {
+      for (const e of mine) e.watchers--
+    })
+  })
+  createEffect(() => {
+    if (iii.env.online && looking()) untrack(plan)
+  })
+  return createMemo(() => new Map(keys().map((ask) => [ask.key, entryOf(ask).kept() as Kept<T>])))
+}
+
+/** What one question answers; null asks nothing. */
+export function useRead<T>(ask: Accessor<Ask<T> | null>): Accessor<Kept<T>> {
+  const all = useReads<T>(() => {
+    const one = ask()
+    return one ? [one] : []
+  })
+  return () => {
+    const key = ask()?.key
+    return (key ? all().get(key) : undefined) ?? NOTHING
+  }
+}
+
+// ── The questions ───────────────────────────────────────────────────────────
+
+/** A route of iii cloud's; its refusal comes as one. */
+export async function cloud(path: string, query: JsonObject = {}): Promise<unknown> {
+  return answered(await iii.call(FN.api, { method: 'GET', path, query }, { timeoutMs: 20_000 }))
+}
+export function answered(raw: unknown): unknown {
+  const o = obj(raw)
+  const status = typeof o?.status === 'number' ? o.status : 0
+  if (status >= 200 && status < 300) return o?.body ?? null
+  const error = obj(obj(o?.body)?.error) ?? obj(o?.body)
+  throw new Refusal(str(error?.code) ?? `HTTP_${status}`, str(error?.message) ?? 'iii cloud gave no reason', status)
+}
+
+/** An answer that can't be read is a failure, never an empty screen. */
+const sure = <T>(read: (raw: unknown) => T | null, raw: unknown): T => {
+  const value = read(raw)
+  if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
+  return value
+}
+
+export const envPath = (e: Pick<Env, 'teamId' | 'id'>): string => `/teams/${e.teamId}/environments/${e.id}`
+type Place = Pick<Env, 'teamId' | 'id'>
+
+const lookAsk: Ask<Look> = {
+  key: 'look',
+  every: 30 * SECOND,
+  run: async () => readLook(await iii.call(FN.status, {}, { timeoutMs: 15_000 })),
+}
+const handoffsAsk: Ask<readonly Agent[]> = {
+  key: 'handoffs',
+  every: 30 * SECOND,
+  run: async () => readHandoffs(await iii.call(FN.handoffs, { open: true }, { timeoutMs: 15_000 })),
+}
+const summaryAsk = (team: Team): Ask<Summary> => ({
+  key: `summary ${team.id}`,
+  every: 30 * SECOND,
+  run: async () =>
+    sure((raw) => readSummary(raw, team), await cloud(`/teams/${team.id}/projects/summary`, { period: '24h' })),
+})
+/** Counted every five minutes: asked no oftener than every one. */
+export const trafficAsk = (e: Place, every = MINUTE): Ask<Bars> => ({
+  key: `traffic ${e.id}`,
+  every,
+  run: async () => sure(readTraffic, await cloud(`${envPath(e)}/traffic`, { period: '24h' })),
+})
+export const vitalsAsk = (e: Place): Ask<Vitals> => ({
+  key: `vitals ${e.id}`,
+  every: 30 * SECOND,
+  run: async () => sure(readVitals, await cloud(`${envPath(e)}/health`)),
+})
+export const deploymentsAsk = (e: Place): Ask<readonly Deployment[]> => ({
+  key: `deployments ${e.id}`,
+  every: MINUTE,
+  run: async () => readDeployments(await cloud(`${envPath(e)}/deployments`)),
+})
+export const usageAsk = (e: Place): Ask<Usage> => ({
+  key: `usage ${e.id}`,
+  every: MINUTE,
+  run: async () => sure(readUsage, await cloud(`${envPath(e)}/machines/usage`)),
+})
+export const groupsAsk = (e: Place): Ask<readonly Group[]> => ({
+  key: `groups ${e.id}`,
+  every: MINUTE,
+  run: async () => readGroups(await cloud(`${envPath(e)}/machines`)),
+})
+export const commitsAsk = (e: Place): Ask<readonly Commit[]> => ({
+  key: `commits ${e.id}`,
+  every: 2 * MINUTE,
+  run: async () => readCommits(await cloud(`${envPath(e)}/commits`)),
+})
+export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> => ({
+  key: `activity ${p.id}`,
+  every: 2 * MINUTE,
+  run: async () => readActivity(await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`)),
+})
+export const problemsAsk = (e: Place, from: number, to: number): Ask<Problems> => ({
+  key: `problems ${e.id} ${from}`,
+  every: MINUTE,
+  run: async () =>
+    sure(
+      readHistogram,
+      await cloud(`${envPath(e)}/logs/histogram`, {
+        since: new Date(from).toISOString(),
+        until: new Date(to).toISOString(),
+      }),
+    ),
+})
+
+/** What the log said between two moments: once each where the worker folds them, else line by line. */
+export type LogThen = { kind: 'said'; page: SaidPage } | { kind: 'lines'; lines: readonly Line[] }
+let folds = true
+export const logAsk = (e: Place, from: number, to: number): Ask<LogThen> => ({
+  key: `log ${e.id} ${from} ${to}`,
+  every: MINUTE,
+  run: async () => {
+    const span = { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
+    if (folds) {
+      try {
+        const page = readSaid(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
+        if (page) return { kind: 'said', page }
+      } catch (error) {
+        if (!isMissing(error)) throw error
+        folds = false
+      }
+    }
+    return { kind: 'lines', lines: readLines(await cloud(`${envPath(e)}/logs`, { since: span.from, until: span.to })) }
+  },
+})
+
+// ── What every page starts from ─────────────────────────────────────────────
+
+/** The projects, the agents and the sign-in, as the pages see them. */
+export interface World {
+  look: Accessor<Kept<Look>>
+  /** Whether everything there is to read answered, or said why not. */
+  ready: Accessor<boolean>
+  projects: Accessor<readonly Project[]>
+  envs: Accessor<readonly Env[]>
+  env: (id: string | null | undefined) => Env | undefined
+  agents: Accessor<readonly Agent[]>
+  /** The teams that couldn't be read, or whose reading is old. */
+  silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
+  /** Whether a problem of an environment can be handed over: the worker has it since it lists the hand-offs. */
+  canHand: Accessor<boolean>
+  known: (envId: string) => Known
+  bars: (e: Env) => Bars
+  state: (e: Env) => State
+}
+
+/** The environments whose day is read by the quarter of an hour on the first pages; past these, by the hour. */
+const DETAILED = 24
+
+export function useWorld(more: Accessor<readonly string[]> = () => []): World {
+  const look = useRead<Look>(() => lookAsk)
+  const signedIn = () => look().value?.sign === 'in' && !look().value?.key
+  const summaries = useReads<Summary>(() => (signedIn() ? (look().value?.teams ?? []).map(summaryAsk) : []))
+  const projects = createMemo(() =>
+    [...summaries().values()].flatMap((s) => s.value?.projects ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+  )
+  const envs = createMemo(() => projects().flatMap((p) => p.envs))
+  const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
+  const handoffs = useRead<readonly Agent[]>(() => (signedIn() ? handoffsAsk : null))
+
+  // The troubled first, then production: they are read again every minute, the others every five.
+  const troubled = createMemo(
+    () =>
+      new Set(
+        envs()
+          .filter((e) => stateOf(e) === 'failing')
+          .map((e) => e.id),
+      ),
+  )
+  const detailed = createMemo(() => {
+    const wanted = new Set([...more(), ...troubled()])
+    const rest = envs()
+      .filter((e) => !wanted.has(e.id) && e.status === 'active' && e.current && isCounted(e.bars))
+      .sort((a, b) => Number(b.production) - Number(a.production))
+      .map((e) => e.id)
+    return [...wanted, ...rest].slice(0, Math.max(DETAILED, wanted.size)).flatMap((id) => byId().get(id) ?? [])
+  })
+  const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
+  const broken = () => envs().filter((e) => stateOf(e, days().get(`traffic ${e.id}`)?.value ?? e.bars) === 'failing')
+  const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
+  const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
+
+  const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars
+  return {
+    look,
+    ready: () => {
+      const l = look()
+      if (!l.value) return l.error !== null
+      if (!signedIn()) return true
+      return l.value.teams.every((t) => {
+        const s = summaries().get(`summary ${t.id}`)
+        return !!s && (s.value !== null || s.error !== null)
+      })
+    },
+    projects,
+    envs,
+    env: (id) => (id ? byId().get(id) : undefined),
+    agents: () => {
+      const all = handoffs().value
+      return all?.length ? all : (look().value?.agents ?? [])
+    },
+    silent: () =>
+      (look().value?.teams ?? []).flatMap((team) => {
+        const s = summaries().get(`summary ${team.id}`)
+        return s?.error ? [{ team, at: s.value?.at ?? s.at, error: s.error }] : []
+      }),
+    canHand: () => handoffs().value !== null,
+    known: (id) => ({
+      bars: days().get(`traffic ${id}`)?.value,
+      vitals: vitals().get(`vitals ${id}`)?.value,
+      deployments: deployments().get(`deployments ${id}`)?.value,
+    }),
+    bars,
+    state: (e) => stateOf(e, bars(e)),
+  }
+}
+
+/** How many commits wait, per project with something ready: the branch of the environment they come from says it. */
+export function useWaiting(world: World, most = 8): (projectId: string) => readonly Commit[] | null {
+  const from = createMemo(() =>
+    world.projects().flatMap((p) => {
+      const r = aheadOf(p)
+      return r && p.repository ? [{ project: p.id, env: r.from }] : []
+    }),
+  )
+  const lists = useReads<readonly Commit[]>(() =>
+    from()
+      .slice(0, most)
+      .map((x) => commitsAsk(x.env)),
+  )
+  return (projectId) => {
+    const x = from().find((f) => f.project === projectId)
+    return x ? (lists().get(`commits ${x.env.id}`)?.value ?? null) : null
+  }
+}
+
+// ── What the worker says by itself ──────────────────────────────────────────
+
+/** In a page: what changed is read again at once, also when another device did it. */
+export function useNews(): void {
+  const onScreen = useContext(OnScreen)
+  createEffect(() => {
+    if (!iii.env.visible || !onScreen() || !iii.env.online) return
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const off = iii.on(FN.onChange, {}, () => {
+      // A deploy says every stage: one reading for all of them.
+      clearTimeout(soon)
+      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic)/.test(k)), 400)
+    })
+    off.ready.catch(() => undefined)
+    onCleanup(() => {
+      clearTimeout(soon)
+      off()
+    })
+  })
+}
+
+let follows = 0
+/**
+ * The one stream of the app: the machines of the environment on screen. iii
+ * cloud allows few per person, and the web page takes some. Where it can't be
+ * opened the readings go on by themselves.
+ */
+export function useStream(env: Accessor<Env | undefined>): Accessor<boolean> {
+  const onScreen = useContext(OnScreen)
+  const [open, setOpen] = createSignal(false)
+  const id = createMemo(() => env()?.id)
+  createEffect(() => {
+    const environment = id()
+    if (!environment || !iii.env.visible || !onScreen() || !iii.env.online) return
+    const follow = `native-${Date.now()}-${++follows}`
+    let over = false
+    const off = iii.on(FN.onStream, { filters: { 'input.follow_id': { $eq: follow } } }, (raw) => {
+      const e = obj(raw)
+      if (over || e?.follow_id !== follow) return
+      if (e.type === 'end') return void setOpen(false)
+      again((k) => k === `vitals ${environment}` || k === `groups ${environment}`)
+    })
+    // Observe first, then open it: nothing falls between.
+    void off.ready
+      .then(() =>
+        over ? null : iii.call(FN.follow, { environment_id: environment, kind: 'machines', follow_id: follow }),
+      )
+      .then((answer) => {
+        if (answer && over) void stop()
+        else if (answer) setOpen(true)
+      })
+      .catch(() => undefined)
+    const stop = () => iii.call(FN.unfollow, { follow_id: follow }).catch(() => undefined)
+    onCleanup(() => {
+      over = true
+      off()
+      if (untrack(open)) void stop()
+      setOpen(false)
+    })
+  })
+  return open
+}
+
+/** Says it in passing; a failure stays longer, as the host has it. */
+export const toast = (text: string, kind: 'info' | 'success' | 'error' = 'info'): void => iii.ui.toast(text, kind)
