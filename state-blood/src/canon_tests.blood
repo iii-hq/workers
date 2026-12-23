@@ -18,6 +18,40 @@ test "integer range follows serde_json" {
     assert canon.same(canon.parse(b"-0")?, canon.parse(b"0.0")?)
 }
 
+test "json text keeps the value" {
+    for text in [
+        r#"{"a":{"c":[1,{}],"d":null},"b":[]}"#,
+        r#"[1,[2.5,[]],"x",false]"#,
+        r#""say \"oi\", ação \\ \n \u0001 😀""#,
+        "-7",
+        "18446744073709551615",
+        "1.5",
+        "1e300",
+        "-0.0",
+        "null",
+    ] {
+        let v = json(text)?
+        assert canon.Json.of(v).value() == v
+    }
+}
+
+test "same_json agrees with same" {
+    let all: Vec<std.json.Value> = []
+    for text in [
+        "null", "0", "1", "1.0", "0.0", "-0.0", "-0.05", r#""0.0""#, r#""-0.0""#, "[]", "{}",
+        "[1,0.0]", "[1,-0.0]", "[1.0,0.0]", "[0.0]", r#"["-0.0",0.0]"#, r#"["-0.0",-0.0]"#, r#"["0.0",0.0]"#,
+        r#"{"a":{"b":0.0},"c":1}"#, r#"{"c":1,"a":{"b":-0.0}}"#, r#"{"a":{"b":-0.0},"c":1.0}"#, r#"{"-0.0":1}"#, r#"{"0.0":1}"#,
+    ] {
+        all.push(json(text)?)
+    }
+    for a in all {
+        for b in all { assert canon.same_json(canon.Json.of(a), canon.Json.of(b)) == canon.same(a, b) }
+    }
+    assert canon.same_json(kept("0.0")?, kept("-0.0")?)
+    assert canon.same_json(kept(r#"{"a":[0.0]}"#)?, kept(r#"{"a":[-0.0]}"#)?)
+    assert !canon.same_json(kept("1")?, kept("1.0")?)
+}
+
 test "refuses a number beyond f64" {
     assert (try canon.parse(b"1e400")) is .Err(_)
 }

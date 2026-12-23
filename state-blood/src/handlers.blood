@@ -58,13 +58,13 @@ pub fn dispatch(
     function_id: str,
     data: std.json.Value,
     room: u64,
-) -> std.json.Value fails { HandlerError } {
+) -> state_blood.canon.Json fails { HandlerError } {
     match function_id {
         "state::set" => set(mut s, data, room)?,
-        "state::get" => s.get(text(data, "scope")?, text(data, "key")?) ?? std.json.Value.Null,
+        "state::get" => or_null(s.get(text(data, "scope")?, text(data, "key")?)),
         "state::delete" => delete(mut s, data, room)?,
         "state::update" => update(mut s, data, room)?,
-        "state::list" => list_value(s.list(text(data, "scope")?)),
+        "state::list" => s.list(text(data, "scope")?),
         "state::list_keys" => field("keys", texts(s.keys(text(data, "scope")?))),
         "state::list_groups" => {
             if !data.is_object() { fail bad("expected an object") }
@@ -75,47 +75,47 @@ pub fn dispatch(
     }
 }
 
-priv fn set(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> std.json.Value fails { HandlerError } {
+priv fn set(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
     let value = member(data, "value")
     let alias = member(data, "data")
     if value is .Some(_) && alias is .Some(_) { fail bad("duplicate field value") }
     let new = value ?? alias ?? fail bad("missing field value")
-    let out = std.json.object()
-    out.push("new_value", new)
-    out.push("old_value", s.get(scope, key) ?? std.json.Value.Null)
-    let reply = fitting(out.finish(), room)?
+    let out: str = "{"
+    put(mut out, "new_value", new)
+    put(mut out, "old_value", or_null(s.get(scope, key)))
+    let reply = fitting(closed(move out), room)?
     let _ = s.set(scope, key, move new)
     reply
 }
 
-priv fn delete(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> std.json.Value fails { HandlerError } {
+priv fn delete(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
-    let reply = fitting(s.get(scope, key) ?? std.json.Value.Null, room)?
+    let reply = fitting(or_null(s.get(scope, key)), room)?
     let _ = s.remove(scope, key)
     reply
 }
 
-priv fn update(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> std.json.Value fails { HandlerError } {
+priv fn update(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
-    let input = member(data, "ops") ?? fail bad("missing field ops")
+    let .Some(input) = data.get_view("ops") else { fail bad("missing field ops") }
     let ops = try { state_blood.update_ops.parse_ops(input)? } catch { e => fail bad(e.why) }
     let r = s.updated(scope, key, ops)
-    let out = std.json.object()
-    if r.errors.len() > 0 { out.push("errors", list_value([op_error(e) for e in r.errors])) }
-    out.push("new_value", r.new)
-    out.push("old_value", r.old ?? std.json.Value.Null)
-    let reply = fitting(out.finish(), room)?
+    let out: str = "{"
+    if r.errors.len() > 0 { put(mut out, "errors", state_blood.canon.Json.of(list_value([op_error(e) for e in r.errors]))) }
+    put(mut out, "new_value", r.new)
+    put(mut out, "old_value", or_null(r.old))
+    let reply = fitting(closed(move out), room)?
     // Stored even when every operation failed, like the Rust worker.
     let _ = s.set(scope, key, r.new)
     reply
 }
 
-priv fn fitting(move reply: std.json.Value, room: u64) -> std.json.Value fails { HandlerError } {
-    let size = reply.encode().len()
+priv fn fitting(move reply: state_blood.canon.Json, room: u64) -> state_blood.canon.Json fails { HandlerError } {
+    let size = reply.text.len()
     if size > room {
         fail HandlerError {
             code: "invocation_failed",
@@ -125,19 +125,34 @@ priv fn fitting(move reply: std.json.Value, room: u64) -> std.json.Value fails {
     reply
 }
 
-priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) -> std.json.Value fails { HandlerError } {
+priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
     let value = member(data, "value") ?? fail bad("missing field value")
-    let out = std.json.object()
+    let out: str = "{"
     match s.compare_and_set(scope, key, member(data, "expected"), move value) {
-        .Swapped => out.push("swapped", std.json.Value.Bool { value: true }),
+        .Swapped => put(mut out, "swapped", state_blood.canon.Json { text: "true" }),
         .Missed { current } => {
-            out.push("current", current)
-            out.push("swapped", std.json.Value.Bool { value: false })
+            put(mut out, "current", current)
+            put(mut out, "swapped", state_blood.canon.Json { text: "false" })
         },
     }
-    out.finish()
+    closed(move out)
+}
+
+priv fn or_null(move v: Option<state_blood.canon.Json>) -> state_blood.canon.Json { v ?? state_blood.canon.Json { text: "null" } }
+
+/// Adds a member to an object that is still open. The caller keeps the names in order.
+priv fn put(mut out: str, name: str, value: state_blood.canon.Json) {
+    out.push(if out.len() > 1 { ",\"" } else { "\"" })
+    out.push(name)
+    out.push("\":")
+    out.push(value.text)
+}
+
+priv fn closed(move out: str) -> state_blood.canon.Json {
+    out.push("}")
+    state_blood.canon.Json { text: move out }
 }
 
 priv fn op_error(e: state_blood.update_ops.OpError) -> std.json.Value {
@@ -153,9 +168,9 @@ priv fn bad(why: str) -> HandlerError {
     HandlerError { code: "invocation_failed", message: "invalid input: $why" }
 }
 
-priv fn member(data: std.json.Value, name: str) -> Option<std.json.Value> {
+priv fn member(data: std.json.Value, name: str) -> Option<state_blood.canon.Json> {
     match data.get_view(name) {
-        .Some(v) => .Some(v.to_owned()),
+        .Some(v) => .Some(state_blood.canon.Json.of(v)),
         .None => .None,
     }
 }
@@ -176,8 +191,8 @@ priv fn list_value(move items: Vec<std.json.Value>) -> std.json.Value {
     std.json.Value.List { items: move out }
 }
 
-priv fn field(name: str, value: std.json.Value) -> std.json.Value {
-    let out = std.json.object()
-    out.push(name, value)
-    out.finish()
+priv fn field(name: str, value: std.json.Value) -> state_blood.canon.Json {
+    let out: str = "{"
+    put(mut out, name, state_blood.canon.Json.of(value))
+    closed(move out)
 }

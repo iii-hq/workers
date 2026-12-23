@@ -79,10 +79,10 @@ pub fn room(invocation_id: str, function_id: str) -> u64 {
     if around < MAX_REPLY_BYTES { MAX_REPLY_BYTES - around } else { 0 }
 }
 
-pub fn result_ok(invocation_id: str, function_id: str, value: std.json.Value) -> str {
+pub fn result_ok(invocation_id: str, function_id: str, value: state_blood.canon.Json) -> str {
     let out = result(invocation_id, function_id)
     out.push(",\"result\":")
-    out.push(value.encode())
+    out.push(value.text)
     out.push("}")
     if out.len() > MAX_REPLY_BYTES {
         return result_err(invocation_id, function_id, "invocation_failed", "the reply has ${out.len()} bytes, over the limit of $MAX_REPLY_BYTES")

@@ -4,6 +4,9 @@ namespace state_blood.canon
 
 pub struct BadJson { pub why: str }
 
+/// One normalized value as JSON text.
+pub struct Json { pub text: str }
+
 priv struct Member { key: str, value: std.json.Value }
 
 /// Parses one JSON document and normalizes it.
@@ -69,6 +72,25 @@ pub fn same(a: std.json.Value, b: std.json.Value) -> bool {
         },
         _ => a == b,
     }
+}
+
+/// The text of a value that is already normalized.
+pub fn Json.of(v: std.json.Value) -> Json { Json { text: v.encode() } }
+
+pub fn Json.value(j: Json) -> std.json.Value {
+    // parse_bytes stops at 128 levels, and the path of an update can add 32 to a value.
+    let bytes = std.bytes.of_str(j.text)
+    let v: Option<std.json.Value> = try { .Some(std.json.decode_value_bytes(bytes, std.json.MAX_VALUE_DEPTH)?) } catch { _ => .None }
+    // Our own text always reads back. If not, stop: an update would replace a value it did not see.
+    assert v is .Some(_)
+    v ?? std.json.Value.Null
+}
+
+/// The answer of same, from the texts. Only the two zeros are equal with different texts.
+pub fn same_json(a: Json, b: Json) -> bool {
+    if a.text == b.text { return true }
+    if !a.text.contains("-0.0") && !b.text.contains("-0.0") { return false }
+    same(a.value(), b.value())
 }
 
 priv fn object(move keys: buf<str>, move values: buf<std.json.Value>) -> std.json.Value fails { BadJson } {

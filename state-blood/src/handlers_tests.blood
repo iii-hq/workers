@@ -1,7 +1,7 @@
 namespace state_blood
 
 priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
-    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?, 1_000)?.encode()
+    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?, 1_000)?.text
 }
 
 /// The error code of a call that must fail.
@@ -42,7 +42,7 @@ test "update stores the value even when an op fails" {
 
 test "changes nothing when the reply does not fit" {
     let s = new_store()
-    let _ = s.set("s", "k", json("[1]")?)
+    let _ = s.set("s", "k", kept("[1]")?)
     for c in [
         ("state::set", r#"{"scope":"s","key":"k","value":2}"#, "{\"new_value\":2,\"old_value\":[1]}"),
         ("state::update", r#"{"scope":"s","key":"k","ops":[{"type":"append","path":"","value":2}]}"#, "{\"new_value\":[1,2],\"old_value\":[1]}"),
@@ -54,10 +54,10 @@ test "changes nothing when the reply does not fit" {
             false
         } catch { handlers.HandlerError { code, .. } => code == "invocation_failed" }
         assert refused
-        assert s.get("s", "k") == .Some(json("[1]")?)
+        assert text_of(s.get("s", "k")) == "[1]"
         let t = new_store()
-        let _ = t.set("s", "k", json("[1]")?)
-        assert handlers.dispatch(mut t, c.0, input, c.2.len())?.encode() == c.2
+        let _ = t.set("s", "k", kept("[1]")?)
+        assert handlers.dispatch(mut t, c.0, input, c.2.len())?.text == c.2
     }
 }
 

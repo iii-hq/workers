@@ -11,7 +11,7 @@ test "encodes the messages the engine expects" {
         "type":"registerfunction","id":"state::get","description":"Read \"it\"","request_format":{"type":"object"}}"#)?
     assert json(wire.reattach("w1", .Some("t")))? == json(r#"{"type":"reattach","previous_worker_id":"w1","reattach_token":"t"}"#)?
     assert json(wire.reattach("w1", .None))? == json(r#"{"type":"reattach","previous_worker_id":"w1"}"#)?
-    assert json(wire.result_ok("i1", "state::get", std.json.Value.Null))? == json(r#"{
+    assert json(wire.result_ok("i1", "state::get", kept("null")?))? == json(r#"{
         "type":"invocationresult","invocation_id":"i1","function_id":"state::get","result":null}"#)?
     assert json(wire.result_err("i1", "f", "c", "m"))? == json(r#"{
         "type":"invocationresult","invocation_id":"i1","function_id":"f","error":{"code":"c","message":"m"}}"#)?
@@ -64,10 +64,10 @@ test "broken text fails without a trap" {
 test "a reply over the limit becomes an error" {
     let big: Vec<u8> = Vec.filled(wire.MAX_REPLY_BYTES, 'x')
     let room = wire.room("i1", "state::get")
-    let full = wire.result_ok("i1", "state::get", std.json.Value.Str { value: "x".repeat(room - 2) })
+    let full = wire.result_ok("i1", "state::get", canon.Json { text: "\"${"x".repeat(room - 2)}\"" })
     assert full.len() == wire.MAX_REPLY_BYTES
     assert wire.room("x".repeat(wire.MAX_REPLY_BYTES), "f") == 0
-    let reply = wire.result_ok("i1", "state::get", std.json.Value.Str { value: big.into_str()? })
+    let reply = wire.result_ok("i1", "state::get", canon.Json.of(std.json.Value.Str { value: big.into_str()? }))
     assert reply.len() < 1000
     assert reply.contains("\"i1\"") && reply.contains("invocation_failed")
 }
