@@ -201,6 +201,8 @@ pub struct Ctx {
     pub confirms: crate::screen::Confirms,
     /// What every screen was last told of who may act on production (`production.rs`).
     pub told: Mutex<Vec<crate::production::InProduction>>,
+    /// What a widget's form was last offered as environments (`options.rs`).
+    pub environments: Mutex<crate::options::Kept>,
 }
 
 impl Ctx {
@@ -247,6 +249,7 @@ impl Ctx {
             vigil: Mutex::new(HashMap::new()),
             confirms: Default::default(),
             told: Default::default(),
+            environments: Default::default(),
         })
     }
 

@@ -17,6 +17,7 @@ use crate::ctx::{Ctx, ON_CHANGE_FN};
 use crate::error::{CloudError, Res};
 use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::generate::{SecretGenerate, SecretGenerated};
+use crate::options::{EnvironmentOptions, EnvironmentOptionsRequest};
 use crate::said::{Said, SaidLines, SaidLinesRequest, SaidRequest};
 use crate::types::*;
 use crate::version::{VersionChanges, VersionChangesRequest, VersionFileRequest, VersionFileTexts};
@@ -30,6 +31,8 @@ pub const USE_ID: &str = "iii-cloud::project::use";
 pub const FORGET_ID: &str = "iii-cloud::project::forget";
 pub const CREATE_PROJECT_ID: &str = "iii-cloud::project::create";
 pub const CREATE_ENVIRONMENT_ID: &str = "iii-cloud::project::create_environment";
+pub const ENVIRONMENTS_OPTIONS_ID: &str = "iii-cloud::environments::options";
+pub const ENVIRONMENTS_OPTIONS_DESC: &str = "The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer.";
 pub const API_ID: &str = "iii-cloud::api";
 pub const API_WRITE_ID: &str = "iii-cloud::api::write";
 pub const CHECK_ID: &str = "iii-cloud::check";
@@ -191,6 +194,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<EnvironmentCreateRequest, CreateResponse>(
             CREATE_ENVIRONMENT_ID,
             CREATE_ENVIRONMENT_DESC,
+        ),
+        spec::<EnvironmentOptionsRequest, EnvironmentOptions>(
+            ENVIRONMENTS_OPTIONS_ID,
+            ENVIRONMENTS_OPTIONS_DESC,
         ),
         spec::<ApiRequest, ApiResponse>(API_ID, API_DESC),
         spec::<ApiRequest, ApiResponse>(API_WRITE_ID, API_WRITE_DESC),
@@ -456,6 +463,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         CREATE_ENVIRONMENT_DESC,
         false,
         |c, r: EnvironmentCreateRequest| async move { crate::create::create_environment(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        ENVIRONMENTS_OPTIONS_ID,
+        ENVIRONMENTS_OPTIONS_DESC,
+        false,
+        |c, _: EnvironmentOptionsRequest| async move { crate::options::environments(&c).await },
     );
     register(
         iii,

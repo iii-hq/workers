@@ -326,11 +326,12 @@ pub const PERSONS: [&str; 35] = [
 ];
 
 /// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
-pub const AGENTS: [&str; 31] = [
+pub const AGENTS: [&str; 32] = [
     "iii-cloud::connect",
     "iii-cloud::status",
     "iii-cloud::project::resolve",
     "iii-cloud::project::use",
+    "iii-cloud::environments::options",
     "iii-cloud::api",
     "iii-cloud::check",
     "iii-cloud::check::get",
