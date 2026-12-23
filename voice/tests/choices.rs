@@ -1,19 +1,19 @@
 //! Choosing who listens and who reads, against a loopback engine that plays
 //! the configuration, the router, the secrets and a speech server.
 
-use std::collections::HashMap;
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use futures::{SinkExt, StreamExt};
+use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
 use voice::call::driver::Calls;
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
@@ -26,78 +26,6 @@ use voice::tts::Speaker;
 
 const KEY: &str = "sk-demo-key-of-nobody-0000000000000000";
 const SOUND: &[u8] = b"RIFF of a sound that costs";
-
-/// What the engine answers, and what it was asked.
-struct Bus {
-    configuration: Mutex<Value>,
-    /// Answers by function; a function that is not here does not exist.
-    answers: Mutex<HashMap<String, Value>>,
-    asked: Mutex<Vec<(String, Value)>>,
-}
-
-impl Bus {
-    fn answer(&self, function_id: &str, answer: Value) {
-        let mut answers = self.answers.lock().unwrap();
-        answers.insert(function_id.to_string(), answer);
-    }
-
-    fn asked(&self, function_id: &str) -> Vec<Value> {
-        let asked = self.asked.lock().unwrap();
-        let of = asked.iter().filter(|(id, _)| id == function_id);
-        of.map(|(_, payload)| payload.clone()).collect()
-    }
-
-    fn reply(&self, function_id: &str, data: &Value) -> Result<Value, Value> {
-        let mut asked = self.asked.lock().unwrap();
-        asked.push((function_id.to_string(), data.clone()));
-        let mut configuration = self.configuration.lock().unwrap();
-        match function_id {
-            "configuration::get" => Ok(json!({ "value": *configuration })),
-            "configuration::set" => {
-                *configuration = data["value"].clone();
-                Ok(json!({ "ok": true }))
-            }
-            _ => {
-                let answers = self.answers.lock().unwrap();
-                let answer = answers.get(function_id).cloned();
-                answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
-            }
-        }
-    }
-
-    async fn serve(self: Arc<Self>, listener: TcpListener) {
-        while let Ok((tcp, _)) = listener.accept().await {
-            let bus = self.clone();
-            tokio::spawn(async move {
-                let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
-                    return;
-                };
-                let hello = json!({ "type": "workerregistered", "worker_id": "voice-test" });
-                let _ = ws.send(WsMessage::Text(hello.to_string().into())).await;
-                while let Some(Ok(message)) = ws.next().await {
-                    let WsMessage::Text(text) = message else {
-                        continue;
-                    };
-                    let frame: Value = serde_json::from_str(&text).unwrap_or_default();
-                    if frame["type"] != "invokefunction" || !frame["invocation_id"].is_string() {
-                        continue;
-                    }
-                    let function_id = frame["function_id"].as_str().unwrap_or_default();
-                    let mut answer = json!({
-                        "type": "invocationresult",
-                        "invocation_id": frame["invocation_id"],
-                        "function_id": function_id,
-                    });
-                    match bus.reply(function_id, &frame["data"]) {
-                        Ok(result) => answer["result"] = result,
-                        Err(error) => answer["error"] = error,
-                    }
-                    let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
-                }
-            });
-        }
-    }
-}
 
 #[derive(Default)]
 struct Heard(Mutex<Vec<Value>>);
@@ -127,14 +55,7 @@ impl World {
         let models = tempfile::tempdir().unwrap();
         let mut configuration = settings;
         configuration["models_dir"] = json!(models.path());
-        let bus = Arc::new(Bus {
-            configuration: Mutex::new(configuration.clone()),
-            answers: Mutex::default(),
-            asked: Mutex::default(),
-        });
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        tokio::spawn(bus.clone().serve(listener));
+        let (bus, url) = Bus::start(configuration.clone()).await;
         let iii = Arc::new(register_worker(&url, InitOptions::default()));
         let cfg = WorkerConfig::from_json(&configuration).unwrap();
         let cfg = Arc::new(RwLock::new(Arc::new(cfg)));
