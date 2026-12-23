@@ -862,6 +862,24 @@ describe('of all that was read', () => {
     }
   })
 
+  it('and it is read again for the list of everything open, all of it', async () => {
+    await many(world())
+    const rows = async () => {
+      await host.select('which', 1)
+      await later(SECOND)
+      return (host.items('desk-list') as Json[]).map((r) => r.key)
+    }
+    const before = await rows()
+    for (const repo of [SHOP, 'acme/mailer', BILL])
+      expect(
+        before.some((k) => k.startsWith(`${repo}#`)),
+        repo,
+      ).toBe(true)
+    await host.select('which', 0)
+    await all60()
+    expect(await rows()).toEqual(before)
+  })
+
   it('what somebody waits for is not, with every other one on a page', async () => {
     const w = only(482, 95)
     itemOf(w, 482).pull.merge_state = 'CLEAN'

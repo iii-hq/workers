@@ -137,8 +137,9 @@ function trim(): void {
   const idle = [...slots].filter(([, s]) => !s.held && !s.busy()).sort(([, a], [, b]) => a.used - b.used)
   for (const [key, s] of idle) {
     if (slots.size <= MAX_SLOTS) return
-    s.empty()
+    // First: whoever hears that it is empty asks for it again, and has to get another.
     slots.delete(key)
+    s.empty()
   }
 }
 
