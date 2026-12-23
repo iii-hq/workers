@@ -971,10 +971,6 @@
     font-size: 16px;
   }
 
-  .chat-agent-model {
-    max-width: 50%;
-  }
-
   .chat-tool-group__list {
     padding-inline: 4px;
   }
