@@ -68,6 +68,7 @@ const day = (...quarters: [number, number][]): Bars => ({
 })
 const FINE: [number, number] = [500, 0]
 const BAD: [number, number] = [500, 50]
+const FINE_FEW: [number, number] = [4, 0]
 
 describe('when it began', () => {
   it('is the first restart around the first failing quarter, to the minute', () => {
@@ -113,8 +114,55 @@ describe('how an environment is', () => {
   })
   it('is not known when nobody says how it is, and never well by itself', () => {
     const w = world()
-    w.projects[3].envs[0].health = null
+    for (const id of ['docs-prod', 'shop-stg']) {
+      const e = w.projects.flatMap((p) => p.envs).find((x) => x.id === id)
+      if (e) e.health = null
+      // Also where requests came in: they are told beside it, and prove nothing of the rest.
+      expect(stateOf(envOf(w, id))).toBe('unread')
+    }
+  })
+  it('is not known when the last look at it is old by iii cloud’s own clock', () => {
+    const w = world()
+    w.projects[3].envs[0].looked = NOW - 9 * MINUTE
+    expect(stateOf(envOf(w, 'docs-prod'))).toBe('well')
+    w.projects[3].envs[0].looked = NOW - 11 * MINUTE
     expect(stateOf(envOf(w, 'docs-prod'))).toBe('unread')
+    // Nobody looks at anybody any more: the hours that were counted meanwhile say so.
+    for (const p of w.projects) for (const e of p.envs) e.looked = NOW - 3 * HOUR
+    expect(stateOf(envOf(w, 'shop-stg'))).toBe('unread')
+  })
+  it('is failing when most of the last hour failed, with four requests as with four thousand', () => {
+    const w = world()
+    const docs = envOf(w, 'docs-prod')
+    const of = (...hour: [number, number][]) => stateOf(docs, day(...Array(8).fill(FINE_FEW), ...hour))
+    expect(of([1, 1], [1, 1], [1, 1], [1, 1])).toBe('failing')
+    expect(of([1000, 1000], [1000, 1000], [1000, 1000], [1000, 1000])).toBe('failing')
+    // The last of them half an hour ago, and nobody since.
+    expect(of([4, 4], [0, 0], [0, 0], [0, 0])).toBe('failing')
+    // One or two are no more than that, and neither are few among many.
+    expect(of([1, 1], [0, 0], [1, 1], [0, 0])).toBe('well')
+    expect(of([4, 1], [4, 0], [4, 1], [4, 1])).toBe('well')
+    // It works again.
+    expect(of([4, 4], [4, 4], [4, 0], [4, 0])).toBe('well')
+  })
+  it('is failing when its start was given up, though iii cloud has it as stopped', () => {
+    const w = world()
+    const dev = w.projects[2].envs[2]
+    Object.assign(dev, { status: 'stopped', health: 'stopped' })
+    expect(stateOf(envOf(w, 'shop-dev'))).toBe('stopped')
+    dev.more = {
+      start_failure: { code: 'ENVIRONMENT_START_FAILED', message: '', fix: '', retrying: true },
+      starting: true,
+    }
+    expect(stateOf(envOf(w, 'shop-dev'))).toBe('going')
+    dev.more = { start_failure: { code: 'ENVIRONMENT_START_FAILED', message: '', fix: '', retrying: false } }
+    expect(stateOf(envOf(w, 'shop-dev'))).toBe('failing')
+    expect(troubleOf(envOf(w, 'shop-dev'))).toBe('It didn’t start')
+  })
+  it('isn’t well while nothing of it runs, though nobody turned it off', () => {
+    const w = world()
+    w.projects[2].envs[2].health = 'stopped'
+    expect(stateOf(envOf(w, 'shop-dev'))).toBe('failing')
   })
   it('gives a version that just went live the time to be looked at', () => {
     const w = world()
@@ -123,7 +171,7 @@ describe('how an environment is', () => {
     w.deployments['shop-dev'] = [
       deployment({ ...ONE, env: 'shop-dev', asked: NOW - 4 * MINUTE, took: 200, current: true }),
     ]
-    expect(stateOf(envOf(w, 'shop-dev'))).toBe('unread')
+    expect(stateOf(envOf(w, 'shop-dev'))).toBe('going')
     w.deployments['shop-dev'][0].finished_at = new Date(NOW - 10 * MINUTE).toISOString()
     expect(stateOf(envOf(w, 'shop-dev'))).toBe('failing')
   })
@@ -179,24 +227,87 @@ describe('what needs me', () => {
   })
   it('counts the well ones, and never those it could not read', () => {
     const w = world()
-    const say = () =>
-      headline(
-        needsOfAll(projectsOf(w), [], (id) => read(w, id)),
-        projectsOf(w),
-      )
-    expect(say()).toEqual({ title: '2 need you', detail: 'One is failing, one waits. Five are well.' })
+    const say = () => headline({ needs: needsOfAll(projectsOf(w), [], (id) => read(w, id)), projects: projectsOf(w) })
+    expect(say()).toMatchObject({ title: '2 need you', detail: 'One is failing, one waits. Five are well.' })
     w.projects[3].envs[0].health = null
-    expect(say().detail).toBe('One is failing, one waits. Four are well. One can’t be read.')
+    expect(say()).toMatchObject({
+      title: 'At least 2 need you',
+      detail: 'One is failing, one waits. Four are well. docs production can’t be read.',
+      mark: 'unread',
+    })
   })
-  it('is calm when all is well, and says so only of what is live', () => {
+  /** What docs says alone, where nobody is needed. */
+  const alone = (change: (w: World) => void = () => {}, more: Partial<Parameters<typeof headline>[0]> = {}) => {
     const w = world()
     w.projects = [w.projects[3]]
-    expect(headline(needsOfAll(projectsOf(w), []), projectsOf(w))).toEqual({
-      title: 'Nothing needs you',
-      detail: 'Everything that is live answers.',
+    change(w)
+    const { title, detail, mark } = headline({
+      needs: needsOfAll(projectsOf(w), []),
+      projects: projectsOf(w),
+      now: NOW,
+      ...more,
     })
-    w.deployments['docs-prod'] = []
-    expect(headline([], projectsOf(w)).detail).toBe('Nothing is live yet.')
+    return [title, detail, mark]
+  }
+  it('is calm when all is well, and says so only of what is live', () => {
+    expect(alone()).toEqual(['Nothing needs you', 'Everything that is live answers.', 'well'])
+    expect(alone((w) => (w.deployments['docs-prod'] = []))[1]).toBe('Nothing is live yet.')
+    expect(alone((w) => (w.projects[0].envs[0].status = 'stopped'))[1]).toBe(
+      'Nothing is live. docs production is stopped.',
+    )
+  })
+  it('says by name in the headline what wasn’t read, and nothing of it is well', () => {
+    expect(alone((w) => (w.projects[0].envs[0].health = null))).toEqual(['docs production can’t be read', '', 'unread'])
+    const labs = { name: 'Labs', at: null }
+    expect(alone(undefined, { unread: [labs] })).toEqual(['Labs can’t be read', 'Nothing else needs you.', 'unread'])
+    expect(alone(undefined, { unread: [{ name: 'Acme', at: NOW - 2 * HOUR }] })).toEqual([
+      'Acme was last read 2 hours ago',
+      'Nothing needed you then.',
+      'unread',
+    ])
+    expect(alone(undefined, { unread: [labs, { name: 'Acme', at: NOW - 2 * HOUR }] })[1]).toBe(
+      'Acme was last read 2 hours ago. Nothing needed you then.',
+    )
+    expect(alone(undefined, { unread: ['Labs', 'Studio', 'Field'].map((name) => ({ name, at: null })) })[0]).toBe(
+      'Labs and 2 more can’t be read',
+    )
+  })
+  it('is needed where production is only partly up, with what isn’t', () => {
+    const w = world()
+    w.projects = [w.projects[3]]
+    w.projects[0].envs[0].health = 'degraded'
+    const [need] = needsOfAll(projectsOf(w), [])
+    expect([need.kind, need.title]).toEqual(['part', 'Not every worker is ready'])
+    const workers = [
+      { worker: 'site', ready: true },
+      { worker: 'search', ready: false },
+    ].map((x) => ({ group: 'app', restarts: 0, looping: false, ...x }))
+    const vitals = { at: NOW, status: 'degraded', engine: 'ready', workers, events: [] } as const
+    expect(needsOfAll(projectsOf(w), [], () => ({ vitals }))[0].title).toBe('search isn’t ready')
+    expect(headline({ needs: [need], projects: projectsOf(w) })).toMatchObject({
+      title: '1 needs you',
+      detail: 'One is partly up.',
+    })
+  })
+  it('isn’t needed where another one is, and the headline names it', () => {
+    const w = world()
+    w.projects = [w.projects[2]]
+    w.deployments['shop-prod'] = w.deployments['shop-prod'].filter((d) => d.current)
+    w.deployments['shop-stg'][0].commit = structuredClone(w.deployments['shop-prod'][0].commit)
+    w.projects[0].envs[1].health = 'degraded'
+    const needs = needsOfAll(projectsOf(w), []).filter((n) => n.kind !== 'ready')
+    expect(needs).toEqual([])
+    expect(headline({ needs, projects: projectsOf(w) })).toMatchObject({
+      title: 'Nothing needs you',
+      detail: 'shop staging is partly up. The rest answers.',
+      mark: 'part',
+    })
+  })
+  it('is needed where iii cloud keeps production stopped, and not where a person stopped it', () => {
+    const stop = (more: Json) => (w: World) => void Object.assign(w.projects[0].envs[0], { status: 'stopped', more })
+    expect(alone(stop({}))[0]).toBe('Nothing needs you')
+    const kept = { stopped_for: { code: 'INCLUDED_USE_SPENT', message: 'A price', fix: 'Pay', starts_on: null } }
+    expect(alone(stop(kept)).slice(0, 2)).toEqual(['1 needs you', 'One is stopped.'])
   })
 })
 

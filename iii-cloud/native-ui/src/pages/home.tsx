@@ -3,11 +3,11 @@
 import { Button, Column, createMemo, type Hue, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Project } from '../model/api'
 import { isCounted, lastHours, sum } from '../model/day'
-import { goingOf, headline, needsOfAll } from '../model/needs'
+import { goingOf, needsOfAll } from '../model/needs'
 import type { Crossing } from '../model/up'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
-import type { World } from '../store'
+import { headOf, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
 import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
@@ -24,7 +24,7 @@ export function Home(props: {
   const w = () => props.world
   const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
   const going = createMemo(() => goingOf(w().projects()))
-  const head = createMemo(() => headline(needs(), w().projects(), w().state))
+  const head = createMemo(() => headOf(w(), needs()))
   return (
     <Scroll weight={1} testTag="home">
       <Column gap={20} padding={[20, 16, 32, 16]}>

@@ -40,7 +40,7 @@ import {
   restartsIn,
   tellingFirst,
 } from '../model/moment'
-import { troubleOf } from '../model/needs'
+import { partOf, troubleOf } from '../model/needs'
 import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
 import {
   bytes,
@@ -198,7 +198,7 @@ export function StateLine(props: {
       case 'waits':
         return `#${latest?.number} waits for your answer`
       case 'going':
-        return `#${latest?.number} is going live`
+        return isGoing(latest) ? `#${latest?.number} is going live` : 'It is starting'
       case 'stopped':
         return env.status === 'deleting'
           ? 'It is being deleted'
@@ -206,7 +206,7 @@ export function StateLine(props: {
             ? 'It is stopped. Ask an owner of the team'
             : 'It is stopped'
       case 'part':
-        return 'Not every worker is ready'
+        return partOf(known())
       case 'empty':
         return 'Nothing was deployed here yet'
       case 'unread':

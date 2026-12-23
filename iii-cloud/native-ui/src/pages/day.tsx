@@ -33,7 +33,7 @@ import {
   thenSaid,
   WORST,
 } from '../model/day'
-import { failedText } from '../model/needs'
+import { failedText, quietText } from '../model/needs'
 import { servedAt } from '../model/versions'
 import { grouped } from '../model/words'
 import { deploymentsAsk, useRead, useWorld, type World } from '../store'
@@ -114,7 +114,7 @@ export function DayPage() {
               said={thenSaid(
                 barsOf(e()),
                 envs()
-                  .filter((o) => o.id !== e().id)
+                  .filter((o) => o.id !== e().id && o.current && o.status === 'active')
                   .map(barsOf),
                 at(),
               )}
@@ -133,7 +133,13 @@ export function DayPage() {
               when={news().length}
               fallback={
                 <Text role="heading" testTag="quiet">
-                  A quiet day: nothing failed.
+                  {quietText({
+                    needs: [],
+                    projects: world.projects(),
+                    state: world.state,
+                    unread: world.unread(),
+                    bars: (e) => lastHours(world.bars(e), 24),
+                  })}
                 </Text>
               }
             >

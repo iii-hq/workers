@@ -404,6 +404,8 @@ interface EnvSpec {
   url?: string | null
   looping?: string[]
   health?: string | null
+  /** When iii cloud last looked at it. */
+  looked?: number
   /** More of what the summary says. */
   more?: Json
 }
@@ -479,6 +481,8 @@ export interface World {
   /** When tracker died, and since when its memory stays low; null: it doesn't. */
   deaths: number[]
   calm: number | null
+  /** When iii cloud last counted the requests of the team. */
+  counted?: number
   /** Refuses a route whose path ends so: a status and the body of its error. */
   refused: Record<string, { status: number; code: string; message: string }>
   /** It makes the version it was asked for, and doesn’t say which one it is. */
@@ -508,6 +512,18 @@ export function world(more: Partial<World> = {}): World {
     writes: [],
     ...more,
   }
+}
+/** The same on a day when nobody is needed: nothing fails, waits or is ahead. */
+export function calm(): World {
+  const w = world({ deaths: [], calm: at(0) })
+  Object.assign(w.projects[0].envs[0], { looping: [], health: 'healthy' })
+  w.days['cour-prod'] = w.days['cour-prod'].map((q) => ({ ...q, errors: 0 }))
+  w.deployments['supp-prod'] = w.deployments['supp-prod'].filter((d) => d.number !== 88)
+  w.deployments['shop-prod'] = w.deployments['shop-prod'].filter((d) => d.number !== 214 && d.number !== 209)
+  // Staging and dev run what production runs.
+  for (const id of ['shop-stg', 'shop-dev'])
+    w.deployments[id][0].commit = structuredClone(w.deployments['shop-prod'][0].commit)
+  return w
 }
 /** The same, and twenty-seven projects more, with three environments each. */
 export function crowd(): World {
@@ -562,7 +578,7 @@ function summary(w: World): Json {
     period: '24h',
     step_seconds: 3600,
     since: iso(DAY_FROM),
-    as_of: iso(NOW - 2 * MINUTE),
+    as_of: iso(w.counted ?? NOW - 2 * MINUTE),
     team: {},
     projects: w.projects.map((p) => ({
       id: p.id,
@@ -588,7 +604,11 @@ function summary(w: World): Json {
           url: e.url === undefined ? `https://${p.name}-${e.name}.acme.example` : e.url,
           start_failure: null,
           stopped_for: null,
-          health: health && { status: health, checked_at: iso(NOW - 10_000), crashlooping: e.looping ?? [] },
+          health: health && {
+            status: health,
+            checked_at: iso(e.looked ?? NOW - 10_000),
+            crashlooping: e.looping ?? [],
+          },
           current,
           latest: newest && newest !== current ? newest : null,
           waiting: all.filter((d) => d.status === 'needs_action').length,

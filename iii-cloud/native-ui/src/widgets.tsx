@@ -37,7 +37,7 @@ import { isCounted } from './model/day'
 import { drawnText } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
-import { headline, type Need, needsOfAll } from './model/needs'
+import { type Head, type Need, needsOfAll } from './model/needs'
 import type { Rect } from './model/png'
 import { iOf } from './model/release'
 import { hourOf, quickOf, speedOf } from './model/speed'
@@ -66,6 +66,7 @@ import {
   Calmly,
   deploymentsAsk,
   FN,
+  headOf,
   type Kept,
   now,
   trafficAsk,
@@ -237,7 +238,7 @@ function NeedsView() {
     const n = first()
     return n && doorOf(n, back(n))
   })
-  const head = createMemo(() => headline(h.needs(), h.world.projects(), h.world.state))
+  const head = createMemo(() => headOf(h.world, h.needs()))
   const fit = () => Math.max(1, Math.floor((h.box().h - 40) / ROW))
   const one = () => h.size() === 'M' && first()
   /** The lines its detail has between the title and the buttons. */
@@ -280,7 +281,7 @@ function NeedsView() {
       open={one() ? door()?.page : 'root'}
       params={one() ? door()?.params : undefined}
     >
-      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} lines={h.box().h < 95 ? 1 : 2} />}>
+      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} head={head()} lines={h.box().h < 95 ? 1 : 2} />}>
         <Show when={one()} fallback={<Rows />}>
           {(n) => (
             <>
@@ -324,21 +325,21 @@ function NeedsView() {
   )
 }
 /** How many, and whose: the smallest. */
-function Count(props: { urgent: readonly Need[]; lines: number }) {
+function Count(props: { urgent: readonly Need[]; head: Head; lines: number }) {
   const n = () => props.urgent.length
   return (
     <Show
       when={n()}
       fallback={
         <Column weight={1} gap={8} justify="center">
-          <StateMark state="well" size={28} />
-          <Text role="strong" maxLines={2} testTag="calm">
-            Nothing needs you
+          <StateMark state={props.head.mark} size={props.head.mark === 'well' ? 28 : 20} />
+          <Text role="strong" maxLines={props.head.mark === 'well' ? 2 : 3} testTag="calm">
+            {props.head.title}
           </Text>
         </Column>
       }
     >
-      <Big testTag="count">{String(n())}</Big>
+      <Big testTag="count">{`${n()}${props.head.mark === 'unread' ? '+' : ''}`}</Big>
       <Text role="strong">{n() === 1 ? 'needs you' : 'need you'}</Text>
       <Line lines={props.lines}>{and([...new Set(props.urgent.map((x) => x.env.project))])}</Line>
     </Show>

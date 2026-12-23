@@ -11,9 +11,11 @@ export interface Bad {
   requests: number
 }
 
-/** Worth a red bar and a word: one in a hundred, and more than a stray one. */
+/** Most of them fail, however few they are: more than a stray one or two. */
+const isMost = (requests: number, errors: number): boolean => errors >= 3 && errors * 2 > requests
+/** Worth a red bar and a word: one in a hundred, and more than a stray one; or most of a few. */
 export const isBad = (requests: number, errors: number): boolean =>
-  errors >= 5 && errors / Math.max(1, requests) >= 0.01
+  (errors >= 5 && errors / Math.max(1, requests) >= 0.01) || isMost(requests, errors)
 /** Failing, and not only a bad hour: one in twenty over the whole stretch. */
 const isFailing = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
 
@@ -46,13 +48,29 @@ export function indexAt(b: Bars, at: number): number | null {
 }
 export const startOf = (b: Bars, i: number): number => b.from + i * b.every
 
+/** How many stretches an hour is. */
+const hourly = (b: Bars): number => Math.max(1, Math.round(HOUR / b.every))
+/** Which stretches are bad: by themselves, or because most of an hour around them failed. Where few come only the hour says it. */
+function marked(b: Bars): boolean[] {
+  const bad = b.requests.map((n, i) => isBad(n, b.errors[i]))
+  const wide = hourly(b)
+  for (let i = 0; i + wide <= bad.length; i++) {
+    const end = i + wide
+    if (!isMost(sum(b.requests.slice(i, end)), sum(b.errors.slice(i, end)))) continue
+    for (let j = i; j < end; j++) if (b.errors[j] * 2 > b.requests[j]) bad[j] = true
+  }
+  return bad
+}
+
 /** Every stretch of failing, oldest first; one without requests between two doesn't part them. */
 export function badStretches(b: Bars): Bad[] {
   const out: Bad[] = []
   let open: Bad | null = null
+  if (!b.errors.some((n) => n > 0)) return out
+  const bad = marked(b)
   for (let i = 0; i < b.requests.length; i++) {
     const [requests, errors] = [b.requests[i], b.errors[i]]
-    if (isBad(requests, errors)) {
+    if (bad[i]) {
       if (!open) {
         open = { from: startOf(b, i), to: 0, errors: 0, requests: 0 }
         out.push(open)
@@ -74,7 +92,9 @@ export function failingNow(b: Bars): Bad | null {
     // A few requests that worked in the newest stretch are not yet a recovery.
     if (b.requests[i] >= (i === b.requests.length - 1 ? 20 : 1)) return null
   }
-  return endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
+  const hour = -hourly(b)
+  const most = isMost(sum(b.requests.slice(hour)), sum(b.errors.slice(hour)))
+  return most || endOf(b) - last.to <= Math.max(2 * b.every, 30 * MINUTE) ? last : null
 }
 
 /**
@@ -126,20 +146,33 @@ const isYoung = (e: Env): boolean => {
   return live !== null && seen !== null && seen - live < 2 * MINUTE
 }
 
-/** How it is; `bars` is its day by the quarter of an hour when it was read, else the hours of the summary. */
+/** How what serves is, whatever is on its way or waits. */
+export type Serves = 'well' | 'failing' | 'part' | 'starting' | 'unread'
+/**
+ * `well` is only what is proven: its health was read, lately, all of it is up, and its requests don't fail. What
+ * nobody read is `unread`, also where requests came in. `bars` is its day by the quarter of an hour when it was read,
+ * else the hours of the summary.
+ */
+export function servesOf(e: Env, bars: Bars = e.bars): Serves {
+  const h = e.health
+  if (h?.looping.length || failingNow(bars)) return 'failing'
+  if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return 'starting'
+  if (!h || h.old) return 'unread'
+  if (h.status === 'degraded') return 'part'
+  return h.status === 'healthy' ? 'well' : 'failing'
+}
+
+/** How it is, in one word: what serves, unless something waits for a person or is on its way. */
 export function stateOf(e: Env, bars: Bars = e.bars): State {
-  if (e.status !== 'active') return 'stopped'
-  if (e.current) {
-    if (e.startFailure && !e.startFailure.retrying) return 'failing'
-    if (e.health?.looping.length || failingNow(bars)) return 'failing'
-    if (e.health?.status === 'down' && !e.starting && !isYoung(e)) return 'failing'
-  }
+  if (e.status === 'deleting') return 'stopped'
+  // iii cloud gave up: it is off, and nobody turned it off.
+  if (e.startFailure && !e.startFailure.retrying) return 'failing'
+  if (e.status === 'stopped') return e.starting ? 'going' : 'stopped'
+  const serves = e.current && servesOf(e, bars)
+  if (serves === 'failing') return 'failing'
   if (e.latest?.status === 'needs_action') return 'waits'
-  if (isGoing(e)) return 'going'
-  if (!e.current) return 'empty'
-  if (e.health?.status === 'degraded') return 'part'
-  if (e.health?.status === 'down' || (!e.health && !isCounted(e.bars))) return 'unread'
-  return 'well'
+  if (isGoing(e) || serves === 'starting') return 'going'
+  return serves || 'empty'
 }
 
 /** What the one chosen had at a moment, and whether it was alone: `67 of 667 failed. Nobody else failed.` */
@@ -149,11 +182,12 @@ export function thenSaid(mine: Bars, others: readonly Bars[], at: number | null)
     return isCounted(b) && i !== null && i >= 0 ? { requests: b.requests[i], errors: b.errors[i] } : null
   }
   const me = read(mine)
-  const failing = others.map(read).filter((o) => o && isBad(o.requests, o.errors)).length
+  const theirs = others.map(read)
+  const failing = theirs.filter((o) => o && isBad(o.requests, o.errors)).length
   const rest = failing ? `${failing} more failed then.` : ''
   if (!me) return ['Nothing was counted here.', rest].filter((x) => x).join(' ')
   if (!me.errors) return [`${many(me.requests, 'request')}, none failed.`, rest].filter((x) => x).join(' ')
-  return `${grouped(me.errors)} of ${grouped(me.requests)} failed. ${rest || 'Nobody else failed.'}`
+  return `${grouped(me.errors)} of ${grouped(me.requests)} failed. ${rest || (theirs.some((o) => !o) ? 'Nobody else that is counted failed.' : 'Nobody else failed.')}`
 }
 
 /** Whether anything was counted: a site of files is served elsewhere, and iii cloud counts none of its visits. */

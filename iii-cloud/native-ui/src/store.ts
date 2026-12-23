@@ -60,10 +60,10 @@ import {
   type Vitals,
 } from './model/api'
 import { type Repo, readRepos } from './model/begin'
-import { isCounted, type State, stateOf, sum } from './model/day'
+import { isCounted, type Serves, type State, servesOf, stateOf, sum } from './model/day'
 import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
-import type { Known } from './model/needs'
+import { type Head, headline, type Known, type Need } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { type Crossing, crossing, type Review, readReview } from './model/up'
 import { readValues, type Values } from './model/values'
@@ -316,7 +316,8 @@ export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers
       e.watchers++
       e.pages += page
     }
-    // Coming back shows what was there, and asks for what grew old meanwhile.
+    // Coming back shows what was there with its age, and asks for what grew old meanwhile.
+    if (Date.now() - untrack(now) > MINUTE) setNow(Date.now())
     untrack(plan)
     onCleanup(() => {
       for (const e of mine) {
@@ -533,6 +534,8 @@ export interface World {
   free: Accessor<readonly Free[]>
   /** The teams that couldn't be read, or whose reading is old. */
   silent: Accessor<readonly { team: Team; at: number | null; error: Error }[]>
+  /** What isn't in all this, or is older than it may be, by the name a person knows it by; `at`: when it was read. */
+  unread: Accessor<readonly { name: string; at: number | null }[]>
   /** Whether the worker says that it has a function (`status.can`): what it doesn't name has no button. */
   can: (fn: string) => boolean
   /** Whether a problem of an environment can be handed over: the worker has it since it lists the hand-offs. */
@@ -540,7 +543,12 @@ export interface World {
   known: (envId: string) => Known
   bars: (e: Env) => Bars
   state: (e: Env) => State
+  /** How what serves is, whatever waits or is on its way. */
+  serves: (e: Env) => Serves
 }
+/** How everybody is, in the words of every first page and of Home. */
+export const headOf = (w: World, needs: readonly Need[]): Head =>
+  headline({ needs, projects: w.projects(), state: w.state, serves: w.serves, unread: w.unread(), now: now() })
 
 /** Whether the worker can write: where it can't, what changes something has no button. */
 export function useCanWrite(): () => boolean {
@@ -566,6 +574,8 @@ export function useSeen(): { isNew: (id: string) => boolean; see: (id: string) =
   }
 }
 
+/** How old the projects may be and still say how everybody is: they are read twice a minute, and once on Home. */
+const FRESH = 5 * MINUTE
 /** The environments whose day is read by the quarter of an hour on the first pages; past these, by the hour. */
 const DETAILED = 24
 
@@ -612,7 +622,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     new Map(),
     { equals: sameMap },
   )
-  const broken = createMemo(() => envs().filter((e) => states().get(e.id) === 'failing'))
+  const broken = createMemo(() => envs().filter((e) => ['failing', 'part'].includes(states().get(e.id) ?? '')))
   const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
   const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
 
@@ -641,6 +651,21 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
         const s = summaries().get(`summary ${team.id}`)
         return s?.error ? [{ team, at: s.value?.at ?? s.at, error: s.error }] : []
       }),
+    unread: () => {
+      const out: { name: string; at: number | null }[] = []
+      for (const team of look().value?.teams ?? []) {
+        const s = summaries().get(`summary ${team.id}`)
+        if (!s?.value) {
+          if (s?.error) out.push({ name: team.name, at: null })
+          continue
+        }
+        if (s.at !== null && now() - s.at > FRESH) out.push({ name: team.name, at: s.at })
+        else if (s.value.projects.length && !s.value.counted)
+          out.push({ name: `the requests of ${team.name}`, at: null })
+      }
+      if (handoffs().error && !handoffs().value) out.push({ name: 'your agents', at: null })
+      return out
+    },
     can,
     canHand: () => can(FN.handoff) && can(FN.handoffs),
     known: (id) => ({
@@ -650,6 +675,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     }),
     bars,
     state: (e) => states().get(e.id) ?? stateOf(e, bars(e)),
+    serves: (e) => servesOf(e, bars(e)),
   }
 }
 

@@ -43,7 +43,8 @@ describe('everyone’s day', () => {
     expect(read(host, 'then')).toEqual([
       'courier',
       'production',
-      '60 of 1,151 failed. Nobody else failed.',
+      // docs is a site of files: nobody counts its visits, so nobody says that none failed.
+      '60 of 1,151 failed. Nobody else that is counted failed.',
       '#57 served',
     ])
     await host.press('to-now')
@@ -77,11 +78,11 @@ describe('everyone’s day', () => {
     expect(Number((params as { at: number }).at)).toBe(at(-1, 15, 15) + 80.5 * 15 * MINUTE)
   })
 
-  it('says a quiet day is one', async () => {
+  it('doesn’t call a day quiet of which nobody counted a visit', async () => {
     const w = worker(world())
     w.cloud.projects = [w.cloud.projects[3]]
     await open(w)
-    expect(read(host, 'quiet')).toEqual(['A quiet day: nothing failed.'])
+    expect(read(host, 'quiet')).toEqual(['No visits were counted.'])
   })
 
   it('fits a fold', async () => {

@@ -379,7 +379,14 @@ export interface Env {
   /** Only an owner of the team starts it again. */
   ownerOnly: boolean
   starting: boolean
-  health: { status: 'healthy' | 'degraded' | 'down' | 'stopped'; at: number | null; looping: readonly string[] } | null
+  /** null: iii cloud doesn't know it. */
+  health: {
+    status: 'healthy' | 'degraded' | 'down' | 'stopped'
+    at: number | null
+    looping: readonly string[]
+    /** Nobody looked at it for a while, by iii cloud's own clock: it says how it was. */
+    old: boolean
+  } | null
   /** What serves. */
   current: Deployment | null
   /** The newest, when it is not the one that serves. */
@@ -398,7 +405,10 @@ export interface Project {
 
 export interface Summary {
   team: Team
+  /** When the requests were last counted; null: never. */
   at: number | null
+  /** Whether that was lately: else requests may fail and nobody would see it here. */
+  counted: boolean
   projects: readonly Project[]
 }
 
@@ -409,15 +419,29 @@ function readSeries(raw: unknown, from: number, every: number, asOf: number | nu
   return { from, every, requests, errors: requests.map((_, i) => errors[i] ?? 0), timed: null, quick: null, asOf }
 }
 
+/** iii cloud looks at an environment more than once a minute, and counts the requests every five: later than this it stopped. */
+const LOOKED = 10 * 60_000
+const COUNTED = 30 * 60_000
 export function readSummary(raw: unknown, team: Team): Summary | null {
   const o = obj(raw)
   const from = time(o?.since)
   const every = num(o?.step_seconds)
   if (!o || !Array.isArray(o.projects) || from === null || !every) return null
   const asOf = time(o.as_of)
+  // What time it is there, as near as the answer says: a phone's own clock may be hours away.
+  const there = Math.max(
+    asOf ?? 0,
+    ...o.projects.flatMap((p) =>
+      each(obj(p)?.environments, (e) => {
+        const begun = from + (list(obj(e.traffic)?.requests).length - 1) * every * 1000
+        return Math.max(begun, time(obj(e.health)?.checked_at) ?? 0)
+      }),
+    ),
+  )
   return {
     team,
     at: asOf,
+    counted: asOf !== null && there - asOf <= COUNTED,
     projects: each(o.projects, (p) => {
       const id = str(p.id)
       const name = str(p.name)
@@ -454,6 +478,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
                     status,
                     at: time(health.checked_at),
                     looping: strs(health.crashlooping),
+                    old: there - (time(health.checked_at) ?? 0) > LOOKED,
                   }
                 : null,
             current: readDeployment(e.current),
