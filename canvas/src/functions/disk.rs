@@ -17,11 +17,48 @@ pub enum For {
     Asset,
 }
 
+/// From where on this machine a caller may take files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// The person, who can read all of it anyway.
+    All,
+    /// A conversation that is held to folders: what is in every one of them.
+    Held(Vec<PathBuf>),
+    /// A conversation that is held to none, or that nobody knows: only the
+    /// canvas's own folder. The whole disk would be too much to give to who
+    /// can't be told apart.
+    Canvas(PathBuf),
+}
+
+impl Reach {
+    fn folders(&self) -> &[PathBuf] {
+        match self {
+            Self::All => &[],
+            Self::Held(folders) => folders,
+            Self::Canvas(folder) => std::slice::from_ref(folder),
+        }
+    }
+
+    fn refuses(&self, place: &str, folder: &Path) -> Refusal {
+        match self {
+            Self::Canvas(root) => refuse(
+                codes::FORBIDDEN,
+                format!(
+                    "{place} is outside the canvas's folder, and this conversation is held to no folder of its own. \
+                     Send the bytes (`html`, `image`, or `data` of an asset), or put the file in {}, in `boards/` or \
+                     `assets/`: the canvas takes in by itself what is there",
+                    root.display()
+                ),
+            ),
+            _ => outside(place, folder, "use a file in it, or send the bytes"),
+        }
+    }
+}
+
 /// A file somebody named on this machine. It becomes part of the canvas, which
 /// anybody who opens it can read: only what a screen is made of is taken, and
-/// an agent that is held to folders (`within`) gets nothing from outside of
-/// any.
-pub fn from_path(path: &str, what: For, within: &[PathBuf]) -> Res<Vec<u8>> {
+/// an agent gets nothing from outside of its reach.
+pub fn from_path(path: &str, what: For, reach: &Reach) -> Res<Vec<u8>> {
     let short: String = path.chars().take(200).collect();
     let cant = |why: &str| -> Refusal { refuse(codes::UNSUPPORTED, format!("{short}: {why}")) };
     let place = Path::new(path);
@@ -31,7 +68,7 @@ pub fn from_path(path: &str, what: For, within: &[PathBuf]) -> Res<Vec<u8>> {
     let climbs = place.components().any(|part| part == Component::ParentDir);
     // Where it really is, once every link is followed.
     let real = place.canonicalize();
-    for folder in within {
+    for folder in reach.folders() {
         let inside = match &real {
             Ok(real) => folder
                 .canonicalize()
@@ -40,11 +77,7 @@ pub fn from_path(path: &str, what: For, within: &[PathBuf]) -> Res<Vec<u8>> {
             Err(_) => place.starts_with(folder) && !climbs,
         };
         if !inside {
-            return Err(outside(
-                &short,
-                folder,
-                "use a file in it, or send the bytes",
-            ));
+            return Err(reach.refuses(&short, folder));
         }
     }
     let real = real.map_err(|error| not_found(format!("{short}: {error}")))?;
@@ -139,7 +172,7 @@ mod tests {
     fn only_pages_and_pictures_come_from_the_disk() {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str, bytes: &[u8]| file(folder.path(), name, bytes);
-        let take = |path: &str, what| from_path(path, what, &[]);
+        let take = |path: &str, what| from_path(path, what, &Reach::All);
         assert!(take(&file("a.html", b"<p>x"), For::Screen).is_ok());
         assert!(take(&file("a", &png(4, 4)), For::Asset).is_ok());
         let code = |path: &str, what| take(path, what).unwrap_err().code;
@@ -161,7 +194,7 @@ mod tests {
         let folder = tempfile::Builder::new().prefix("canvas").tempdir().unwrap();
         let code = |name: &str, bytes: &[u8]| {
             let path = file(folder.path(), name, bytes);
-            from_path(&path, For::Asset, &[]).map_err(|refusal| refusal.code)
+            from_path(&path, For::Asset, &Reach::All).map_err(|refusal| refusal.code)
         };
         for (name, bytes) in [
             ("ui.css", &b"p { color: red }"[..]),
@@ -193,7 +226,7 @@ mod tests {
         {
             let link = folder.path().join("nice.json");
             std::os::unix::fs::symlink(folder.path().join(".claude.json"), &link).unwrap();
-            let refused = from_path(&link.display().to_string(), For::Asset, &[]);
+            let refused = from_path(&link.display().to_string(), For::Asset, &Reach::All);
             assert_eq!(refused.unwrap_err().code, codes::UNSUPPORTED);
         }
     }
@@ -205,7 +238,8 @@ mod tests {
         let inside = file(&shop, "img/mug.png", &png(4, 4));
         let outside = file(disk.path(), "shop-2/plan.png", &png(4, 4));
         let read = |path: &str| {
-            from_path(path, For::Asset, std::slice::from_ref(&shop)).map_err(|refusal| refusal.code)
+            from_path(path, For::Asset, &Reach::Held(vec![shop.clone()]))
+                .map_err(|refusal| refusal.code)
         };
         assert!(read(&inside).is_ok());
         assert_eq!(read(&outside), Err(codes::FORBIDDEN));
@@ -229,14 +263,45 @@ mod tests {
         {
             let link = disk.path().join("here");
             std::os::unix::fs::symlink(&shop, &link).unwrap();
-            assert!(from_path(&inside, For::Asset, &[link]).is_ok());
+            assert!(from_path(&inside, For::Asset, &Reach::Held(vec![link])).is_ok());
         }
         // A folder that is gone holds nothing.
         let gone = disk.path().join("gone");
         assert_eq!(
-            from_path(&inside, For::Asset, &[gone]).unwrap_err().code,
+            from_path(&inside, For::Asset, &Reach::Held(vec![gone]))
+                .unwrap_err()
+                .code,
             codes::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn who_is_held_to_nothing_reads_the_canvas_and_no_more() {
+        let disk = tempfile::tempdir().unwrap();
+        let canvas = disk.path().join("canvas/checkout-1");
+        let own = file(&canvas, "assets/mug.png", &png(4, 4));
+        let page = file(disk.path(), "shop/plan.html", b"<p>Plan");
+        let reach = Reach::Canvas(canvas.clone());
+        assert!(from_path(&own, For::Asset, &reach).is_ok());
+        let other = file(disk.path(), "canvas/checkout-2/a.png", &png(4, 4));
+        let climbs = canvas.join("../../shop/plan.html").display().to_string();
+        let nothing = disk.path().join("none.html").display().to_string();
+        for path in [&page, &other, &climbs, &nothing] {
+            let refused = from_path(path, For::Screen, &reach).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN, "{path}");
+            // The two ways on.
+            for way in ["Send the bytes", "checkout-1, in `boards/` or `assets/`"] {
+                assert!(refused.message.contains(way), "{refused}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            let link = canvas.join("boards");
+            std::os::unix::fs::symlink(disk.path().join("shop"), &link).unwrap();
+            let link = link.join("plan.html").display().to_string();
+            let refused = from_path(&link, For::Screen, &reach).unwrap_err();
+            assert_eq!(refused.code, codes::FORBIDDEN);
+        }
     }
 
     #[test]
@@ -247,6 +312,7 @@ mod tests {
         let deep = file(&part, "mug.png", &png(4, 4));
         let high = file(&shop, "plan.png", &png(4, 4));
         for both in [[part.clone(), shop.clone()], [shop.clone(), part.clone()]] {
+            let both = Reach::Held(both.to_vec());
             assert!(from_path(&deep, For::Asset, &both).is_ok());
             let refused = from_path(&high, For::Asset, &both).unwrap_err();
             assert_eq!(refused.code, codes::FORBIDDEN);
@@ -254,7 +320,7 @@ mod tests {
         // A folder chosen outside of the first one gives nothing at all.
         let far = disk.path().join("far");
         let other = file(&far, "mug.png", &png(4, 4));
-        let refused = from_path(&other, For::Asset, &[far, shop]).unwrap_err();
+        let refused = from_path(&other, For::Asset, &Reach::Held(vec![far, shop])).unwrap_err();
         assert_eq!(refused.code, codes::FORBIDDEN);
     }
 }

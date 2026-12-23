@@ -22,7 +22,7 @@
           },
           "path": {
             "default": null,
-            "description": "A file on the engine's machine, by its full path: CSS, JavaScript, JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture.",
+            "description": "A file on the engine's machine, by its full path: CSS, JavaScript, JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture. From the same folders as `path` of the screen.",
             "type": [
               "string",
               "null"
@@ -76,7 +76,7 @@
       },
       "path": {
         "default": null,
-        "description": "A page or a picture on the engine's machine, by its full path. It is copied. A conversation held to a folder reads only what is in it.",
+        "description": "A page or a picture on the engine's machine, by its full path. It is copied. A conversation reads only what is in the folder it is held to; one that is held to none, only what is in the canvas's own.",
         "type": [
           "string",
           "null"

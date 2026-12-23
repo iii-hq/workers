@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Book;
-use super::disk::{For, from_path};
+use super::disk::{For, Reach, from_path};
 use super::view::short;
 use crate::caller::Caller;
 use crate::error::{Refusal, Res, bad, codes, refuse};
@@ -39,7 +39,8 @@ pub struct WriteRequest {
     #[serde(default)]
     pub image: Option<String>,
     /// A page or a picture on the engine's machine, by its full path. It is
-    /// copied. A conversation held to a folder reads only what is in it.
+    /// copied. A conversation reads only what is in the folder it is held to;
+    /// one that is held to none, only what is in the canvas's own.
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -70,7 +71,8 @@ pub struct Asset {
     #[serde(default)]
     pub data: Option<String>,
     /// A file on the engine's machine, by its full path: CSS, JavaScript,
-    /// JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture.
+    /// JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture. From the same
+    /// folders as `path` of the screen.
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -138,25 +140,31 @@ fn nothing(refusal: Refusal) -> Refusal {
 }
 
 async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
-    let session = Caller::now().session();
+    let caller = Caller::now();
+    let (agent, session) = (caller.agent, caller.session());
     let canvas_id = ask.canvas_id.clone();
     let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
-    let within = match &session {
+    let held = match &session {
         Some(session) if from_disk => worker.agents.held_to(session).await.map_err(nothing)?,
         _ => Vec::new(),
     };
     let draw = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
+        let reach = match agent {
+            false => Reach::All,
+            true if held.is_empty() => Reach::Canvas(canvas.dir.root().to_path_buf()),
+            true => Reach::Held(held),
+        };
         let bytes = match (ask.html, ask.image, ask.path) {
             (Some(html), None, None) => html.into_bytes(),
             (None, Some(image), None) => from_base64(&image, "`image`")?,
-            (None, None, Some(path)) => from_path(&path, For::Screen, &within)?,
+            (None, None, Some(path)) => from_path(&path, For::Screen, &reach)?,
             _ => return Err(bad("give one of `html`, `image` and `path`")),
         };
         let assets = ask.assets.into_iter().map(|asset| {
             let bytes = match (&asset.data, &asset.path) {
                 (Some(data), None) => from_base64(data, &asset.name)?,
-                (None, Some(path)) => from_path(path, For::Asset, &within)?,
+                (None, Some(path)) => from_path(path, For::Asset, &reach)?,
                 _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
             };
             Ok((asset.name, bytes))

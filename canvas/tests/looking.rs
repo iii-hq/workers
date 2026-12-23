@@ -175,9 +175,34 @@ async fn an_agent_held_to_a_folder_draws_from_nothing_outside() {
             "{refused}"
         );
     }
-    desk.call(function, write(outside.clone(), Some("s-1")))
-        .await;
-    desk.call(function, write(outside, None)).await;
+    // The person reads all of it anyway.
+    desk.call(function, write(outside.clone(), None)).await;
+
+    // One that is held to nothing, or that nobody knows, takes what is the
+    // canvas's own, and is told of the two ways on.
+    let own = desk.worker.store.folder_of(&canvas).join("assets/a.png");
+    let of = |mut ask: Value, session: &str| {
+        ask["session_id"] = json!(session);
+        ask
+    };
+    for session in ["s-1", "s-nobody"] {
+        desk.call(function, write(own.clone(), Some(session))).await;
+        desk.call(function, of(asset(own.clone()), session)).await;
+        for payload in [
+            write(outside.clone(), Some(session)),
+            of(asset(outside.clone()), session),
+        ] {
+            let refused = desk.refused(function, payload).await;
+            assert_eq!(refused.code, codes::FORBIDDEN);
+            for way in [
+                "Send the bytes",
+                "in `boards/` or `assets/`",
+                "Nothing was written",
+            ] {
+                assert!(refused.message.contains(way), "{refused}");
+            }
+        }
+    }
 
     // What it takes out goes in the folder too.
     let shop = shop.canonicalize().unwrap();
