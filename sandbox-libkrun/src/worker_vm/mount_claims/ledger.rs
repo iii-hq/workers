@@ -486,12 +486,27 @@ fn publish(path: &Path, data: &[u8]) -> io::Result<File> {
     if let Some(file) = publish_unnamed(path, data)? {
         return Ok(file);
     }
+    publish_named(path, data)
+}
+
+/// Makes the file at `path`, then writes it. When that fails (a full disk),
+/// the file made here goes again: a partial record would refuse every later
+/// sealed start.
+pub(super) fn publish_named(path: &Path, data: &[u8]) -> io::Result<File> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(data).and_then(|()| file.sync_all())?;
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        if let (Ok(made), Ok(there)) = (file.metadata(), std::fs::symlink_metadata(path))
+            && (made.dev(), made.ino()) == (there.dev(), there.ino())
+            && let Err(e) = std::fs::remove_file(path)
+        {
+            tracing::warn!(error = %e, "cannot remove a partial claim record; sealed starts are refused until it is deleted");
+        }
+        return Err(e);
+    }
     Ok(file)
 }
 
@@ -567,7 +582,7 @@ pub(in crate::worker_vm) struct Marker {
 }
 
 impl Marker {
-    // Called with the base lock, before any actual writer can start. A failed publication
+    // Called with the base lock, before any actual writer can start. A kill during it
     // may leave a partial record where no unnamed file can be made (`publish`); no other
     // generation is allowed to discard that evidence.
     pub(super) fn create(

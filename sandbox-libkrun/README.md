@@ -1071,7 +1071,9 @@ Sealed folder grants:
   overlap; overlayfs, which does the same, is refused.
 - The adapter's write ledger holds at most 128 live sealed runs with a
   writable grant (and 128 build writers), and its state directory at most
-  4096 entries (one per VM). One project token can reach either limit; the
+  4096 entries (one per VM, and up to three per build; those of a killed build
+  count until a sealed start removes them, which at the limit needs a destroyed
+  VM first). One project token can reach either limit; the
   sealed starts of other tokens on the same adapter are then refused until
   those runs end or those VMs are destroyed.
 - The overlap check walks up from each pinned folder with `..`. A subfolder

@@ -519,7 +519,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   run's write claim too) and the adapter's record are written and synced as
   unnamed files, then linked at their names, so a kill never leaves one
   empty or half written; where the file system has no unnamed files, or
-  `/proc` is missing, they are made, then written, as before. A later sealed
+  `/proc` is missing, they are made, then written, as before (one whose write
+  fails, as on a full disk, is removed again). A later sealed
   start releases a writer's record, and the records beside it, when the
   adapter and that process are gone, or this machine booted again; the
   image writer is a thread of the adapter. A record of a live adapter or

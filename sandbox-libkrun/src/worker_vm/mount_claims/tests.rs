@@ -12,7 +12,7 @@ thread_local! {
 use crate::wire::scoped_auth_token;
 use crate::wire::{SealMount, SealMountKind};
 
-#[cfg(target_os = "macos")]
+#[cfg(sealed_hvf)]
 mod macos;
 mod writers;
 
@@ -262,6 +262,7 @@ async fn cancelled_build_keeps_the_actual_child_claim_until_wait() {
 /// token) reserves its folder as a record of this session does. A recorded
 /// folder that is gone refuses only a run with a writable folder at or above
 /// its path, with a message that names no host path; never S216.
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[test]
 fn an_earlier_sessions_build_folder_stays_reserved() {
     use std::os::unix::fs::PermissionsExt;
@@ -331,6 +332,7 @@ fn an_earlier_sessions_build_folder_stays_reserved() {
 /// in it, refuses no writes start whose grants are elsewhere. A gone folder
 /// refuses a run with only writable folders too, when one is at or above
 /// it, also when a part above it is now a file; never the run's own.
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[test]
 fn an_earlier_sessions_build_folder_refuses_only_near_its_grants() {
     use std::os::unix::fs::PermissionsExt;
@@ -545,6 +547,7 @@ fn a_proven_folder_removed_while_walked_is_gone() {
 /// it can and skips the others: no S216, and a name that is not absolute
 /// names no folder, also one that resolves to a gone folder in the run's
 /// writable folder. Round 3: S216 names the VM of the record.
+#[cfg(any(target_os = "linux", sealed_hvf))]
 #[test]
 fn a_folder_only_start_skips_records_it_cannot_use() {
     let (_t, root) = root();
@@ -638,9 +641,8 @@ fn unknown_topologies_and_records_remain_exclusions() {
     assert!(old.exists());
 }
 
-/// Runs `name` alone in a fresh test process, so the raised soft
-/// `RLIMIT_NOFILE` stays out of the other tests. True in that process.
-#[cfg(target_os = "linux")]
+/// Runs `name` alone in a fresh test process, so the changed soft limit
+/// stays out of the other tests. True in that process.
 fn forked(name: &str) -> bool {
     if std::env::var("MOUNT_CLAIMS_CASE").as_deref() == Ok(name) {
         return true;
