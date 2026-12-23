@@ -112,6 +112,16 @@ describe('the rows', () => {
     const all = rows([...usual, line(6000, 'odd'), line(7000, 'GET /parcels/9 200 in 9 ms')])
     expect(told(all)).toEqual(['minute', '6 usual lines from api', 'odd', 'GET /parcels/9 200 in 9 ms'])
     expect(told(rows([...usual, line(6000, 'odd')], { open: new Set([all[1].key]) }))).toHaveLength(8)
+    const m = { ...(all[1] as LogRow & { kind: 'murmur' }), lines: 1041 }
+    const said = (who: string[], half?: boolean) => murmurText({ ...m, who }, half)
+    expect([said(['api', 'iii']), said(['api', 'iii', 'notify'])]).toEqual([
+      '1,041 usual lines from api and iii',
+      '1,041 usual lines from 3 voices',
+    ])
+    expect([said(['api'], true), said(['api', 'iii'], true)]).toEqual([
+      '1,041 usual lines from api',
+      '1,041 usual lines',
+    ])
     const bad = usual.map((l) => ({ ...l, level: 'error' as const }))
     expect(told(rows(bad)).join()).not.toContain('usual')
     // Where a person looks for something, each line is there.

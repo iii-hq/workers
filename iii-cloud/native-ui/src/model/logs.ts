@@ -275,6 +275,11 @@ export const sayText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
     return h && h.distinct > 1 ? `‹${holeText(h)}›` : holeText(h)
   })
 
+const LEFTWARD = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+/** `sayText` for the screen: in a sentence that runs from right to left, each place is held together, so `3 to 4` isn't read as `4 to 3`. */
+export const drawnText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
+  LEFTWARD.test(s.say) ? sayText({ ...s, say: s.say.replace(HOLE, (hole) => `\u2066${hole}\u2069`) }) : sayText(s)
+
 /** The sentence with its places to tap, for `Sentence`: a word that holds one is the place, so nothing is torn apart. */
 export type SayPart = string | { id: string; text: string; label: string }
 export function sayParts(s: Pick<Sentence, 'say' | 'holes'>): SayPart[] {
@@ -409,8 +414,11 @@ export interface Filter {
   problems: boolean
   worker: string | null
   search: string
+  /** Only the lines of one version, by its id. */
+  version: string | null
 }
-export const ALL: Filter = { problems: false, worker: null, search: '' }
+export const ALL: Filter = { problems: false, worker: null, search: '', version: null }
+export const isNarrow = (f: Filter): boolean => f.problems || f.worker !== null || !!f.search || f.version !== null
 /** The sentences a person asked for, the quiet ones left out unless they are asked for. */
 export const chosen = (all: readonly Sentence[], f: Filter, quiet: ReadonlySet<string>): Sentence[] =>
   all.filter((s) => !quiet.has(s.id) && (!f.problems || wrong(s.level)) && (f.worker === null || s.who === f.worker))

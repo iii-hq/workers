@@ -39,6 +39,7 @@ export function queryOf(f: Filter): JsonObject {
   const q: JsonObject = {}
   if (f.problems) q.level = 'warn'
   if (f.worker !== null) q[SOURCE[f.worker] ? 'source' : 'worker'] = SOURCE[f.worker] ?? f.worker
+  if (f.version) q.deployment_id = f.version
   if (f.search) q[isTrace(f.search) ? 'trace_id' : 'q'] = isTrace(f.search) ? f.search.trim().toLowerCase() : f.search
   return q
 }
@@ -46,6 +47,7 @@ export function queryOf(f: Filter): JsonObject {
 export function passes(l: LogLine, f: Filter): boolean {
   if (f.problems && l.level !== 'warn' && l.level !== 'error') return false
   if (f.worker !== null && l.who !== f.worker) return false
+  if (f.version !== null && l.deployment !== f.version) return false
   if (!f.search) return true
   return isTrace(f.search)
     ? l.trace === f.search.trim().toLowerCase()

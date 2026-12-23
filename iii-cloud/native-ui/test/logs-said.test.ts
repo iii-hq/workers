@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
 import { answerSaid, LOGS } from './logs'
-import { type Json, MINUTE, world } from './world'
+import { HOUR, type Json, MINUTE, NOW, world } from './world'
 
 let host: TestHost
 afterEach(() => {
@@ -136,6 +136,19 @@ describe('when it can’t be read', () => {
     await open(speaking(), {}, { id: 'cour-stg' })
     expect(read(host, 'stopped')[0]).toBe('It is stopped')
     expect(read(host, 'nothing')[1]).toBe('It is stopped: nobody is there to speak.')
+  })
+  it('says that nothing was sent here yet, and that a time is too old to be kept', async () => {
+    const w = speaking()
+    w.cloud.deployments['docs-prod'] = []
+    await open(w, {}, { id: 'docs-prod' })
+    expect(read(host, 'nothing')).toEqual(['Nothing was sent here yet', 'Its log begins with its first version.'])
+    host.dispose()
+    const [from, to] = [NOW - 216 * HOUR, NOW - 215 * HOUR]
+    await open(speaking(), {}, { id: 'docs-prod', from, to })
+    expect(read(host, 'nothing')).toEqual(['It isn’t kept any more', 'iii cloud keeps a log for 7 days.'])
+    await host.select('view', 1)
+    await host.tick(1500)
+    expect(read(host, 'no-lines')).toEqual(['It isn’t kept any more', 'iii cloud keeps a log for 7 days.'])
   })
   it('says that an environment is gone', async () => {
     await open(speaking(), {}, { id: 'never' })

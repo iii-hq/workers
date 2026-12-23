@@ -26,6 +26,8 @@ export interface Narrow {
   search?: string
   worker?: string | null
   problems?: boolean
+  /** What is new is told against this one, and not the one that serves. */
+  version?: string | null
 }
 
 const sure = <T>(value: T | null): T => {
@@ -43,7 +45,7 @@ export interface Told extends SaidLog {
   to: number
 }
 export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Told> => ({
-  key: `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.search ?? ''}`,
+  key: `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`,
   // It reads up to 20,000 lines: twice in five minutes is enough, and pulling the page down asks at once.
   every: isLive(w) ? 2.5 * MINUTE : 10 * MINUTE,
   run: async () => {
@@ -52,6 +54,7 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
     if (by.search) payload.search = by.search
     if (by.worker) payload.worker = by.worker
     if (by.problems) payload.level = 'warn'
+    if (by.version) payload.deployment_id = by.version
     const raw = await iii.call(LOG.said, payload, { timeoutMs: 25_000 })
     const groups = list(obj(raw)?.groups)
     const seen = new Set<string>()

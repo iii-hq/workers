@@ -25,6 +25,7 @@ import { type Env, num } from '../model/api'
 import type { Sentence } from '../model/logs'
 import type { LogLine } from '../model/logs-lines'
 import { isLive, type Window } from '../model/logs-read'
+import { wentLive } from '../model/versions'
 import { SECOND } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { Gate } from '../ui/gate'
@@ -43,6 +44,7 @@ export function LogsPage(props: { params: JsonObject }) {
   const env = createMemo(() => world.env(id()))
   const [searching, setSearching] = createSignal(false)
   const [from, to] = [num(props.params.from), num(props.params.to)]
+  const version = typeof props.params.deployment === 'string' ? props.params.deployment : null
   const window: Window = from !== null && to !== null && from < to ? { from, to } : { hours: 3 }
   const [place, setPlace] = createSignal<LogPlace | null>(null)
   let stream: Stream | undefined
@@ -96,23 +98,28 @@ export function LogsPage(props: { params: JsonObject }) {
                   onSelect={(next) => {
                     place()?.setOpen(null)
                     place()?.setLine(null)
-                    place()?.ask({ worker: null })
+                    place()?.ask({ worker: null, version: null })
                     setId(next)
                   }}
                 />
                 <Divider vertical />
               </Show>
-              <Log
-                world={world}
-                env={e}
-                hue={() => hue()(e().projectId)}
-                window={window}
-                view={props.params.view === 'lines' ? 'lines' : 'said'}
-                onPlace={(p, s) => {
-                  stream = s
-                  setPlace(p)
-                }}
-              />
+              {/* A desktop loses the height of a list and its answer that stand right in a row. */}
+              <Column weight={1}>
+                <Log
+                  world={world}
+                  env={e}
+                  hue={() => hue()(e().projectId)}
+                  window={window}
+                  // The log of a version is read from its first word; any other opens on what it says.
+                  view={props.params.view === 'lines' || version ? 'lines' : 'said'}
+                  version={version}
+                  onPlace={(p, s) => {
+                    stream = s
+                    setPlace(p)
+                  }}
+                />
+              </Column>
             </Row>
           )}
         </Show>
@@ -157,19 +164,23 @@ function Log(props: {
   hue: Accessor<Hue>
   window: Window
   view: View
+  version: string | null
   onPlace: (place: LogPlace, stream: Stream) => void
 }) {
   const p = useLogPlace(
     props.world,
     props.env,
     props.hue,
-    { window: props.window, view: props.view },
+    { window: props.window, view: props.view, version: props.version },
     () => room() === 'desk',
   )
   const stream = useStream(p, isLive(props.window) ? null : props.window.from)
   props.onPlace(p, stream)
-  /** An older worker tells no sentences. A book needs two pages, and columns a desk: a window that got smaller goes back to the lines. */
-  const views = createMemo(() => VIEWS.filter((v) => (v.in ? v.in === room() : v.id !== 'said' || p.folds())))
+  const two = createMemo(() => wentLive(p.deployments()).length > 1)
+  /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk: a window that got smaller goes back to the lines. */
+  const views = createMemo(() =>
+    VIEWS.filter((v) => (!v.in || v.in === room()) && (v.id !== 'said' || p.folds()) && (v.id !== 'both' || two())),
+  )
   createEffect(() => {
     if (!views().some((v) => v.id === p.view())) p.setView('lines')
   })
@@ -216,7 +227,8 @@ function Log(props: {
           }}
         />
       </Show>
-      <Show when={p.view() === 'lines' || p.view() === 'lanes'}>
+      {/* Beside an answer a foldable has no room for both. */}
+      <Show when={(p.view() === 'lines' && !(room() === 'fold' && p.line())) || p.view() === 'lanes'}>
         <WindowPick place={p} />
       </Show>
     </Row>

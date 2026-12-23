@@ -27,7 +27,7 @@ import { Gate } from '../ui/gate'
 import { HandButton } from '../ui/hand'
 import { huesIn } from '../ui/logplace'
 import { Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
-import { Silence } from '../ui/parts'
+import { room, Silence } from '../ui/parts'
 
 export function RequestPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -46,6 +46,8 @@ export function RequestPage(props: { params: JsonObject }) {
   const hueOf = (who: string): Hue => huesIn(groups().value ?? [])(who)
   const r = () => traced().value?.request
   const first = () => r()?.steps[0].line.at ?? at
+  /** A phone's two buttons share its width; elsewhere they are as wide as their words. */
+  const share = () => (room() === 'phone' ? 1 : undefined)
   return (
     <Page
       testTag="request"
@@ -99,7 +101,7 @@ export function RequestPage(props: { params: JsonObject }) {
             <Button
               testTag="around-it"
               kind="outline"
-              weight={1}
+              weight={share()}
               onPress={() =>
                 void iii.nav.push('logs', { id, from: first() - 2 * SECOND, to: first() + 5 * MINUTE, view: 'lines' })
               }
@@ -124,7 +126,7 @@ export function RequestPage(props: { params: JsonObject }) {
                   }}
                   gets={() => ['its lines', 'how long each step took']}
                   kind="primary"
-                  weight={1}
+                  weight={share()}
                 />
               )}
             </Show>

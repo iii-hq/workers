@@ -37,7 +37,7 @@ import {
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
 import { type Env, iso } from '../model/api'
-import { isFar, seconds, wrong } from '../model/logs'
+import { ALL, isFar, isNarrow, seconds, wrong } from '../model/logs'
 import { type Feed, newest, queryOf, useFeed } from '../model/logs-feed'
 import {
   countsText,
@@ -61,7 +61,7 @@ import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
 import { AtMoment, Axis, type Span } from './clock'
-import type { LogPlace } from './logplace'
+import { isGone, type LogPlace, numbered } from './logplace'
 import { nothingSaid } from './logsaid'
 import { room, TONE } from './parts'
 import { Release } from './release'
@@ -202,7 +202,8 @@ export function useStream(p: LogPlace, from: number | null): Stream {
   const facets = useRead<Facets>(() => {
     if (p.view() === 'said') return null
     const w = p.window()
-    const q: JsonObject = p.filter().search ? queryOf({ problems: false, worker: null, search: p.filter().search }) : {}
+    // How often each speaks, whoever is asked for.
+    const q = queryOf({ ...p.filter(), problems: false, worker: null })
     const e = p.env()
     return {
       key: `facets ${e.id} ${isLive(w) ? w.hours : `${w.from} ${w.to}`} ${JSON.stringify(q)}`,
@@ -461,7 +462,7 @@ const EMPTY: Omit<Shown, 'key' | 'kind'> = {
   wide: WIDE,
   hues: [],
 }
-function shownOf(p: LogPlace, r: LogRow): Shown {
+function shownOf(p: LogPlace, r: LogRow, half: boolean): Shown {
   if (r.kind === 'minute')
     return { ...EMPTY, key: r.key, kind: 0, at: r.at, style: isFar(r.at, now()) ? 'dateTime' : 'time' }
   if (r.kind === 'note') return { ...EMPTY, key: r.key, kind: 3, text: r.text, tone: r.tone }
@@ -470,7 +471,7 @@ function shownOf(p: LogPlace, r: LogRow): Shown {
       ...EMPTY,
       key: r.key,
       kind: 2,
-      text: murmurText(r),
+      text: murmurText(r, half),
       counts: r.each,
       hues: r.who.map(p.hueOf),
       wide: Math.max(WIDE, r.lines),
@@ -525,6 +526,8 @@ export function useRows(
   /** Some of the lines of that time were left out. */
   thinned: Accessor<boolean>,
   lanes: readonly string[] | null = null,
+  /** They stand in half a page. */
+  half = false,
 ) {
   const rows = createList<Shown>({ key: 'key', kind: 'kind' })
   const byKey = new Map<string, LogRow>()
@@ -546,7 +549,7 @@ export function useRows(
         made.map((r) => {
           if (r.kind !== 'slot') {
             byKey.set(r.key, r)
-            return shownOf(p, r)
+            return shownOf(p, r, half)
           }
           r.cells.forEach((cell, i) => {
             if (cell) byKey.set(`${r.key} ${i}`, cell)
@@ -572,7 +575,8 @@ export function useRows(
   /** A line opens beside the others; what is routine opens where it stands. */
   const pick = (key: string) => {
     const line = lineAt(key)
-    if (line) p.setLine(line)
+    // Where the answer stands beside the lines, the same tap takes it away.
+    if (line) p.setLine(room() !== 'phone' && p.line()?.key === line.key ? null : line)
     else if (byKey.get(key)?.kind === 'murmur') unfold(byKey.get(key)?.key ?? '')
   }
   const Many = (at: { row: Bound<Shown> }) => (
@@ -661,7 +665,7 @@ export function useRows(
           role="small"
           tone="muted"
           weight={1}
-          maxLines={1}
+          maxLines={desk ? 1 : 2}
           text={row.text}
           onPress={(item: Shown) => pick(item.key)}
         />
@@ -797,10 +801,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
 function NoLines(props: { place: LogPlace; stream: Stream }) {
   const f = () => props.stream.feed
   const say = () => nothingSaid(props.place)
-  const narrowed = () => {
-    const x = props.place.filter()
-    return x.problems || x.worker !== null || !!x.search
-  }
+  const narrowed = () => isNarrow(props.place.filter())
   return (
     <Show
       when={f().busy() !== 'first'}
@@ -818,15 +819,12 @@ function NoLines(props: { place: LogPlace; stream: Stream }) {
             icon="scroll-text"
             title={say().title}
             description={
-              !narrowed() && f().at().at !== null ? 'No line was written after this moment.' : say().description
+              !narrowed() && f().at().at !== null && !isGone(props.place)
+                ? 'No line was written after this moment.'
+                : say().description
             }
             actions={
-              <Button
-                testTag="all-lines"
-                small
-                visible={narrowed()}
-                onPress={() => props.place.ask({ search: '', problems: false, worker: null })}
-              >
+              <Button testTag="all-lines" small visible={narrowed()} onPress={() => props.place.ask(ALL)}>
                 Show everything
               </Button>
             }
@@ -882,6 +880,18 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
   return (
     <Scroll axis="horizontal" gap={8} testTag="voices" padding={[8, 16]}>
       <Row gap={8} align="center">
+        <Show when={p().filter().version}>
+          {(id) => (
+            <Chip
+              testTag="version"
+              text={`Only ${numbered(p(), id())}`}
+              icon="x"
+              selected
+              a11yLabel={`Only the lines of ${numbered(p(), id())}. Show every version`}
+              onPress={() => p().ask({ version: null })}
+            />
+          )}
+        </Show>
         <Chip
           testTag="problems"
           text={`Problems ${all() ? grouped(all()?.problems ?? 0) : ''}`.trim()}

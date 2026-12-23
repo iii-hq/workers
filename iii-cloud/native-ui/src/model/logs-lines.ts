@@ -300,9 +300,12 @@ export function slotsOf(
   return out
 }
 
-/** `29 usual lines from api and notify`. */
-export const murmurText = (r: LogRow & { kind: 'murmur' }): string =>
-  `${grouped(r.lines)} usual lines from ${r.who.length > 2 ? `${r.who.length} voices` : r.who.join(' and ')}`
+/** `29 usual lines from api and notify`; in half a page, only how many: the bar beside it has their colours. */
+export const murmurText = (r: LogRow & { kind: 'murmur' }, half = false): string => {
+  const most = half ? 1 : 2
+  const who = r.who.length > most ? (half ? '' : ` from ${r.who.length} voices`) : ` from ${r.who.join(' and ')}`
+  return `${grouped(r.lines)} usual lines${who}`
+}
 
 // ── How it went, above the lines ────────────────────────────────────────────
 

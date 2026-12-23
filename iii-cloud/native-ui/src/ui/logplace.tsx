@@ -8,6 +8,7 @@ import {
   bareText,
   chosen,
   type Filter,
+  KEPT,
   nameOf,
   type Sentence,
   says,
@@ -72,13 +73,13 @@ export function useLogPlace(
   world: World,
   env: Accessor<Env>,
   hue: Accessor<Hue>,
-  first: { window: Window; view: View },
+  first: { window: Window; view: View; version?: string | null },
   /** Whether one is always open beside the others. */
   beside: Accessor<boolean> = () => false,
 ): LogPlace {
   const [view, setView] = createSignal<View>(first.view)
   const [window, setWindow] = createSignal<Window>(first.window)
-  const [filter, setFilter] = createSignal<Filter>(ALL)
+  const [filter, setFilter] = createSignal<Filter>({ ...ALL, version: first.version ?? null })
   const [picked, setOpen] = createSignal<string | null>(null)
   const [line, setLine] = createSignal<LogLine | null>(null)
   const quiet = useQuiet(() => env().id)
@@ -88,14 +89,17 @@ export function useLogPlace(
     () => view() === 'said' || view() === 'both' || picked() !== null || line() !== null || quiet.ids().size > 0,
   )
   const search = () => filter().search
+  const version = () => filter().version
   // Everything first. Where not all of it fits in a reading, what a person asked for is read by itself: it reaches further back.
-  const all = useRead<Told>(() => (wanted() ? saidAsk(env(), window(), { search: search() }) : null))
+  const all = useRead<Told>(() =>
+    wanted() ? saidAsk(env(), window(), { search: search(), version: version() }) : null,
+  )
   const cut = createMemo(() => all().value !== null && all().value?.capped !== null)
   const narrow = useRead<Told>(() => {
     const f = filter()
     const worker = f.worker === null || !names().includes(f.worker) ? null : f.worker
     if (!wanted() || !cut() || (!f.problems && worker === null)) return null
-    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker })
+    return saidAsk(env(), window(), { search: f.search, problems: f.problems, worker, version: f.version })
   })
   const said = () => (narrow().value ? narrow() : all())
   const names = createMemo<readonly string[]>(() => workersOf(groups().value ?? []), [], { equals: sameList })
@@ -171,6 +175,13 @@ export function problemFrom(p: LogPlace, sentences: readonly Sentence[]): Proble
     worker: who.size === 1 ? ([...who][0] ?? null) : null,
   }
 }
+/** `#57`, for the id of a version. */
+export const numbered = (p: LogPlace, id: string): string => {
+  const n = p.deployments().find((d) => d.id === id)?.number
+  return n ? `#${n}` : 'this version'
+}
+/** All of the time told is older than what iii cloud keeps. */
+export const isGone = (p: LogPlace): boolean => between(p.window(), now()).to < now() - KEPT
 export const worst = (all: readonly Sentence[]): readonly Sentence[] => {
   const fresh = all.filter((s) => s.state === 'new')
   return fresh.length ? fresh : all.filter((s) => s.state !== 'gone' && wrong(s.level))
