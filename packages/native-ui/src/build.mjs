@@ -100,6 +100,7 @@ function dropTestTagsPlugin() {
 }
 
 const RENDERER = '@iii-dev/native-ui/renderer'
+const GETTERS = '@iii-dev/native-ui/getters'
 /** Whether a getter's own body reads what an arrow function would take from around it. */
 function readsItsOwn(getter) {
   let own = false
@@ -118,12 +119,23 @@ function readsItsOwn(getter) {
   return own
 }
 
+/** What a getter of the shape Solid writes returns, `get a() { return x }`; null for any other. */
+function returnedBy(prop) {
+  if (!prop?.isObjectMethod({ kind: 'get', computed: false })) return null
+  const [only, more] = prop.node.body.body
+  return more || only?.type !== 'ReturnStatement' || !only.argument || readsItsOwn(prop) ? null : only.argument
+}
+const nameOf = ({ node }) => (node.computed ? null : (node.key?.name ?? node.key?.value ?? null))
+
 /**
  * The Babel plugin behind `shortChildren`, run on what Solid's preset made of
  * the JSX: `createComponent(C, { a, get children() { return x } })` becomes
- * `createParent(C, { a }, () => x)`, whose renderer.ts defines that getter.
- * Only where it comes last, as Solid writes it, so that the props keep their
- * order, and only what JSX made: a call the app wrote by itself stays.
+ * `createParent(C, { a }, () => x)`, whose renderer.ts defines that getter,
+ * and `createComponent(C, { a, get b() { return x } })` becomes
+ * `createGetters(C, { b: () => x }, { a })` (getters.ts). Only what JSX made:
+ * a call the app wrote by itself stays. Beside a spread the props are
+ * `mergeProps(…)`, whose order says which one wins, and stay; so do props of
+ * which two have one name.
  */
 function shortChildrenPlugin() {
   return {
@@ -136,26 +148,48 @@ function shortChildrenPlugin() {
           .flatMap((n) => n.specifiers)
         const create = imported.find((s) => s.imported?.name === 'createComponent')?.local.name
         if (!create) return
-        const parent = program.scope.generateUidIdentifier('$createParent')
-        let used = false
+        /** The function that is called instead, imported once somebody does. */
+        const instead = (name, from) => {
+          const local = program.scope.generateUidIdentifier(`$${name}`)
+          let used = false
+          return () => {
+            if (!used) {
+              const specifier = t.importSpecifier(local, t.identifier(name))
+              program.unshiftContainer('body', t.importDeclaration([specifier], t.stringLiteral(from)))
+              used = true
+            }
+            return t.cloneNode(local)
+          }
+        }
+        const parent = instead('createParent', RENDERER)
+        const getters = instead('createGetters', GETTERS)
         program.traverse({
           CallExpression(path) {
             const { callee, arguments: args } = path.node
             if (callee.name !== create || path.scope.getBinding(create)?.scope !== program.scope) return
             if (args.length !== 2 || args[1].type !== 'ObjectExpression') return
-            const last = path.get('arguments.1.properties').at(-1)
-            if (!last?.isObjectMethod({ kind: 'get', computed: false }) || last.node.key.name !== 'children') return
-            const [only, more] = last.node.body.body
-            if (more || only?.type !== 'ReturnStatement' || !only.argument || readsItsOwn(last)) return
+            const props = path.get('arguments.1.properties')
+            const names = props.map(nameOf)
+            const one = new Set(names).size === names.length && !names.includes(null) && !names.includes('__proto__')
+            const lazy = one ? props.filter((p) => returnedBy(p)) : []
+            if (lazy.some((p) => nameOf(p) !== 'children')) {
+              const made = lazy.map((p) =>
+                t.objectProperty(t.cloneNode(p.node.key), t.arrowFunctionExpression([], returnedBy(p))),
+              )
+              for (const p of lazy) p.remove()
+              path.node.callee = getters()
+              path.node.arguments = [args[0], t.objectExpression(made), ...(args[1].properties.length ? [args[1]] : [])]
+              return
+            }
+            // Only where it comes last, as Solid writes it, so that the props keep their order.
+            const last = props.at(-1)
+            const child = last && nameOf(last) === 'children' ? returnedBy(last) : null
+            if (!child) return
             last.remove()
-            path.node.callee = t.cloneNode(parent)
-            args.push(t.arrowFunctionExpression([], only.argument))
-            used = true
+            path.node.callee = parent()
+            args.push(t.arrowFunctionExpression([], child))
           },
         })
-        if (!used) return
-        const specifier = t.importSpecifier(parent, t.identifier('createParent'))
-        program.unshiftContainer('body', t.importDeclaration([specifier], t.stringLiteral(RENDERER)))
       },
     },
   }
@@ -182,8 +216,8 @@ export function nativeUiPlugin({ dropTestTags = false, shortChildren = false, ch
   return {
     name: 'iii-native-ui',
     setup(build) {
-      build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer)?$/ }, (args) => ({
-        path: join(pkgRoot, 'src', args.path.endsWith('/renderer') ? 'renderer.ts' : 'index.ts'),
+      build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer|\/getters)?$/ }, (args) => ({
+        path: join(pkgRoot, 'src', `${/\/(renderer|getters)$/.exec(args.path)?.[1] ?? 'index'}.ts`),
       }))
       if (checkIcons) {
         build.onLoad({ filter: /[\\/]widget\.ts$/ }, async (args) => {

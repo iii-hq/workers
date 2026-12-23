@@ -67,8 +67,11 @@ export interface BuildOptions {
    */
   dropTestTags?: boolean
   /**
-   * Write every component's children in fewer bytes, about 14 for each: the
-   * getter the renderer defines is the one JSX would have. Default false.
+   * Write what JSX hands a component in fewer bytes: about 14 for its
+   * children, about 7 for each other prop that is read by a getter. They are
+   * the getters JSX would have, defined as the component is made, which
+   * takes a few percent more time to draw; where a prop is read by a getter
+   * and another isn't, `Object.keys` gives the plain ones first. Default false.
    */
   shortChildren?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
