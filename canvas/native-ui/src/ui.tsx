@@ -40,6 +40,12 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for the whole table, or for a surface with its notes beside it at their full width. */
 export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
+/**
+ * Wide, and what stands beside the canvas is narrow: a fold. The person's letters may be twice as large, and no screen
+ * is told so: there a button has few words, no icon, and the whole width where two don't fit (`test/letters.ts`).
+ */
+export const isTight = (): boolean => isWide() && !isRoomy()
+export const roomyIcon = (icon: string): string | undefined => (isTight() ? undefined : icon)
 
 /** A row's own room is 14 dp: on a page its words begin where all the others do. */
 export const ROW: [number, number] = [0, 16]

@@ -303,24 +303,21 @@ function NewsHero(props: { canvas: Canvas }) {
             )}
           </For>
         </Row>
-        <Column weight={1} height={NEW.h} justify="spaceBetween">
-          <Column gap={6}>
+        {/* As tall as the pictures. Large letters: first the button has its height, then the title, then the line. */}
+        <Column weight={1} height={NEW.h} gap={8}>
+          <Column weight={1} gap={6}>
             <Text testTag="news-title" role="title" size={22} maxLines={4}>
               {said.title()}
             </Text>
-            <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
-              {newsLine(props.canvas, news())}
-            </Text>
+            <Column weight={1}>
+              <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
+                {newsLine(props.canvas, news())}
+              </Text>
+            </Column>
           </Column>
           <Button testTag="see" kind="primary" alignSelf="stretch" onPress={() => open(props.canvas.id)}>
             {/* Beside the pictures of a narrow phone one word is what goes in. */}
-            {said.question()
-              ? 'Open it'
-              : (iii.env.width || 390) < 380
-                ? 'See'
-                : news().boards === 1
-                  ? 'See it'
-                  : 'See them'}
+            {(iii.env.width || 390) < 380 ? 'See' : 'See it'}
           </Button>
         </Column>
       </Row>

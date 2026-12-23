@@ -204,26 +204,48 @@ function Saying(props: {
     setBusy(false)
     if (went) props.onSent(c().id)
   }
+  const buttons = () => !props.small && moment() === 'notes'
+  const Title = () => (
+    <Text
+      testTag="current-title"
+      role={moment() === 'notes' ? 'heading' : 'title'}
+      size={moment() === 'notes' ? undefined : 20}
+      tone={
+        c().open?.stuck && moment() !== 'new' && moment() !== 'asks' && moment() !== 'notes' ? 'warning' : 'default'
+      }
+      maxLines={props.small ? 3 : 2}
+    >
+      {title()}
+    </Text>
+  )
+  const Line = () => (
+    <Text testTag="current-line" role="small" tone="muted" maxLines={props.small ? 1 : 2} visible={!!line()}>
+      {line()}
+    </Text>
+  )
   return (
     <Row weight={1} gap={14} align="stretch">
       <Column weight={1} gap={4}>
-        <Text
-          testTag="current-title"
-          role={moment() === 'notes' ? 'heading' : 'title'}
-          size={moment() === 'notes' ? undefined : 20}
-          tone={
-            c().open?.stuck && moment() !== 'new' && moment() !== 'asks' && moment() !== 'notes' ? 'warning' : 'default'
+        <Show
+          when={buttons()}
+          fallback={
+            <>
+              <Title />
+              <Show when={props.small}>
+                <Column weight={1} />
+              </Show>
+              <Line />
+            </>
           }
-          maxLines={props.small ? 3 : 2}
         >
-          {title()}
-        </Text>
-        <Show when={props.small}>
-          <Column weight={1} />
+          {/* Large letters: first the buttons have their height, then the title, then the line. */}
+          <Column weight={1} gap={4}>
+            <Title />
+            <Column weight={1}>
+              <Line />
+            </Column>
+          </Column>
         </Show>
-        <Text testTag="current-line" role="small" tone="muted" maxLines={props.small ? 1 : 2} visible={!!line()}>
-          {line()}
-        </Text>
         <Show when={!props.small && moment() === 'drawing' && c().open}>
           {(round: Accessor<Round>) => (
             <Column weight={1} justify="end">
@@ -237,36 +259,35 @@ function Saying(props: {
             </Column>
           )}
         </Show>
-        <Show when={!props.small && moment() === 'notes'}>
-          <Column weight={1} justify="end">
-            <Row gap={8}>
-              <Show
-                when={c().agent}
-                fallback={
-                  <Button
-                    testTag="current-choose"
-                    kind="primary"
-                    onPress={() => void iii.nav.push('agent', { id: c().id })}
-                  >
-                    Choose an agent
-                  </Button>
-                }
-              >
+        <Show when={buttons()}>
+          <Row gap={8}>
+            <Show
+              when={c().agent}
+              fallback={
                 <Button
-                  testTag="current-send"
+                  testTag="current-choose"
                   kind="primary"
-                  enabled={iii.env.online}
-                  loading={busy()}
-                  onPress={() => void sendThem()}
+                  onPress={() => void iii.nav.push('agent', { id: c().id })}
                 >
-                  {`Send ${count(c().drafts, 'note')}`}
+                  Choose an agent
                 </Button>
-              </Show>
-              <Button testTag="current-open" onPress={() => open(c().id)}>
-                Open
+              }
+            >
+              <Button
+                testTag="current-send"
+                kind="primary"
+                a11yLabel={`Send ${count(c().drafts, 'note')}`}
+                enabled={iii.env.online}
+                loading={busy()}
+                onPress={() => void sendThem()}
+              >
+                {c().drafts === 1 ? 'Send it' : 'Send them'}
               </Button>
-            </Row>
-          </Column>
+            </Show>
+            <Button testTag="current-open" visible={!!c().agent} onPress={() => open(c().id)}>
+              Open
+            </Button>
+          </Row>
         </Show>
       </Column>
       <For each={picture()}>{(one) => <Shot testTag="current-shot" picture={one} radius={8} label={one.title} />}</For>

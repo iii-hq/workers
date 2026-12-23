@@ -31,7 +31,7 @@ import { batchOf, hand, openChat, send } from '../actions'
 import { useAnswer, useDrawing } from '../drawing'
 import { type Agents, type Choice, type Handed, newChats, openChats, readAgents, readAgreed } from '../model/agents'
 import type { Agent, Drawing } from '../model/api'
-import { agentName, count, screens, why } from '../model/words'
+import { agentName, count, screens, sendWords, why } from '../model/words'
 import { clock, FN, now, read } from '../store'
 import { isRoomy, isWide, ROW, Slow, Waiting } from '../ui'
 
@@ -92,10 +92,10 @@ export function AgentPage(props: { params: JsonObject }) {
             alignSelf="stretch"
             enabled={!!choice() && iii.env.online}
             loading={busy()}
-            a11yLabel={choice() ? `Hand it to ${choice()?.name}` : undefined}
+            a11yLabel={`Hand it to ${choice()?.name ?? 'another chat'}`}
             onPress={() => void give(choice() as Choice)}
           >
-            Hand it to another chat
+            Hand it over
           </Button>
         </Column>
       }
@@ -103,8 +103,14 @@ export function AgentPage(props: { params: JsonObject }) {
       <Show
         when={drawing()?.drafts.length}
         fallback={
-          <Button testTag="back" kind="primary" alignSelf="stretch" onPress={() => page.pop()}>
-            Back to the canvas
+          <Button
+            testTag="back"
+            kind="primary"
+            alignSelf="stretch"
+            a11yLabel="Back to the canvas"
+            onPress={() => page.pop()}
+          >
+            Back to canvas
           </Button>
         }
       >
@@ -116,9 +122,10 @@ export function AgentPage(props: { params: JsonObject }) {
             alignSelf="stretch"
             enabled={iii.env.online}
             loading={busy()}
+            a11yLabel={n() === 1 ? 'Send it the note' : `Send it the ${n()} notes`}
             onPress={() => void sendAll()}
           >
-            {n() === 1 ? 'Send it the note' : `Send it the ${n()} notes`}
+            {sendWords(n())}
           </Button>
         )}
       </Show>
