@@ -11,7 +11,7 @@ use iii_activity::{
     Authority, CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::commands::{self, Plan};
@@ -90,33 +90,45 @@ pub(crate) fn item(
 
 /// Stores an item of ours and tells whoever observes.
 pub async fn raise(ctx: &Ctx, record: AttentionRecord) -> Result<(), StoreError> {
-    let event = ctx.store.with_tx(|conn| {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM attention WHERE id = ?1)",
-            [&record.id],
-            |r| r.get(0),
-        )?;
-        if exists {
-            return Ok(None);
-        }
-        let rev = rows::next_rev(conn)?;
-        rows::attention_put(conn, &record, rev)?;
-        Ok(Some(AttentionEvent {
-            item_id: record.id.clone(),
-            op: "set".into(),
-            cp_rev: rev,
-            kind: record.kind.clone(),
-            severity: crate::ingest::enum_str(&record.severity),
-        }))
-    })?;
-    if let Some(event) = event {
-        ctx.send(vec![Emit {
-            function: ATTENTION,
-            payload: json!(event),
-        }])
-        .await;
-    }
+    let event = ctx.store.with_tx(|conn| raise_in(conn, &record))?;
+    tell(ctx, event).await;
     Ok(())
+}
+
+/// [`raise`] in the transaction of what the item is about; [`tell`] it after.
+pub(crate) fn raise_in(
+    conn: &Connection,
+    record: &AttentionRecord,
+) -> rusqlite::Result<Option<AttentionEvent>> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM attention WHERE id = ?1)",
+        [&record.id],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(None);
+    }
+    let rev = rows::next_rev(conn)?;
+    rows::attention_put(conn, record, rev)?;
+    Ok(Some(AttentionEvent {
+        item_id: record.id.clone(),
+        op: "set".into(),
+        cp_rev: rev,
+        kind: record.kind.clone(),
+        severity: crate::ingest::enum_str(&record.severity),
+    }))
+}
+
+/// Says what changed, once its transaction is over.
+pub(crate) async fn tell(ctx: &Ctx, events: impl IntoIterator<Item = AttentionEvent>) {
+    let emits = events.into_iter().map(|event| Emit {
+        function: ATTENTION,
+        payload: json!(event),
+    });
+    let emits: Vec<Emit> = emits.collect();
+    if !emits.is_empty() {
+        ctx.send(emits).await;
+    }
 }
 
 /// An open item of ours changed (a burst of messages in one thread): a new
@@ -677,36 +689,34 @@ pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id:
     let _ = raise(ctx, record).await;
 }
 
-fn close(
-    ctx: &Ctx,
+/// Closes an open item, in the transaction of what closes it; [`tell`] it after.
+pub(crate) fn close_in(
+    conn: &Connection,
     id: &str,
     by: &impl serde::Serialize,
     state: &str,
-) -> Result<Option<AttentionEvent>, StoreError> {
-    let now = now_ms();
-    ctx.store.with_tx(|conn| {
-        let rev = rows::next_rev(conn)?;
-        let changed = conn.execute(
-            "UPDATE attention SET state = ?2, resolved_at = ?3, resolved_by = ?4, cp_rev = ?5
-             WHERE id = ?1 AND state = 'open'",
-            params![id, state, now, json!(by).to_string(), rev],
-        )?;
-        if changed == 0 {
-            return Ok(None);
-        }
-        let (kind, severity): (String, String) = conn.query_row(
-            "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok(Some(AttentionEvent {
-            item_id: id.to_owned(),
-            op: "clear".into(),
-            cp_rev: rev,
-            kind,
-            severity,
-        }))
-    })
+) -> rusqlite::Result<Option<AttentionEvent>> {
+    let rev = rows::next_rev(conn)?;
+    let changed = conn.execute(
+        "UPDATE attention SET state = ?2, resolved_at = ?3, resolved_by = ?4, cp_rev = ?5
+         WHERE id = ?1 AND state = 'open'",
+        params![id, state, now_ms(), json!(by).to_string(), rev],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    let (kind, severity): (String, String) = conn.query_row(
+        "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Some(AttentionEvent {
+        item_id: id.to_owned(),
+        op: "clear".into(),
+        cp_rev: rev,
+        kind,
+        severity,
+    }))
 }
 
 pub(crate) fn is_open(ctx: &Ctx, id: &str) -> bool {
@@ -722,12 +732,8 @@ pub(crate) fn is_open(ctx: &Ctx, id: &str) -> bool {
 }
 
 pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &impl serde::Serialize, state: &str) {
-    if let Ok(Some(event)) = close(ctx, id, by, state) {
-        ctx.send(vec![Emit {
-            function: ATTENTION,
-            payload: json!(event),
-        }])
-        .await;
+    if let Ok(event) = ctx.store.with_tx(|conn| close_in(conn, id, by, state)) {
+        tell(ctx, event).await;
     }
 }
 
@@ -818,7 +824,9 @@ pub async fn respond_as(
         found.3,
     );
     if state != "open" {
-        return Err(remote("not_open", "This item is already closed."));
+        let why = crate::channels::destination::closed_by_disconnect(ctx, &request.item_id);
+        let why = why.unwrap_or_else(|| "This item is already closed.".into());
+        return Err(remote("not_open", why));
     }
     // A channel answers what it can be sent: approvals, questions and a
     // terminal agent's wait (channels::reply checks the item went there).

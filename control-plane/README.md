@@ -351,8 +351,13 @@ and WhatsApp: the chat of `/start` or of the first message; e-mail: the configur
 the installed app posts to). Disconnect (`channels::unpair`) forgets it at once, here and in the worker (one that is
 off hears of it when it is back), and it holds, also after a restart: no message, no `/start` and no worker's settings
 connect the channel again, nor ask the person anything (`awaits_connect` in `channels::list`). Only Connect
-(`channels::connect`) does: Slack and e-mail then say where their settings send, and Telegram and WhatsApp take the
-next message, as a new channel does. A Connect the worker does not answer leaves the channel disconnected.
+(`channels::connect`) does, and not even the person's Accept or Change: they answer `disconnected` until then. Slack and
+e-mail then say where their settings send, and Telegram and WhatsApp take the next message, as a new channel does. A
+Connect the worker does not answer leaves the channel disconnected.
+Disconnect also closes the requests to receive that wait there, in the same moment: they leave Needs you with
+`resolved_by.reason` `channel_disconnected`, never as refused, and do not come back with Connect; whoever wants to
+receive asks again. One the person had refused stays refused. The audit keeps what they did and who was waiting
+(`commands::list`: `channel.disconnect`, with `target.closed`).
 This machine keeps who receives, by name: a worker that lost it in a restart is told who it is (`sends_to`). When a
 channel gets its first one, an item goes to Needs you: "WhatsApp now sends what needs you to Bob (+5511999990002).",
 with "Got it" and "Disconnect".

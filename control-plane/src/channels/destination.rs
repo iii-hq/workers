@@ -2,7 +2,8 @@
 //! first `/start` or message connects a channel that sends nowhere; from then
 //! on only the person changes it, in the Console (D-81). Anybody else who asks
 //! becomes a request they accept or refuse, and until then nothing changes. A
-//! channel they disconnected takes nobody until they press Connect.
+//! channel they disconnected takes nobody until they press Connect: who waited
+//! for an answer waits no more, and not even they accept anybody before that.
 //! A worker says where it could send with `channels::pair`, and is told where
 //! it does send with `<c>::attention::connect`.
 
@@ -13,7 +14,7 @@ use iii_activity::channel::{
     ConnectRequest, ConnectResponse, DestinationRequest, DestinationResponse, PairRequest,
     PairResponse, PairSender, PairedBy, unknown_destination,
 };
-use iii_activity::{AttentionSeverity, AttentionSubject, Authority, now_ms};
+use iii_activity::{AttentionRecord, AttentionSeverity, AttentionSubject, Authority, now_ms};
 use iii_sdk::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -27,6 +28,7 @@ use super::{
 };
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
+use crate::types::AttentionEvent;
 
 /// The channels the person disconnected, and whether each one's worker knows it.
 const DISCONNECTED: &str = "channels_disconnected";
@@ -41,6 +43,10 @@ const REQUESTS: &str = "channel_requests";
 const MOST_WAITING: usize = 10;
 /// The most kept of one channel, the refused ones included.
 const MOST_REQUESTS: usize = 100;
+
+/// `resolved_by.reason` of a request the person's Disconnect closed: nobody
+/// answered it.
+const CLOSED_BY_DISCONNECT: &str = "channel_disconnected";
 
 const ONLY_YOU: &str = "Only you change where a channel sends, in the Console on this machine; \
 neither an agent, nor a channel, nor iii cloud can.";
@@ -187,18 +193,17 @@ enum Bound {
 }
 
 /// The one place that writes where a channel sends, and the items to look at
-/// again. `by_person` replaces who receives and connects a disconnected channel;
-/// nothing else does, and the mark is read in the transaction that writes: a
-/// Disconnect comes before all of this or after it.
+/// again. `by_person` replaces who receives; nothing else does. A channel they
+/// disconnected takes nobody, not even from them: only [`connect`] takes the
+/// mark off. It is read in the transaction that writes: a Disconnect comes
+/// before all of this or after it.
 fn write(
     c: &Connection,
     channel: &str,
     to: &PairSender,
     by_person: bool,
 ) -> rusqlite::Result<(Bound, Vec<String>)> {
-    if by_person {
-        write_kept(c, DISCONNECTED, |off: &mut Off| off.remove(channel))?;
-    } else if read_kept::<Off>(c, DISCONNECTED)?.contains_key(channel) {
+    if read_kept::<Off>(c, DISCONNECTED)?.contains_key(channel) {
         return Ok((Bound::Off, Vec::new()));
     }
     let before = read(c, channel)?.map(|before| before.sender_id);
@@ -305,26 +310,54 @@ fn not_connected(channel: &str) -> Error {
 /// when it is not connected, as soon as it is back ([`tell`]).
 pub(super) async fn unpair(ctx: &Ctx, request: ChannelRequest) -> Result<UnpairResponse, Error> {
     person_here(ctx).await?;
-    disconnect(ctx, &request.channel).await?;
+    disconnect(ctx, &request.channel, Some(&crate::authority::current())).await?;
     tell(ctx).await;
     Ok(UnpairResponse { unpaired: true })
 }
 
-/// The channel sends nowhere, and takes nobody until the person's Connect.
-async fn disconnect(ctx: &Ctx, channel: &str) -> Result<(), Error> {
-    let items = ctx
-        .store
-        .with_tx(|c| {
-            c.execute("DELETE FROM channel_bindings WHERE channel = ?1", [channel])?;
-            write_kept(c, DISCONNECTED, |off: &mut Off| {
-                off.insert(channel.to_owned(), false);
-            })?;
-            moved(c, channel)
-        })
-        .map_err(db)?;
+async fn disconnect(ctx: &Ctx, channel: &str, by: Option<&Authority>) -> Result<(), Error> {
+    let done = ctx.store.with_tx(|c| cut(c, channel, by));
+    let (items, closed) = done.map_err(db)?;
     look_again(ctx, items);
+    crate::attention::tell(ctx, closed).await;
     forget_who_receives(ctx, channel).await;
     Ok(())
+}
+
+/// The channel sends nowhere, and takes nobody until the person's Connect. Who
+/// waited for their answer waits no more, from the same moment, and nothing
+/// says that they refused them; those they did refuse stay refused. Their own
+/// Disconnect, `by` them, goes in the audit with what it closed.
+fn cut(
+    c: &Connection,
+    channel: &str,
+    by: Option<&Authority>,
+) -> rusqlite::Result<(Vec<String>, Vec<AttentionEvent>)> {
+    c.execute("DELETE FROM channel_bindings WHERE channel = ?1", [channel])?;
+    let already = write_kept(c, DISCONNECTED, |off: &mut Off| {
+        off.insert(channel.to_owned(), false).is_some()
+    })?;
+    let gone: Vec<Asked> = write_kept(c, REQUESTS, |all: &mut Vec<Asked>| {
+        let waits = |r: &Asked| r.channel == channel && !r.refused;
+        let (gone, stay) = std::mem::take(all).into_iter().partition(waits);
+        *all = stay;
+        gone
+    })?;
+    let why = json!({ "type": "system", "reason": CLOSED_BY_DISCONNECT });
+    let mut closed = Vec::new();
+    for request in &gone {
+        let id = format!("{REQUEST_PREFIX}{}", request.id);
+        closed.extend(crate::attention::close_in(c, &id, &why, "resolved")?);
+    }
+    if let Some(by) = by.filter(|_| !already) {
+        let gone = gone
+            .iter()
+            .map(|r| json!({ "who": r.who(), "sender_id": r.sender_id }));
+        let gone: Vec<Value> = gone.collect();
+        let target = json!({ "type": "channel", "id": channel, "closed": gone });
+        crate::commands::record_done(c, by, "channel.disconnect", &target, None)?;
+    }
+    Ok((moved(c, channel)?, closed))
 }
 
 /// Connect: a channel whose worker's configuration says where it sends says it
@@ -354,7 +387,7 @@ pub(super) async fn connect(
             return Err(error);
         }
         tracing::warn!(%channel, %error, "a channel's worker did not take the Connect");
-        disconnect(ctx, channel).await?;
+        disconnect(ctx, channel, None).await?;
         return Err(remote(
             "not_connected",
             format!(
@@ -397,16 +430,96 @@ pub struct ChangeRequest {
     pub to: String,
 }
 
-fn requested(ctx: &Ctx, id: &str) -> Result<Asked, Error> {
-    kept::<Vec<Asked>>(ctx, REQUESTS)?
-        .into_iter()
-        .find(|request| request.id == id)
-        .ok_or_else(|| {
-            remote(
-                "not_found",
-                "This request is gone. See who receives now in Channels.",
+/// Why there is no such request any more.
+fn gone(ctx: &Ctx, id: &str) -> Error {
+    let why = closed_by_disconnect(ctx, &format!("{REQUEST_PREFIX}{id}"));
+    remote(
+        "not_found",
+        why.unwrap_or_else(|| "This request is gone. See who receives now in Channels.".into()),
+    )
+}
+
+/// What whoever answers an item hears when it is a request that a Disconnect
+/// closed first.
+pub fn closed_by_disconnect(ctx: &Ctx, item_id: &str) -> Option<String> {
+    let label: Option<String> = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT json_extract(subject, '$.value') FROM attention
+                 WHERE id = ?1 AND state != 'open' AND json_extract(resolved_by, '$.reason') = ?2",
+                [item_id, CLOSED_BY_DISCONNECT],
+                |r| r.get(0),
             )
+            .optional()
         })
+        .ok()?;
+    label.map(|label| {
+        format!(
+            "You disconnected {label}, and that closed this request. \
+After Connect, whoever wants to receive asks again."
+        )
+    })
+}
+
+/// The person disconnected the channel, so it takes nobody.
+async fn only_connect(ctx: &Ctx, channel: &str) -> Error {
+    let label = find(ctx, channel).await.map(|f| f.manifest.label);
+    remote(
+        "disconnected",
+        format!(
+            "You disconnected {}, so nobody can receive there. Press Connect first.",
+            label.as_deref().unwrap_or(channel)
+        ),
+    )
+}
+
+/// What the person's Accept did: who receives now, the items to look at again
+/// and the one that closed.
+struct Accepted {
+    asked: Asked,
+    items: Vec<String>,
+    closed: Option<AttentionEvent>,
+}
+
+/// Why it did nothing.
+#[derive(Debug, PartialEq)]
+enum NotAccepted {
+    /// The person disconnected its channel, this one.
+    Off(String),
+    /// Answered already, or closed by a Disconnect.
+    Gone,
+}
+
+/// The person's yes. The request is read in the transaction that writes: a
+/// Disconnect comes before all of this, and it is gone, or after it, and the
+/// channel sends nowhere.
+fn take(
+    c: &Connection,
+    id: &str,
+    by: &Authority,
+) -> rusqlite::Result<Result<Accepted, NotAccepted>> {
+    let all: Vec<Asked> = read_kept(c, REQUESTS)?;
+    let Some(asked) = all.into_iter().find(|r| r.id == id) else {
+        return Ok(Err(NotAccepted::Gone));
+    };
+    let to = PairSender {
+        id: asked.sender_id.clone(),
+        label: asked.label.clone(),
+    };
+    let (bound, items) = write(c, &asked.channel, &to, true)?;
+    if bound == Bound::Off {
+        return Ok(Err(NotAccepted::Off(asked.channel)));
+    }
+    write_kept(c, REQUESTS, |all: &mut Vec<Asked>| {
+        all.retain(|r| r.id != id);
+    })?;
+    let closed = crate::attention::close_in(c, &format!("{REQUEST_PREFIX}{id}"), by, "resolved")?;
+    Ok(Ok(Accepted {
+        asked,
+        items,
+        closed,
+    }))
 }
 
 /// The person accepts: whoever received stops, receiving and deciding, now.
@@ -415,15 +528,20 @@ pub(super) async fn accept(
     request: ChangeRequestId,
 ) -> Result<ConnectedResponse, Error> {
     person_here(ctx).await?;
-    let asked = requested(ctx, &request.request_id)?;
-    let to = PairSender {
-        id: asked.sender_id,
-        label: asked.label,
+    let (id, by) = (&request.request_id, crate::authority::current());
+    let taken = ctx.store.with_tx(|c| take(c, id, &by)).map_err(db)?;
+    let Accepted {
+        asked,
+        items,
+        closed,
+    } = match taken {
+        Ok(accepted) => accepted,
+        Err(NotAccepted::Off(channel)) => return Err(only_connect(ctx, &channel).await),
+        Err(NotAccepted::Gone) => return Err(gone(ctx, id)),
     };
-    bind(ctx, &asked.channel, &to, true)?;
-    // Closed before what is no longer so, so that it says the person did it.
-    close(ctx, &asked.id, "resolved").await;
-    sends_now(ctx, &asked.channel, &to.id).await?;
+    look_again(ctx, items);
+    crate::attention::tell(ctx, closed).await;
+    sends_now(ctx, &asked.channel, &asked.sender_id).await?;
     change_kept(ctx, UNTOLD, |untold: &mut BTreeSet<String>| {
         untold.insert(asked.channel.clone());
     })?;
@@ -436,13 +554,19 @@ pub(super) async fn accept(
 /// The person refuses: nothing changes, and asking again tells them nothing.
 pub(super) async fn refuse(ctx: &Ctx, request: ChangeRequestId) -> Result<RefusedResponse, Error> {
     person_here(ctx).await?;
-    let asked = requested(ctx, &request.request_id)?;
-    change_kept(ctx, REQUESTS, |all: &mut Vec<Asked>| {
-        for request in all.iter_mut().filter(|r| r.id == asked.id) {
-            request.refused = true;
-        }
+    let id = &request.request_id;
+    let refused = change_kept(ctx, REQUESTS, |all: &mut Vec<Asked>| {
+        let Some(asked) = all.iter_mut().find(|r| r.id == *id) else {
+            return false;
+        };
+        asked.refused = true;
+        true
     })?;
-    close(ctx, &asked.id, "dismissed").await;
+    if !refused {
+        return Err(gone(ctx, id));
+    }
+    let (item, by) = (format!("{REQUEST_PREFIX}{id}"), crate::authority::current());
+    crate::attention::close_and_tell(ctx, &item, &by, "dismissed").await;
     Ok(RefusedResponse { refused: true })
 }
 
@@ -455,6 +579,9 @@ pub(super) async fn change(ctx: &Ctx, request: ChangeRequest) -> Result<Connecte
         return Err(not_connected(channel));
     };
     let _guard = ONE_AT_A_TIME.lock().await;
+    if awaits_connect(ctx, channel)? {
+        return Err(only_connect(ctx, channel).await);
+    }
     let to = request.to.trim();
     let place = match to.is_empty() {
         true => None,
@@ -472,7 +599,10 @@ pub(super) async fn change(ctx: &Ctx, request: ChangeRequest) -> Result<Connecte
             found.manifest.label
         )));
     };
-    bind(ctx, channel, &place, true)?;
+    // They may have disconnected it while its worker looked for the place.
+    if bind(ctx, channel, &place, true)? == Bound::Off {
+        return Err(only_connect(ctx, channel).await);
+    }
     sends_now(ctx, channel, &place.id).await?;
     Ok(ConnectedResponse {
         sends_to: of(ctx, channel)?.map(Destination::shown),
@@ -566,6 +696,12 @@ struct Asked {
     refused: bool,
 }
 
+impl Asked {
+    fn who(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.sender_id)
+    }
+}
+
 /// Somebody else who asked to receive, as the Console shows them.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ChangeRequestRow {
@@ -589,7 +725,7 @@ pub(super) fn requests_of(ctx: &Ctx, channel: &str) -> Result<Vec<ChangeRequestR
     Ok(requests
         .into_iter()
         .map(|request| ChangeRequestRow {
-            who: request.label.unwrap_or_else(|| request.sender_id.clone()),
+            who: request.who().to_owned(),
             id: request.id,
             sender_id: request.sender_id,
             asked_at: request.at,
@@ -630,26 +766,7 @@ async fn ask(
         by,
         refused: false,
     };
-    let new = change_kept(ctx, REQUESTS, |all: &mut Vec<Asked>| {
-        let mine = || all.iter().filter(|r| r.channel == asked.channel);
-        if mine().any(|r| r.sender_id == asked.sender_id) {
-            return false;
-        }
-        if mine().filter(|r| !r.refused).count() >= MOST_WAITING {
-            return false;
-        }
-        if mine().count() >= MOST_REQUESTS {
-            let refused = all.iter().position(|r| r.channel == channel && r.refused);
-            let Some(oldest) = refused else { return false };
-            all.remove(oldest);
-        }
-        all.push(asked.clone());
-        true
-    })?;
-    if !new {
-        return Ok(());
-    }
-    let who = asked.label.as_deref().unwrap_or(&asked.sender_id);
+    let who = asked.who();
     let mut item = crate::attention::item(
         format!("{REQUEST_PREFIX}{}", asked.id),
         None,
@@ -668,7 +785,42 @@ async fn ask(
         ],
     );
     item.subject = Some(about(label));
-    crate::attention::raise(ctx, item).await.map_err(db)
+    let told = ctx.store.with_tx(|c| keep(c, asked, &item)).map_err(db)?;
+    crate::attention::tell(ctx, told).await;
+    Ok(())
+}
+
+/// A new request, with its item. The channel may have been disconnected, or
+/// begun to send to them, since they were told no: then they ask for nothing.
+fn keep(
+    c: &Connection,
+    asked: Asked,
+    item: &AttentionRecord,
+) -> rusqlite::Result<Option<AttentionEvent>> {
+    if read(c, &asked.channel)?.is_none_or(|to| to.sender_id == asked.sender_id) {
+        return Ok(None);
+    }
+    let new = write_kept(c, REQUESTS, |all: &mut Vec<Asked>| {
+        let mine = || all.iter().filter(|r| r.channel == asked.channel);
+        if mine().any(|r| r.sender_id == asked.sender_id) {
+            return false;
+        }
+        if mine().filter(|r| !r.refused).count() >= MOST_WAITING {
+            return false;
+        }
+        if mine().count() >= MOST_REQUESTS {
+            let mut kept = all.iter();
+            let refused = kept.position(|r| r.channel == asked.channel && r.refused);
+            let Some(oldest) = refused else { return false };
+            all.remove(oldest);
+        }
+        all.push(asked);
+        true
+    })?;
+    match new {
+        true => crate::attention::raise_in(c, item),
+        false => Ok(None),
+    }
 }
 
 /// These requests ask for nothing any more.
@@ -688,12 +840,6 @@ async fn forget_requests(ctx: &Ctx, gone: impl Fn(&Asked) -> bool) -> Result<(),
         crate::attention::close_and_tell(ctx, &id, &itself, "resolved").await;
     }
     Ok(())
-}
-
-async fn close(ctx: &Ctx, request_id: &str, state: &str) {
-    let id = format!("{REQUEST_PREFIX}{request_id}");
-    let by = crate::authority::current();
-    crate::attention::close_and_tell(ctx, &id, &by, state).await;
 }
 
 // --- what Needs you says ------------------------------------------------------------------
@@ -794,9 +940,10 @@ mod tests {
     use crate::store::Store;
 
     /// Whoever writes where a channel sends reads the mark there and then: what
-    /// a caller read before may be from before the Disconnect.
+    /// a caller read before may be from before the Disconnect. Not even the
+    /// person's word connects it: only Connect does.
     #[test]
-    fn only_the_person_binds_a_disconnected_channel() {
+    fn nobody_is_bound_to_a_disconnected_channel() {
         let store = Store::open_in_memory().unwrap();
         let binds = |who: &str, by_person| {
             let to = PairSender {
@@ -815,13 +962,167 @@ mod tests {
         };
         mark(true).unwrap();
         assert_eq!(binds("eve", false), Bound::Off);
+        assert_eq!(binds("bob", true), Bound::Off, "nor the person's word");
         assert!(store.with_conn(|c| read(c, "slack")).unwrap().is_none());
         mark(false).unwrap();
         assert_eq!(binds("ada", false), Bound::New);
         assert_eq!(binds("eve", false), Bound::Elsewhere("ada".into()));
         mark(true).unwrap();
         assert_eq!(binds("ada", false), Bound::Off, "not even who received");
+        mark(false).unwrap();
         assert_eq!(binds("bob", true), Bound::New);
         assert_eq!(binds("bob", false), Bound::Same);
+    }
+
+    /// Telegram, which sends to ada while bob asks and eve was refused.
+    struct Telegram(Store);
+
+    impl Telegram {
+        fn new() -> Self {
+            let telegram = Self(Store::open_in_memory().unwrap());
+            telegram.binds("ada");
+            assert!(telegram.asks("bob") && telegram.asks("eve"));
+            telegram
+                .0
+                .with_tx(|c| {
+                    write_kept(c, REQUESTS, |all: &mut Vec<Asked>| all[1].refused = true)?;
+                    let you = Authority::local_user();
+                    crate::attention::close_in(c, &item_of("eve"), &you, "dismissed")
+                })
+                .unwrap();
+            telegram
+        }
+
+        fn binds(&self, who: &str) {
+            let to = PairSender {
+                id: who.into(),
+                label: None,
+            };
+            let bound = self.0.with_tx(|c| write(c, "telegram", &to, false));
+            assert_eq!(bound.unwrap().0, Bound::New);
+        }
+
+        /// The item it raised, if any: the last step of a `pair` that was told no.
+        fn asks(&self, who: &str) -> bool {
+            let asked = Asked {
+                id: who.into(),
+                channel: "telegram".into(),
+                sender_id: who.into(),
+                label: None,
+                at: 1,
+                by: PairedBy::Request,
+                refused: false,
+            };
+            let (title, warning) = (format!("{who} asks"), AttentionSeverity::Warning);
+            let mut item = crate::attention::item(
+                item_of(who),
+                None,
+                "action_required",
+                warning,
+                title,
+                String::new(),
+                vec![],
+            );
+            item.subject = Some(about("Telegram"));
+            let kept = self.0.with_tx(|c| keep(c, asked, &item));
+            kept.unwrap().is_some()
+        }
+
+        fn disconnect(&self) -> usize {
+            let you = Authority::local_user();
+            let cut = self.0.with_tx(|c| cut(c, "telegram", Some(&you)));
+            cut.unwrap().1.len()
+        }
+
+        fn connect(&self) {
+            let on = |off: &mut Off| off.remove("telegram");
+            let was = self.0.with_tx(|c| write_kept(c, DISCONNECTED, on));
+            assert!(was.unwrap().is_some());
+        }
+
+        fn accept(&self, who: &str) -> Result<(), NotAccepted> {
+            let you = Authority::local_user();
+            let taken = self.0.with_tx(|c| take(c, who, &you)).unwrap();
+            taken.map(|_| ())
+        }
+
+        fn sends_to(&self) -> Option<String> {
+            let to = self.0.with_conn(|c| read(c, "telegram")).unwrap();
+            to.map(|to| to.sender_id)
+        }
+
+        /// The state of the item of who asked, and why it closed.
+        fn item(&self, who: &str) -> (String, Option<String>) {
+            let read =
+                "SELECT state, json_extract(resolved_by, '$.reason') FROM attention WHERE id = ?1";
+            let row =
+                |c: &Connection| c.query_row(read, [item_of(who)], |r| Ok((r.get(0)?, r.get(1)?)));
+            self.0.with_conn(row).unwrap()
+        }
+
+        fn waiting(&self) -> Vec<String> {
+            let all = self.0.with_conn(|c| read_kept::<Vec<Asked>>(c, REQUESTS));
+            let waiting = all.unwrap().into_iter().filter(|r| !r.refused);
+            waiting.map(|r| r.id).collect()
+        }
+    }
+
+    fn item_of(who: &str) -> String {
+        format!("{REQUEST_PREFIX}{who}")
+    }
+
+    /// A Disconnect and an Accept of the same instant: each is one transaction,
+    /// so one is all before the other, and either way the channel ends off.
+    #[test]
+    fn whichever_comes_first_a_disconnect_and_an_accept_end_with_the_channel_off() {
+        let closed = ("resolved".to_owned(), Some(CLOSED_BY_DISCONNECT.to_owned()));
+        // The Disconnect first: the Accept finds nothing to accept.
+        let t = Telegram::new();
+        assert_eq!(t.disconnect(), 1, "bob's, and not the refused one");
+        assert_eq!(t.accept("bob"), Err(NotAccepted::Gone));
+        assert_eq!(t.item("bob"), closed);
+        assert_eq!((t.sends_to(), t.waiting()), (None, vec![]));
+        // One they had refused is still there, and is accepted only once they connect it.
+        assert_eq!(t.accept("eve"), Err(NotAccepted::Off("telegram".into())));
+        assert_eq!(t.item("eve"), ("dismissed".into(), None));
+        assert_eq!(t.sends_to(), None);
+        // Nor does an Accept that arrives after they connected it again bring bob back.
+        t.connect();
+        assert_eq!(t.accept("bob"), Err(NotAccepted::Gone));
+        assert_eq!(t.sends_to(), None);
+
+        // The Accept first: it sends to bob, and then nowhere.
+        let t = Telegram::new();
+        assert_eq!(t.accept("bob"), Ok(()));
+        assert_eq!(t.sends_to().as_deref(), Some("bob"));
+        assert_eq!(
+            t.item("bob"),
+            ("resolved".into(), None),
+            "the person did it"
+        );
+        assert_eq!(t.disconnect(), 0);
+        assert_eq!(t.item("bob"), ("resolved".into(), None));
+        assert_eq!(t.sends_to(), None);
+        assert_eq!(t.accept("bob"), Err(NotAccepted::Gone));
+    }
+
+    /// Somebody who was told no while a Disconnect came: it is no request.
+    #[test]
+    fn a_request_that_arrives_after_the_disconnect_is_nothing_to_accept() {
+        let t = Telegram::new();
+        t.disconnect();
+        assert!(!t.asks("kim"));
+        assert_eq!(t.waiting(), Vec::<String>::new());
+        t.connect();
+        assert!(
+            !t.asks("kim"),
+            "it takes the first who writes, as a new one"
+        );
+        t.binds("ada");
+        assert!(t.asks("kim"), "whoever wants to receive asks again");
+        assert_eq!(t.waiting(), ["kim"]);
+        // They were accepted meanwhile: there is nothing left to ask.
+        assert_eq!(t.accept("kim"), Ok(()));
+        assert!(!t.asks("kim"));
     }
 }

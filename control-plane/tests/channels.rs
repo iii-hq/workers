@@ -39,6 +39,8 @@ struct Channel {
     told: Vec<String>,
     /// It fails the person's Connect, after it said where it sends.
     deaf: bool,
+    /// It takes a second to find the place the person wrote.
+    slow: bool,
 }
 
 /// The `started_from_ref` of a conversation `who` has with the stand-in's bot.
@@ -85,10 +87,13 @@ async fn channel_worker(
         let mut seen = on_connect.lock().unwrap();
         seen.connected.push(request.connected);
         seen.told.extend(request.sends_to.clone());
-        let deaf = seen.deaf;
+        let (deaf, slow) = (seen.deaf, seen.slow && request.check);
         drop(seen);
         let (worker, address, channel) = (worker.clone(), config.clone(), name);
         async move {
+            if slow {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
             if let Some(to) = request.sends_to {
                 if to == "nowhere" {
                     return Err(unknown_destination("Nobody by that name here."));
@@ -1304,20 +1309,251 @@ async fn a_connect_the_worker_does_not_take_leaves_the_channel_disconnected() {
     );
 }
 
-/// Accepting somebody is the person's own word: it connects the channel too.
+/// What the person is asked about who receives.
+fn asked(told: &[Value]) -> Vec<&str> {
+    let ids = told.iter().map(|i| i["id"].as_str().unwrap());
+    ids.filter(|id| id.starts_with("control-plane:channel-request:"))
+        .collect()
+}
+
+/// D-81: a Disconnect closes who waited to receive there, and until the
+/// person's Connect nothing else brings the channel back: not their Accept, nor
+/// where they write it sends, nor who asks. The old requests do not come back
+/// with it. In each channel, by the way it has of asking.
 #[tokio::test]
-async fn accepting_who_asked_before_the_disconnect_connects_the_channel() {
+async fn a_disconnect_closes_who_waits_and_only_connect_brings_the_channel_back() {
+    let Some(w) = world().await else { return };
+    let (telegram, telegram_seen) = channel_worker(&w._engine, "telegram", "message", false).await;
+    let (whatsapp, whatsapp_seen) = channel_worker(&w._engine, "whatsapp", "message", false).await;
+    for channel in ["telegram", "whatsapp"] {
+        until(20, || async {
+            let listed = w.ask(&w.person, "list", json!({})).await.unwrap();
+            let rows = listed["channels"].as_array().unwrap();
+            let found = |r: &Value| r["channel"] == channel && r["found"] == true;
+            rows.iter().any(found).then_some(())
+        })
+        .await
+        .expect(channel);
+    }
+    let waits = || async {
+        let get = json!({});
+        let summary = call(&w.person, "control-plane::summary::get", get).await;
+        summary.unwrap()["machine"]["waiting_on_you"].clone()
+    };
+    for (channel, worker, seen, way) in [
+        // Their settings name another place; somebody sends `/start` or asks.
+        ("slack", &w.slack, &w.slack_seen, PairedBy::Config),
+        ("email", &w.email, &w.email_seen, PairedBy::Config),
+        ("telegram", &telegram, &telegram_seen, PairedBy::Request),
+        ("whatsapp", &whatsapp, &whatsapp_seen, PairedBy::Request),
+    ] {
+        let of = json!({ "channel": channel });
+        let respond = |id: &str, action: &str| {
+            let answer = json!({ "item_id": id, "action_id": action });
+            call(&w.person, "control-plane::attention::respond", answer)
+        };
+        assert!(
+            say_where(worker, channel, "ada", Some(way)).await,
+            "{channel}"
+        );
+        let start = Some(PairedBy::Request);
+        assert!(!say_where(worker, channel, "eve", start).await);
+        let eve = w.row(channel).await["change_requests"][0]["id"].clone();
+        let eve = json!({ "request_id": eve });
+        w.ask(&w.person, "refuse", eve.clone()).await.unwrap();
+        assert!(!say_where(worker, channel, "bob", Some(way)).await);
+        let bob = w.row(channel).await["change_requests"][0]["id"].clone();
+        let item = format!("control-plane:channel-request:{}", bob.as_str().unwrap());
+        let bob = json!({ "request_id": bob });
+        assert_eq!(asked(&w.told().await), [&item]);
+        let waited = waits().await.as_u64().unwrap();
+
+        w.ask(&w.person, "unpair", of.clone()).await.unwrap();
+        // It left Needs you with the answer, and nobody is said to have refused it.
+        assert_eq!(asked(&w.told().await), Vec::<&str>::new());
+        assert!(waits().await.as_u64().unwrap() < waited, "{channel}");
+        let get = json!({ "item_id": item });
+        let closed = call(&w.person, "control-plane::attention::get", get).await;
+        let closed = closed.unwrap();
+        assert_eq!(closed["state"], "resolved");
+        let by = json!({ "type": "system", "reason": "channel_disconnected" });
+        assert_eq!(closed["resolved_by"], by);
+
+        // Nothing but Connect: each says why, and nothing changes.
+        let why = format!("You disconnected {channel}, and that closed this request.");
+        for (code, answer) in [
+            ("not_found", w.ask(&w.person, "accept", bob.clone()).await),
+            ("not_found", w.ask(&w.person, "refuse", bob.clone()).await),
+            ("not_open", respond(&item, "accept").await),
+            ("not_open", respond(&item, "refuse").await),
+        ] {
+            let error = answer.unwrap_err().to_string();
+            assert!(error.contains(code) && error.contains(&why), "{error}");
+        }
+        let to = json!({ "channel": channel, "to": "kim" });
+        for (function, request) in [("accept", eve.clone()), ("change", to)] {
+            let error = w.ask(&w.person, function, request).await.unwrap_err();
+            let error = error.to_string();
+            let why = format!(
+                "You disconnected {channel}, so nobody can receive there. Press Connect first."
+            );
+            assert!(
+                error.contains("(disconnected)") && error.contains(&why),
+                "{function}: {error}"
+            );
+        }
+        assert!(
+            seen.lock().unwrap().told.is_empty(),
+            "its worker was asked nothing"
+        );
+        for by in ["message", "request", "config"] {
+            let request = json!({ "channel": channel, "by": by, "sender": { "id": "bob" } });
+            let answer = w.ask(worker, "pair", request).await.unwrap();
+            assert_eq!(answer, json!({ "paired": false }), "{by}");
+        }
+        let still = w.row(channel).await;
+        assert!(still["sends_to"].is_null(), "{still}");
+        assert_eq!(still["awaits_connect"], true);
+        let requests = still["change_requests"].as_array().unwrap();
+        let requests: Vec<_> = requests
+            .iter()
+            .map(|r| (&r["sender_id"], &r["state"]))
+            .collect();
+        assert_eq!(requests, [(&json!("eve"), &json!("refused"))]);
+        assert_eq!(asked(&w.told().await), Vec::<&str>::new());
+
+        // What the person did, and what closed with it, once.
+        w.ask(&w.person, "unpair", of.clone()).await.unwrap();
+        let kept = json!({ "origin": "local" });
+        let kept = call(&w.person, "control-plane::commands::list", kept)
+            .await
+            .unwrap();
+        let kept: Vec<_> = kept["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["target"]["id"] == channel)
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["action"], "channel.disconnect");
+        assert_eq!(kept[0]["authority"]["actor"]["type"], "user");
+        let closed = json!([{ "who": "@bob", "sender_id": "bob" }]);
+        assert_eq!(kept[0]["target"]["closed"], closed);
+
+        // Connect: bob is not there, until he asks again.
+        w.ask(&w.person, "connect", of).await.unwrap();
+        let back = w.row(channel).await;
+        assert_eq!(back["awaits_connect"], false);
+        assert_eq!(
+            back["change_requests"].as_array().unwrap().len(),
+            1,
+            "{back}"
+        );
+        assert_eq!(asked(&w.told().await), Vec::<&str>::new());
+        if channel != "email" {
+            // The e-mail's settings said where, at Connect; the others take who writes.
+            assert!(say_where(worker, channel, "ada", Some(PairedBy::Message)).await);
+        }
+        assert!(!say_where(worker, channel, "bob", start).await);
+        let again = w.row(channel).await["change_requests"][0]["id"].clone();
+        let accept = json!({ "request_id": again });
+        w.ask(&w.person, "accept", accept).await.unwrap();
+        assert_eq!(w.row(channel).await["sends_to"]["label"], "@bob");
+        assert_eq!(asked(&w.told().await), Vec::<&str>::new());
+    }
+}
+
+/// D-81: whatever comes at the instant of a Disconnect, before it or after it,
+/// the channel ends disconnected, with nothing left to accept.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_that_meets_a_disconnect_leaves_the_channel_connected() {
+    let Some(w) = world().await else { return };
+    let slack = json!({ "channel": "slack" });
+    let (mut before, mut after) = (0, 0);
+    for round in 0..36 {
+        if round > 0 {
+            w.ask(&w.person, "connect", slack.clone()).await.unwrap();
+        }
+        assert!(say_where(&w.slack, "slack", "ada", Some(PairedBy::Message)).await);
+        let start = Some(PairedBy::Request);
+        assert!(!say_where(&w.slack, "slack", "bob", start).await);
+        let bob = w.row("slack").await["change_requests"][0]["id"].clone();
+        // Now one starts a little ahead, now the other.
+        let nap = std::time::Duration::from_micros(400 * (round / 6));
+        let (first, second) = match round / 3 % 2 {
+            0 => (nap, Default::default()),
+            _ => (Default::default(), nap),
+        };
+        let disconnect = async {
+            tokio::time::sleep(first).await;
+            w.ask(&w.person, "unpair", slack.clone()).await
+        };
+        let meets = async {
+            tokio::time::sleep(second).await;
+            match round % 3 {
+                0 => {
+                    w.ask(&w.person, "accept", json!({ "request_id": bob }))
+                        .await
+                }
+                1 => {
+                    let to = json!({ "channel": "slack", "to": "eve" });
+                    w.ask(&w.person, "change", to).await
+                }
+                _ => {
+                    let kim = json!({ "id": "kim" });
+                    let request = json!({ "channel": "slack", "by": "request", "sender": kim });
+                    w.ask(&w.slack, "pair", request).await
+                }
+            }
+        };
+        let (off, met) = tokio::join!(disconnect, meets);
+        off.unwrap();
+        match (round % 3, met) {
+            (2, met) => assert_eq!(met.unwrap()["paired"], false),
+            (_, Ok(_)) => before += 1,
+            (_, Err(error)) => {
+                let error = error.to_string();
+                assert!(error.contains("You disconnected slack"), "{error}");
+                after += 1;
+            }
+        }
+        let row = w.row("slack").await;
+        assert!(row["sends_to"].is_null(), "round {round}: {row}");
+        assert_eq!(row["awaits_connect"], true, "round {round}");
+        assert_eq!(row["change_requests"], json!([]), "round {round}");
+        assert_eq!(asked(&w.told().await), Vec::<&str>::new(), "round {round}");
+        assert_eq!(w.slack_seen.lock().unwrap().connected.last(), Some(&false));
+    }
+    println!("{before} before the Disconnect, {after} after it");
+}
+
+/// D-81: the person disconnects the channel while its worker still looks for
+/// the place they wrote: the channel stays off, and the worker hears it last.
+#[tokio::test]
+async fn a_place_found_after_the_disconnect_is_not_where_it_sends() {
     let Some(w) = world().await else { return };
     w.pair("slack", "ada").await;
-    assert!(!say_where(&w.slack, "slack", "bob", Some(PairedBy::Request)).await);
-    let slack = json!({ "channel": "slack" });
-    w.ask(&w.person, "unpair", slack).await.unwrap();
-    let asked = w.row("slack").await["change_requests"][0]["id"].clone();
-    let accept = json!({ "request_id": asked });
-    let accepted = w.ask(&w.person, "accept", accept).await.unwrap();
-    assert_eq!(accepted["sends_to"]["label"], "@bob");
-    assert_eq!(w.row("slack").await["awaits_connect"], false);
-    assert_eq!(w.slack_seen.lock().unwrap().connected, [false, true]);
+    w.slack_seen.lock().unwrap().slow = true;
+    let to = json!({ "channel": "slack", "to": "eve" });
+    let change = w.ask(&w.person, "change", to);
+    let disconnect = async {
+        until(10, || async {
+            let looks = w.slack_seen.lock().unwrap().told == ["eve"];
+            looks.then_some(())
+        })
+        .await
+        .expect("its worker looks for the place");
+        w.ask(&w.person, "unpair", json!({ "channel": "slack" }))
+            .await
+    };
+    let (change, off) = tokio::join!(change, disconnect);
+    off.unwrap();
+    let error = change.unwrap_err().to_string();
+    assert!(error.contains("Press Connect first."), "{error}");
+    let row = w.row("slack").await;
+    assert!(row["sends_to"].is_null(), "{row}");
+    assert_eq!(row["awaits_connect"], true);
+    assert_eq!(w.slack_seen.lock().unwrap().connected, [true, false]);
 }
 
 #[tokio::test]
