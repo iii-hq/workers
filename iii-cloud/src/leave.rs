@@ -371,6 +371,27 @@ async fn sends_as_pressed(ctx: &Ctx, h: &Handoff, chat: &str, arguments: &Value)
         && wrote_nothing(ctx, h, chat).await == Some(true)
 }
 
+/// The person answered a question of the agent only with options it offered: nothing in it is their own
+/// words. A question they skipped, or let the agent decide, is not an answer of these.
+fn only_options(ask: &Value) -> bool {
+    let picked = |answer: &Value| {
+        let other = answer["other"].as_str().unwrap_or_default();
+        let choices = answer["choices"].as_array().is_some_and(|c| !c.is_empty());
+        other.trim().is_empty() && (answer["choice"].is_string() || choices)
+    };
+    let answers = ask["answers"].as_array();
+    answers.is_some_and(|all| !all.is_empty() && all.iter().all(picked))
+}
+
+/// Whether the message is the answer to this question, as the harness delivered it: by the key that only
+/// its own sends have. Who waits in the queue can be written over, and then it is what somebody wrote.
+fn brings(entry: &Value, ask: &Value) -> bool {
+    let id = |field: &str| ask[field].as_str().unwrap_or_default();
+    let key = iii_activity::answer_entry_id(id("session_id"), id("question_id"));
+    let as_it_was = ask["answer_text"].as_str().map(str::trim);
+    entry["entry_id"] == key && as_it_was == Some(first_text(&entry["message"]).trim())
+}
+
 /// Whether the person wrote nothing in the chat since they pressed: no message there or on its way,
 /// no answer in their own words, and the draft sent as the page left it. None: it can't be told.
 async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
@@ -385,7 +406,12 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     let draft = h.leave.draft.as_deref().map(str::trim);
     let is_draft =
         |entry: &Value| draft.is_some_and(|draft| first_text(&entry["message"]).trim() == draft);
-    let theirs = |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry);
+    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
+    let asks = asks["entries"].as_array()?;
+    let chosen: Vec<&Value> = asks.iter().filter(|ask| only_options(ask)).collect();
+    let is_chosen = |entry: &Value| chosen.iter().any(|ask| brings(entry, ask));
+    let theirs =
+        |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry) && !is_chosen(entry);
 
     let tail = read(
         "session::messages-tail",
@@ -410,8 +436,7 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
         .flatten()
         .any(theirs);
 
-    let asks = read("harness::ask::list", json!({ "limit": 50 })).await?;
-    let answered = asks["entries"].as_array()?.iter().any(|entry| {
+    let answered = asks.iter().any(|entry| {
         let answers = entry["answers"].as_array().into_iter().flatten();
         let own = |answer: &Value| {
             answer["other"]

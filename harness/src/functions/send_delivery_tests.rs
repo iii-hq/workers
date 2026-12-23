@@ -491,6 +491,12 @@ async fn only_what_the_harness_writes_has_its_mark() {
             .unwrap();
         assert_eq!(marked(key), notice, "{key}");
     }
+    // Who reads the chat knows an answer by the id of its entry.
+    stack.reset("s é", TurnStatus::Completed).await;
+    let answer = request("s é", "Builds: Isolate", Some("ask:s é/q/1"), None);
+    handle_ask(&stack.deps, answer).await.unwrap();
+    let id = stack.data.lock().unwrap().messages["s é"].last().unwrap()["entry_id"].clone();
+    assert_eq!(id, iii_activity::answer_entry_id("s é", "q/1"));
 
     stack.reset("forged", TurnStatus::Completed).await;
     let mark = json!({ "skill_update": true, "notification": true });

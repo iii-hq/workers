@@ -264,7 +264,9 @@ with what is wrong and how to write it. These always ask:
 - sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
   to a pull request. The fix goes on changing its copy, and what it sends waits for them. What the harness writes in
   the chat by itself (its skills changed, an event) is not the person's: the origin the harness gives the entry says
-  so, never the text;
+  so, never the text. An answer made only of options that the agent offered is not their words either, from whichever
+  place they picked it: the harness delivers it under a key of its own and keeps what was picked. One with words of
+  their own, a question skipped and a card dismissed are;
 - "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).

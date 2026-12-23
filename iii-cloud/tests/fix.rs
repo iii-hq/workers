@@ -5004,6 +5004,75 @@ async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) 
     );
 }
 
+of_both_buttons!(an_option_the_person_picked_is_no_word_of_theirs);
+
+/// D-128: the harness brings the answer of a question to the chat as a message of the person. An option
+/// that the agent offered is not their own words; whatever they wrote is.
+async fn an_option_the_person_picked_is_no_word_of_theirs(button: AskedFrom) {
+    let w = fix_from(button).await;
+    let picked = "Branch: Replace the remote commits";
+    // Every channel answers through the harness, which keeps the answer and delivers it.
+    let answered = |answers: Value, text: &str| {
+        w.agent.lock().unwrap().asks = vec![json!({
+            "session_id": "chat-1", "question_id": "fc_1", "asked_at": now_ms() + 1, "state": "answered",
+            "answers": answers, "answer_text": text, "by": { "channel": "control-plane" },
+        })];
+        entry(
+            &iii_activity::answer_entry_id("chat-1", "fc_1"),
+            text,
+            json!(null),
+        )
+    };
+    let option = json!({ "header": "Branch", "choice": "Replace the remote commits" });
+    for one in [
+        option.clone(),
+        json!({ "header": "Branch", "choices": ["Replace the remote commits"], "other": " " }),
+    ] {
+        let message = answered(json!([one]), picked);
+        assert!(w.may_send_after(message).await, "{one}");
+    }
+
+    // Not one of the options, or not the whole answer.
+    for (more, text) in [
+        (
+            json!({ "header": "How", "skipped": true }),
+            "How: (skipped)",
+        ),
+        (json!({ "header": "How" }), "How: "),
+    ] {
+        let message = answered(json!([option, more]), &format!("{picked}\n{text}"));
+        assert!(!w.may_send_after(message).await, "{more}");
+    }
+    let dismissed = answered(
+        json!(null),
+        "I dismissed your question card without answering it:",
+    );
+    assert!(!w.may_send_after(dismissed).await);
+    for own in [
+        json!([{ "header": "Branch", "other": "Replace them, but open no PR" }]),
+        json!([{ "header": "Branch", "choices": ["Replace the remote commits"], "other": "open no PR" }]),
+        json!([option, { "header": "How", "other": "open no PR" }]),
+    ] {
+        answered(own.clone(), picked);
+        assert!(!w.may_send().await, "{own}");
+    }
+
+    // The same words with no key of the harness, the answer of another question, and an answer that
+    // somebody wrote over while it waited in the queue.
+    let message = answered(json!([option]), picked);
+    let as_if = |id: &str, text: &str| entry(id, text, json!(null));
+    for other in [
+        as_if("e_q_1", picked),
+        as_if("e_idem_5f0c", picked),
+        as_if(&iii_activity::answer_entry_id("chat-1", "fc_2"), picked),
+        as_if(&iii_activity::answer_entry_id("chat-2", "fc_1"), picked),
+        as_if(message["entry_id"].as_str().unwrap(), "Branch: open no PR"),
+    ] {
+        assert!(!w.may_send_after(other.clone()).await, "{other}");
+    }
+    assert!(w.may_send_after(message).await);
+}
+
 of_both_buttons!(a_sending_that_cannot_be_read_is_told_so);
 
 /// The agent copied the brief's `push` whole, as an argument of its own: the call can only fail, and the
