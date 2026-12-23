@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iii_cloud::error::CloudError;
+use iii_cloud::follow::{follow_logs, follow_stream};
 use iii_cloud::secret::provide;
 use iii_cloud::types::*;
+use iii_cloud::values::{save, skip, values};
 use serde_json::{Value, json};
 use support::repo::{ENV, TEAM, git};
 use support::{Fake, Harness, harness};
@@ -465,4 +467,376 @@ async fn what_iii_cloud_refuses_is_said_without_the_value_or_the_account() {
     // One request all along, and the value nowhere.
     assert_eq!(w.requests().len(), 1);
     assert!(!w.kept().contains(VALUE));
+}
+
+// ── The values of an environment that isn't in use ──────────────────────────────────────────────
+
+fn row(name: &str, kind: &str, status: &str, by: &[&str], updated_at: Option<&str>) -> Value {
+    json!({"name": name, "type": kind, "status": status, "value": null, "required_by": by, "updated_at": updated_at})
+}
+
+async fn variables(w: &World, env: &str, rows: Vec<Value>) {
+    let route = format!("{}/variables", env_route(env));
+    get(&w.server, &route, 200, json!({"variables": rows})).await;
+}
+
+fn of(env: &str) -> ValuesRequest {
+    ValuesRequest {
+        environment_id: Some(env.into()),
+        ..Default::default()
+    }
+}
+
+fn told(v: &Values) -> Vec<(&str, Need, InCloud)> {
+    v.items
+        .iter()
+        .map(|i| (i.name.as_str(), i.need, i.in_cloud))
+        .collect()
+}
+
+/// `courier`'s variables, in production and in test.
+async fn courier(w: &World) {
+    let at = Some("2026-12-20T00:00:00Z");
+    variables(
+        w,
+        PROD,
+        vec![
+            row("STRIPE_KEY", "secret", "missing", &["courier"], None),
+            row("NEW_KEY", "secret", "missing", &["courier"], None),
+            row("CITY", "variable", "set", &["courier"], None),
+            row("NOTE", "variable", "empty_default", &["courier"], None),
+            row("UNREAD", "secret", "set", &[], at),
+            row("PUBLIC_URL", "builtin", "set", &["courier"], None),
+            row("IIICLOUD_URL", "variable", "set", &["courier"], None),
+        ],
+    )
+    .await;
+    variables(
+        w,
+        TEST,
+        vec![row("STRIPE_KEY", "secret", "set", &["courier"], at)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_values_of_a_project_with_no_folder_here_are_the_ones_iii_cloud_names() {
+    let w = world().await;
+    courier(&w).await;
+    let before = w.in_use();
+    let v = values(&w.h.ctx, of(PROD)).await.unwrap();
+    assert_eq!(
+        (
+            v.environment_id.as_str(),
+            v.environment.as_str(),
+            v.names_from_cloud
+        ),
+        (PROD, "production", true)
+    );
+    assert_eq!((v.cloud, v.save), (CloudRead::Read, SaveAllowed::Ok));
+    assert_eq!(
+        told(&v),
+        [
+            ("CITY", Need::HasDefault, InCloud::Set),
+            ("NEW_KEY", Need::Required, InCloud::Unset),
+            ("NOTE", Need::Optional, InCloud::Unset),
+            ("STRIPE_KEY", Need::Required, InCloud::Unset),
+        ]
+    );
+    assert_eq!(v.items[3].containers, ["courier"]);
+    // The other environment of its project has it, and iii cloud can copy it.
+    let copy = Suggestion::Copy {
+        environment_id: TEST.into(),
+        environment: "test".into(),
+        preselect: false,
+    };
+    assert_eq!(v.items[3].suggestions, [copy]);
+    assert!(v.items.iter().all(|i| i.here == Here::NotNeeded));
+    assert_eq!(w.in_use(), before);
+}
+
+#[tokio::test]
+async fn with_a_folder_the_file_names_them_and_iii_cloud_adds_what_another_branch_reads() {
+    let w = world().await;
+    courier(&w).await;
+    w.used(TEST, WorkspaceMode::Worktree);
+    let v = values(&w.h.ctx, of(PROD)).await.unwrap();
+    assert_eq!(
+        (v.names_from_cloud, v.read_from),
+        (false, ValuesFrom::Checkout)
+    );
+    let names: Vec<&str> = v.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["STRIPE_KEY", "CITY", "NEW_KEY", "NOTE"]);
+    assert!(v.items[0].line.is_some());
+    assert!(
+        !serde_json::to_string(&v)
+            .unwrap()
+            .contains("the-persons-own")
+    );
+    // The folder is on a branch without the file.
+    std::fs::remove_file(w.folder.join("worker-compose.yaml")).unwrap();
+    let v = values(&w.h.ctx, of(PROD)).await.unwrap();
+    assert_eq!((v.names_from_cloud, v.items.len()), (true, 4));
+    // A hand-off and an environment that aren't of each other.
+    let both = ValuesRequest {
+        handoff_id: Some("h1".into()),
+        ..of(PROD)
+    };
+    assert_eq!(
+        values(&w.h.ctx, both).await.unwrap_err().code,
+        "INVALID_REQUEST"
+    );
+}
+
+#[tokio::test]
+async fn values_are_saved_in_the_environment_they_name() {
+    let w = world().await;
+    let before = w.in_use();
+    let copy = format!("/api/v1{}/variables/copy", env_route(PROD));
+    Mock::given(method("POST"))
+        .and(path(copy))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"copied": ["COPIED"], "skipped": []})),
+        )
+        .mount(&w.server)
+        .await;
+    let items = json!([
+        {"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE},
+        {"name": "COPIED", "from": "copy", "environment_id": TEST},
+        {"name": "FROM_FILE", "from": "env_file", "type": "secret", "file": ".env"},
+        {"name": "ADDRESS", "from": "env_url"}
+    ]);
+    let request = |items: &Value| {
+        serde_json::from_value(json!({"environment_id": PROD, "items": items})).unwrap()
+    };
+    let out = save(&w.h.ctx, request(&items)).await.unwrap();
+    let codes: Vec<_> = out
+        .results
+        .iter()
+        .map(|r| (r.name.as_str(), r.error.as_ref().map(|e| e.code.as_str())))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("STRIPE_KEY", None),
+            ("COPIED", None),
+            ("FROM_FILE", Some("NO_FOLDER")),
+            ("ADDRESS", None)
+        ]
+    );
+    let mut written = w.writes();
+    written.sort();
+    assert_eq!(
+        written,
+        [
+            ("ADDRESS".into(), "https://courier.example.app".into()),
+            ("STRIPE_KEY".to_string(), VALUE.to_string())
+        ]
+    );
+    assert_eq!(w.in_use(), before);
+    // Only from an environment of that project: the one in use is of another.
+    let foreign = json!([{"name": "COPIED", "from": "copy", "environment_id": ENV}]);
+    assert_eq!(
+        save(&w.h.ctx, request(&foreign)).await.unwrap_err().code,
+        "INVALID_REQUEST"
+    );
+    // With a folder, its file is read; what the person develops with isn't written over.
+    w.used(TEST, WorkspaceMode::Checkout);
+    let items = json!([
+        {"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE},
+        {"name": "OTHER", "from": "env_file", "type": "secret", "file": ".env"}
+    ]);
+    let out = save(&w.h.ctx, request(&items)).await.unwrap();
+    assert!(out.results[0].ok);
+    assert_eq!(
+        out.results[1].error.as_ref().unwrap().code,
+        "FILE_CHANGED",
+        "`.env` was read, and hasn't got it"
+    );
+    assert_eq!(read(&w.folder), "STRIPE_KEY=the-persons-own\n");
+    // And nothing about the account.
+    w.refuses(402, "PLAN_LIMIT_REACHED", "Upgrade your plan.");
+    let out = save(&w.h.ctx, request(&items)).await.unwrap();
+    assert_eq!(
+        out.results[0].error.as_ref().unwrap().message,
+        "Ask an owner of the team."
+    );
+    assert!(!w.kept().contains(VALUE));
+}
+
+/// Its role is read in its own team, and what it is now from iii cloud.
+#[tokio::test]
+async fn an_environment_that_became_production_takes_an_owner() {
+    let w = world().await;
+    let mut conn = w.h.ctx.store.read(|s| s.connection.clone()).unwrap();
+    conn.teams = vec![
+        role(TEAM, "Acme", "owner"),
+        role(OTHER_TEAM, "Studio", "developer"),
+    ];
+    w.h.ctx.set_connection(conn);
+    courier(&w).await;
+    assert_eq!(
+        values(&w.h.ctx, of(PROD)).await.unwrap().save,
+        SaveAllowed::Role
+    );
+    assert_eq!(
+        values(&w.h.ctx, of(TEST)).await.unwrap().save,
+        SaveAllowed::Ok
+    );
+    let items = json!([{"name": "STRIPE_KEY", "from": "typed", "type": "secret", "value": VALUE}]);
+    let request = serde_json::from_value(json!({"environment_id": PROD, "items": items})).unwrap();
+    assert_eq!(
+        save(&w.h.ctx, request).await.unwrap_err().code,
+        "ROLE_REQUIRED"
+    );
+    assert!(w.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_name_is_skipped_in_the_environment_it_names() {
+    let w = world().await;
+    courier(&w).await;
+    let before = w.in_use();
+    let request = |on: bool| ValuesSkip {
+        environment_id: PROD.into(),
+        names: vec!["NOTE".into()],
+        skip: on,
+    };
+    let out = skip(&w.h.ctx, request(true)).await.unwrap();
+    assert_eq!(
+        (out.environment_id.as_str(), out.names),
+        (PROD, vec!["NOTE".to_string()])
+    );
+    let skipped = |v: &Values| {
+        v.items
+            .iter()
+            .filter(|i| i.skipped)
+            .map(|i| i.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        skipped(&values(&w.h.ctx, of(PROD)).await.unwrap()),
+        ["NOTE"]
+    );
+    assert_eq!(
+        skipped(&values(&w.h.ctx, of(TEST)).await.unwrap()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        skip(&w.h.ctx, request(false)).await.unwrap().names,
+        Vec::<String>::new()
+    );
+    assert_eq!(w.in_use(), before);
+}
+
+// ── Streams, and what the screens may use ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_stream_is_followed_in_the_team_the_environment_is_of() {
+    let w = world().await;
+    let stream = |body: &str| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(body)
+    };
+    for (rest, body) in [
+        (
+            "logs/tail",
+            "id: 1\nevent: line\ndata: {\"type\":\"line\",\"line\":{\"message\":\"hi\"}}\n\nid: 2\nevent: end\ndata: {\"type\":\"end\"}\n\n",
+        ),
+        (
+            "events",
+            "id: 1\nevent: deployment\ndata: {\"type\":\"deployment\",\"number\":57}\n\nid: 2\nevent: ping\ndata: {\"type\":\"ping\"}\n\n",
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{}/{rest}", env_route(PROD))))
+            .respond_with(stream(body))
+            .up_to_n_times(1)
+            .mount(&w.server)
+            .await;
+    }
+    let before = w.in_use();
+    let logs = LogsFollowRequest {
+        environment_id: PROD.into(),
+        worker: None,
+        follow_id: Some("logs".into()),
+    };
+    follow_logs(&w.h.ctx, logs).await.unwrap();
+    let events = StreamFollowRequest {
+        kind: serde_json::from_value(json!("environment")).unwrap(),
+        environment_id: PROD.into(),
+        deployment_id: None,
+        follow_id: Some("events".into()),
+    };
+    follow_stream(&w.h.ctx, events).await.unwrap();
+    let of = |id: &str| {
+        let pushed = w.h.fake.pushed.lock().unwrap();
+        let mine = pushed.iter().filter(|(_, p)| p["follow_id"] == id);
+        mine.map(|(_, p)| p.clone()).collect::<Vec<_>>()
+    };
+    let ended = |id: &str| of(id).iter().any(|p| p["type"] == "end");
+    for _ in 0..300 {
+        if ended("logs") && ended("events") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (logs, events) = (of("logs"), of("events"));
+    assert_eq!(
+        (logs[0]["line"]["message"].as_str(), logs.len()),
+        (Some("hi"), 2)
+    );
+    assert_eq!(
+        (
+            events[0]["kind"].as_str(),
+            events[0]["event"]["number"].as_u64()
+        ),
+        (Some("environment"), Some(57))
+    );
+    assert_eq!(events.len(), 2, "a ping is not passed on: {events:?}");
+    // The second connection of the events found the route gone.
+    assert_eq!(events[1]["reason"], "not_found");
+    assert_eq!(w.in_use(), before);
+    // An environment nobody of the person's teams has: the stream says so, as before.
+    let gone = "88888888-8888-4888-8888-888888888888";
+    let request = StreamFollowRequest {
+        kind: StreamKind::Environment,
+        environment_id: gone.into(),
+        deployment_id: None,
+        follow_id: Some("gone".into()),
+    };
+    follow_stream(&w.h.ctx, request).await.unwrap();
+    for _ in 0..300 {
+        if ended("gone") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(of("gone")[0]["reason"], "not_found");
+}
+
+#[tokio::test]
+async fn status_says_which_functions_a_screen_may_use() {
+    let w = world().await;
+    let status = iii_cloud::status::status(&w.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    for id in [
+        "secret::provide",
+        "logs::said",
+        "stream::follow",
+        "promote",
+        "clone",
+        "status",
+    ] {
+        assert!(status.can.contains(&format!("iii-cloud::{id}")), "{id}");
+    }
+    assert!(
+        !status.can.iter().any(|id| id.contains("::on-")),
+        "{:?}",
+        status.can
+    );
+    let ids = iii_cloud::functions::catalog().len();
+    assert_eq!(status.can.len(), ids - 3);
 }

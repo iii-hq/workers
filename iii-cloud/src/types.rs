@@ -2192,6 +2192,9 @@ pub struct Status {
     /// the environment's file changed since. Null: the environment's file.
     #[serde(default)]
     pub work_file: Option<String>,
+    /// The functions of this worker a screen may use, by id: one that isn't here has no button.
+    #[serde(default)]
+    pub can: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2346,6 +2349,9 @@ pub struct ValuesRequest {
     /// The hand-off whose environment this reads; default the selected one.
     #[serde(default)]
     pub handoff_id: Option<String>,
+    /// The environment to read, whichever is in use; what is in use stays. Default: the one in use.
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2496,6 +2502,10 @@ pub struct Values {
     pub cloud: CloudRead,
     pub save: SaveAllowed,
     pub items: Vec<ValueItem>,
+    /// The compose file isn't on this machine (the project has no folder here, or the folder hasn't
+    /// got the file): the names are the ones iii cloud says the environment reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_from_cloud: bool,
 }
 
 /// One value `iii-cloud::values::save` writes. No `Debug`: it can hold a value.
@@ -2542,7 +2552,7 @@ impl SaveItem {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValuesSave {
-    /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+    /// The environment the values are for, whichever is in use; what is in use stays.
     pub environment_id: String,
     #[serde(default)]
     pub manifest: Option<String>,
@@ -2553,7 +2563,7 @@ pub struct ValuesSave {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ValuesSkip {
-    /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+    /// The environment the names are skipped in, whichever is in use; what is in use stays.
     pub environment_id: String,
     pub names: Vec<String>,
     /// `false` undoes the skip.
@@ -2725,6 +2735,8 @@ pub enum StreamKind {
     Deployment,
     /// The environment's machines: a snapshot on every change, and scaling steps.
     Machines,
+    /// What happens in the environment: its deployments, and what iii cloud finds broken.
+    Environment,
 }
 
 /// `iii-cloud::stream::follow` input.
@@ -2796,7 +2808,7 @@ pub struct StreamEvent {
     /// `event` carries the cloud's event; `end` closes the follow.
     #[serde(rename = "type")]
     pub event_type: StreamEventType,
-    /// On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came.
+    /// On `event`: iii cloud's own event of that stream, as it came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Value>,
     /// On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.

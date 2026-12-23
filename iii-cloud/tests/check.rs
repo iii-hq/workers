@@ -961,7 +961,7 @@ async fn a_skipped_name_is_no_local_problem_and_the_check_can_be_ready_until_und
         ..skip(&["GH_TOKEN"], true)
     };
     let err = iii_cloud::values::skip(&h.ctx, other).await.unwrap_err();
-    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(err.code, "NO_ENVIRONMENT");
     let err = iii_cloud::values::skip(&h.ctx, skip(&["lower"], true))
         .await
         .unwrap_err();

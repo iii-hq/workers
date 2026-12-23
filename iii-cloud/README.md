@@ -145,7 +145,8 @@ A push to the environment's branch deploys it in iii cloud, and the page shows
 that deployment. The next change to the project is a new check, then a deploy.
 
 A screen that shows an environment asks for it by its id, in every call; it doesn't have to be of the
-project in use.
+project in use, and what is in use stays as it was. `iii-cloud::status` answers `can`, the functions
+this version of the worker has for a screen.
 
 | Function | Args | Does |
 |---|---|---|
@@ -155,6 +156,10 @@ project in use.
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that holds secrets by its name is never opened. An agent may call it. |
 | `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
 | `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that is set (`ALREADY_SET`) unless `replace` is true. The run here doesn't get the value. Yours only. |
+| `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
+| `iii-cloud::values` | `environment_id?`, `manifest?`, `from?` | The names an environment reads and which are set. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`). An agent may call it. |
+| `iii-cloud::values::save`, `iii-cloud::values::skip` | `environment_id`, `items` or `names`, `skip` | Saves the values you chose, or skips names for now, in the environment you name. Yours only. |
+| `iii-cloud::logs::follow`, `iii-cloud::stream::follow` | `environment_id`, `worker?` or `kind`, `deployment_id?` | The live lines of an environment, or the events of a deployment (`deployment`), of its machines (`machines`) or of the environment (`environment`). Yours only. |
 | `iii-cloud::clone` | `repository`, `path` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that is there or is a link, asks for no password, and stops after 10 minutes. Yours only. |
 
 ## Automatic mode

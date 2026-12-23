@@ -139,14 +139,12 @@ impl Chosen {
         run.or(self.folder.as_deref())
     }
 
-    /// What a write did, as it is told of an environment that isn't in use: that the project has no
-    /// folder here, and nothing of the team's account.
+    /// What a write did, as it is told: that the project has no folder here, when it hasn't.
     pub fn told(&self, mut written: Written) -> Written {
         if self.folder.is_none() {
             written.local = LocalOutcome::NoFolder;
             written.skipped = None;
         }
-        written.cloud_error = written.cloud_error.map(owner);
         written
     }
 
