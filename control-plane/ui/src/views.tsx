@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Badge, EmptyState, Select, SegmentedControl, Skeleton, StatusPanel } from '@iii-dev/console-ui'
+import { Badge, EmptyState, Select, SegmentedControl, Skeleton, StatusPanel, WorkerConfigurationDialog } from '@iii-dev/console-ui'
 import { formatBytes, formatRelative } from '@iii-dev/console-ui/format'
 import { Activity, ArrowRight, Check, Minus, RefreshCw, Settings } from '@iii-workers/icons'
 import { useCallback, useMemo, useState } from 'react'
@@ -19,6 +19,7 @@ import {
   type Measure,
   measurable,
   nestedBudgets,
+  noLimitsWords,
   ORIGINS,
   type OriginFilter,
   PRESSURE_FRACTION,
@@ -57,6 +58,12 @@ function Loading({ rows = 3 }: { rows?: number }) {
 
 function Failed({ headline, message, onRetry }: { headline: string; message: string; onRetry: () => void }) {
   return <StatusPanel variant="alert" role="alert" headline={headline} detail={`${message} Your work keeps running.`} action={<Retry onClick={onRetry} />} />
+}
+
+/** This worker's settings, where its limits are (D-135). The Console opens them, so the button works wherever the page is. */
+function useSettings(configurationId: string) {
+  const [open, setOpen] = useState(false)
+  return { edit: () => setOpen(true), settings: <WorkerConfigurationDialog configurationId={open ? configurationId : null} onClose={() => setOpen(false)} /> }
 }
 
 const nameOf = (id: string | null, known: Map<string, ActivitySummary>) => (id ? (known.get(id)?.name ?? id.split(':').pop() ?? id) : 'Machine')
@@ -134,17 +141,17 @@ const ResourcesLoading = () => (
   </div>
 )
 
-export function ResourcesView({ host, active, projects, onOpen, onStop }: { host: Host; active: ActivitySummary[]; projects: ProjectRow[]; onOpen: (id: string) => void; onStop: (a: ActivitySummary) => void }) {
+export function ResourcesView({ host, configurationId, active, projects, onOpen, onStop }: { host: Host; configurationId: string; active: ActivitySummary[]; projects: ProjectRow[]; onOpen: (id: string) => void; onStop: (a: ActivitySummary) => void }) {
   const read = useCallback(() => fetchResourcesBoard(host.iii), [host])
   const live = useRead(host, 'resources-board', read, SAMPLE_EVENTS)
   const [measure, setMeasure] = useState<Measure>('cpu')
   const known = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
-  const edit = () => openConfiguration(document.activeElement as HTMLElement | null)
+  const { edit, settings } = useSettings(configurationId)
   if (live.loading) return <ResourcesLoading />
   if (live.error && !live.data) return <Failed headline="Couldn't read resources" message={live.error} onRetry={live.refresh} />
   if (!live.data) return null
-  const { view, projectSeries, config } = live.data
+  const { view, projectSeries, config, fleet } = live.data
   const { summary, cpu, leases } = view
   const m = summary.machine
   const cores = machineCores(m?.cpu_percent, m?.cpu_count)
@@ -206,9 +213,10 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
             <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={edit}>
               Change
             </Button>
+            {settings}
           </div>
           <div className="cp-ui-pnl-b">
-            {gauges.length === 0 ? <p className="cp-ui-meta">No limits are set. Agents start work as soon as they ask.</p> : <BudgetGauges gauges={gauges} />}
+            {gauges.length === 0 ? <p className="cp-ui-meta">{Object.values(noLimitsWords(fleet)).join('. ')}</p> : <BudgetGauges gauges={gauges} />}
           </div>
         </section>
       </div>
@@ -410,17 +418,11 @@ const WHEN_WORD: Record<string, string> = {
 }
 const DO_WORD: Record<string, string> = { notify: 'Tell me', ask: 'Ask me', pause: 'Pause it', stop: 'Stop it' }
 
-function openConfiguration(root: HTMLElement | null) {
-  const gear = root?.closest('[data-iii-ui]')?.parentElement?.querySelector<HTMLButtonElement>('button[aria-label*="onfig" i], button[aria-label*="etting" i]')
-  gear?.click()
-}
-
-export function PoliciesView({ host, projects }: { host: Host; projects: ProjectRow[] }) {
+export function PoliciesView({ host, configurationId, projects }: { host: Host; configurationId: string; projects: ProjectRow[] }) {
   const read = useCallback(() => fetchPoliciesBoard(host.iii), [host])
   const live = useRead(host, 'policies-board', read, ['control-plane::on-config-change', ...LIVE_EVENTS.slice(0, 3), ...SAMPLE_EVENTS, 'control-plane::on-federation-changed'])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const edit = () => openConfiguration(anchor)
+  const { edit, settings } = useSettings(configurationId)
   if (live.loading) return <ResourcesLoading />
   if (live.error && !live.data) return <Failed headline="Couldn't load the policies" message={live.error} onRetry={live.refresh} />
   if (!live.data) return null
@@ -434,7 +436,7 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
   const nested = nestedBudgets(fleet, gauges, summary?.by_project ?? [], active, name, summary?.cost_today?.usd ?? null)
   const noLimits = gauges.length === 0 && others.length === 0 && !keep
   return (
-    <div className="cp-ui-col" ref={setAnchor}>
+    <div className="cp-ui-col">
       <div className="cp-ui-hrow">
         <b className="cp-ui-weight">This machine's limits</b>
         <Button className="cp-ui-sp" size="sm" variant="secondary" onClick={edit}>
@@ -462,7 +464,7 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
           </div>
           <div className="cp-ui-pnl-b">
             {noLimits ? (
-              <EmptyState icon={Minus} title="No limits are set" description="Agents start work as soon as they ask." action={{ label: 'Set limits', onClick: edit }} compact />
+              <EmptyState icon={Minus} {...noLimitsWords(fleet)} action={{ label: 'Set limits', onClick: edit }} compact />
             ) : (
               <>
                 {gauges.length > 0 && <BudgetGauges gauges={gauges} />}
@@ -567,6 +569,7 @@ export function PoliciesView({ host, projects }: { host: Host; projects: Project
           <GuaranteeMarks rows={guaranteeRows(enforceable)} />
         </div>
       </section>
+      {settings}
     </div>
   )
 }

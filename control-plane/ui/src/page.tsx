@@ -85,7 +85,7 @@ function openView(host: Host, view: ViewId) {
   host.panels?.open({ pageId: PAGE_ID, context: { view } })
 }
 
-export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps) {
+export function ActivityPage({ host, configurationId, ...pane }: { host: Host; configurationId: string } & PageRenderProps) {
   const paneKey = pane.paneId || pane.tabId || 'main'
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
   // "4 new browsers" leads to the list of them, at the end of Sharing.
@@ -464,6 +464,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       body = (
         <ResourcesView
           host={host}
+          configurationId={configurationId}
           active={active}
           projects={projects}
           onOpen={onOpen}
@@ -473,7 +474,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'history') {
       body = <HistoryView host={host} projects={projects} onOpen={onOpen} filters={historyFilters} onFilters={setHistoryFilters} />
     } else if (view === 'policies') {
-      body = <PoliciesView host={host} projects={projects} />
+      body = <PoliciesView host={host} configurationId={configurationId} projects={projects} />
     } else {
       body = <SharingView host={host} active={active} toBrowsers={toBrowsers} onBrowsers={arrived} onChannels={channelRows.refresh} />
     }

@@ -12,7 +12,7 @@ export default async function setup(host: Host) {
     id: PAGE_ID,
     title: 'Activity',
     configurationId,
-    render: (props) => <ActivityPage host={host} {...props} />,
+    render: (props) => <ActivityPage host={host} configurationId={configurationId} {...props} />,
   })
   const detail = host.pages.register({
     id: DETAIL_PAGE_ID,
