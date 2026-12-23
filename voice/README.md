@@ -556,7 +556,7 @@ Piper and need one installed by hand; Voice says so before any download:
 | --- | --- | --- |
 | Bengali, Estonian, Hebrew, Japanese, Korean, Marathi, Thai | all | none |
 | Chinese | Chaowen, Xiao Ya | Huayan |
-| English (US) | Mike | 16 more, Amy among them |
+| English (US) | Mike | 26 more, Amy among them |
 | Norwegian | NVCC | Talesyntese |
 | Urdu | Aegis female | Fasih |
 
