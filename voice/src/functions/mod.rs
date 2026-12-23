@@ -203,6 +203,8 @@ macro_rules! register {
 }
 
 const WORKER_CHANGE_ID: &str = "voice::on-worker-change";
+/// The engine's event for a connection that has left.
+const WORKER_LEFT: &str = "worker_disconnected";
 
 /// An engine change as its observer gets it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -223,7 +225,7 @@ impl WorkerChange {
         let connection = self.output["worker_id"].as_str();
         match (self.output["event"].as_str(), connection) {
             (Some("worker_metadata_updated"), Some(connection)) => came(connection),
-            (Some("worker_disconnected"), Some(connection)) => left(connection),
+            (Some(WORKER_LEFT), Some(connection)) => left(connection),
             _ => {}
         }
     }
@@ -242,10 +244,16 @@ pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps) {
         .description("Internal: who came to the engine and who left, to tell a step's call.")
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
-    iii.observe(
-        Source::function("engine::on-workers-changed").capture([Capture::Output]),
-        WORKER_CHANGE_ID,
-    );
+    // Who left comes through an observer of its own: the engine drops what one
+    // can't hold, and when many connections come and go at once their names would
+    // leave no room for it.
+    for event in [json!({ "$ne": WORKER_LEFT }), json!({ "$eq": WORKER_LEFT })] {
+        let changes = Source::function("engine::on-workers-changed").capture([Capture::Output]);
+        iii.observe(
+            changes.filters(json!({ "input.event": event })),
+            WORKER_CHANGE_ID,
+        );
+    }
 }
 
 /// Who hears the person, what may spend from their account, and what brings or

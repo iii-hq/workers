@@ -86,7 +86,7 @@ because both serve the same queues.
   good.
 - `queue::publish`: `iii::durable::publish` under this worker's own name, for its
   screens. An agent is refused both. Wait for its answer: when the caller leaves
-  before, nothing is stored. A program that can't wait uses
+  before, the message may not be stored. A program that can't wait uses
   `iii::durable::publish`.
 - `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
   numbers and rules, and changing those rules.
