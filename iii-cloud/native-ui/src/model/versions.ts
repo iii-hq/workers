@@ -64,15 +64,16 @@ export const versionBefore = (all: readonly Deployment[], id: string | undefined
 /**
  * Whether what a person saw still holds: what serves and what they go back to
  * are the same, and nothing else is on its way. The words when it isn't.
+ * `older`: the one they go back to, read by itself where `now` begins after it.
  */
-export function movedOn(seen: Back, now: readonly Deployment[]): string | null {
+export function movedOn(seen: Back, now: readonly Deployment[], older: Deployment | null = null): string | null {
   const serving = now.find((d) => d.current)
   if (serving?.id !== seen.serving.id) {
     return serving ? `#${serving.number} serves now, not #${seen.serving.number}` : 'Nothing serves now'
   }
   const next = now.find((d) => isGoing(d) || d.status === 'needs_action')
   if (next) return isGoing(next) ? `#${next.number} is on its way` : `#${next.number} waits for an answer`
-  const target = now.find((d) => d.id === seen.target.id)
+  const target = now.find((d) => d.id === seen.target.id) ?? older
   return target?.status === 'ready' ? null : `#${seen.target.number} can’t come back any more`
 }
 

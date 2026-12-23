@@ -6,6 +6,7 @@
  * button for both.
  */
 import { type Json, obj, str } from './api'
+import { Refusal } from './words'
 
 /** What came of it. `refused`: production wasn't given, and `answer` is what the first call said. */
 export interface Asked {
@@ -22,7 +23,7 @@ export async function giveProduction(answer: Json | null, back: (payload: Json) 
     const given = obj(await back({ handoff_id, reach: 'production', confirm }))
     return given?.reach === 'production'
       ? { answer: given, refused: null }
-      : { answer, refused: new Error('the worker didn’t take the confirmation') }
+      : { answer, refused: new Refusal('NOT_GIVEN', 'the worker didn’t take the confirmation') }
   } catch (refused) {
     return { answer, refused }
   }

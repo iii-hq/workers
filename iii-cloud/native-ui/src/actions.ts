@@ -4,156 +4,129 @@
  * and the screen says what moved.
  */
 
-import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
+import { createSignal, iii, type JsonObject } from '@iii-dev/native-ui'
+import { type Came, change, isBusy, isDone } from './change'
 import { thisDevice } from './device'
-import { type Hand, type Numbered, type Reach, sentSoFar } from './model/agents'
+import { type Hand, isOpen, type Numbered, type Reach, readFeed, sentSoFar } from './model/agents'
 import {
   type Commit,
   type Deployment,
   type Env,
   iso,
   type Json,
+  list,
   num,
   obj,
   type Project,
+  readActivity,
   readDeployment,
   readDeployments,
+  readHandoffs,
+  readLook,
   str,
 } from './model/api'
 import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
-import { asksYes, type Review, yesTo } from './model/up'
+import { asksYes, isSame, type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
-import { called, cloneWhy, Refusal, why } from './model/words'
-import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
+import { called, cloneWhy, MINUTE, Refusal, why } from './model/words'
+import { again, againEnv, ask, cloud, envPath, FN, sure, toast } from './store'
 
-// ── One at a time ───────────────────────────────────────────────────────────
+export { isBusy }
 
-const [busy, setBusy] = createSignal<ReadonlySet<string>>(new Set())
-/** Whether an action is on its way: a second tap waits for the first. */
-export const isBusy = (key: string): boolean => busy().has(key)
+// ── What a reading shows of a change ────────────────────────────────────────
 
-export async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
-  if (untrack(busy).has(key)) return null
-  if (!iii.env.online) {
-    toast('The engine isn’t connected', 'error')
-    return null
-  }
-  setBusy((all) => new Set(all).add(key))
+type Place = Pick<Env, 'id' | 'teamId' | 'projectId'>
+const newestOf = async (env: Env) => readDeployments(await cloud(`${envPath(env)}/deployments`))
+/** One version by itself; null: iii cloud has it no more. */
+const versionNow = async (env: Env, id: string): Promise<Deployment | null> => {
   try {
-    return await act()
-  } finally {
-    setBusy((all) => {
-      const next = new Set(all)
-      next.delete(key)
-      return next
-    })
-  }
-}
-
-/**
- * The key of a change, the same one until iii cloud said yes or no: asked
- * again after an answer that got lost, it is one change and not two.
- */
-const keys = new Map<string, string>()
-const keyOf = (change: string): string => {
-  const known = keys.get(change)
-  if (known) return known
-  const fresh = `native-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
-  keys.set(change, fresh)
-  return fresh
-}
-/** Whether it may have happened although nobody said so. */
-export const isLost = (error: unknown): boolean => {
-  const e = error as { code?: unknown; status?: unknown } | null
-  return e?.code === 'timeout' || (typeof e?.status === 'number' && e.status >= 500)
-}
-
-export async function write(
-  change: string,
-  path: string,
-  body?: JsonObject,
-  /** `GET` is of what only a person may be given: it changes nothing. */
-  method: 'POST' | 'PATCH' | 'DELETE' | 'GET' = 'POST',
-  /** What was on the screen: iii cloud refuses it when that changed since. */
-  match?: string | null,
-  query?: JsonObject,
-): Promise<unknown> {
-  try {
-    const answer = answered(
-      await iii.call(
-        FN.write,
-        {
-          method,
-          path,
-          ...(method === 'GET' ? {} : { idempotency_key: keyOf(change) }),
-          ...(body ? { body } : {}),
-          ...(match ? { if_match: match } : {}),
-          ...(query ? { query } : {}),
-        },
-        { timeoutMs: 30_000 },
-      ),
-    )
-    keys.delete(change)
-    return answer
+    return readDeployment(await cloud(`${envPath(env)}/deployments/${id}`))
   } catch (e) {
-    if (!isLost(e)) keys.delete(change)
+    if (e instanceof Refusal && e.status === 404) return null
     throw e
   }
 }
+/** The version that came after that one with the same commit: the one that was asked for. Of sent code nobody can say which it is. */
+const comes = async (env: Env, after: number, sha: string | null): Promise<Deployment | false | null> =>
+  sha ? ((await newestOf(env)).filter((d) => d.number > after && isSame(d.sha, sha)).pop() ?? false) : null
+
+/**
+ * iii cloud writes each change down in the same step as it takes it. Of what
+ * shows late or nowhere else that says whether it was taken: an entry that
+ * wasn't there before it was asked for.
+ */
+export function traceOf(env: Place, type: string, named = '') {
+  const path = `/teams/${env.teamId}/projects/${env.projectId}/activity`
+  const read = async () =>
+    readActivity(await cloud(path, { environment: env.id, type }))
+      .filter((a) => a.type === type && a.environmentId === env.id && ` ${a.summary}`.includes(` ${named}`))
+      .map((a) => a.id)
+  let before: ReadonlySet<string> | null = null
+  return {
+    /** Never in the way of the change itself: without it nobody can tell later, and that is said. */
+    before: async () => {
+      before = await read().then(
+        (ids) => new Set(ids),
+        () => null,
+      )
+    },
+    left: async (): Promise<boolean | null> => {
+      const was = before
+      return was && (await read()).some((id) => !was.has(id))
+    },
+  }
+}
+const yes = async (came: Promise<Came<unknown> | null>): Promise<boolean> => isDone(await came)
 
 // ── Production ──────────────────────────────────────────────────────────────
 
 export const backKey = (e: Env): string => `back ${e.id}`
 
 /** Goes back to the version that was on the screen, when what served then still serves. */
-export const goBack = (env: Env, seen: Back): Promise<boolean | null> =>
-  once(backKey(env), async () => {
-    const [to, from] = [`#${seen.target.number}`, `#${seen.serving.number}`]
-    let sent = false
-    try {
-      const now = readDeployments(await cloud(`${envPath(env)}/deployments`))
-      const moved = movedOn(seen, now)
-      if (moved) {
-        toast(`${moved}. Nothing was sent.`, 'error')
-        againEnv(env.id)
-        return false
-      }
-      sent = true
-      await write(
-        `rollback ${env.id} ${seen.target.id} ${seen.serving.id}`,
-        `${envPath(env)}/deployments/${seen.target.id}/rollback`,
-      )
-      toast(`${to} is coming back. ${from} serves until it is live.`, 'success')
-      againEnv(env.id)
-      return true
-    } catch (e) {
-      toast(
-        sent && isLost(e)
-          ? `No answer about going back to ${to}. Look at what serves before you try again.`
-          : `Couldn’t go back to ${to}: ${why(e)}`,
-        'error',
-      )
-      againEnv(env.id)
-      return false
-    }
-  })
+export const goBack = (env: Env, seen: Back): Promise<boolean> => {
+  const [to, from] = [`#${seen.target.number}`, `#${seen.serving.number}`]
+  let newest = 0
+  return yes(
+    change({
+      key: backKey(env),
+      about: `going back to ${to}`,
+      not: `Couldn’t go back to ${to}`,
+      moved: async () => {
+        const now = await newestOf(env)
+        newest = now[0]?.number ?? 0
+        const listed = now.some((d) => d.id === seen.target.id)
+        return movedOn(seen, now, listed ? null : await versionNow(env, seen.target.id))
+      },
+      send: (write) =>
+        write(
+          `rollback ${env.id} ${seen.target.id} ${seen.serving.id}`,
+          `${envPath(env)}/deployments/${seen.target.id}/rollback`,
+        ),
+      done: () => `${to} is coming back. ${from} serves until it is live.`,
+      look: async () => (await newestOf(env)).some((d) => d.number > newest && d.rollbackOf === seen.target.id),
+      read: () => againEnv(env.id),
+    }),
+  )
+}
 
 export const startKey = (e: Env): string => `start ${e.id}`
 /** Turns a stopped environment on, with the version it had. */
-export const start = (env: Env): Promise<boolean | null> =>
-  once(startKey(env), async () => {
-    try {
-      await write(`start ${env.id}`, `${envPath(env)}/machines/start`)
-      toast(`${called(env)} is starting`, 'success')
-      return true
-    } catch (e) {
-      toast(`Couldn’t start ${called(env)}: ${why(e)}`, 'error')
-      return false
-    } finally {
-      againEnv(env.id)
-    }
-  })
+export const start = (env: Env): Promise<boolean> => {
+  const trace = traceOf(env, 'environment.start')
+  return yes(
+    change({
+      key: startKey(env),
+      about: `starting ${called(env)}`,
+      not: `Couldn’t start ${called(env)}`,
+      moved: () => trace.before().then(() => null),
+      send: (write) => write(`start ${env.id}`, `${envPath(env)}/machines/start`),
+      done: () => `${called(env)} is starting`,
+      look: trace.left,
+      read: () => againEnv(env.id),
+    }),
+  )
+}
 
 // ── A version that waits ────────────────────────────────────────────────────
 
@@ -168,38 +141,42 @@ export const given = (d: Deployment): ReadonlySet<string> => had().get(d.id) ?? 
 
 export const giveKey = (d: Deployment, name: string): string => `give ${d.id} ${name}`
 
-/** Gives a secret its value, as the person typed it. Nothing said about it, not even a refusal, repeats the value. */
-export const giveValue = (env: Env, d: Deployment, name: string, value: string): Promise<boolean | null> =>
-  once(giveKey(d, name), async () => {
-    const failed = (reason: string) =>
-      toast(`${name} didn’t get its value: ${reason.includes(value) ? 'iii cloud didn’t take it' : reason}`, 'error')
-    try {
-      const said = obj(await iii.call(FN.provide, { environment_id: env.id, name, value }, { timeoutMs: 30_000 }))
-      if (said?.state === 'failed' || said?.cloud === 'failed') {
-        failed(
-          why(new Refusal(str(obj(said.error)?.code) ?? '', str(obj(said.error)?.message) ?? 'no reason was given')),
-        )
-        return false
-      }
-      nowHas(d, name)
-      toast(
-        said?.local === 'no_folder'
-          ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
-          : `${called(env)} has ${name} now`,
-        'success',
-      )
-      return true
-    } catch (e) {
-      failed((e as { code?: unknown } | null)?.code === 'timeout' ? 'nobody answered in time. Give it again' : why(e))
-      return false
-    } finally {
-      againEnv(env.id)
-    }
+/** Whether iii cloud has a value under that name now. */
+const isSet = async (env: Env, name: string): Promise<boolean> =>
+  list(obj(await cloud(`${envPath(env)}/variables`))?.variables).some((v) => {
+    const o = obj(v)
+    return o?.name === name && o.status === 'set'
   })
+/** Gives a secret its value, as the person typed it. Nothing said about it, not even a refusal, repeats the value. */
+export const giveValue = async (env: Env, d: Deployment, name: string, value: string): Promise<boolean> => {
+  const came = await change({
+    key: giveKey(d, name),
+    about: `${name}’s value`,
+    not: `${name} didn’t get its value`,
+    hide: value,
+    send: async () => {
+      const said = obj(await ask(FN.provide, { environment_id: env.id, name, value }))
+      if (said?.state === 'failed' || said?.cloud === 'failed') throw refusalOf(said.error)
+      return said
+    },
+    done: (said) =>
+      said?.local === 'no_folder'
+        ? `${called(env)} has ${name} now. Only iii cloud: the project has no folder here`
+        : `${called(env)} has ${name} now`,
+    look: async (): Promise<Json | false> => (await isSet(env, name)) && {},
+    read: () => againEnv(env.id),
+  })
+  if (came?.is === 'done') nowHas(d, name)
+  if (came?.is === 'not_known') void came.later.then((x) => isDone(x) && nowHas(d, name))
+  return isDone(came)
+}
+/** What a function says of a thing it couldn't do, among others it did. */
+export const refusalOf = (raw: unknown): Refusal => {
+  const e = obj(raw)
+  return new Refusal(str(e?.code) ?? '', str(e?.message) ?? 'no reason was given', num(e?.status) ?? 0)
+}
 
 export const sendKey = (e: Env): string => `send ${e.id}`
-/** iii cloud makes nothing of a plan that isn't the one that was read. */
-const planMoved = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 'CONFLICT'
 /**
  * The same code again: a version that waited, now that it has what it waited
  * for (iii cloud never takes one up by itself), or one that never went live.
@@ -207,24 +184,29 @@ const planMoved = (e: unknown): boolean => (e as { code?: unknown } | null)?.cod
  * It is a new version: its id, `null` where iii cloud didn't say it, and
  * nothing at all where none was sent.
  */
-export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): Promise<{ id: string | null } | null> =>
-  once(sendKey(env), async () => {
-    const held = seen.status === 'needs_action'
-    let sent = false
-    try {
-      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
-      if (newest?.id !== seen.id || newest.status !== seen.status) {
-        toast(
-          newest?.id === seen.id
-            ? `#${seen.number} doesn’t wait any more. Nothing was sent.`
-            : `#${newest?.number} is newer than #${seen.number}. Nothing was sent.`,
-          'error',
-        )
-        return null
-      }
-      sent = true
-      const path = `${envPath(env)}/deployments`
-      const made = readDeployment(
+export const sendAgain = async (
+  env: Env,
+  seen: Deployment,
+  review?: Review | null,
+): Promise<{ id: string | null } | null> => {
+  const held = seen.status === 'needs_action'
+  const path = `${envPath(env)}/deployments`
+  const what = !held
+    ? `${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`
+    : asksYes(review ?? null).length || seen.asks.some((a) => a.code !== 'SECRET_MISSING')
+      ? 'You approved it'
+      : 'It has what it waited for'
+  const came = await change({
+    key: sendKey(env),
+    about: `sending #${seen.number} again`,
+    not: `Couldn’t send #${seen.number} again`,
+    moved: async () => {
+      const [newest] = await newestOf(env)
+      if (newest?.id !== seen.id) return `#${newest?.number} is newer than #${seen.number}`
+      return newest.status !== seen.status && `#${seen.number} doesn’t wait any more`
+    },
+    send: async (write) =>
+      readDeployment(
         await (held
           ? write(
               `send ${seen.id}`,
@@ -234,60 +216,39 @@ export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): P
               review?.mark ?? undefined,
             )
           : write(`send ${seen.id}`, `${path}/${seen.id}/retry`)),
-      )
-      const what = !held
-        ? `${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`
-        : asksYes(review ?? null).length || seen.asks.some((a) => a.code !== 'SECRET_MISSING')
-          ? 'You approved it'
-          : 'It has what it waited for'
-      toast(`${what}. It goes up as ${made ? `#${made.number}` : 'a new version'}`, 'success')
-      return { id: made?.id ?? null }
-    } catch (e) {
-      toast(
-        planMoved(e) && review
-          ? `What it does in ${env.name} changed meanwhile. Nothing was sent.`
-          : sent && isLost(e)
-            ? `No answer about #${seen.number}. Look at the newest version before you try again.`
-            : `Couldn’t send #${seen.number} again: ${why(e)}`,
-        'error',
-      )
-      return null
-    } finally {
-      againEnv(env.id)
-    }
+      ),
+    done: (made) => `${what}. It goes up as ${made ? `#${made.number}` : 'a new version'}`,
+    refused: (code) => review && planMoved(code, env),
+    look: () => comes(env, seen.number, seen.sha),
+    read: () => againEnv(env.id),
   })
+  return came?.is === 'done' ? { id: came.gave?.id ?? null } : null
+}
+/** iii cloud makes nothing of a plan that isn't the one that was read. */
+const planMoved = (code: string, env: Env) =>
+  code === 'CONFLICT' && `What it does in ${env.name} changed meanwhile. Nothing was sent.`
 
 export const cancelKey = (d: Deployment): string => `cancel ${d.id}`
 /** Stops a version on its way; what serves goes on serving. */
-export const cancel = (env: Env, seen: Deployment): Promise<boolean | null> =>
-  once(cancelKey(seen), async () => {
-    const path = `${envPath(env)}/deployments/${seen.id}`
-    try {
-      const now = readDeployment(await cloud(path))
-      if (!now || !canCancel(now)) {
-        toast(
-          now?.current
-            ? `#${seen.number} is live already. Nothing was sent.`
-            : `#${seen.number} can’t be stopped any more. Nothing was sent.`,
-          'error',
-        )
-        return false
-      }
-      await write(`cancel ${seen.id}`, `${path}/cancel`)
-      toast(`#${seen.number} was canceled`, 'success')
-      return true
-    } catch (e) {
-      toast(
-        isLost(e)
-          ? `No answer about #${seen.number}. Look at it before you try again.`
-          : `Couldn’t cancel #${seen.number}: ${why(e)}`,
-        'error',
-      )
-      return false
-    } finally {
-      againEnv(env.id)
-    }
-  })
+export const cancel = (env: Env, seen: Deployment): Promise<boolean> => {
+  const path = `${envPath(env)}/deployments/${seen.id}`
+  return yes(
+    change({
+      key: cancelKey(seen),
+      about: `canceling #${seen.number}`,
+      not: `Couldn’t cancel #${seen.number}`,
+      moved: async () => {
+        const now = readDeployment(await cloud(path))
+        if (now && canCancel(now)) return null
+        return now?.current ? `#${seen.number} is live already` : `#${seen.number} can’t be stopped any more`
+      },
+      send: (write) => write(`cancel ${seen.id}`, `${path}/cancel`),
+      done: () => `#${seen.number} was canceled`,
+      look: async () => readDeployment(await cloud(path))?.status === 'canceled',
+      read: () => againEnv(env.id),
+    }),
+  )
+}
 
 // ── The way up ──────────────────────────────────────────────────────────────
 
@@ -308,72 +269,66 @@ export const takenUp = (r: Ready, upTo?: string): Taken | undefined => taken().g
 
 /**
  * Opens the pull request, or finds the one already open. It takes the commits
- * that were on the screen: up to the one the person stopped at, or when the
- * branch went on since, up to the one its environment runs.
+ * that were on the screen: up to the one the person stopped at, else up to the
+ * one its environment runs. It always says which: the branch may go on meanwhile.
  */
-export const takeUp = (r: Ready, commits: readonly Commit[] | null, upTo?: string): Promise<boolean | null> =>
-  once(upKey(r, upTo), async () => {
-    const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r, upTo), t))
-    const sha = upTo ?? r.from.current?.sha
-    const whole = !sha || commits?.[0]?.sha === sha
-    try {
-      const pr = obj(
-        await iii.call(
-          FN.promote,
-          { from_environment_id: r.from.id, to_environment_id: r.to.id, ...(whole ? {} : { commit: sha }) },
-          { timeoutMs: 120_000 },
-        ),
-      )
+export const takeUp = async (r: Ready, commits: readonly Commit[] | null, upTo?: string): Promise<boolean> => {
+  const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r, upTo), t))
+  const commit = upTo ?? r.from.current?.sha ?? commits?.[0]?.sha
+  const came = await change({
+    key: upKey(r, upTo),
+    about: 'the pull request',
+    not: 'It couldn’t be opened from here',
+    see: 'the pull requests on GitHub',
+    own: 'all',
+    send: async () => {
+      const asked = { from_environment_id: r.from.id, to_environment_id: r.to.id, ...(commit ? { commit } : {}) }
+      const pr = obj(await ask(FN.promote, asked, 120))
       const [number, url] = [num(pr?.number), str(pr?.url)]
       if (!number || !url?.startsWith('https://github.com/')) throw new Refusal('UNREADABLE', 'GitHub gave no address')
-      keep({ number, url })
-      toast(pr?.created === false ? `#${number} was open already` : `#${number} is open on GitHub`, 'success')
-      return true
-    } catch (e) {
-      const lost = (e as { code?: unknown } | null)?.code === 'timeout'
-      keep({
-        failed: lost
-          ? 'Nobody answered. Look at the pull requests on GitHub before you try again'
-          : `It couldn’t be opened from here: ${why(e)}`,
-      })
-      return false
-    }
+      return { number, url, already: pr?.created === false }
+    },
+    done: ({ number, already }) => (already ? `#${number} was open already` : `#${number} is open on GitHub`),
   })
+  if (came?.is === 'done') {
+    keep(came.gave)
+    toast(came.says, 'success')
+  } else if (came) keep({ failed: came.says })
+  return isDone(came)
+}
 
 /**
  * Where both follow one branch there is no pull request: the commit itself is
  * sent. Only the plan that was on the screen, and only over what served then.
  */
-export const sendUp = (way: Ready, sha: string, review: Review): Promise<string | null> =>
-  once(upKey(way, sha), async () => {
-    const [{ to }, path] = [way, `${envPath(way.to)}/deployments`]
-    let sent = false
-    try {
-      const [newest] = readDeployments(await cloud(path))
-      if ((newest?.id ?? null) !== ((to.latest ?? to.current)?.id ?? null)) {
-        toast(`${called(to)} got #${newest?.number} meanwhile. Nothing was sent.`, 'error')
-        return null
-      }
-      sent = true
-      const made = readDeployment(
-        await write(`up ${to.id} ${sha}`, path, { commit: sha, ...yesTo(review) }, 'POST', review.mark ?? undefined),
-      )
-      toast(made ? `${called(to)} gets it as #${made.number}` : `${called(to)} gets it`, 'success')
-      return made?.id ?? null
-    } catch (e) {
-      toast(
-        planMoved(e)
-          ? `What it does in ${to.name} changed meanwhile. Nothing was sent.`
-          : sent && isLost(e)
-            ? `No answer about it. Look at ${called(to)}’s newest version before you try again.`
-            : `Couldn’t send it: ${why(e)}`,
-        'error',
-      )
-      return null
-    } finally {
-      againEnv(to.id)
-    }
+export const sendUp = async (way: Ready, sha: string, review: Review): Promise<string | null> => {
+  const { to } = way
+  const seen = to.latest ?? to.current
+  const came = await change({
+    key: upKey(way, sha),
+    about: `sending it to ${called(to)}`,
+    not: 'Couldn’t send it',
+    moved: async () => {
+      const [newest] = await newestOf(to)
+      return (newest?.id ?? null) !== (seen?.id ?? null) && `${called(to)} got #${newest?.number} meanwhile`
+    },
+    send: async (write) =>
+      readDeployment(
+        await write(
+          `up ${to.id} ${sha}`,
+          `${envPath(to)}/deployments`,
+          { commit: sha, ...yesTo(review) },
+          'POST',
+          review.mark ?? undefined,
+        ),
+      ),
+    done: (made) => (made ? `${called(to)} gets it as #${made.number}` : `${called(to)} gets it`),
+    refused: (code) => planMoved(code, to),
+    look: () => comes(to, seen?.number ?? 0, sha),
+    read: () => againEnv(to.id),
   })
+  return came?.is === 'done' ? (came.gave?.id ?? null) : null
+}
 
 // ── A new project ───────────────────────────────────────────────────────────
 
@@ -388,10 +343,22 @@ export interface NewProject {
 }
 export const newKey = (p: Pick<NewProject, 'repositoryId'>): string => `new ${p.repositoryId}`
 
-/** Makes the project and its first environment, and runs nothing. The environment, or null and why was said. */
-export const makeProject = (p: NewProject): Promise<{ project: string; env: string } | null> =>
-  once(newKey(p), async () => {
-    try {
+export interface Begun {
+  project: string
+  env: string
+}
+/** Makes the project and its first environment, and runs nothing. */
+export const makeProject = (p: NewProject): Promise<Came<Begun> | null> => {
+  const madeOf = (project: unknown, env: unknown): Begun | null => {
+    const [a, b] = [str(obj(project)?.id), str(obj(env)?.id)]
+    return a && b ? { project: a, env: b } : null
+  }
+  return change({
+    key: newKey(p),
+    about: `the project of ${p.repository}`,
+    not: 'Couldn’t make the project',
+    own: 'done',
+    send: async (write) => {
       const made = obj(
         await write(
           `new ${p.teamId} ${p.repositoryId} ${p.file} ${p.env} ${p.production}`,
@@ -399,24 +366,26 @@ export const makeProject = (p: NewProject): Promise<{ project: string; env: stri
           { repository_id: p.repositoryId, manifest: p.file, environment_name: p.env, production: p.production },
         ),
       )
-      const [project, env] = [str(obj(made?.project)?.id), str(obj(made?.environment)?.id)]
-      if (!project || !env) throw new Refusal('UNREADABLE', 'iii cloud gave no answer this version can read')
-      return { project, env }
-    } catch (e) {
-      const code = (e as { code?: unknown }).code
-      toast(
-        isLost(e)
-          ? `No answer about it. Look whether ${p.repository} is among your projects before you try again.`
-          : code === 'PROJECT_NAME_TAKEN' || code === 'CONFLICT'
-            ? `${p.repository} has a project in this team already`
-            : `Couldn’t make the project: ${why(e)}`,
-        'error',
+      const ids = madeOf(made?.project, made?.environment)
+      if (!ids) throw new Refusal('UNREADABLE', 'iii cloud gave no answer this version can read')
+      return ids
+    },
+    done: () => `${p.repository} is a project now`,
+    refused: (code) =>
+      (code === 'PROJECT_NAME_TAKEN' || code === 'CONFLICT') && `${p.repository} has a project in this team already`,
+    look: async () => {
+      const all = list(obj(await cloud(`/teams/${p.teamId}/projects/summary`, { period: '24h' }))?.projects).map(obj)
+      const mine = all.find((x) => obj(x?.repository)?.full_name === p.repository)
+      return (
+        madeOf(
+          mine,
+          list(mine?.environments).find((e) => obj(e)?.name === p.env),
+        ) ?? (mine ? null : false)
       )
-      return null
-    } finally {
-      again((k) => k.startsWith('summary') || k.startsWith('repos'))
-    }
+    },
+    read: () => again((k) => k.startsWith('summary') || k.startsWith('repos')),
   })
+}
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 
@@ -461,34 +430,52 @@ export interface Passed {
 export interface NotPassed {
   failed: string
   busy: boolean
+  /** Where nobody knows: whether an agent has it after all, once a reading shows it. */
+  later?: Promise<Came<unknown> | null>
 }
 export type Handed = Passed | NotPassed | 'no folder'
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
-const sendReach = async (payload: Json) =>
-  iii.call(FN.reach, { ...payload, ...(await thisDevice()) } as JsonObject, { timeoutMs: 30_000 })
+const sendReach = async (payload: Json) => ask(FN.reach, { ...payload, ...(await thisDevice()) } as JsonObject)
 const NOT_THERE =
   'No agent started by itself, and only one that does can act on production. Open a chat with this written in it: it prepares the fix, and production stays yours.'
-const notGiven = (error: unknown): string =>
-  isLost(error)
-    ? 'It works on it. Nobody answered whether it may act on production: look at how far it goes.'
-    : `It prepares the fix, and production stays yours: ${why(error)}.`
+/** Every hand-off there is, by a new reading. */
+const handsNow = async () =>
+  sure((raw) => (Array.isArray(obj(raw)?.handoffs) ? readHandoffs(raw) : null), await ask(FN.handoffs, {}))
+/** Lets it act on production: what the worker says of that, or why it doesn't. */
+const letIn = async (first: Json | null): Promise<Json | null> => {
+  const { answer, refused } = await giveProduction(first, sendReach)
+  if (refused) throw refused
+  return answer
+}
 
 /**
  * Hands it over. Only finding out why needs none of the code: it is a
  * question, and an agent at work there already takes it. A fix is for a new
  * one, and what it may do goes with it.
  */
-export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed | null> =>
-  once(handKey(env), async () => {
-    const look = reach === 'look'
-    // Its first line is what the hand-off is called.
-    const text = `${problem.says}\n${called(env)}. ${look ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'}`
-    const fixes = problem.failed ? 'deploy_fix' : 'live_fix'
-    try {
+export const hand = async (env: Env, problem: Problem, reach: Reach): Promise<Handed | null> => {
+  const look = reach === 'look'
+  // Its first line is what the hand-off is called.
+  const text = `${problem.says}\n${called(env)}. ${look ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'}`
+  const fixes = problem.failed ? 'deploy_fix' : 'live_fix'
+  let before: ReadonlySet<string> | null = null
+  const came = await change<Json>({
+    key: handKey(env),
+    about: 'handing it over',
+    not: 'Couldn’t hand it over',
+    own: 'all',
+    moved: async () => {
+      before = await handsNow().then(
+        (all) => new Set(all.map((h) => h.handoff)),
+        () => null,
+      )
+      return null
+    },
+    send: async () => {
       const made = obj(
-        await iii.call(
+        await ask(
           FN.handoff,
           {
             ...(await thisDevice()),
@@ -507,88 +494,113 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
               ...(problem.worker ? { worker: problem.worker } : {}),
             },
           },
-          { timeoutMs: 60_000 },
+          60,
         ),
       )
-      const id = str(made?.id)
-      if (!id) throw new Refusal('UNREADABLE', 'the worker gave no answer this version can read')
-      const gives = reach === 'production'
-      if (!str(made?.session_id)) {
-        // The worker acts on production only through a chat it started, so one the person opens is never given that.
-        const draft = [str(made?.marker), text].filter((x) => x).join('\n\n')
-        return { id, note: gives ? NOT_THERE : str(made?.reach_note), draft }
-      }
-      if (!gives) return { id, note: str(made?.reach_note), draft: null }
-      // It works already, and prepares until this second call gives it more.
-      const { answer, refused } = await giveProduction(made, sendReach)
-      return { id, note: refused ? notGiven(refused) : (str(answer?.note) ?? str(answer?.reach_note)), draft: null }
-    } catch (e) {
-      const code = (e as { code?: unknown }).code
-      if (code === 'NO_FOLDER') return 'no folder'
-      return {
-        busy: code === 'AGENT_BUSY',
-        failed:
-          code === 'timeout'
-            ? 'No answer. Look at the agents before you hand it over again'
-            : `Couldn’t hand it over: ${why(e)}`,
-      }
-    } finally {
-      again((k) => k.startsWith('handoffs') || k === 'look')
-    }
+      if (!str(made?.id)) throw new Refusal('UNREADABLE', 'the worker gave no answer this version can read')
+      return made as Json
+    },
+    done: () =>
+      `An agent works on ${called(env)}${reach === 'production' ? '. It prepares the fix, and production stays yours' : ''}`,
+    look: async () => {
+      const was = before
+      const mine = was && (await handsNow()).find((h) => !was.has(h.handoff) && h.mine && h.environmentId === env.id)
+      return mine ? { id: mine.handoff } : was && false
+    },
+    read: () => again((k) => k.startsWith('handoffs') || k === 'look'),
   })
+  if (!came) return null
+  if (came.is === 'refused') {
+    const code = (came.error as { code?: unknown } | null)?.code
+    return code === 'NO_FOLDER' ? 'no folder' : { busy: code === 'AGENT_BUSY', failed: came.says }
+  }
+  if (came.is === 'not_known') return { busy: false, failed: came.says, later: came.later }
+  const [made, id] = [came.gave, str(came.gave.id) as string]
+  const gives = reach === 'production'
+  if (!str(made.session_id)) {
+    // The worker acts on production only through a chat it started, so one the person opens is never given that.
+    const draft = [str(made.marker), text].filter((x) => x).join('\n\n')
+    return { id, note: gives ? NOT_THERE : str(made.reach_note), draft }
+  }
+  if (!gives) return { id, note: str(made.reach_note), draft: null }
+  // It works already, and prepares until this second call gives it more.
+  const given = await change({
+    ...letting(id, null),
+    not: 'It prepares the fix, and production stays yours',
+    send: () => letIn(made),
+  })
+  return {
+    id,
+    note:
+      given?.is === 'done'
+        ? (str(given.gave?.note) ?? str(given.gave?.reach_note))
+        : given?.is === 'not_known'
+          ? `It works on it. ${given.says}`
+          : (given?.says ?? null),
+    draft: null,
+  }
+}
 
 /** `status` says who may act on production, so it is read again too. */
 const ofHand = (id: string) => again((k) => k === 'look' || k.startsWith('handoffs') || k.includes(id))
 
-export const reachKey = (h: Hand): string => `reach ${h.handoff}`
+export const reachKey = (h: Pick<Hand, 'handoff'>): string => `reach ${h.handoff}`
 const NOW: Record<Reach, string> = {
   look: 'It only reads from now on',
   prepare: 'It prepares, and production is yours',
   production: 'It may act on production now',
 }
-/** Says how far it goes from now on: what to know about that, where there is something, or why it goes as far as before. */
-export const setReach = (h: Hand, reach: Reach): Promise<{ note: string | null } | null> =>
-  once(reachKey(h), async () => {
-    try {
+/** Production given to one that hadn't it, or once more to one that had: `since`, when that was. */
+const letting = (id: string, since: number | null) => ({
+  key: reachKey({ handoff: id }),
+  about: 'whether it may act on production',
+  done: () => NOW.production,
+  own: 'all' as const,
+  look: async (): Promise<Json | false> => {
+    const h = (await handsNow()).find((x) => x.handoff === id)
+    return h?.reach === 'production' && (since === null || h.let?.at !== since) ? {} : false
+  },
+  read: () => ofHand(id),
+})
+/** Says how far it goes from now on. What the worker says of that is in the answer's `note`. */
+export const setReach = (h: Hand, reach: Reach): Promise<Came<Json | null> | null> => {
+  const lets = letting(h.handoff, h.reach === 'production' ? (h.let?.at ?? null) : null)
+  return change<Json | null>({
+    ...lets,
+    not: 'It goes as far as before',
+    send: async () => {
       const said = obj(await sendReach({ handoff_id: h.handoff, reach }))
-      const { answer, refused } =
-        reach === 'production' ? await giveProduction(said, sendReach) : { answer: said, refused: null }
-      if (refused) throw refused
-      const note = str(answer?.note)
-      if (!note) toast(NOW[reach], 'success')
-      return { note }
-    } catch (e) {
-      return {
-        note: isLost(e)
-          ? 'Nobody answered. Look at how far it goes before you try again.'
-          : `It goes as far as before: ${why(e)}.`,
-      }
-    } finally {
-      ofHand(h.handoff)
-    }
+      return reach === 'production' ? letIn(said) : said
+    },
+    ...(reach === 'production'
+      ? {}
+      : {
+          about: 'how far it may go',
+          done: () => NOW[reach],
+          look: async () => (await handsNow()).some((x) => x.handoff === h.handoff && x.reach === reach) && {},
+        }),
   })
+}
 
 export const stopKey = (h: Hand): string => `stop ${h.handoff}`
 /** Stops it: at once, and saying what is out already. */
-export const stopAgent = (h: Hand, numbered: Numbered): Promise<boolean | null> =>
-  once(stopKey(h), async () => {
-    try {
-      await iii.call(FN.stop, { id: h.handoff }, { timeoutMs: 30_000 })
-      const sent = sentSoFar(h, numbered) ?? (h.whole ? 'It had sent nothing' : 'What it had sent is in its work')
-      toast(`Stopped. ${sent}`, 'success')
-      return true
-    } catch (e) {
-      toast(`Couldn’t stop it: ${why(e)}`, 'error')
-      return false
-    } finally {
-      ofHand(h.handoff)
-    }
-  })
+export const stopAgent = (h: Hand, numbered: Numbered): Promise<boolean> =>
+  yes(
+    change({
+      key: stopKey(h),
+      about: 'stopping it',
+      not: 'Couldn’t stop it',
+      send: () => ask(FN.stop, { id: h.handoff }),
+      done: () =>
+        `Stopped. ${sentSoFar(h, numbered) ?? (h.whole ? 'It had sent nothing' : 'What it had sent is in its work')}`,
+      look: async () => !(await handsNow()).some((x) => x.handoff === h.handoff && isOpen(x)),
+      read: () => ofHand(h.handoff),
+    }),
+  )
 
 /** Ends one that no agent took up. */
 export const withdraw = (id: string): Promise<void> =>
-  iii
-    .call(FN.stop, { id }, { timeoutMs: 30_000 })
+  ask(FN.stop, { id })
     .then(() => ofHand(id))
     .catch(() => undefined)
 
@@ -600,32 +612,31 @@ export interface Answer {
   own: string
   several: boolean
 }
-export const sendAnswer = (h: Hand, ask: string, answers: readonly Answer[]): Promise<boolean | null> =>
-  once(answerKey(h), async () => {
-    try {
-      await iii.call(
-        FN.answer,
-        {
-          question_id: ask,
+export const sendAnswer = (h: Hand, question: string, answers: readonly Answer[]): Promise<boolean> =>
+  yes(
+    change({
+      key: answerKey(h),
+      about: 'your answer',
+      not: 'Your answer didn’t get there',
+      send: () =>
+        ask(FN.answer, {
+          question_id: question,
           handoff_id: h.handoff,
           answers: answers.map(({ header, picked, own, several }) => ({
             header,
             ...(several && picked.length ? { choices: [...picked] } : {}),
             ...(own ? { other: own } : several || !picked.length ? {} : { choice: picked[0] }),
           })),
-        },
-        { timeoutMs: 30_000 },
-      )
-      toast('It has your answer', 'success')
-      return true
-    } catch (e) {
-      const closed = (e as { code?: unknown }).code === 'NOT_OPEN'
-      toast(closed ? 'It doesn’t wait for that answer any more' : `Your answer didn’t get there: ${why(e)}`, 'error')
-      return false
-    } finally {
-      ofHand(h.handoff)
-    }
-  })
+        }),
+      done: () => 'It has your answer',
+      refused: (code) => code === 'NOT_OPEN' && 'It doesn’t wait for that answer any more',
+      look: async () => {
+        const feed = readFeed(await ask(FN.feed, { handoff_id: h.handoff }))
+        return feed && feed.ask?.id !== question
+      },
+      read: () => ofHand(h.handoff),
+    }),
+  )
 
 // ── The code of a project ───────────────────────────────────────────────────
 
@@ -636,40 +647,53 @@ export function suggestedPath(folders: readonly string[], repository: string): s
   return `${parent || '~'}/${name}`
 }
 
-/** Brings the code of a project here, or takes the folder that has it; the folder it is in, or why not. */
-export async function clone(
-  project: Pick<Project, 'id'>,
-  repository: string,
-  path: string,
-): Promise<{ path: string; there: boolean } | { failed: string }> {
-  try {
-    // With its project, the folder is known as that project's from now on, and an agent can work on it.
-    const asked = { repository, path, cloud_project_id: project.id }
-    const answer = obj(await iii.call(FN.clone, asked, { timeoutMs: 120_000 }))
-    return { path: str(answer?.path) ?? path, there: answer?.already_there === true }
-  } catch (e) {
-    if ((e as { code?: unknown }).code === 'timeout') {
-      return { failed: 'It takes longer than two minutes. It may still be on its way: look in that folder in a while' }
-    }
-    return { failed: cloneWhy(e, repository, path) }
-  }
+/** Git gives it so long, and then stops it. */
+const CLONE = 10 * MINUTE
+export interface Brought {
+  path: string
+  /** The folder was here already. */
+  there: boolean
 }
+/** Brings the code of a project here, or takes the folder that has it. */
+export const clone = (project: Pick<Project, 'id'>, repository: string, path: string): Promise<Came<Brought> | null> =>
+  change<Brought>({
+    key: `clone ${project.id}`,
+    about: `the code of ${repository}`,
+    not: 'It didn’t come',
+    own: 'all',
+    send: async () => {
+      // With its project, the folder is known as that project's from now on, and an agent can work on it.
+      const asked = { repository, path, cloud_project_id: project.id }
+      const answer = obj(await ask(FN.clone, asked, 120))
+      return { path: str(answer?.path) ?? path, there: answer?.already_there === true }
+    },
+    done: (at) => `The code of ${repository} is in ${at.path}`,
+    refused: (code, reason) => (code === 'CLONE_FAILED' ? cloneWhy(reason, repository, path) : reason),
+    look: async () => {
+      const look = readLook(await ask(FN.status, {}))
+      const at = look.folders.find((f) => f.projectId === project.id)
+      return at ? { path: at.path, there: false } : false
+    },
+    sure: CLONE + MINUTE,
+    read: () => again((k) => k === 'look'),
+  })
 
 // ── Signing in ──────────────────────────────────────────────────────────────
 
 /** Asks for a code, a new one each time; it comes with the next reading, and the person types it in the browser. */
-export const signIn = (): Promise<boolean | null> =>
-  once('sign in', async () => {
-    try {
-      await iii.call(FN.connect, { method: 'browser' }, { timeoutMs: 30_000 })
-      return true
-    } catch (e) {
-      toast(`Couldn’t sign in: ${why(e)}`, 'error')
-      return false
-    } finally {
-      again((k) => k === 'look')
-    }
-  })
+export const signIn = (): Promise<boolean> =>
+  yes(
+    change({
+      key: 'sign in',
+      about: 'signing in',
+      not: 'Couldn’t sign in',
+      idle: true,
+      own: 'done',
+      send: () => ask(FN.connect, { method: 'browser' }),
+      done: () => 'A code is on its way',
+      read: () => again((k) => k === 'look'),
+    }),
+  )
 
 /** Opens an address: GitHub's, the page where a sign-in's code is typed, or a file asked for. Never another one of iii cloud's. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)

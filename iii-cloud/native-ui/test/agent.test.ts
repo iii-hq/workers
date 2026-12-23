@@ -517,7 +517,9 @@ describe('how far it goes', () => {
     await host.press('reach')
     await hold('reach:production')
     await host.tick(100)
-    expect(read(host, 'reach-note')).toEqual(['Nobody answered. Look at how far it goes before you try again.'])
+    expect(read(host, 'reach-note')).toEqual([
+      'No answer about whether it may act on production. It may have gone through.',
+    ])
   })
   it('says why the worker holds it back', async () => {
     const note = 'A chat in Claude Code goes as far as preparing it, and production stays yours.'
@@ -815,7 +817,7 @@ describe('handing it over', () => {
       throw new HostError('timeout', 'The engine didn’t answer in time')
     })
     expect(read(host, 'came-of')).toEqual([
-      'It works on it. Nobody answered whether it may act on production: look at how far it goes.',
+      'It works on it. No answer about whether it may act on production. It may have gone through.',
       'See its work',
     ])
   })

@@ -377,6 +377,9 @@ export const cloudAsk = <T>(key: string, every: number, path: string, read: Read
   every,
   run: async () => sure(read, await cloud(path, query)),
 })
+/** A function of the worker, with as long as a change may take. */
+export const ask = (fn: string, payload: JsonObject, seconds = 30): Promise<unknown> =>
+  iii.call(fn, payload, { timeoutMs: seconds * SECOND })
 /** What a function of the worker answers. */
 const workerAsk = <T>(
   key: string,
@@ -388,7 +391,7 @@ const workerAsk = <T>(
 ): Ask<T> => ({
   key,
   every,
-  run: async () => sure(read, await iii.call(fn, body, { timeoutMs: seconds * SECOND })),
+  run: async () => sure(read, await ask(fn, body, seconds)),
 })
 
 export const envPath = (e: Pick<Env, 'teamId' | 'id'>): string => `/teams/${e.teamId}/environments/${e.id}`

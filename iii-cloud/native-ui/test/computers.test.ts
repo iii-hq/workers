@@ -216,7 +216,7 @@ describe('a new computer', () => {
     await host.type('name', 'other')
     await host.press('make')
     await host.tick(300)
-    expect(read(host, 'failed')).toEqual(['A deploy needs the room. Try again when it has finished.'])
+    expect(read(host, 'failed')).toEqual(['other isn’t made: A deploy needs the room. Try again when it has finished.'])
     expect(host.prop('name', 'value')).toBe('other')
   })
   it('asked again after no answer it is the same one', async () => {
@@ -225,7 +225,7 @@ describe('a new computer', () => {
     await host.type('name', 'other')
     await host.press('make')
     await host.tick(300)
-    expect(read(host, 'failed')[0]).toContain('No answer.')
+    expect(read(host, 'failed')[0]).toBe('No answer about other. It may have gone through.')
     await host.press('make')
     await host.tick(300)
     const keys = called(host, 'iii-cloud::api::write').map((p) => p.idempotency_key)

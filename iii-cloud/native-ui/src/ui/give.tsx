@@ -76,7 +76,7 @@ export function worthText(w: Worth): string {
     return w.value?.filled === 'placeholder'
       ? 'An agent put something in its place, to try it. It isn’t a real value.'
       : 'An agent had a random one made, to try it. Give it a value of its own.'
-  if (p.late) return lateText(w.reads, going(w.env))
+  if (p.late) return lateText(w.reads, going(w.env), p.groups)
   return who ? `${does(w.row.readers, 'read')} it.` : 'Nothing in the code reads it now.'
 }
 
@@ -286,7 +286,7 @@ export function GiveIt(props: {
   const changed = () => typed().length > 0 && typed() !== w().value?.raw
   const waiting = () =>
     there() && !w().lacks.length && w().env.latest?.status === 'needs_action' ? w().env.latest : null
-  const groups = () => (w().plate.late && w().reads?.when === 'restart' && w().reads?.groups) || []
+  const groups = () => (w().plate.late && w().reads?.when === 'restart' && w().plate.groups) || []
   return (
     <Show
       when={able() && w().save === 'ok' && !(leaving() && there())}

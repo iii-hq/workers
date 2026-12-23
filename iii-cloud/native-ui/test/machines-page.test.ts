@@ -161,7 +161,7 @@ describe('a room', () => {
     await host.slide('size', [4])
     await hold(host, 'resize')
     await host.tick(300)
-    expect(said()).toEqual(['Nothing changed: Ask an owner of the team'])
+    expect(said()).toEqual(['live keeps its size: Ask an owner of the team'])
   })
   it('follows a change until it is there, and says when it isn’t', async () => {
     const of = inside()

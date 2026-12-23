@@ -27,7 +27,8 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { copy, isBusy, makeProject, newKey, startChat } from '../actions'
+import { type Begun, copy, isBusy, makeProject, newKey, startChat } from '../actions'
+import type { Came } from '../change'
 import {
   type ComposeFile,
   choices,
@@ -132,7 +133,7 @@ function Begin(props: { world: World }) {
     const [r, f] = [repo(), file()]
     if (!r || !f || envWrong(env())) return
     const name = env()
-    const answer = await makeProject({
+    const came = await makeProject({
       teamId: r.teamId,
       repositoryId: r.id,
       repository: r.name,
@@ -140,9 +141,13 @@ function Begin(props: { world: World }) {
       env: name,
       production: production(),
     })
-    if (!answer) return
-    setSlot(null)
-    setMade({ env: answer.env, repo: r, file: f, name })
+    const goOn = (x: Came<Begun> | null) => {
+      if (x?.is !== 'done' || repo()?.id !== r.id) return
+      setSlot(null)
+      setMade({ env: x.gave.env, repo: r, file: f, name })
+    }
+    goOn(came)
+    if (came?.is === 'not_known') void came.later.then(goOn)
   }
   /** Without one there is nothing else to look at. */
   const choosing = () => slot() === 'repo' || !repo()

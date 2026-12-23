@@ -238,7 +238,7 @@ describe('giving a secret', () => {
     await host.type('value-field', VALUE)
     await hold(host, 'give')
     await host.tick(300)
-    expect(said().join()).toContain('nobody answered in time')
+    expect(said()).toEqual([`No answer about ${NAME} on shop production. It may have gone through.`])
     expect(heard(`plate:${NAME}:shop-prod`)).toContain('set')
   })
   it('forgets what was typed when another one is opened', async () => {
@@ -410,7 +410,7 @@ describe('taking one away', () => {
     await host.press('away')
     await hold(host, 'away-yes')
     await host.tick(300)
-    expect(said()).toEqual([`No answer about ${KEY}. Look at whether it is there before you try again.`])
+    expect(said()).toEqual([`No answer about taking ${KEY} away. It may have gone through.`])
   })
   it('has no button where nothing is set, where the worker can’t write, or the role doesn’t allow it', async () => {
     await open()

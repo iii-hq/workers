@@ -324,7 +324,7 @@ describe('one on its way', () => {
     const w = worker(world(), { lost: new Set(['iii-cloud::api::write']) })
     await version('shop-prod', 214, w)
     await hold('cancel:dep-shop-prod-214')
-    expect(said().slice(-1)).toEqual(['No answer about #214. Look at it before you try again.'])
+    expect(said().slice(-1)).toEqual(['No answer about canceling #214. It may have gone through.'])
     await host.tick(5000)
     expect(called(host, 'iii-cloud::api::write')).toHaveLength(1)
   })
