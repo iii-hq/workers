@@ -11,7 +11,8 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
 use crate::functions::search::{
-    CatalogCell, activate_catalog, catalog_from_entries, listed_functions, pool_info_entries,
+    CatalogCell, CatalogState, activate_catalog, catalog_from_entries, listed_functions,
+    pool_info_entries,
 };
 use crate::functions::search_index::ToolSchema;
 use crate::functions::search_semantic::SemanticSearch;
@@ -131,6 +132,11 @@ impl Round {
                 }
                 Err(error) => {
                     tracing::warn!(%error, retries_left, "catalog list failed; the catalog stays");
+                    cell.set_state(CatalogState {
+                        failed: true,
+                        retried: retries_left > 0,
+                        ..cell.state()
+                    });
                     return Err("catalog list failed".into());
                 }
             }
@@ -139,10 +145,10 @@ impl Round {
         // Meant: a changed function keeps its old contract until a retry reads
         // the new one, since a search finds it by an old one and not by none.
         self.keep(&cell.read().await.clone());
+        let missing = |pair: &&(String, String)| !self.entries.contains_key(*pair);
+        let missing = self.unanswered.iter().filter(missing).count();
         if !self.unanswered.is_empty() {
-            let kept = |pair: &&(String, String)| self.entries.contains_key(*pair);
-            let kept = self.unanswered.iter().filter(kept).count();
-            let missing = self.unanswered.len() - kept;
+            let kept = self.unanswered.len() - missing;
             let error = error.unwrap_or_else(|| "no answer for some functions".into());
             tracing::warn!(
                 kept,
@@ -154,8 +160,14 @@ impl Round {
         }
         let listed = self.listed.as_deref().unwrap_or_default();
         let catalog = catalog_from_entries(listed, &self.entries);
-        let changed = activate_catalog(cell, semantic, catalog).await;
-        if !listed.is_empty() && self.unanswered.len() == listed.len() {
+        let failed = !listed.is_empty() && self.unanswered.len() == listed.len();
+        let state = CatalogState {
+            missing,
+            failed,
+            retried: retries_left > 0 && !self.unanswered.is_empty(),
+        };
+        let changed = activate_catalog(cell, semantic, catalog, state).await;
+        if failed {
             return Err("catalog info failed for every function".into());
         }
         Ok(changed)

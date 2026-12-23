@@ -3,6 +3,12 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use super::*;
+use crate::config::SkillsConfig;
+use crate::functions::registry::RegistryCache;
+use crate::functions::search::{
+    Deps, SearchFunctionsRequest, failed_guidance, missing_note, search_functions,
+};
+use crate::functions::search_judge::JudgeSearch;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -20,6 +26,8 @@ struct State {
     functions: BTreeMap<String, Value>,
     /// A batch with one of these ids times out.
     silent: Vec<String>,
+    /// Left out of the answer to their batch, without an error.
+    left_out: Vec<String>,
     list_fails: bool,
     /// When each info batch was asked for, and its ids.
     batches: Vec<(Instant, Vec<String>)>,
@@ -89,12 +97,38 @@ impl Engine {
                     Some(entry) => entry.clone(),
                     None => json!({ "function_id": id, "error": "not_found" }),
                 };
-                Ok(json!({ "functions": ids.iter().map(entry).collect::<Vec<_>>() }))
+                let answered = ids.iter().filter(|id| !state.left_out.contains(id));
+                Ok(json!({ "functions": answered.map(entry).collect::<Vec<_>>() }))
             }
         };
         self.refresh
             .refresh(call, self.cell.clone(), SemanticSearch::default())
             .await
+    }
+
+    /// A search for the function `id`: whether it is found, and the guidance.
+    async fn search(&self, id: &str) -> (bool, String) {
+        let config = SkillsConfig {
+            registry_search: false,
+            ..SkillsConfig::default()
+        };
+        let deps = Deps {
+            config: config.into_shared(),
+            catalog: self.cell.clone(),
+            sessions: Arc::default(),
+            registry_cache: RegistryCache::new(Duration::ZERO),
+            semantic: SemanticSearch::default(),
+            judge: JudgeSearch::default(),
+            registered_workers: None,
+            iii: None,
+        };
+        let request = SearchFunctionsRequest {
+            capabilities: vec![id.into()],
+            namespace: None,
+        };
+        let answer = search_functions(&deps, request).await.unwrap();
+        let mut found = answer.workers.iter().flat_map(|worker| &worker.functions);
+        (found.any(|row| row.function_id == id), answer.guidance)
     }
 
     /// The live catalog: id to description.
@@ -246,6 +280,32 @@ async fn a_change_replaces_the_waiting_retry() {
     let batches = engine.batches_since(start);
     assert_eq!(batches.len(), 4);
     assert!(batches.iter().all(|(at, _)| *at == 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_function_left_out_of_an_answer_is_unanswered() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    for n in [40, 41] {
+        engine.set(&id(n), contract(&id(n), "second"));
+    }
+    engine.state().left_out = vec![id(40)];
+    engine.change().await.unwrap();
+    let catalog = engine.catalog().await;
+    assert_eq!(catalog.len(), 100);
+    assert_eq!(
+        (&*catalog[&id(40)], &*catalog[&id(41)]),
+        ("first", "second")
+    );
+
+    // Only that one is asked for again.
+    let start = Instant::now();
+    engine.batches_since(start);
+    engine.state().left_out.clear();
+    tokio::time::sleep(AN_HOUR).await;
+    assert_eq!(engine.catalog().await[&id(40)], "second");
+    let again = [(RETRY_PAUSE.as_secs(), vec![id(40)])];
+    assert_eq!(engine.batches_since(start), again);
 }
 
 #[tokio::test(start_paused = true)]
@@ -408,4 +468,134 @@ async fn an_incomplete_round_is_logged_once_with_its_counts() {
     let logged = lines();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].contains("complete again"), "{logged:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_says_how_many_functions_have_no_contract_until_they_are_read() {
+    let engine = Engine::new(600);
+    let unanswered: Vec<String> = (1..19).map(|n| id(n * CATALOG_INFO_BATCH)).collect();
+    engine.silence(&unanswered);
+    assert_eq!(engine.change().await, Ok(true));
+    let note = missing_note(600 - CATALOG_INFO_BATCH, true);
+    // In every answer, whether it has a match or not.
+    let (found, guidance) = engine.search(&id(599)).await;
+    assert!(!found && guidance.starts_with(&note), "{guidance}");
+    let (found, guidance) = engine.search(&id(0)).await;
+    assert!(found && guidance.starts_with(&note), "{guidance}");
+
+    engine.silence(&[]);
+    tokio::time::sleep(RETRY_PAUSE + Duration::from_secs(1)).await;
+    let (found, guidance) = engine.search(&id(599)).await;
+    assert!(found && !guidance.contains("Not loaded yet"), "{guidance}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_count_of_missing_functions_follows_every_answer() {
+    let engine = Engine::new(100);
+    let missing = || engine.cell.state().missing;
+    // f096 to f099 are the last batch.
+    engine.silence(&[id(99)]);
+    engine.change().await.unwrap();
+    assert_eq!(missing(), 4);
+    // One of them disappears.
+    engine.state().functions.remove(&id(98));
+    engine.change().await.unwrap();
+    assert_eq!(missing(), 3);
+    // An entry's own error is an answer, in a retry too.
+    engine.set(
+        &id(97),
+        json!({ "function_id": id(97), "error": "not_found" }),
+    );
+    engine.silence(&[]);
+    tokio::time::sleep(AN_HOUR).await;
+    assert_eq!(missing(), 0);
+    assert_eq!(engine.catalog().await.len(), 98);
+    // A known function that gets no answer keeps its contract.
+    engine.silence(&[id(0)]);
+    engine.change().await.unwrap();
+    assert_eq!(missing(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_says_that_the_first_load_failed_until_one_succeeds() {
+    for list_fails in [true, false] {
+        let engine = Engine::new(20);
+        engine.state().list_fails = list_fails;
+        engine.silence(&[id(0)]);
+        assert!(engine.change().await.is_err());
+        let (_, guidance) = engine.search(&id(0)).await;
+        assert_eq!(guidance, failed_guidance(true));
+        // The retries have ended: nothing is promised any more.
+        tokio::time::sleep(AN_HOUR).await;
+        let (_, guidance) = engine.search(&id(0)).await;
+        assert_eq!(guidance, failed_guidance(false));
+
+        engine.state().list_fails = false;
+        engine.silence(&[]);
+        engine.change().await.unwrap();
+        let (found, guidance) = engine.search(&id(0)).await;
+        assert!(found && !guidance.contains("failed"), "{guidance}");
+        // A later failure says nothing about the catalog that is there.
+        engine.state().list_fails = true;
+        assert!(engine.change().await.is_err());
+        let (found, guidance) = engine.search(&id(0)).await;
+        assert!(found && !guidance.contains("failed"), "{guidance}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_note_does_not_promise_a_retry_when_none_is_left() {
+    let engine = Engine::new(100);
+    engine.silence(&[id(40)]);
+    engine.change().await.unwrap();
+    let (_, guidance) = engine.search(&id(40)).await;
+    assert!(guidance.starts_with(&missing_note(32, true)), "{guidance}");
+    tokio::time::sleep(AN_HOUR).await;
+    let (_, guidance) = engine.search(&id(40)).await;
+    assert!(guidance.starts_with(&missing_note(32, false)), "{guidance}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_of_two_namespaces_keeps_only_the_one_that_got_no_answer() {
+    let refresh: &'static CatalogRefresh = Box::leak(Box::new(CatalogRefresh::new()));
+    let cell = CatalogCell::new(vec![ToolSchema {
+        name: "ops::run".into(),
+        description: "first".into(),
+        parameters: json!({ "type": "object" }),
+        namespaces: vec!["alpha".into(), "proj".into()],
+    }]);
+    let call = |function_id: &'static str, payload: Value| async move {
+        let row = |namespace: &str| json!({ "function_id": "ops::run", "namespace": namespace });
+        match (function_id, payload["namespace"].as_str()) {
+            ("engine::functions::list", _) => {
+                Ok(json!({ "functions": [row("alpha"), row("proj")] }))
+            }
+            (_, Some("alpha")) => {
+                Ok(json!({ "functions": [{ "function_id": "ops::run", "error": "forbidden" }] }))
+            }
+            _ => Err("timed out"),
+        }
+    };
+    let changed = refresh.refresh(call, cell.clone(), SemanticSearch::default());
+    assert_eq!(changed.await, Ok(true));
+    let catalog = cell.read().await.clone();
+    assert_eq!(catalog.len(), 1);
+    assert_eq!(catalog[0].namespaces, ["proj"]);
+    assert_eq!(cell.state().missing, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forbidden_contract_does_not_come_back_when_a_later_round_gets_no_answer() {
+    let engine = Engine::new(100);
+    engine.change().await.unwrap();
+    engine.set(
+        &id(40),
+        json!({ "function_id": id(40), "error": "forbidden" }),
+    );
+    engine.change().await.unwrap();
+    engine.silence(&[id(40)]);
+    engine.change().await.unwrap();
+    let catalog = engine.catalog().await;
+    assert_eq!(catalog.len(), 99);
+    assert!(!catalog.contains_key(&id(40)));
 }

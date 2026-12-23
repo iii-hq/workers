@@ -141,7 +141,50 @@ static CATALOG_REFRESH: CatalogRefresh = CatalogRefresh::new();
 /// The live catalog: one row per distinct copy of an id, the rows of one id
 /// naming disjoint namespaces. A search ranks one row per id
 /// ([`search_copies`]).
-pub type CatalogCell = Arc<RwLock<Arc<Vec<ToolSchema>>>>;
+#[derive(Clone, Default)]
+pub struct CatalogCell {
+    tools: Arc<RwLock<Arc<Vec<ToolSchema>>>>,
+    /// Written under the lock of `tools`, so that a search reads both of one
+    /// refresh.
+    state: Arc<std::sync::Mutex<CatalogState>>,
+}
+
+/// What the last refresh says about the rows of a [`CatalogCell`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CatalogState {
+    /// Listed functions without any contract, not even an older one: they are
+    /// in no row, so no search finds them.
+    pub missing: usize,
+    /// The refresh read nothing.
+    pub failed: bool,
+    /// What it did not read is asked for again without a change of functions.
+    pub retried: bool,
+}
+
+impl CatalogCell {
+    pub fn new(tools: Vec<ToolSchema>) -> Self {
+        Self {
+            tools: Arc::new(RwLock::new(Arc::new(tools))),
+            state: Arc::default(),
+        }
+    }
+
+    pub(super) fn state(&self) -> CatalogState {
+        *self.state.lock().expect("catalog state")
+    }
+
+    pub(super) fn set_state(&self, state: CatalogState) {
+        *self.state.lock().expect("catalog state") = state;
+    }
+}
+
+impl std::ops::Deref for CatalogCell {
+    type Target = RwLock<Arc<Vec<ToolSchema>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tools
+    }
+}
 
 /// Shared dependencies for the search handler and the hint hook. The
 /// registry search runs in-process through [`registry::worker_list`] /
@@ -1363,6 +1406,31 @@ async fn registry_installable(
     .await
 }
 
+/// The whole answer when no catalog was ever read and the last try failed.
+pub(super) fn failed_guidance(retried: bool) -> String {
+    let again = match retried {
+        true => "Loading is tried again by itself.",
+        false => "Loading is tried again when a function of the engine changes.",
+    };
+    format!(
+        "Loading the function catalog failed, so nothing was searched: this result does NOT mean \
+that no function matches, and says nothing about what is installed. Use engine::functions::list \
+now. {again}"
+    )
+}
+
+/// What every answer begins with while listed functions have no contract.
+pub(super) fn missing_note(missing: usize, retried: bool) -> String {
+    let instead = match retried {
+        true => "search again in a few seconds, or use engine::functions::list.",
+        false => "use engine::functions::list.",
+    };
+    format!(
+        "Not loaded yet: {missing} of the engine's functions. No match does not mean that there \
+is none: {instead}"
+    )
+}
+
 /// Search the catalog using the configured mode and return compact candidates
 /// for only the selected functions — never a whole worker.
 pub async fn search_functions(
@@ -1389,7 +1457,21 @@ pub async fn search_functions(
         return Err(Error::Handler("capabilities must not be blank".into()));
     }
     let started = Instant::now();
-    let tools = deps.catalog.read().await.clone();
+    let (tools, state) = {
+        let tools = deps.catalog.read().await;
+        (tools.clone(), deps.catalog.state())
+    };
+    if tools.is_empty() && state.failed {
+        return Ok(SearchFunctionsResponse {
+            guidance: failed_guidance(state.retried),
+            workers: Vec::new(),
+            installable: Vec::new(),
+            skills: Vec::new(),
+            observers: Vec::new(),
+            search_mode: FunctionSearchMode::Lexical,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
     let cfg = deps.config.load_full();
     // This search's judge route, bound to its own handle: a concurrent search
     // that sees another catalog never reroutes this one's judge calls.
@@ -1610,6 +1692,10 @@ search again for: {}.",
             MAX_SEARCH_QUERIES * MAX_SEARCH_BATCHES,
             dropped.join(", ")
         )
+    };
+    let guidance = match state.missing {
+        0 => guidance,
+        missing => format!("{} {guidance}", missing_note(missing, state.retried)),
     };
     Ok(SearchFunctionsResponse {
         guidance,
@@ -2520,12 +2606,15 @@ pub(super) fn catalog_from_entries(
 }
 
 /// Swap the catalog cell when the fingerprint changed; `true` = changed.
+/// `state` goes with it either way.
 pub(super) async fn activate_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
     tools: Vec<ToolSchema>,
+    state: CatalogState,
 ) -> bool {
     let mut current = cell.write().await;
+    cell.set_state(state);
     let catalog_unchanged = tool_fingerprint(&current) == tool_fingerprint(&tools);
     if catalog_unchanged {
         return false;
@@ -2941,7 +3030,7 @@ mod tests {
         };
         Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -4010,7 +4099,7 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -4228,12 +4317,12 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(vec![ToolSchema {
+            catalog: CatalogCell::new(vec![ToolSchema {
                 name: "mail::send".into(),
                 description: "Send an email message.".into(),
                 parameters: json!({ "type": "object" }),
                 namespaces: Vec::new(),
-            }]))),
+            }]),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
