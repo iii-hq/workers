@@ -1916,3 +1916,12 @@ test('connects again while a save hangs', async () => {
     relay.close()
   }
 })
+
+test('answers an error too long to send', () =>
+  withFakeEngine(async (_, link) => {
+    // The error repeats the text, and there each quotation mark takes four bytes.
+    invoke(link, 'i0', 'state::update', { scope: 's', key: 'k', ops: '"'.repeat(20_000_000) })
+    await waitFor(() => link.replies().length === 1, 10000)
+    const { invocation_id, error, matched } = link.replies()[0]
+    assert.deepEqual([invocation_id, error.code, matched], ['i0', 'payload_too_large', []])
+  }))

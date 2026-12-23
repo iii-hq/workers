@@ -236,6 +236,21 @@ test "an oversized result becomes payload_too_large" {
     assert json(wire.result_ok("i1", "state::get", full, true))? == json("{$id,$error,\"matched\":[]}")?
 }
 
+test "an oversized error becomes payload_too_large" {
+    let around = wire.result_err("i1", "state::update", "c", "").len()
+    // Each quotation mark takes two bytes on the wire.
+    let message = "\"".repeat((wire.MAX_MESSAGE - around) / 2)
+    let full = wire.result_err("i1", "state::update", "c", message, true)
+    assert full.len() <= wire.MAX_MESSAGE && full.len() + 2 > wire.MAX_MESSAGE
+    assert full.contains("\"code\":\"c\"")
+    message.push("\"")
+    let size = full.len() + 2
+    let error = "\"error\":{\"code\":\"payload_too_large\",\"message\":\"Serialized JSON envelope is $size bytes; limit is 67108864 bytes. Use channels for larger payloads: https://iii.dev/docs/creating-workers/channels#payload-size\"}"
+    let id = r#""type":"invocationresult","invocation_id":"i1","function_id":"state::update""#
+    assert json(wire.result_err("i1", "state::update", "c", message))? == json("{$id,$error}")?
+    assert json(wire.result_err("i1", "state::update", "c", message, true))? == json("{$id,$error,\"matched\":[]}")?
+}
+
 priv fn received(text: str) -> wire.Invoke fails { canon.BadJson, std.NotFound } {
     let .Invoke(call) = wire.parse_inbound(std.bytes.of_str(text))? else { fail std.NotFound {} }
     call

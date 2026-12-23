@@ -297,7 +297,7 @@ priv fn talk(
 priv fn begin_claim(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke) needs { std.sys.Host } {
     let request = try { handlers.claim_request(mut invoke)? } catch {
         e => {
-            if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message)) }
+            if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message, link.v2())) }
             return
         },
     }
@@ -333,7 +333,7 @@ priv fn end_claim(mut w: Worker, mut link: session.Session, invoke: wire.Invoke,
         if granted.new_namespace { link.register(specs.accessors(request.prefix)) }
         wire.result_ok(id, invoke.function_id, granted.reply, link.v2())
     } catch {
-        e => wire.result_err(id, invoke.function_id, e.code, e.message),
+        e => wire.result_err(id, invoke.function_id, e.code, e.message, link.v2()),
     }
     if invoke.invocation_id is .Some(_) { link.enqueue(text) }
 }
@@ -362,7 +362,7 @@ priv fn answer(mut w: Worker, mut invoke: wire.Invoke, v2: bool) -> (Option<str>
         }
         (.Some(wire.result_ok(id, invoke.function_id, reply, v2)), move change)
     } catch {
-        e => (.Some(wire.result_err(id, invoke.function_id, e.code, e.message)), .None),
+        e => (.Some(wire.result_err(id, invoke.function_id, e.code, e.message, v2)), .None),
     }
 }
 
@@ -394,7 +394,7 @@ priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch) needs 
             link.enqueue(wire.result_ok(h.invocation_id, h.function_id, h.reply, link.v2()))
         } else {
             let e = handlers.not_saved()
-            link.enqueue(wire.result_err(h.invocation_id, h.function_id, e.code, e.message))
+            link.enqueue(wire.result_err(h.invocation_id, h.function_id, e.code, e.message, link.v2()))
         }
     }
 }

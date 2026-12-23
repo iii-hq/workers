@@ -239,19 +239,15 @@ pub fn result_ok(invocation_id: str, function_id: str, value: state_blood.canon.
     out.push(",\"result\":")
     out.push(value.text)
     out.push("}")
-    if out.len() <= MAX_MESSAGE { return out }
-    let short = result(invocation_id, function_id)
-    put_error(mut short, "payload_too_large", "Serialized JSON envelope is ${out.len()} bytes; limit is $MAX_MESSAGE bytes. Use channels for larger payloads: https://iii.dev/docs/creating-workers/channels#payload-size")
-    if v2 { short.push(",\"matched\":[]") }
-    short.push("}")
-    short
+    if out.len() > MAX_MESSAGE { too_large(invocation_id, function_id, out.len(), v2) } else { out }
 }
 
-pub fn result_err(invocation_id: str, function_id: str, code: str, message: str) -> str {
+/// The same for a call that failed.
+pub fn result_err(invocation_id: str, function_id: str, code: str, message: str, v2: bool = false) -> str {
     let out = result(invocation_id, function_id)
     put_error(mut out, code, message)
     out.push("}")
-    out
+    if out.len() > MAX_MESSAGE { too_large(invocation_id, function_id, out.len(), v2) } else { out }
 }
 
 pub fn namespace_header(ns: str) -> (str, str) {
@@ -262,6 +258,15 @@ priv fn result(invocation_id: str, function_id: str) -> str {
     let out: str = "{\"type\":\"invocationresult\""
     put(mut out, "invocation_id", invocation_id)
     put(mut out, "function_id", function_id)
+    out
+}
+
+/// The error in place of a reply of this length.
+priv fn too_large(invocation_id: str, function_id: str, len: u64, v2: bool) -> str {
+    let out = result(invocation_id, function_id)
+    put_error(mut out, "payload_too_large", "Serialized JSON envelope is $len bytes; limit is $MAX_MESSAGE bytes. Use channels for larger payloads: https://iii.dev/docs/creating-workers/channels#payload-size")
+    if v2 { out.push(",\"matched\":[]") }
+    out.push("}")
     out
 }
 
