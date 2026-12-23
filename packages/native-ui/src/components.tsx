@@ -305,7 +305,7 @@ function asking<P>(typeName: string, prop: string): (props: P) => JSX.Element {
 }
 
 function defaultOf(node: ElementNode, tag: number): unknown {
-  for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[3] ?? null
+  for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[2] ?? null
   return undefined
 }
 

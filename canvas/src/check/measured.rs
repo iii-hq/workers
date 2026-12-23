@@ -98,6 +98,12 @@ struct Kept {
 }
 
 impl Measured {
+    /// Nothing was on the screen.
+    pub fn is_blank(&self) -> bool {
+        let trouble = |finding: &Finding| finding.what == FindingKind::Trouble;
+        self.findings.iter().any(trouble)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         json!(Kept {
             edition: EDITION,

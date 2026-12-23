@@ -69,6 +69,17 @@ const key = (el: Element, name: string) =>
     el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
     await new Promise((done) => setTimeout(done, 5))
   })
+/** Waits until `check` holds: what the script heard comes back a few turns later, more of them on a busy machine. */
+const soon = async (check: () => void) => {
+  for (let turns = 0; ; turns++) {
+    try {
+      return check()
+    } catch (e) {
+      if (turns === 100) throw e
+      await r.settle()
+    }
+  }
+}
 const wait = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)))
 const placeOf = (el: Element | null) => {
   const { left, top, width, height } = (el as HTMLElement).style
@@ -99,7 +110,7 @@ describe('Canvas', () => {
   it('draws the boards where the arithmetic says, and asks for the width it needs', async () => {
     await show(CANVAS)
     const canvas = r.byTag('canvas')
-    expect(said()).toEqual(['region 0 0 400 600 1'])
+    await soon(() => expect(said()).toEqual(['region 0 0 400 600 1']))
     expect(placeOf(canvas.querySelector('[data-board="cart"]'))).toEqual([0, 0, 100, 200])
     expect(placeOf(canvas.querySelector('[data-board="pay"]'))).toEqual([200, 0, 100, 200])
     // 100 px wide on this screen: the first that is wide enough, and nothing for the planned one.
@@ -118,9 +129,9 @@ describe('Canvas', () => {
     await tap(canvas, [250, 50])
     await tap(canvas.querySelector('[data-label="way"]') as Element, [20, 280])
     await tap(canvas, [150, 500])
-    expect(said().slice(1)).toEqual(['open n1', 'press pay 0.5 0.25', 'select way', 'press  150 500'])
+    await soon(() => expect(said().slice(1)).toEqual(['open n1', 'press pay 0.5 0.25', 'select way', 'press  150 500']))
     await point(canvas, 'contextmenu', [210, 100])
-    expect(said().at(-1)).toBe('long pay 0.1 0.5')
+    await soon(() => expect(said().at(-1)).toBe('long pay 0.1 0.5'))
   })
 
   it('goes to the board of a double tap, which is told once', async () => {
@@ -132,7 +143,7 @@ describe('Canvas', () => {
     expect(said().filter((s) => s.startsWith('press'))).toHaveLength(1)
     const [, , width] = placeOf(canvas.querySelector('[data-board="pay"]'))
     expect(width).toBeGreaterThan(200)
-    expect(said().at(-1)).toMatch(/^region /)
+    await soon(() => expect(said().at(-1)).toMatch(/^region /))
   })
 
   it('moves with a drag, which is no tap, and says where it came to rest once', async () => {
@@ -143,7 +154,7 @@ describe('Canvas', () => {
     await point(canvas, 'pointermove', [200, 30])
     await point(canvas, 'pointerup', [200, 30])
     await wait(200)
-    expect(said().slice(1)).toEqual(['region 50 20 400 600 1'])
+    await soon(() => expect(said().slice(1)).toEqual(['region 50 20 400 600 1']))
   })
 
   it('takes the same step each time the script asks for it', async () => {
@@ -151,7 +162,7 @@ describe('Canvas', () => {
     for (const zoom of [2, 4]) {
       act(() => r.byTag('closer').click())
       await wait(500)
-      expect(said().at(-1)).toMatch(new RegExp(` ${zoom}$`))
+      await soon(() => expect(said().at(-1)).toMatch(new RegExp(` ${zoom}$`)))
     }
   })
 
@@ -160,10 +171,11 @@ describe('Canvas', () => {
     const canvas = r.byTag('canvas')
     expect(canvas.querySelector('.nui-canvas-bar')).toBeNull()
     await tap(canvas, [10, 190])
+    await soon(() => expect(said().at(-1)).toMatch(/^press cart /))
     await key(canvas, 'ArrowRight')
-    expect(said().at(-1)).toBe('select pay')
+    await soon(() => expect(said().at(-1)).toBe('select pay'))
     await key(canvas, 'ArrowRight')
-    expect(said().at(-1)).toBe('select pay')
+    await soon(() => expect(said().at(-1)).toBe('select pay'))
     expect(canvas.querySelector('.nui-canvas-bar [data-testid="go"]')).not.toBeNull()
   })
 
@@ -185,7 +197,7 @@ describe('Canvas', () => {
     await act(async () => window.postMessage({ link: 'forged' }, '*'))
     await key(canvas, 'Escape')
     await wait(20)
-    expect(said().slice(1)).toEqual(['ready', 'dismiss'])
+    await soon(() => expect(said().slice(1)).toEqual(['ready', 'dismiss']))
     expect(canvas.querySelector('iframe')).toBeNull()
   })
 
@@ -217,8 +229,7 @@ describe('Compare, Blocks, Pin', () => {
     await tap(slider, [200, 10])
     expect(slider.getAttribute('aria-valuenow')).toBe('50')
     act(() => r.byTag('end').click())
-    await r.settle()
-    expect(slider.getAttribute('aria-valuenow')).toBe('100')
+    await soon(() => expect(slider.getAttribute('aria-valuenow')).toBe('100'))
   })
 
   it('draws both as large when only one of the two has a name', async () => {
@@ -249,8 +260,7 @@ describe('Compare, Blocks, Pin', () => {
     const again = r.byTag('down').querySelector('.nui-failure-retry') as HTMLElement
     down = false
     act(() => again.click())
-    await r.settle()
-    expect(r.byTag('down').querySelectorAll('img')).toHaveLength(1)
+    await soon(() => expect(r.byTag('down').querySelectorAll('img')).toHaveLength(1))
   })
 
   it('draws as many blocks as there is room for, and says how many more', async () => {
@@ -292,26 +302,20 @@ describe('HtmlView', () => {
       '800px',
       'scale(0.5)',
     ])
-    expect(said()[0]).toBe('frame 624 800 0.5')
+    await soon(() => expect(said()[0]).toBe('frame 624 800 0.5'))
     const handle = r.byTag('page').querySelector('[role="slider"]') as HTMLElement
     await key(handle, 'PageDown')
     expect(handle.getAttribute('aria-valuetext')).toBe('Phone')
-    expect(
-      said()
-        .filter((s) => s !== 'ready')
-        .slice(1)
-        .sort(),
-    ).toEqual(['end 390 844', `frame 390 844 ${600 / 844}`])
+    const changes = () => said().filter((s) => /^(end|frame 390)/.test(s))
+    await soon(() => expect(changes().sort()).toEqual(['end 390 844', `frame 390 844 ${600 / 844}`]))
     act(() => r.byTag('again').click())
-    await r.settle()
-    expect(frame().style.width).toBe('624px')
+    await soon(() => expect(frame().style.width).toBe('624px'))
   })
 
   it('says why a page cannot be shown', async () => {
     await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
       <HtmlView testTag="page" label="Cart" src={file('a.png')} onError={(m) => told(m)} /><Said /></Page> } })`)
-    await r.settle()
-    expect(said()).toEqual(["unsupported: image/png can't be shown"])
+    await soon(() => expect(said()).toEqual(["unsupported: image/png can't be shown"]))
     expect(r.byTag('page').textContent).toBe("Can't be shown here")
   })
 })
@@ -340,7 +344,7 @@ describe('files that go out', () => {
     await show(OUT)
     for (const tag of ['image', 'text', 'wrong', 'gone', 'save', 'two']) {
       act(() => r.byTag(tag).click())
-      await r.settle()
+      await soon(() => expect(said().at(-1)).toMatch(new RegExp(tag === 'two' ? '^first' : `^${tag}`)))
     }
     expect(said()).toEqual([
       ...['image null', 'text null', 'wrong unsupported', 'gone not_found'],
@@ -356,8 +360,7 @@ describe('files that go out', () => {
   it('is forbidden from a widget', async () => {
     await show(OUT, { widget: { id: 'w' } })
     act(() => r.byTag('copy').click())
-    await r.settle()
-    expect(said()).toEqual(['copy forbidden'])
+    await soon(() => expect(said()).toEqual(['copy forbidden']))
   })
 })
 

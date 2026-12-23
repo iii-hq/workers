@@ -77,6 +77,48 @@ async fn a_page_that_cant_be_measured_has_its_picture_all_the_same() {
 }
 
 #[tokio::test]
+async fn a_page_that_never_ends_is_tried_once() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    desk.draw(&canvas, "loop", "<script>while(true){}</script>")
+        .await;
+    let set = |refusal| *desk.around.no_browser.lock().unwrap() = refusal;
+    let ask = json!({ "canvas_id": canvas, "boards": ["loop"] });
+    set(Some(refuse(
+        codes::UNSUPPORTED,
+        "the browser can't draw this page (timeout)",
+    )));
+    let first = desk.refused("canvas::look", ask.clone()).await;
+    set(None);
+    assert_eq!(desk.refused("canvas::look", ask.clone()).await, first);
+    assert_eq!(drawings(&desk), 0);
+    // Changed, it is another page. And a browser that is away isn't its fault.
+    set(Some(refuse(codes::OFFLINE, "away")));
+    desk.draw(&canvas, "loop", "<p>Better</p>").await;
+    desk.refused("canvas::look", ask.clone()).await;
+    set(None);
+    desk.call("canvas::look", ask).await;
+    assert_eq!(drawings(&desk), 1);
+}
+
+#[tokio::test]
+async fn a_page_that_draws_itself_late_is_waited_for() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    desk.draw(
+        &canvas,
+        "late",
+        "<div id=r></div><script>setTimeout(show, 200)</script>",
+    )
+    .await;
+    let looked = desk
+        .call("canvas::look", json!({ "canvas_id": canvas }))
+        .await;
+    assert_eq!(looked["details"]["boards"][0]["findings"], json!([]));
+    assert_eq!(drawings(&desk), 2);
+}
+
+#[tokio::test]
 async fn a_still_screen_is_looked_at_as_it_is() {
     let desk = desk();
     let canvas = desk.canvas().await;

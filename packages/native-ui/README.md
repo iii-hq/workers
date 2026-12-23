@@ -444,8 +444,8 @@ body's edge.
 An iii app of an older catalogue shows "Needs a newer iii app" instead of an
 app that declares 5, so declare it only when a page uses one of these; a
 widget declares its own catalogue, and the app's other widgets keep running.
-The docs site's web preview draws catalogue 4: it shows a catalogue 5 or 6
-example's source, and the iii app draws it.
+The docs site's web preview draws nothing of catalogues 5 and 6 but HtmlView:
+it shows such an example's source, and the iii app draws it.
 
 **`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
 (the digits in a ring that empties from `from` to `until`), `text` (in 3

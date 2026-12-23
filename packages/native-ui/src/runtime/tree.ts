@@ -290,8 +290,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[2] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[2] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -466,7 +466,7 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
   }
   if (value === undefined || value === null) return undefined
   if (isBinding(value)) return { $item: value.$item }
-  const [, type, enumName] = spec
+  const [, type, , enumName] = spec
   switch (type) {
     case 'bool':
       return Boolean(value)
