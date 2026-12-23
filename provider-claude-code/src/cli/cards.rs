@@ -20,6 +20,30 @@ const ASK_WAITING: &str = "Waiting for the person's answer.";
 pub const TRUST_PREFIX: &str = "cc_trust_";
 /// Question ids of terminal cards (D18).
 pub const TERM_PREFIX: &str = "cc_term_";
+/// A terminal card that offers the dialog's own options: a question to the
+/// apps, as every `cc_q_` card is.
+pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
+
+/// Whether a message sent while the cards `asks` wait is no answer to them:
+/// they are about dialogs that take one of their options and nothing else,
+/// and it names none. It waits behind them, as one sent before they opened.
+pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Value) -> bool {
+    let words = crate::cli::background::text_of(match message {
+        Value::Object(o) => o.get("content").unwrap_or(message),
+        _ => message,
+    });
+    !asks.is_empty()
+        && asks.iter().all(|(question, card)| {
+            let answers = crate::cli::ask::answers_from_message(&card.request, &words);
+            is_terminal_card(question)
+                && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
+        })
+}
+
+/// Whether `question` is a card the tick opened for a dialog with no card.
+fn is_terminal_card(question: &str) -> bool {
+    question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
+}
 pub const WITHDRAW_IN_TERMINAL: &str = "answered_in_terminal";
 pub const WITHDRAW_TURN_STOPPED: &str = "turn_stopped";
 pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
@@ -54,7 +78,7 @@ fn stale_cards(list: &Value) -> Vec<String> {
         .flatten()
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
-        .filter(|q| q.starts_with(TRUST_PREFIX) || q.starts_with(TERM_PREFIX))
+        .filter(|q| q.starts_with(TRUST_PREFIX) || is_terminal_card(q))
         .map(str::to_string)
         .collect()
 }
@@ -75,6 +99,7 @@ pub fn orphan_cards(list: &Value) -> Vec<String> {
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
         .filter(|q| q.starts_with("cc_p_") || q.starts_with("cc_q_"))
+        .filter(|q| !is_terminal_card(q))
         .map(str::to_string)
         .collect()
 }
@@ -439,9 +464,9 @@ impl Worker {
         // message, and show the card answered once the conversation's turn
         // moves past the one that asked. So the asking turn ends here (Claude
         // Code waits in the hook) and the answer arrives as a turn of its own.
-        // Not while a launch waits for Claude Code's prompt (a terminal card
-        // for a dialog in the way): the turn still types the Chat's message
-        // once the dialog clears. Nor in an agent's sub-agent: only the
+        // What the turn still had to type (a launch waits for Claude Code's
+        // prompt, a dialog in the way) waits behind the card (`behind.rs`).
+        // It does not end in an agent's sub-agent: only the
         // person answers its cards, on the card itself (a message is refused,
         // `delegated.rs`), so its turn runs until Claude Code ends its work.
         // Ended here, it would tell the agent the sub-agent finished while it
@@ -449,21 +474,35 @@ impl Worker {
         // message, which Claude Code must refuse while the card waits.
         if let Some(turn) = &asking_turn
             && self.with(id, |s| s.turn_id()).flatten().as_deref() == Some(turn.as_str())
-            && self.with(id, |s| s.ready_wait) == Some(false)
-            && self.with(id, |s| s.delegated) == Some(false)
+            && let Some((kept, delegated)) = self.with(id, |s| {
+                // A folder's card holds back its launch, which types the
+                // message itself (`trust_then_start`).
+                let kept = !question.starts_with(TRUST_PREFIX) && crate::cli::behind::keep(s, turn);
+                (kept, s.delegated)
+            })
         {
+            if kept {
+                self.save_state();
+                tracing::info!(session = %id, %turn, %question, "the turn's message waits for the card's answer");
+            }
             self.with(id, |s| {
+                if delegated {
+                    return;
+                }
                 // Only a message typed already is still to show in the
                 // transcript; one never typed is no prompt to wait for.
                 if let Some(t) = &s.turn
                     && !t.prompt_seen
                     && !t.slash
                     && !t.untyped
+                    && !t.behind
                 {
                     s.prompt_owed = Some(now_ms());
                 }
             });
-            self.end_turn(id, "completed", json!({}), true).await;
+            if !delegated {
+                self.end_turn(id, "completed", json!({}), true).await;
+            }
         }
         let watch = async {
             match call {
@@ -499,7 +538,7 @@ impl Worker {
     /// Whether the card `question` may open: any card but a terminal one,
     /// and a terminal one while the tick still holds it for its dialog.
     fn terminal_card_wanted(&self, id: &str, question: &str) -> bool {
-        !question.starts_with(TERM_PREFIX)
+        !is_terminal_card(question)
             || self.with(id, |s| {
                 s.term_card.as_ref().is_some_and(|(q, _)| q == question)
             }) == Some(true)
@@ -1009,10 +1048,11 @@ mod tests {
             { "question_id": "cc_trust_old", "state": "answered" },
             { "question_id": "cc_p_toolu_1", "state": "open" },
             { "question_id": "cc_q_toolu_2", "state": "open" },
+            { "question_id": "cc_q_term_7b1c", "state": "open" },
         ] });
         assert_eq!(
             stale_cards(&list),
-            vec!["cc_term_4a4279", "cc_trust_af6122"]
+            vec!["cc_term_4a4279", "cc_trust_af6122", "cc_q_term_7b1c"]
         );
         // Once a dialog waits with no hook in flight, the hook cards have none.
         assert_eq!(orphan_cards(&list), vec!["cc_p_toolu_1", "cc_q_toolu_2"]);
@@ -1620,16 +1660,17 @@ mod tests {
 
     // Prevents: a card opened while a launch waits for Claude Code's prompt
     // (a terminal card for a dialog in the way) ending the turn whose
-    // message is not typed yet: the message was never sent, and a prompt
-    // typed in the terminal soon after taken for it (PR #2225 review).
+    // message is not typed yet with the message lost, or a prompt typed in
+    // the terminal soon after taken for it (PR #2225 review).
     #[tokio::test]
-    async fn a_card_during_a_launch_keeps_the_turn_that_types_the_message() {
+    async fn a_card_during_a_launch_keeps_the_message_of_its_turn() {
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
         w.with("c1", |s| {
             let mut turn = Turn::new("t1", now_ms());
             turn.untyped = true;
             s.turn = Some(turn);
+            s.unsent = Some(json!({ "role": "user", "content": "go on" }));
             s.ready_wait = true;
             s.term_card = Some(("cc_term_l".into(), "Do you want to proceed?".into()));
         });
@@ -1650,8 +1691,11 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
-        assert_eq!(w.with("c1", |s| s.turn_id()), Some(Some("t1".into())));
-        assert!(tests_support::turn_reports(&w).is_empty());
+        assert_eq!(w.with("c1", |s| s.turn_id()), Some(None));
+        assert_eq!(
+            w.with("c1", |s| s.behind[0].message["content"].clone()),
+            Some(json!("go on"))
+        );
         assert_eq!(w.with("c1", |s| s.prompt_owed), Some(None));
         card.abort();
         // A hook card ends the turn, but a message never typed is owed
@@ -1659,6 +1703,10 @@ mod tests {
         w.with("c1", |s| {
             s.ready_wait = false;
             s.asks.clear();
+            s.behind.clear();
+            let mut turn = Turn::new("t2", now_ms());
+            turn.untyped = true;
+            s.turn = Some(turn);
         });
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
         let _hook = asked(&w, bash_event(&cwd, "r1")).await;

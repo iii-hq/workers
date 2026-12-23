@@ -399,9 +399,18 @@ Always for the project, the worker writes the rule into
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
-`cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
-on that same dialog, drawn whole), withdrawn (`answered_in_terminal`) when
+(`answered_in_terminal`). A dialog Claude Code waits on with no card gets one
+after 3 s. When it is a plain list of up to six options (the question about
+resuming an old session, a project's MCP server, a permission with no hook), the card is a question
+(`cc_q_term_`) with those options, and the worker chooses the person's in the
+terminal. The turn that asked ends when the card opens, as for any card (the
+apps send the answer as the next message); what it still had to type is saved
+with the conversation and typed after the answer, across a restart of the
+worker too. A message sent beside the card that names none of its options
+waits behind it as well, and the card opens again below that message. Stop
+drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
+`cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that
+same dialog, drawn whole). Both are withdrawn (`answered_in_terminal`) when
 two looks in a row, a second apart, find the dialog closed or another in its
 place. A dialog reads from its frame down (the blinking "● Calling …" above
 it is no part of it), and a hint Claude Code draws in place of its footer
@@ -653,6 +662,20 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### What only the terminal could answer
+
+Nobody should have to open Claude Code's terminal. Each time it waits on the
+person outside its hooks, the worker writes one record to
+`terminal-needs.jsonl` in its folder (`harness.state_dir`; readable by its
+owner only, the newest kept, up to 1 MiB): what Claude Code showed, its version, and
+how it ended. `answer_in` says whether the Chat had the options (`chat`) or
+the person needed the terminal (`terminal`); the second kind is also a `WARN`
+line in the log. List those to see what is left to handle:
+
+```sh
+iii call claude-code::terminal::needs --json '{"answer_in":"terminal"}'
+```
 
 ### Background shells and monitors
 

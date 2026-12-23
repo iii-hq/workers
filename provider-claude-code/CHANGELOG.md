@@ -67,6 +67,23 @@
   An engine URL with a user name, a password or a query string is never
   passed on. `harness.iii_cli: false` turns both off.
 
+- **A question only Claude Code's terminal showed is answered from the Chat.**
+  Claude Code asks some things outside its hooks: whether to resume an old,
+  large session from a summary, a sub-agent's command it wants confirmed.
+  The conversation got a card that sent the person to the terminal. When the
+  dialog is a plain list of up to six options, the card now has those
+  options, in every app and with no app update, and the worker chooses the
+  person's in the terminal. A message of the Chat's behind such a dialog
+  waits for the answer, however long it takes and across a restart of the
+  worker, instead of failing after 45 s; so does one sent while the card is
+  open, unless it names an option (the card then opens again below it).
+
+- **A record of what sent the person to the terminal.** Each time Claude Code
+  waits outside its hooks, `terminal-needs.jsonl` in the worker's folder gets
+  what it showed, its version and how it ended.
+  `claude-code::terminal::needs {answer_in: "terminal"}` lists the ones the
+  Chat could not answer.
+
 ### Fixed
 
 - **An answer from the Chat reaches the permission dialog of an MCP tool
