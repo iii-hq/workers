@@ -10,7 +10,7 @@ import type { JsonValue } from '@iii-dev/native-ui'
 
 export const WORDS = {
   /** The last word of a setting about a secret, and not of the secret: `TOKEN_TTL`. */
-  LAST: 'addr address alg algorithm arn audience backend branch bucket class column cost count days dir domain driver enabled endpoint engine env expires expiry field file format header host hostname hours id ids image interval issuer label length level limit locale max method min minutes mode model name path port prefix provider queue realm ref region required rounds samesite scope scopes seconds secure size stage store strategy table tag timeout ttl type uri url user username version zone',
+  LAST: 'addr address alg algorithm arn at audience backend branch bucket class column cost count days dir domain driver enabled endpoint engine env expires expiry field file format header host hostname hours id ids image interval issuer label length level limit locale max method min minutes mode model name path port prefix provider queue realm ref region required rounds samesite scope scopes seconds secure size stage store strategy table tag timeout ttl type uri url user username version zone',
   /** Anywhere in a name. */
   SECRET:
     'accesskey apikey authtoken cred credential credentials creds dsn masterauth otp pass passcode passphrase passwd password passwords pat pepper pin privatekey pw pwd requirepass salt secret secretkey secrets token',
