@@ -2,9 +2,9 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type LogLine, readLogLine } from '../src/model/logs-lines'
-import { apart, type Request, requestOf, requestSays, requestTitle, since } from '../src/model/logs-request'
+import { drawn, type Request, requestOf, requestSays, requestTitle, since, spansOf } from '../src/model/logs-request'
 import { app, called, DESK, FOLD, read, tagged, type Worker, worker } from './fake'
-import { answerLog, LOGS, ORDER } from './logs'
+import { answerLog, LOGS, ORDER, ROLE, TONES, written } from './logs'
 import { answer, at, iso, type Json, NOW, world } from './world'
 
 const T = at(0, 15, 8, 11)
@@ -52,9 +52,17 @@ describe('a request', () => {
       `A request took 100 ms, 100 of them in api. It wrote 2 lines, 1 error among them. Its id is ${ORDER}andmore`,
     )
   })
-  it('stands its steps apart by how far they are, never by a page', () => {
-    expect([0, 8, 100, 10_000_000].map(apart)).toEqual([0, 6, 23, 44])
-    expect([0, 61, 1528, 12_000].map(since)).toEqual(['0', '+61', '+1,528', '+12 s'])
+  it('draws a wait as long as it was: twice as long, twice as tall, and all of them together one height', () => {
+    expect([0, 50, 100, 250, 1000].map((gap) => drawn(gap, 1000, 400))).toEqual([0, 20, 40, 100, 400])
+    expect(drawn(0, 0, 400)).toBe(0)
+    expect([0, 61, 1528, 12_000, -900, -1200].map(since)).toEqual(['0', '+61', '+1,528', '+12 s', '−900', '−1,200'])
+  })
+  it('has each worker there from its first line to its last', () => {
+    const r = of(line(0, 'site', 'a'), line(24, 'orders', 'b'), line(60, 'orders', 'c'), line(80, 'site', 'd'))
+    expect(spansOf(r)).toEqual([
+      { who: 'site', first: 0, last: 3 },
+      { who: 'orders', first: 1, last: 2 },
+    ])
   })
 })
 
@@ -95,7 +103,7 @@ describe('its page', () => {
       { trace_id: ORDER, since: iso(T + 412 - 3_600_000), until: iso(T + 412 + 3_600_000) },
     ])
     expect(read(h, 'request-title')).toEqual(['742 ms, 634 of them in shipping'])
-    expect(read(h, 'request-facts')).toEqual(['11.412 · a1f09c44 · 6 lines'])
+    expect(read(h, 'request-facts').slice(-1)).toEqual(['11.412 · a1f09c44 · 6 lines'])
     expect(read(h, 'silence')).toEqual(['634 ms', 'nothing was written until shipping did'])
     expect(h.findAll('step').map((s) => s.props?.title)).toEqual([
       'POST /orders, 3 things in it',
@@ -109,6 +117,40 @@ describe('its page', () => {
     await h.press('copy-id')
     await h.press(h.findAll('step')[0].id)
     expect(h.clipboard).toEqual([ORDER, 'POST /orders, 3 things in it'])
+  })
+  it('has a rail for each worker, unbroken from its first line to its last, and its waits to scale', async () => {
+    const h = await open(speaking())
+    const tall = (who: string) => h.findAll(`bar:${who}`).reduce((a, n) => a + Number(n.props?.height), 0)
+    // The three nest: what starts first ends last, and each is as long as it was there.
+    const [site, orders, shipping] = ['site', 'orders', 'shipping'].map(tall)
+    expect(site).toBeGreaterThan(orders)
+    expect(orders).toBeGreaterThan(shipping)
+    // The wait at the carrier is most of it, on the page as in time.
+    expect(shipping).toBeGreaterThan(drawn(634, 742, 280))
+    expect(shipping / site).toBeGreaterThan(0.5)
+    expect(h.prop('request-title', 'size')).toBe(28)
+    expect(tagged(h, 'near')).toEqual([])
+  })
+  it('has the log around it on the other half of a desk, with its own lines in the ink', async () => {
+    const h = await open(speaking(), { env: DESK })
+    expect(read(h, 'near-state')).toEqual(['12 lines of others, from 2 seconds before to 2 seconds after'])
+    const near = h.items('near-lines') as Json[]
+    expect(near).toHaveLength(18)
+    expect(near.filter((r) => r.role === ROLE.strong).map((r) => r.sec)).toEqual([
+      '0',
+      '+24',
+      '+61',
+      '+695',
+      '+718',
+      '+742',
+    ])
+    expect(near[0]).toMatchObject({ sec: '−900', tone: TONES.muted })
+    h.dispose()
+    // Alone, it isn't told twice.
+    const [other] = written('shop-prod')
+    const one = await open(speaking(), { env: DESK }, { id: 'shop-prod', trace: other.trace, at: other.t })
+    expect(read(one, 'near-state')).toEqual(['Nobody else wrote a line while it lasted.'])
+    expect(one.items('near-lines')).toEqual([])
   })
   it('goes to what was around it, and to an agent with its times', async () => {
     const h = await open(speaking())
@@ -124,7 +166,7 @@ describe('its page', () => {
     await h.press('around-it')
     await h.tick(1500)
     expect(h.deck[h.deck.length - 1]).toMatchObject({ name: 'logs', params: { id: 'shop-prod', view: 'lines' } })
-    expect((h.items('lines') as Json[]).map((r) => r.text)).toContain('order 5120 is in stock')
+    expect((h.items('lines') as Json[]).map((r) => r.text)).toContain('order … is in stock')
   })
   it('says that none of it is kept, that it can’t be read, and that it is cut', async () => {
     expect(read(await open(speaking(), {}, { ...PARAMS, trace: 'f'.repeat(32) }), 'request-state')).toEqual([
@@ -165,6 +207,10 @@ describe('its page', () => {
 
 describe('from a line of the log', () => {
   const pick = async (h: TestHost) => {
+    // Three orders came at the same time: their lines are told as one until a person asks for each.
+    const [many] = (h.items('lines') as Json[]).filter((r) => r.text === 'order … is in stock')
+    await h.itemPress('lines', String(many.key), 'each')
+    await h.tick(100)
     const row = (h.items('lines') as Json[]).find((r) => r.text === 'order 5120 is in stock') as Json
     await h.itemPress('lines', String(row.key), 'line-row')
     await h.tick(800)
