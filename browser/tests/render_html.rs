@@ -893,14 +893,25 @@ async fn a_page_that_eats_memory_ends_before_it_eats_the_machine() {
     }
     let chromium = Watched::new("", "");
     let renderer = Renderer::default();
-    let page = "<script>const all = []; setInterval(() => {\
-        for (let i = 0; i < 8; i++) all.push(new Uint8Array(16 << 20).fill(i + 1)) }, 5)</script>";
+    let eat = |every: u32| {
+        format!(
+            "<script>const all = []; setInterval(() => {{\
+             for (let i = 0; i < 8; i++) all.push(new Uint8Array(16 << 20).fill(i + 1)) }}, {every})</script>"
+        )
+    };
+    // Slower than it is looked at.
     let error = chromium
-        .draw(&renderer, page, json!({ "wait_ms": 25_000 }))
+        .draw(&renderer, &eat(400), json!({ "wait_ms": 25_000 }))
         .await
         .err()
         .unwrap();
-    eprintln!("{error}");
+    assert!(error.starts_with("too_much_memory:"), "{error}");
+    chromium.until_alive(0).await;
+    let error = chromium
+        .draw(&renderer, &eat(5), json!({ "wait_ms": 25_000 }))
+        .await
+        .err()
+        .unwrap();
     // The page's own process may give up first.
     assert!(
         error.starts_with("too_much_memory:") || error.starts_with("crashed:"),
@@ -961,17 +972,20 @@ async fn a_browser_that_dies_is_told_and_replaced() {
     }
     let chromium = Watched::new("", "");
     let renderer = Renderer::default();
+    let endless = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
     let end = async {
         tokio::time::sleep(Duration::from_secs(2)).await;
         // SAFETY: plain libc call on a process this test started.
         unsafe { libc::kill(chromium.launched()[0], libc::SIGKILL) }
     };
     let (drawn, _) = tokio::join!(
-        chromium.draw(&renderer, "<p>Hi", json!({ "wait_ms": 20_000 })),
+        chromium.draw(&renderer, endless, json!({ "wait_ms": 20_000 })),
         end
     );
     let error = drawn.err().unwrap();
     assert!(error.starts_with("crashed:"), "{error}");
+    // Its page would go on for seconds without it.
+    assert_eq!(chromium.processes(), Default::default());
     chromium
         .draw(&renderer, "<p>Next", json!({}))
         .await

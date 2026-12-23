@@ -215,22 +215,32 @@ pub(super) struct Sealed {
 
 /// What a browser runs and holds.
 struct Held {
-    /// Its processes that run pages: one, of the empty tab it opens with,
-    /// when it draws none.
+    /// Its processes that run pages. When it draws none: the one of the empty
+    /// tab it opens with and, in some versions, one of the browser's own
+    /// address bar.
     pages: Vec<u64>,
     /// `None` where the system has no cheap way to say.
     memory: Option<u64>,
 }
 
 impl Held {
+    /// What it has before any page, when it shows `shown` of its own. A
+    /// process more than those is a spare, for the first page to take. Which
+    /// one can't be told, so none is taken for the browser's own.
+    fn before_any_page(mut self, shown: usize) -> Self {
+        if self.pages.len() > shown {
+            self.pages.clear();
+        }
+        self
+    }
+
     /// Whether nothing of a page is left in `now`.
     fn is_all_of(&self, now: &Held) -> bool {
         let left = now
             .memory
             .zip(self.memory)
             .map(|(now, first)| now.saturating_sub(first));
-        now.pages.len() <= 1
-            && now.pages.iter().all(|page| self.pages.contains(page))
+        now.pages.iter().all(|page| self.pages.contains(page))
             && left.is_none_or(|left| left <= MAX_LEFT)
     }
 }
@@ -250,6 +260,8 @@ impl Drop for Sealed {
 /// waits until they are gone.
 struct Running {
     client: CdpClient,
+    #[cfg(unix)]
+    group: i32,
     #[cfg(not(unix))]
     _child: Child,
     // Dropped after the processes that use them.
@@ -273,26 +285,14 @@ impl Drop for Child {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // The renderers are in the browser's group. One in an endless loop
-        // would notice only after a while that its browser went.
-        #[cfg(unix)]
-        let group = self.client.process_id().map(|pid| -(pid as i32));
-        #[cfg(unix)]
-        if let Some(group) = group {
-            // SAFETY: plain libc call on the group of a child this process
-            // spawned as its leader and has not waited on.
-            unsafe {
-                libc::kill(group, libc::SIGKILL);
-            }
-        }
+        // The renderers go with it. One in an endless loop would notice only
+        // after a while that its browser went.
         let _ = self.client.close();
         // Only the browser itself was waited for. Until the others are gone
         // they hold their memory, and write in the folder that goes next.
+        // SAFETY: signal 0 only asks whether the group has a process.
         #[cfg(unix)]
-        if let Some(group) = group {
-            // SAFETY: signal 0 only asks whether the group has a process.
-            until(|| unsafe { libc::kill(group, 0) } != 0);
-        }
+        until(|| unsafe { libc::kill(-self.group, 0) } != 0);
     }
 }
 
@@ -367,7 +367,8 @@ impl Sealed {
                 running: Some(running),
             };
             sealed.spend_the_external_address().await?;
-            sealed.first = sealed.held().await?;
+            let shown = sealed.shown().await?.len();
+            sealed.first = sealed.held().await?.before_any_page(shown);
             Ok::<_, CdpError>(sealed)
         };
         match tokio::time::timeout(LAUNCH_TIMEOUT, started).await {
@@ -398,11 +399,9 @@ impl Sealed {
     /// one through and no other until somebody touches a page, which nobody
     /// does here: so the one goes, before any page, to an address no program has.
     async fn spend_the_external_address(&self) -> Result<(), CdpError> {
-        let targets = self.client.send("Target.getTargets", json!({}))?.await?;
-        let page = targets["targetInfos"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let shown = self.shown().await?;
+        let page = shown
+            .iter()
             .find(|target| target["type"] == "page")
             .and_then(|target| target["targetId"].as_str())
             .ok_or_else(|| CdpError::Transport("Chromium opened no page".into()))?;
@@ -412,6 +411,15 @@ impl Sealed {
             .send("Page.navigate", json!({ "url": "iii-nowhere:" }))?
             .await
             .map(|_| ())
+    }
+
+    /// What it shows: the pages, and what the browser draws as one.
+    async fn shown(&self) -> Result<Vec<Value>, CdpError> {
+        let mut listed = self.call("Target.getTargets", json!({})).await?;
+        match listed["targetInfos"].take() {
+            Value::Array(shown) => Ok(shown),
+            _ => Err(CdpError::InvalidMessage("Chromium listed no page".into())),
+        }
     }
 
     pub(super) async fn attach(&self, target: &str) -> Result<CdpSession, CdpError> {
@@ -522,13 +530,12 @@ impl Running {
         proxy: RenderProxy,
         turn: Turn,
     ) -> Result<Self, CdpError> {
-        use std::os::unix::process::CommandExt;
-
-        // A group of its own, to end every process at once. The pipe is what
-        // keeps Chromium alive: it goes with this worker, however that ends.
-        command.process_group(0).arg("about:blank");
-        let client = CdpClient::launch_pipe(&mut command)?;
+        // The pipe is what keeps Chromium alive: it goes with this worker,
+        // however that ends.
+        command.arg("about:blank");
+        let (client, group) = CdpClient::launch_pipe_group(&mut command)?;
         Ok(Self {
+            group,
             client,
             _profile: profile,
             _proxy: proxy,
@@ -639,8 +646,14 @@ mod tests {
         assert!(first.is_all_of(&held(&[], Some(90))));
         // A page's process that goes on, or memory it didn't give back.
         assert!(!first.is_all_of(&held(&[7, 9], Some(150))));
-        // Nor one that was there before, for the first page to take.
-        assert!(!held(&[7, 9], None).is_all_of(&held(&[7, 9], None)));
+        // The browser's own address bar was there before, and stays.
+        let first = held(&[7, 8], None).before_any_page(2);
+        assert!(first.is_all_of(&held(&[7, 8], None)));
+        assert!(!first.is_all_of(&held(&[7, 8, 9], None)));
+        // A spare was too, for the first page to take.
+        let first = held(&[7, 9], None).before_any_page(1);
+        assert!(!first.is_all_of(&held(&[7, 9], None)));
+        let first = held(&[7], Some(150));
         assert!(!first.is_all_of(&held(&[7], Some(150 + 257))));
         // Where memory can't be told, the processes are.
         assert!(held(&[7], None).is_all_of(&held(&[7], None)));

@@ -127,6 +127,9 @@ enum WriterCommand {
 #[derive(Default)]
 struct ProcessState {
     child: Option<Child>,
+    /// The child leads a process group of its own, which ends with it.
+    #[cfg(unix)]
+    leads_group: bool,
     status: Option<ExitStatus>,
 }
 
@@ -162,6 +165,16 @@ impl Inner {
         let Some(mut child) = process.child.take() else {
             return;
         };
+        // Before the wait: until then the group's id is nobody else's, also
+        // when the browser went by itself and left the others behind.
+        #[cfg(unix)]
+        if process.leads_group {
+            // SAFETY: plain libc call on the group of a child this client
+            // spawned as its leader and has not waited on.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+        }
         let status = match child.try_wait() {
             Ok(Some(status)) => Some(status),
             Ok(None) => child.kill().and_then(|()| child.wait()).ok(),
@@ -260,7 +273,19 @@ impl CdpClient {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        let (inner, writer_rx) = new_inner(child);
+        let process = ProcessState {
+            child,
+            ..ProcessState::default()
+        };
+        Self::from_process(reader, writer, process)
+    }
+
+    fn from_process<R, W>(reader: R, writer: W, process: ProcessState) -> Result<Self, CdpError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        let (inner, writer_rx) = new_inner(process);
 
         let writer_inner = Arc::downgrade(&inner);
         let writer_thread = thread::Builder::new()
@@ -293,43 +318,25 @@ impl CdpClient {
     /// `CommandExt::pre_exec` has no removal API, so `command` is single-use
     /// after this call, including when spawning fails.
     pub fn launch_pipe(command: &mut Command) -> Result<Self, CdpError> {
-        use std::fs::File;
-        use std::os::fd::AsRawFd;
+        let (reader, writer, child) = spawn_pipe(command)?;
+        Self::from_pipe(reader, writer, Some(child))
+    }
+
+    /// [`Self::launch_pipe`] in a process group of its own, and the group's
+    /// id: however the browser ends, its other processes end with it.
+    #[cfg(unix)]
+    pub fn launch_pipe_group(command: &mut Command) -> Result<(Self, i32), CdpError> {
         use std::os::unix::process::CommandExt;
 
-        let (child_commands, parent_commands) = pipe_cloexec()?;
-        let (parent_events, child_events) = pipe_cloexec()?;
-        let child_commands = dup_cloexec(child_commands.as_raw_fd())?;
-        let child_events = dup_cloexec(child_events.as_raw_fd())?;
-        let command_fd = child_commands.as_raw_fd();
-        let event_fd = child_events.as_raw_fd();
-
-        if !command
-            .get_args()
-            .any(|argument| argument == REMOTE_DEBUGGING_PIPE_ARG)
-        {
-            command.arg(REMOTE_DEBUGGING_PIPE_ARG);
-        }
-        // SAFETY: the closure calls only async-signal-safe libc functions and
-        // captures raw integers. Both sources are duplicated above fd 4, so
-        // mapping one cannot clobber the other.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(command_fd, 3) == -1 || libc::dup2(event_fd, 4) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-
-        let child = command
-            .spawn()
-            .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
-        drop(child_commands);
-        drop(child_events);
-        let reader = File::from(parent_events);
-        let writer = File::from(parent_commands);
-        Self::from_pipe(reader, writer, Some(child))
+        command.process_group(0);
+        let (reader, writer, child) = spawn_pipe(command)?;
+        let group = child.id() as i32;
+        let process = ProcessState {
+            child: Some(child),
+            leads_group: true,
+            status: None,
+        };
+        Ok((Self::from_process(reader, writer, process)?, group))
     }
 
     #[cfg(not(unix))]
@@ -349,7 +356,7 @@ impl CdpClient {
         let (socket, _) = tokio_tungstenite::connect_async(url)
             .await
             .map_err(|error| CdpError::Transport(format!("connecting cdp_url '{url}': {error}")))?;
-        let (inner, writer_rx) = new_inner(None);
+        let (inner, writer_rx) = new_inner(ProcessState::default());
         let task_inner = Arc::downgrade(&inner);
         let task = tokio::spawn(websocket_loop(socket, writer_rx, task_inner));
         *lock(&inner.websocket_task) = Some(task);
@@ -560,7 +567,51 @@ impl Drop for CdpCommand {
     }
 }
 
-fn new_inner(child: Option<Child>) -> (Arc<Inner>, mpsc::UnboundedReceiver<WriterCommand>) {
+/// Chrome with its CDP on fd3/fd4: what it says, what it hears, and itself.
+#[cfg(unix)]
+fn spawn_pipe(command: &mut Command) -> Result<(std::fs::File, std::fs::File, Child), CdpError> {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let (child_commands, parent_commands) = pipe_cloexec()?;
+    let (parent_events, child_events) = pipe_cloexec()?;
+    let child_commands = dup_cloexec(child_commands.as_raw_fd())?;
+    let child_events = dup_cloexec(child_events.as_raw_fd())?;
+    let command_fd = child_commands.as_raw_fd();
+    let event_fd = child_events.as_raw_fd();
+
+    if !command
+        .get_args()
+        .any(|argument| argument == REMOTE_DEBUGGING_PIPE_ARG)
+    {
+        command.arg(REMOTE_DEBUGGING_PIPE_ARG);
+    }
+    // SAFETY: the closure calls only async-signal-safe libc functions and
+    // captures raw integers. Both sources are duplicated above fd 4, so
+    // mapping one cannot clobber the other.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(command_fd, 3) == -1 || libc::dup2(event_fd, 4) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let child = command
+        .spawn()
+        .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
+    drop(child_commands);
+    drop(child_events);
+    Ok((
+        File::from(parent_events),
+        File::from(parent_commands),
+        child,
+    ))
+}
+
+fn new_inner(process: ProcessState) -> (Arc<Inner>, mpsc::UnboundedReceiver<WriterCommand>) {
     let (writer_tx, writer_rx) = mpsc::unbounded_channel();
     // Sized for bursty pages: every session's events share this channel, and
     // an overflow only costs the laggard skipped events (recv treats Lagged
@@ -577,10 +628,7 @@ fn new_inner(child: Option<Child>) -> (Arc<Inner>, mpsc::UnboundedReceiver<Write
         writer_thread: Mutex::new(None),
         reader_thread: Mutex::new(None),
         websocket_task: Mutex::new(None),
-        process: Mutex::new(ProcessState {
-            child,
-            status: None,
-        }),
+        process: Mutex::new(process),
     });
     (inner, writer_rx)
 }
