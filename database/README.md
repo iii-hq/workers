@@ -122,15 +122,17 @@ SQLite writes a second file beside the database, its journal. The name of the jo
 ```yaml
 containers:
   database:
-    worker: database
+    worker: package://database
+    version: "^0.6"
     fx: { sealed: true }
     config_override:
       databases:
-        primary:
+        primary: # one connection must have this name, see below
           url: sqlite:./data/iii.db
           journal: ./data/iii.db-journal
 ```
 
+- Keep the name `primary` for one connection. The worker stores a default connection with this name at its first start, and the next sealed start is refused with `FX_SEAL_NOT_COMPILED` when `config_override` has no `primary`. If your database has another name, add `primary: { url: "sqlite::memory:" }`. Do not use `primary: null`: the worker does not start with it.
 - Without `journal`, a read passes in a sealed run, and each write fails with `unable to open database file`.
 - `journal` must be the path of the database plus `-journal`. For another value, the connection gets no pool, and its error gives the correct value. The key is also refused for a Postgres or MySQL entry and for a database in memory: they have no journal.
 - The two files must be in the folder of the compose file. The file of the database must exist before the sealed start. An empty file is sufficient. Compose makes a missing journal. A Compose without this rule refuses the start and names the file: then make an empty file with that name.
