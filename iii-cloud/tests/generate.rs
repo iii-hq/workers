@@ -173,8 +173,17 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
     // A line that prints it is hidden from now on.
     assert!(w.h.ctx.known_secrets.lock().unwrap().contains(&first));
 
-    w.generate("OTHER_KEY").await.unwrap();
+    let other = w.generate("OTHER_KEY").await.unwrap();
     assert_ne!(w.values()[1].1, first);
+    assert_eq!(other.unchecked, None);
+    // The project isn't here to tell whether iii cloud sets these: that is said.
+    for name in ["STATE_URL", "QUEUE_URL", "STORAGE_LABELS_BUCKET"] {
+        let told = w.generate(name).await.unwrap().unchecked.unwrap();
+        assert!(
+            told.contains(&format!("whether iii cloud sets {name} itself")),
+            "{told}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -277,6 +286,8 @@ async fn a_name_that_is_not_the_persons_to_set_is_refused_and_nothing_is_sent() 
         "INVALID_REQUEST"
     );
     assert!(w.values().is_empty());
+    // The compose file is here and has no queue: the name is the person's, and it's known.
+    assert_eq!(w.generate("QUEUE_URL").await.unwrap().unchecked, None);
 }
 
 #[tokio::test]

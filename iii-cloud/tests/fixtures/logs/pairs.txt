@@ -1,0 +1,464 @@
+# Pairs of made-up log lines, from two reviews of the folding. `D` lines must stay two sentences: another
+# failure, another state. `S` lines are one. `V` lines are one sentence whose values tell them apart. `! `
+# before a line: iii cloud says it is an error. `¦` stands between the two.
+
+D {"level":"error","msg":"request failed","status":"404"} ¦ {"level":"error","msg":"request failed","status":"500"}
+D {"level":"error","msg":"request failed","httpStatus":404} ¦ {"level":"error","msg":"request failed","httpStatus":500}
+D {"level":"error","msg":"request failed","responseStatus":404} ¦ {"level":"error","msg":"request failed","responseStatus":500}
+D {"level":"error","msg":"request failed","http.response.status_code":404} ¦ {"level":"error","msg":"request failed","http.response.status_code":500}
+D {"level":"error","message":"request failed","http":{"response":{"status_code":404}}} ¦ {"level":"error","message":"request failed","http":{"response":{"status_code":500}}}
+D {"level":"error","msg":"upstream failed","upstream_status":404} ¦ {"level":"error","msg":"upstream failed","upstream_status":500}
+D {"level":"error","msg":"request failed","err":{"message":"bad","status":404}} ¦ {"level":"error","msg":"request failed","err":{"message":"bad","status":500}}
+D {"level":"error","msg":"request failed","err":{"message":"bad","statusCode":404}} ¦ {"level":"error","msg":"request failed","err":{"message":"bad","statusCode":500}}
+D {"level":"error","msg":"request failed","response":{"status":404,"data":"x"}} ¦ {"level":"error","msg":"request failed","response":{"status":500,"data":"x"}}
+D {"level":"error","msg":"container exited","exitCode":137} ¦ {"level":"error","msg":"container exited","exitCode":1}
+D {"level":"error","msg":"container exited","exit_code":137} ¦ {"level":"error","msg":"container exited","exit_code":1}
+D {"level":"error","msg":"container exited","signal":"SIGKILL"} ¦ {"level":"error","msg":"container exited","signal":"SIGTERM"}
+D {"level":"error","msg":"connect failed","errno":-104} ¦ {"level":"error","msg":"connect failed","errno":-111}
+D {"level":"error","msg":"connect failed","err":{"code":"ECONNREFUSED"}} ¦ {"level":"error","msg":"connect failed","err":{"code":"ETIMEDOUT"}}
+D {"level":"error","msg":"query failed","err":{"name":"TimeoutError"}} ¦ {"level":"error","msg":"query failed","err":{"name":"DeadlockError"}}
+D {"level":"error","msg":"query failed","err":{"type":"TimeoutError"}} ¦ {"level":"error","msg":"query failed","err":{"type":"DeadlockError"}}
+D {"level":"error","msg":"query failed","sqlState":"40001"} ¦ {"level":"error","msg":"query failed","sqlState":"23505"}
+D {"level":"error","msg":"query failed","sqlstate":"40001"} ¦ {"level":"error","msg":"query failed","sqlstate":"23505"}
+D {"level":"error","msg":"query failed","err":{"code":"40001"}} ¦ {"level":"error","msg":"query failed","err":{"code":"23505"}}
+D {"level":"error","msg":"query failed","err":{"errno":1062}} ¦ {"level":"error","msg":"query failed","err":{"errno":1213}}
+D {"level":"error","msg":"query failed","error":"deadlock"} ¦ {"level":"error","msg":"query failed","error":"timeout"}
+D {"level":"error","msg":"query failed","cause":"deadlock"} ¦ {"level":"error","msg":"query failed","cause":"timeout"}
+D {"level":"error","msg":"query failed","err":{"cause":{"message":"deadlock"}}} ¦ {"level":"error","msg":"query failed","err":{"cause":{"message":"timeout"}}}
+D {"level":"error","msg":"call failed","grpc_code":14} ¦ {"level":"error","msg":"call failed","grpc_code":4}
+D {"level":"info","msg":"job done","result":"ok"} ¦ {"level":"info","msg":"job done","result":"failed"}
+D {"level":"info","msg":"job done","outcome":"ok"} ¦ {"level":"info","msg":"job done","outcome":"failed"}
+D {"level":"info","msg":"job done","ok":true} ¦ {"level":"info","msg":"job done","ok":false}
+D {"level":"info","msg":"job done","success":true} ¦ {"level":"info","msg":"job done","success":false}
+D GET /orders/57 -> 404 ¦ GET /orders/57 -> 500
+D GET /orders/57 → 404 (12ms) ¦ GET /orders/57 → 500 (12ms)
+D GET /orders/57 => 404 ¦ GET /orders/57 => 500
+D GET /orders/57 [404] 12ms ¦ GET /orders/57 [500] 12ms
+D GET /orders/57 - 404 - 12ms ¦ GET /orders/57 - 500 - 12ms
+D [404] GET /orders/57 ¦ [500] GET /orders/57
+D 404 GET /orders/57 12ms ¦ 500 GET /orders/57 12ms
+D 404 - GET /orders/57 12ms ¦ 500 - GET /orders/57 12ms
+D ← 404 GET /orders/57 ¦ ← 500 GET /orders/57
+D <-- GET /orders/57 404 ¦ <-- GET /orders/57 500
+D --> GET /orders/57 404 12ms ¦ --> GET /orders/57 500 12ms
+D GET /orders/57 in 12ms 404 ¦ GET /orders/57 in 12ms 500
+D GET /orders/57 12ms 404 ¦ GET /orders/57 12ms 500
+D GET /orders/57 status 404 in 12ms ¦ GET /orders/57 status 500 in 12ms
+D GET /orders/57 finished with 404 ¦ GET /orders/57 finished with 500
+D GET /orders/57 answered 404 ¦ GET /orders/57 answered 500
+D Request to labels failed: 404 ¦ Request to labels failed: 500
+D Request to labels failed (404) ¦ Request to labels failed (500)
+D Request to labels failed with 404 ¦ Request to labels failed with 500
+D Request to labels failed with a 404 ¦ Request to labels failed with a 500
+D Request to labels gave 404 ¦ Request to labels gave 500
+D Upstream 502 from courier ¦ Upstream 504 from courier
+D upstream=courier 502 ¦ upstream=courier 504
+D got a 404 from courier ¦ got a 500 from courier
+D courier said 404 ¦ courier said 500
+D HTTP 404 ¦ HTTP 500
+D HTTP error 404 ¦ HTTP error 500
+D HTTPError: 404 Client Error: Not Found for url: http://shop/x ¦ HTTPError: 500 Server Error: Internal Server Error for url: http://shop/x
+D HTTP/1.1 404 ¦ HTTP/1.1 500
+D ERROR 404 on /orders ¦ ERROR 500 on /orders
+D Error 404 ¦ Error 500
+D error: 404 ¦ error: 500
+D err=404 ¦ err=500
+D code=404 ¦ code=500
+D code: 404 ¦ code: 500
+D (code 404) ¦ (code 500)
+D (status: 404) ¦ (status: 500)
+D status=404 ¦ status=500
+D status:404 ¦ status:500
+D statusCode=404 ¦ statusCode=500
+D status_code: 404, ¦ status_code: 500,
+D http_status=404 ¦ http_status=500
+D resp_status=404 ¦ resp_status=500
+D sc=404 ¦ sc=500
+D Fetch failed, response was 404 ¦ Fetch failed, response was 500
+D Resposta 404 do correio ¦ Resposta 500 do correio
+D Falha HTTP 404 ao chamar o correio ¦ Falha HTTP 500 ao chamar o correio
+D ステータス 404 を受け取りました ¦ ステータス 500 を受け取りました
+D ステータス: 404 ¦ ステータス: 500
+D exit code 137 ¦ exit code 1
+D exited with code 137 ¦ exited with code 1
+D exited with 137 ¦ exited with 1
+D exited (137) ¦ exited (1)
+D Exited (137) 3 seconds ago ¦ Exited (1) 3 seconds ago
+D exit status 137 ¦ exit status 1
+D exitCode=137 ¦ exitCode=1
+D exit=137 ¦ exit=1
+D process ended, code 137 ¦ process ended, code 1
+D process terminated with exit code: 137 ¦ process terminated with exit code: 1
+D process returned 137 ¦ process returned 1
+D terminated by signal 9 ¦ terminated by signal 15
+D killed (signal: 9) ¦ killed (signal: 15)
+D npm ERR! code ELIFECYCLE ¦ npm ERR! code ENOENT
+D npm ERR! errno 137 ¦ npm ERR! errno 1
+D SQLSTATE[40001]: Serialization failure ¦ SQLSTATE[23505]: Unique violation
+D SQLSTATE[HY000] [2002] Connection refused ¦ SQLSTATE[HY000] [1045] Connection refused
+D ERROR 1213 (40001): x ¦ ERROR 1062 (23000): x
+D MySQL error 1213 ¦ MySQL error 1062
+D Error 1213: Deadlock found ¦ Error 1062: Deadlock found
+D Error 1213 (40001): Deadlock found ¦ Error 1062 (23000): Deadlock found
+D pq: error 40001 ¦ pq: error 23505
+D (sqlstate 40001) ¦ (sqlstate 23505)
+D ERROR: 40001: could not serialize ¦ ERROR: 23505: could not serialize
+D PrismaClientKnownRequestError: P2002 ¦ PrismaClientKnownRequestError: P2025
+D Prisma P2002 on orders ¦ Prisma P2025 on orders
+D [P2002] Unique constraint ¦ [P2025] Unique constraint
+D Redis error MOVED ¦ Redis error ASK
+D WSAError 10061 ¦ WSAError 10060
+D [WinError 10061] No connection ¦ [WinError 10060] No connection
+D [Errno 104] Connection reset ¦ [Errno 111] Connection reset
+D OSError: [Errno 28] No space ¦ OSError: [Errno 24] No space
+D os error 104 ¦ os error 111
+D (os error 104) ¦ (os error 111)
+D error code: 1015 ¦ error code: 1020
+D Cloudflare error 1015 ¦ Cloudflare error 1020
+D kafka error code 3 ¦ kafka error code 5
+D Kafka: NOT_LEADER (6) ¦ Kafka: NOT_LEADER (7)
+D error[E0502]: cannot borrow ¦ error[E0499]: cannot borrow
+D TS2345: Argument ¦ TS2322: Argument
+D error TS2345: Argument ¦ error TS2322: Argument
+D SMTP 550 mailbox unavailable ¦ SMTP 421 mailbox unavailable
+D SMTP error 550 ¦ SMTP error 421
+D 550 5.1.1 user unknown ¦ 550 5.7.1 user unknown
+D close code 1006 ¦ close code 1011
+D WebSocket closed: 1006 ¦ WebSocket closed: 1011
+D websocket closed (1006) ¦ websocket closed (1011)
+D websocket closed with code 1006 ¦ websocket closed with code 1011
+D rpc error: code = 14 ¦ rpc error: code = 4
+D rpc error: code = Unavailable desc = x ¦ rpc error: code = DeadlineExceeded desc = x
+D grpc-status: 14 ¦ grpc-status: 4
+D AWS error 'AccessDenied' ¦ AWS error 'NoSuchKey'
+D AWS said "AccessDenied" ¦ AWS said "NoSuchKey"
+D S3 answered 'AccessDenied' for courier ¦ S3 answered 'NoSuchKey' for courier
+D KeyError: 'weight' ¦ KeyError: 'height'
+D state changed to 'ready' ¦ state changed to 'failed'
+D state changed from "ready" to "failed" ¦ state changed from "failed" to "ready"
+D health check "database" failed ¦ health check "queue" failed
+D Worker 'courier' stopped ¦ Worker 'shop' stopped
+D order accepted in Natal ¦ order accepted in Recife
+D Migration 0001_init applied ¦ Migration 0002_orders applied
+D TLSv1.2 used ¦ TLSv1.3 used
+D Node.js v20 found ¦ Node.js v22 found
+D table orders_v1 dropped ¦ table orders_v2 dropped
+D pt: conexão recusada ¦ pt: conexão aceita
+D 接続が拒否されました ¦ 接続が成功しました
+D ! 2026/12/23 10:00:00 http: TLS handshake error from 10.0.0.7:51234: remote error: tls: unknown certificate ¦ ! 2026/12/23 10:00:00 http: TLS handshake error from 10.0.0.7:51234: EOF
+D ! 2026/12/23 10:00:00 http: proxy error: context canceled ¦ ! 2026/12/23 10:00:00 http: proxy error: dial tcp 10.0.0.7:8080: connect: connection refused
+D ! panic: runtime error: invalid memory address or nil pointer dereference ¦ ! panic: runtime error: integer divide by zero
+D ! rpc error: code = NotFound desc = no such order ¦ ! rpc error: code = Unavailable desc = no such order
+D ! rpc error: code = Code(57) desc = refused ¦ ! rpc error: code = Code(58) desc = refused
+D time="2026-12-23T10:00:00Z" level=error msg="sync failed" error="timeout" ¦ time="2026-12-23T10:00:00Z" level=error msg="sync failed" error="forbidden"
+D {"level":"error","ts":1766484000.12,"caller":"shop/pack.go:57","msg":"sync failed","error":"context deadline exceeded"} ¦ {"level":"error","ts":1766484000.12,"caller":"shop/pack.go:57","msg":"sync failed","error":"context canceled"}
+D {"time":"2026-12-23T10:00:00Z","level":"ERROR","msg":"call failed","grpc.code":"NotFound"} ¦ {"time":"2026-12-23T10:00:00Z","level":"ERROR","msg":"call failed","grpc.code":"Internal"}
+D {"level":"info","msg":"finished call","grpc.code":"OK","grpc.time_ms":1.2} ¦ {"level":"info","msg":"finished call","grpc.code":"Unavailable","grpc.time_ms":1.3}
+D ! dial tcp: lookup db.internal on 10.0.0.2:53: no such host ¦ ! dial tcp: lookup db.internal on 10.0.0.2:53: server misbehaving
+D ! pq: SSL is not enabled on the server ¦ ! pq: password authentication failed for user "shop"
+D ! ERROR: duplicate key value violates unique constraint "orders_pkey" (SQLSTATE 23505) ¦ ! ERROR: duplicate key value violates unique constraint "orders_ref_key" (SQLSTATE 23505)
+D ! signal: killed ¦ ! signal: terminated
+D ! botocore.exceptions.ClientError: An error occurred (ThrottlingException) when calling the PutItem operation: Rate exceeded ¦ ! botocore.exceptions.ClientError: An error occurred (ThrottlingException) when calling the GetItem operation: Rate exceeded
+D ! botocore.exceptions.ClientError: An error occurred (403) when calling the HeadObject operation: Forbidden ¦ ! botocore.exceptions.ClientError: An error occurred (404) when calling the HeadObject operation: Not Found
+D ! redis.exceptions.ResponseError: NOAUTH Authentication required. ¦ ! redis.exceptions.ResponseError: NOPERM this user has no permissions
+D ! celery.exceptions.MaxRetriesExceededError: Can't retry shop.tasks.pack[7f1c] args:() kwargs:{} ¦ ! celery.exceptions.MaxRetriesExceededError: Can't retry shop.tasks.ship[7f1c] args:() kwargs:{}
+D Task shop.tasks.pack[0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b] succeeded in 0.12s: None ¦ Task shop.tasks.ship[0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b] succeeded in 0.12s: None
+D INFO:     10.0.0.7:51234 - "POST /orders HTTP/1.1" 201 Created ¦ INFO:     10.0.0.7:51234 - "POST /orders HTTP/1.1" 422 Unprocessable Entity
+D [2026-12-23 10:00:00 +0000] [57] [ERROR] Worker (pid:58) was sent SIGKILL! Perhaps out of memory? ¦ [2026-12-23 10:00:00 +0000] [57] [ERROR] Worker (pid:58) was sent SIGTERM!
+D [2026-12-23 10:00:00 +0000] [57] [ERROR] Worker (pid:58) exited with code 1 ¦ [2026-12-23 10:00:00 +0000] [57] [ERROR] Worker (pid:58) exited with code 3
+D {"event":"parcel refused","level":"warning","decline":"too_heavy"} ¦ {"event":"parcel refused","level":"warning","decline":"no_address"}
+D {"event":"job finished","level":"info","exit_status":0} ¦ {"event":"job finished","level":"info","exit_status":2}
+D ! sqlalchemy.exc.OperationalError: (psycopg2.OperationalError) FATAL:  sorry, too many clients already ¦ ! sqlalchemy.exc.OperationalError: (psycopg2.OperationalError) FATAL:  the database system is starting up
+D ! requests.exceptions.HTTPError: 429 Client Error: Too Many Requests for url: https://api.acme.test/v1/labels ¦ ! requests.exceptions.HTTPError: 401 Client Error: Unauthorized for url: https://api.acme.test/v1/labels
+D ! grpc._channel._InactiveRpcError: StatusCode.UNAVAILABLE ¦ ! grpc._channel._InactiveRpcError: StatusCode.PERMISSION_DENIED
+D ! UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte ¦ ! UnicodeDecodeError: 'ascii' codec can't decode byte 0xff in position 0: ordinal not in range(128)
+D ! Error: Database(PgDatabaseError { severity: Error, code: "23505", message: "duplicate key", detail: None }) ¦ ! Error: Database(PgDatabaseError { severity: Error, code: "23503", message: "duplicate key", detail: None })
+D ! Error: Os { code: 2, kind: NotFound, message: "No such file or directory" } ¦ ! Error: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }
+D 2026-12-23T10:00:00.123Z ERROR shop::pack: refused reason=weight ¦ 2026-12-23T10:00:00.123Z ERROR shop::pack: refused reason=address
+D 2026-12-23T10:00:00.123Z  WARN hyper::proto: connection error: broken pipe ¦ 2026-12-23T10:00:00.123Z  WARN hyper::proto: connection error: connection reset by peer
+D {"timestamp":"2026-12-23T10:00:00Z","level":"ERROR","fields":{"message":"label failed","error":"status 502"},"target":"shop::label"} ¦ {"timestamp":"2026-12-23T10:00:00Z","level":"ERROR","fields":{"message":"label failed","error":"status 504"},"target":"shop::label"}
+D ! called `Result::unwrap()` on an `Err` value: Utf8Error { valid_up_to: 3, error_len: Some(1) } ¦ ! called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }
+D ! error returned from database: relation "orders" does not exist ¦ ! error returned from database: relation "parcels" does not exist
+D ! hyper::Error(IncompleteMessage) ¦ ! hyper::Error(ChannelClosed)
+D ! reqwest::Error { kind: Status(503), url: "https://api.acme.test/labels" } ¦ ! reqwest::Error { kind: Status(429), url: "https://api.acme.test/labels" }
+D ! 2026-12-23 10:00:00.123 ERROR 57 --- [nio-8080-exec-3] c.acme.shop.PackController : Pack failed ¦ ! 2026-12-23 10:00:00.123 ERROR 57 --- [nio-8080-exec-3] c.acme.shop.ShipController : Pack failed
+D ! java.sql.SQLException: ORA-00942: table or view does not exist ¦ ! java.sql.SQLException: ORA-00001: unique constraint violated
+D ! org.postgresql.util.PSQLException: ERROR: canceling statement due to statement timeout ¦ ! org.postgresql.util.PSQLException: ERROR: canceling statement due to user request
+D ! Caused by: java.net.SocketTimeoutException: Read timed out ¦ ! Caused by: java.net.SocketTimeoutException: connect timed out
+D {"@timestamp":"2026-12-23T10:00:00Z","level":"ERROR","logger_name":"shop","message":"Pack failed","exception":{"exception_class":"java.io.IOException","exception_message":"disk full"}} ¦ {"@timestamp":"2026-12-23T10:00:00Z","level":"ERROR","logger_name":"shop","message":"Pack failed","exception":{"exception_class":"java.net.ConnectException","exception_message":"disk full"}}
+D {"level":"INFO","message":"label answered","responseCode":"00"} ¦ {"level":"INFO","message":"label answered","responseCode":"51"}
+D Exited with 143 (SIGTERM) ¦ Exited with 137 (SIGKILL)
+D ! OOMKilled: container shop exceeded its memory ¦ ! CrashLoopBackOff: container shop exceeded its memory
+D GC (Allocation Failure) pause 12ms ¦ GC (Metadata GC Threshold) pause 12ms
+D Kafka consumer shop-1: REBALANCE_IN_PROGRESS ¦ Kafka consumer shop-1: UNKNOWN_MEMBER_ID
+D ! 2026/12/23 10:00:00 [error] 57#57: *1204 connect() failed (111: Connection refused) while connecting to upstream ¦ ! 2026/12/23 10:00:00 [error] 57#57: *1204 connect() failed (113: No route to host) while connecting to upstream
+D ! 2026/12/23 10:00:00 [error] 57#57: *1204 upstream timed out (110: Connection timed out) while reading response header from upstream ¦ ! 2026/12/23 10:00:00 [error] 57#57: *1204 upstream timed out (110: Connection timed out) while connecting to upstream
+D ! 2026/12/23 10:00:00 [error] 57#57: *1204 open() "/srv/www/a.png" failed (2: No such file or directory) ¦ ! 2026/12/23 10:00:00 [error] 57#57: *1204 open() "/srv/www/a.png" failed (13: Permission denied)
+D 10.0.0.7 - - [23/Dec/2026:10:00:00 +0000] "GET /orders/57 HTTP/2.0" 499 0 "-" "curl/8.5.0" rt=1.2 uct="0.001" urt="1.2" ¦ 10.0.0.7 - - [23/Dec/2026:10:00:00 +0000] "GET /orders/57 HTTP/2.0" 504 0 "-" "curl/8.5.0" rt=1.2 uct="0.001" urt="1.2"
+D {"remote_addr":"10.0.0.7","request":"GET /orders/57 HTTP/1.1","status":"200","body_bytes_sent":"12"} ¦ {"remote_addr":"10.0.0.7","request":"GET /orders/57 HTTP/1.1","status":"502","body_bytes_sent":"12"}
+D ! 2026-12-23 10:00:00 UTC [57] FATAL:  role "shop" does not exist ¦ ! 2026-12-23 10:00:00 UTC [57] FATAL:  database "shop" does not exist
+D ! 2026-12-23 10:00:00 UTC [57] ERROR:  deadlock detected ¦ ! 2026-12-23 10:00:00 UTC [57] ERROR:  could not serialize access due to concurrent update
+D ! 2026-12-23 10:00:00.123 UTC [57] ERROR:  42P01: relation "a" does not exist at character 15 ¦ ! 2026-12-23 10:00:00.123 UTC [57] ERROR:  42703: column "a" does not exist at character 15
+D ! LOG:  server process (PID 57) was terminated by signal 9: Killed ¦ ! LOG:  server process (PID 57) was terminated by signal 11: Segmentation fault
+D ! LOG:  background worker "logical replication launcher" (PID 57) exited with exit code 1 ¦ ! LOG:  background worker "logical replication launcher" (PID 57) exited with exit code 2
+D 57:M 23 Dec 2026 10:00:00.123 * Background saving terminated with success ¦ 57:M 23 Dec 2026 10:00:00.123 * Background saving terminated by signal 9
+D ! MISCONF Redis is configured to save RDB snapshots ¦ ! READONLY You can't write against a read only replica.
+D ! ReplyError: WRONGTYPE Operation against a key holding the wrong kind of value ¦ ! ReplyError: OOM command not allowed when used memory > 'maxmemory'.
+D ! CLUSTERDOWN Hash slot not served ¦ ! CLUSTERDOWN The cluster is down
+D ! AccessDenied: Access Denied status code: 403, request id: 7F1C2A3B4C5D6E7F ¦ ! SlowDown: Access Denied status code: 503, request id: 7F1C2A3B4C5D6E7F
+D ! api error InvalidParameterValue: The queue does not exist ¦ ! api error KMSAccessDeniedException: The queue does not exist
+D ! googleapi: Error 403: Rate Limit Exceeded, rateLimitExceeded ¦ ! googleapi: Error 412: At least one of the pre-conditions did not hold, conditionNotMet
+D ! Error 7: PERMISSION_DENIED: Missing or insufficient permissions. ¦ ! Error 14: UNAVAILABLE: Missing or insufficient permissions.
+D {"severity":"ERROR","message":"publish failed","error":{"code":7,"details":"denied"}} ¦ {"severity":"ERROR","message":"publish failed","error":{"code":4,"details":"denied"}}
+D {"level":"error","msg":"upload failed","$metadata":{"httpStatusCode":403,"requestId":"7F1C"}} ¦ {"level":"error","msg":"upload failed","$metadata":{"httpStatusCode":503,"requestId":"7F1C"}}
+D {"level":"error","msg":"upload failed","err":{"name":"S3ServiceException","$fault":"client","Code":"NoSuchBucket"}} ¦ {"level":"error","msg":"upload failed","err":{"name":"S3ServiceException","$fault":"client","Code":"NoSuchKey"}}
+D LabelError: Your label was declined. (decline_code: too_heavy) ¦ LabelError: Your label was declined. (decline_code: no_address)
+D Falha ao enviar o pedido 57: tempo esgotado ¦ Falha ao enviar o pedido 57: conexão recusada
+D El pedido 57 falló con código 12 ¦ El pedido 57 falló con código 14
+D La commande 57 a échoué : délai dépassé ¦ La commande 57 a échoué : accès refusé
+D Bestellung 57 fehlgeschlagen: Zeitüberschreitung ¦ Bestellung 57 fehlgeschlagen: Zugriff verweigert
+D 주문 57 처리 실패: 시간 초과 ¦ 주문 57 처리 실패: 권한 없음
+D 订单 57 处理失败：超时 ¦ 订单 57 处理失败：拒绝访问
+D Заказ 57 не отправлен: тайм-аут ¦ Заказ 57 не отправлен: отказано
+D Fehler 404 beim Abruf ¦ Fehler 500 beim Abruf
+D Erreur 404 en lisant la commande ¦ Erreur 503 en lisant la commande
+D HTTP-Status 404 beim Abruf der Bestellung ¦ HTTP-Status 500 beim Abruf der Bestellung
+D 응답 코드 404 ¦ 응답 코드 500
+D 状态码 404 ¦ 状态码 500
+D código de retorno 404 ¦ código de retorno 500
+D estado=404 ruta=/orders/57 ¦ estado=500 ruta=/orders/57
+D {"level":"warn","msg":"webhook refused","webhook":{"attempt":3,"response":{"status":410}}} ¦ {"level":"warn","msg":"webhook refused","webhook":{"attempt":3,"response":{"status":500}}}
+D {"level":"error","msg":"batch failed","errors":[{"code":"E_WEIGHT"}]} ¦ {"level":"error","msg":"batch failed","errors":[{"code":"E_ADDRESS"}]}
+D {"level":"info","msg":"health","checks":{"database":"up","redis":"up"}} ¦ {"level":"info","msg":"health","checks":{"database":"down","redis":"up"}}
+D {"level":"info","msg":"health","database":"up"} ¦ {"level":"info","msg":"health","database":"down"}
+D {"level":"info","msg":"order moved","from":"packed","to":"shipped"} ¦ {"level":"info","msg":"order moved","from":"packed","to":"cancelled"}
+D {"level":"info","msg":"order moved","newState":"shipped"} ¦ {"level":"info","msg":"order moved","newState":"cancelled"}
+D {"level":"warn","msg":"breaker","breaker":"open"} ¦ {"level":"warn","msg":"breaker","breaker":"half-open"}
+D {"level":"error","msg":"login refused","why":"locked"} ¦ {"level":"error","msg":"login refused","why":"expired"}
+D {"level":"error","msg":"login refused","authResult":"LOCKED"} ¦ {"level":"error","msg":"login refused","authResult":"EXPIRED"}
+D {"lvl":"eror","msg":"import failed","stage_failed":"parse"} ¦ {"lvl":"eror","msg":"import failed","stage_failed":"write"}
+D {"level":"error","msg":"smtp","response":"550 5.1.1 unknown user"} ¦ {"level":"error","msg":"smtp","response":"421 4.7.0 try later"}
+D {"level":"error","msg":"smtp","responseCode":550} ¦ {"level":"error","msg":"smtp","responseCode":421}
+D {"level":30,"msg":"request completed","res":{"statusCode":200},"responseTime":12} ¦ {"level":30,"msg":"request completed","res":{"statusCode":304},"responseTime":12}
+D {"level":"error","message":"Unhandled","meta":{"cause":{"code":"ENOTFOUND"}}} ¦ {"level":"error","message":"Unhandled","meta":{"cause":{"code":"ETIMEDOUT"}}}
+D {"level":"error","msg":"tool failed","tool":"label","exit":1} ¦ {"level":"error","msg":"tool failed","tool":"label","exit":126}
+D {"level":"error","msg":"tool failed","tool":"label"} ¦ {"level":"error","msg":"tool failed","tool":"stamp"}
+D {"level":"info","msg":"deploy step","step":"build"} ¦ {"level":"info","msg":"deploy step","step":"release"}
+D {"level":"error","msg":"dns","rcode":"NXDOMAIN"} ¦ {"level":"error","msg":"dns","rcode":"SERVFAIL"}
+D {"level":"error","msg":"dns","rcode":3} ¦ {"level":"error","msg":"dns","rcode":2}
+D level=error msg="push failed" status=401 ¦ level=error msg="push failed" status=413
+D level=error msg="push failed" err="status: 401" ¦ level=error msg="push failed" err="status: 413"
+D level=info msg=breaker state=open ¦ level=info msg=breaker state=closed
+D ActiveRecord::RecordInvalid (Validation failed: City can't be blank) ¦ ActiveRecord::RecordInvalid (Validation failed: Weight must be positive)
+D Completed 200 OK in 12ms (Views: 3.1ms) ¦ Completed 422 Unprocessable Content in 12ms (Views: 3.1ms)
+D PHP Warning:  Undefined variable $city in /srv/a.php on line 57 ¦ PHP Warning:  Undefined variable $weight in /srv/a.php on line 57
+D ** (DBConnection.ConnectionError) connection not available ¦ ** (DBConnection.ConnectionError) tcp recv: closed
+D System.Net.Http.HttpRequestException: Response status code does not indicate success: 404 (Not Found). ¦ System.Net.Http.HttpRequestException: Response status code does not indicate success: 500 (Internal Server Error).
+D fail: Shop.Pack[57] Pack failed ¦ fail: Shop.Ship[57] Pack failed
+D exit status 0xc0000005 ¦ exit status 0xc00000fd
+D npm ERR! code E404 ¦ npm ERR! code E401
+D npm error code ERESOLVE ¦ npm error code EACCES
+D Health check failed: 0 of 3 ready (reason: ImagePullBackOff) ¦ Health check failed: 0 of 3 ready (reason: ContainerCreating)
+D Connection closed: code=1006 reason= ¦ Connection closed: code=1011 reason=
+D <-- 404 GET /orders 3ms ¦ <-- 500 GET /orders 3ms
+D PUT /orders/57 → 409 (3 ms) ¦ PUT /orders/57 → 500 (3 ms)
+D GET /orders/57 409 ¦ GET /orders/57 503
+D [HTTP 409] order 57 ¦ [HTTP 503] order 57
+D provider returned HTTP/1.1 409 ¦ provider returned HTTP/1.1 503
+D labels api: 409 ¦ labels api: 503
+D code: 409, message: refused ¦ code: 503, message: refused
+D (409) refused by labels ¦ (503) refused by labels
+D refused by labels, 409 ¦ refused by labels, 503
+D refused by labels [409] ¦ refused by labels [503]
+D refused: HTTP409 ¦ refused: HTTP503
+
+S [req 9f3a2c] checkout finished in 0.41 sec ¦ [req 77bc01] checkout finished in 12 sec
+S User 42 logged in from 203.0.113.9 ¦ User 7 logged in from 198.51.100.23
+S Parcel pc_3PqLkQ2eZvKYlo2C1a2b3c4d captured ¦ Parcel pc_1NabcdEFGHijklMNOPqrstuv captured
+S Label LBL-2026-00123 generated ¦ Label LBL-2026-00987 generated
+S Order ORD-7781 packed ¦ Order ORD-9012 packed
+S Order ORD_7781 packed ¦ Order ORD_9012 packed
+S Task a1b2c3 done ¦ Task d4e5f6 done
+S job=reindex id=7781 took=1.2s ¦ job=reindex id=7782 took=800ms
+S Published message with key 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b to partition 3 at offset 88123 ¦ Published message with key 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8c to partition 0 at offset 9
+S Worker 3 (pid 4412) exited cleanly ¦ Worker 11 (pid 98) exited cleanly
+S cron job started at 03:00 ¦ cron job started at 14:30
+S cron job started at 3:00 AM ¦ cron job started at 11:30 PM
+S 2026-12-23T10:00:00.123Z INFO order accepted ¦ 2026-12-22T01:02:03Z INFO order accepted
+S 23/12/2026 10:00:00 pedido aceito ¦ 24/12/2026 11:30:12 pedido aceito
+S 12-23-2026 10:00:00 pedido aceito ¦ 12-24-2026 11:30:12 pedido aceito
+S 2026/12/23 10:00:00 pedido aceito ¦ 2026/12/24 11:30:12 pedido aceito
+S 注文 57 を受け付けました ¦ 注文 1204 を受け付けました
+S 注文57を受け付けました ¦ 注文1204を受け付けました
+S ユーザーana@acme.testがログインしました ¦ ユーザーleo@acme.testがログインしました
+S 処理時間: 1.2秒 ¦ 処理時間: 340ミリ秒
+S GET /v1/orders/57/items/abc123def456 200 12ms ¦ GET /v1/orders/99/items/fff999eee888 200 3ms
+S GET /files/report-2026-12-23.pdf 200 ¦ GET /files/report-2026-12-24.pdf 200
+S GET /search?q=red+shoes&page=2 200 5ms ¦ GET /search?q=blue&page=9 200 5ms
+S user="ana" action=login ¦ user="leo" action=login
+S user 'ana' not found ¦ user 'leo' not found
+S Cannot find module './orders-57' ¦ Cannot find module './orders-58'
+S heap used 81.2MB / 512MB ¦ heap used 99MB / 512MB
+S Disk usage 81% (412G of 500G) ¦ Disk usage 83% (420G of 500G)
+S latency p50=12ms p99=180ms ¦ latency p50=9ms p99=1.2s
+S Listening on [::]:3000 ¦ Listening on [::]:8080
+S Listening on 0.0.0.0:3000 ¦ Listening on 127.0.0.1:8080
+S mac 00:1a:2b:3c:4d:5e joined ¦ mac 0a:1a:2b:3c:4d:5e joined
+S connect to fe80::1%eth0 ok ¦ connect to fe80::22%eth0 ok
+S token=abcDEF123ghi456JKL accepted ¦ token=zzzDEF123ghi456JKL accepted
+S coordinates -5.7793, -35.2009 saved ¦ coordinates 40.7128, -74.0060 saved
+S SELECT * FROM orders WHERE id = 57 took 12ms ¦ SELECT * FROM orders WHERE id = 1204 took 1ms
+S SELECT * FROM orders WHERE city = 'Natal' took 12ms ¦ SELECT * FROM orders WHERE city = 'Recife' took 1ms
+S SELECT id FROM orders WHERE id IN (1, 2, 3) ¦ SELECT id FROM orders WHERE id IN (4, 5, 6, 7, 8)
+S SELECT id FROM orders WHERE id IN ($1,$2,$3) ¦ SELECT id FROM orders WHERE id IN ($1,$2)
+S INSERT INTO orders (id, city) VALUES (57, 'Natal') ¦ INSERT INTO orders (id, city) VALUES (58, 'Recife')
+S Received SIGTERM, 3 requests in flight ¦ Received SIGTERM, 12 requests in flight
+S webhook evt_1Q2w3E4r5T6y7U8i delivered ¦ webhook evt_9Z8y7X6w5V4u3T2s delivered
+S Uploaded courier/2026/12/23/57.pdf ¦ Uploaded courier/2026/12/24/1204.pdf
+S Order 404 packed ¦ Order 500 packed
+S Order 404 failed ¦ Order 500 failed
+S Processed 404 orders ¦ Processed 500 orders
+S Found 503 parcels ¦ Found 12 parcels
+S Sent 200 emails ¦ Sent 404 emails
+S Batch of 500 rows returned 500 rows ¦ Batch of 12 rows returned 12 rows
+S {"level":"info","msg":"order accepted","orderId":57} ¦ {"level":"info","msg":"order accepted","orderId":1204}
+S {"level":30,"time":1766484000123,"pid":7,"hostname":"a-1","msg":"request completed","responseTime":12,"req":{"id":1,"method":"GET","url":"/orders/57"},"res":{"statusCode":200}} ¦ {"level":30,"time":1766484000999,"pid":7,"hostname":"a-2","msg":"request completed","responseTime":3,"req":{"id":2,"method":"GET","url":"/orders/58"},"res":{"statusCode":200}}
+S Lock held by courier-0 ¦ Lock held by courier-1
+S build sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 pushed ¦ build sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752 pushed
+S retrying in 1s ¦ retrying in 1.5 s
+S retrying in 1 second ¦ retrying in 2 seconds
+S retrying (attempt #2) ¦ retrying (attempt #13)
+S elapsed: 00:01:23 ¦ elapsed: 01:44:09
+S elapsed: 00:01:23.456 ¦ elapsed: 01:44:09.001
+S Wed Dec 23 10:00:00 2026 started ¦ Thu Dec 24 11:30:12 2026 started
+S expires Wed, 23 Dec 2026 10:00:00 GMT ¦ expires Thu, 24 Dec 2026 11:30:12 GMT
+S expires on 23 de dezembro de 2026 ¦ expires on 2 de janeiro de 2027
+S next run 2026-12-23 10:00:00 -0300 ¦ next run 2026-12-24 11:30:12 -0300
+S next run 2026-12-23T10:00:00-03:00 ¦ next run 2026-12-24T11:30:12Z
+S 2026/12/23 10:00:00 listening on :8080 ¦ 2026/12/24 23:59:59 listening on :9090
+S ! 2026/12/23 10:00:00 http: TLS handshake error from 10.0.0.7:51234: EOF ¦ ! 2026/12/24 11:00:00 http: TLS handshake error from 192.168.4.1:33211: EOF
+S goroutine 57 blocked for 3 minutes ¦ goroutine 1204 blocked for 12 minutes
+S {"level":"info","ts":1766484000.12,"caller":"shop/pack.go:57","msg":"packed","order":57,"took":0.12} ¦ {"level":"info","ts":1766484011.7,"caller":"shop/pack.go:57","msg":"packed","order":1204,"took":1.9}
+S {"time":"2026-12-23T10:00:00.1Z","level":"INFO","msg":"packed","order_id":"ord_9fK2","weight":1.5} ¦ {"time":"2026-12-23T10:00:07.9Z","level":"INFO","msg":"packed","order_id":"ord_7bQ1","weight":12}
+S time="2026-12-23T10:00:00Z" level=info msg="order packed" order=57 took=12ms ¦ time="2026-12-23T10:01:00Z" level=info msg="order packed" order=58 took=1.2s
+S ! dial tcp 10.0.0.7:5432: connect: connection refused ¦ ! dial tcp 10.0.3.9:5432: connect: connection refused
+S ! dial tcp [::1]:5432: connect: connection refused ¦ ! dial tcp [fd00::57]:5432: connect: connection refused
+S gc 57 @12.3s 0%: 0.01+1.2+0.02 ms clock ¦ gc 58 @14.9s 1%: 0.02+0.9+0.01 ms clock
+S Task shop.tasks.pack[0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b] succeeded in 0.12s: None ¦ Task shop.tasks.pack[7189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a00] succeeded in 12.9s: None
+S Task shop.tasks.pack[0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b] received ¦ Task shop.tasks.pack[7189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a00] received
+S INFO:     10.0.0.7:51234 - "GET /orders/57 HTTP/1.1" 200 OK ¦ INFO:     10.0.3.9:1204 - "GET /orders/9012 HTTP/1.1" 200 OK
+S [2026-12-23 10:00:00 +0000] [57] [INFO] Booting worker with pid: 58 ¦ [2026-12-24 11:00:00 +0000] [57] [INFO] Booting worker with pid: 1204
+S [2026-12-23 10:00:00 +0000] [57] [CRITICAL] WORKER TIMEOUT (pid:58) ¦ [2026-12-24 11:00:00 +0000] [59] [CRITICAL] WORKER TIMEOUT (pid:61)
+S [23/Dec/2026 10:00:00] "GET /orders/57/ HTTP/1.1" 200 1204 ¦ [24/Dec/2026 11:30:09] "GET /orders/58/ HTTP/1.1" 200 88
+S <Order 57> packed ¦ <Order 58> packed
+S <Order: 0x7f1c2a3b4c50> packed ¦ <Order: 0x7f9d00112233> packed
+S 2026-12-23 10:00:00,123 - shop.pack - INFO - packed 57 parcels ¦ 2026-12-24 11:00:00,456 - shop.pack - INFO - packed 3 parcels
+S {"event":"order packed","order":57,"level":"info","timestamp":"2026-12-23T10:00:00Z"} ¦ {"event":"order packed","order":58,"level":"info","timestamp":"2026-12-23T10:00:01Z"}
+S epoch 3/10 - loss: 0.1234 - acc: 0.98 ¦ epoch 4/10 - loss: 0.0934 - acc: 0.99
+S Downloading weights: 57% ¦ Downloading weights: 100%
+S Downloading weights:  57%|██████    | 57/100 [00:12<00:09,  4.6it/s] ¦ Downloading weights:  58%|██████    | 58/100 [00:13<00:09,  4.5it/s]
+S 2026-12-23T10:00:00.123Z  INFO shop::pack: packed order=57 took=12.3ms ¦ 2026-12-23T10:00:09.001Z  INFO shop::pack: packed order=58 took=98.1µs
+S 2026-12-23T10:00:00.123Z  INFO request{method=GET uri=/orders/57 id=0189f7a2}: shop: finished latency=3 ms status=200 ¦ 2026-12-23T10:00:09.123Z  INFO request{method=GET uri=/orders/58 id=7b1cf7a2}: shop: finished latency=5 ms status=200
+S {"timestamp":"2026-12-23T10:00:00Z","level":"INFO","fields":{"message":"packed","order":57},"target":"shop::pack"} ¦ {"timestamp":"2026-12-23T10:00:02Z","level":"INFO","fields":{"message":"packed","order":58},"target":"shop::pack"}
+S Listening on http://0.0.0.0:3000 ¦ Listening on http://0.0.0.0:8080
+S connected in 12.3ms to 10.0.0.7:5432 ¦ connected in 1.02s to 10.0.0.8:5432
+S 2026-12-23 10:00:00.123  INFO 57 --- [nio-8080-exec-3] c.acme.shop.PackController : Packed order 57 ¦ 2026-12-23 10:00:01.456  INFO 57 --- [nio-8080-exec-11] c.acme.shop.PackController : Packed order 1204
+S 10:00:00.123 [main] INFO c.acme.Shop - Started Shop in 3.2 seconds (process running for 3.9) ¦ 11:00:00.123 [main] INFO c.acme.Shop - Started Shop in 12.7 seconds (process running for 13.1)
+S HikariPool-1 - Pool stats (total=10, active=3, idle=7, waiting=0) ¦ HikariPool-1 - Pool stats (total=10, active=10, idle=0, waiting=57)
+S [GC pause (G1 Evacuation Pause) (young) 512M->128M(2048M), 0.0123 secs] ¦ [GC pause (G1 Evacuation Pause) (young) 1024M->256M(2048M), 0.0456 secs]
+S {"@timestamp":"2026-12-23T10:00:00Z","level":"INFO","thread_name":"http-nio-8080-exec-3","logger_name":"shop","message":"packed 57"} ¦ {"@timestamp":"2026-12-23T10:00:02Z","level":"INFO","thread_name":"http-nio-8080-exec-9","logger_name":"shop","message":"packed 58"}
+S [Consumer clientId=shop-1, groupId=shop] Resetting offset for partition orders-3 to offset 88123 ¦ [Consumer clientId=shop-1, groupId=shop] Resetting offset for partition orders-7 to offset 9
+S Order[id=57, total=12.90] packed ¦ Order[id=58, total=1204.33] packed
+S com.acme.Order@1b6d3586 packed ¦ com.acme.Order@4554617c packed
+S ! 2026/12/23 10:00:00 [error] 57#57: *1204 open() "/srv/www/a-57.png" failed (2: No such file or directory), client: 10.0.0.7 ¦ ! 2026/12/24 10:00:00 [error] 58#58: *9 open() "/srv/www/a-58.png" failed (2: No such file or directory), client: 10.0.3.9
+S 2026/12/23 10:00:00 [warn] 57#57: *1204 an upstream response is buffered to a temporary file /var/cache/nginx/proxy_temp/3/12/0000000123 while reading upstream ¦ 2026/12/23 11:00:00 [warn] 57#57: *1377 an upstream response is buffered to a temporary file /var/cache/nginx/proxy_temp/9/40/0000000409 while reading upstream
+S 10.0.0.7 - - [23/Dec/2026:10:00:00 +0000] "GET /orders/57 HTTP/2.0" 200 1204 "-" "curl/8.5.0" rt=0.012 ¦ 10.0.3.9 - ana [24/Dec/2026:11:00:00 +0000] "GET /orders/58 HTTP/2.0" 200 88 "-" "curl/8.5.0" rt=1.204
+S {"remote_addr":"10.0.0.7","request":"GET /orders/57 HTTP/1.1","status":"200","request_time":"0.012"} ¦ {"remote_addr":"10.0.3.9","request":"GET /orders/58 HTTP/1.1","status":"200","request_time":"1.204"}
+S 2026-12-23 10:00:00 UTC [57] LOG:  checkpoint complete: wrote 123 buffers (0.8%); write=12.3 s, sync=0.01 s, total=12.4 s ¦ 2026-12-24 11:00:00 UTC [57] LOG:  checkpoint complete: wrote 9 buffers (0.1%); write=0.9 s, sync=0.02 s, total=1.1 s
+S 2026-12-23 10:00:00 UTC [57] LOG:  duration: 1204.123 ms  statement: SELECT * FROM orders WHERE id = 57 ¦ 2026-12-23 10:09:00 UTC [61] LOG:  duration: 2300.9 ms  statement: SELECT * FROM orders WHERE id = 58
+S LOG:  automatic vacuum of table "shop.public.orders": index scans: 1, pages: 0 removed, 57 remain ¦ LOG:  automatic vacuum of table "shop.public.orders": index scans: 0, pages: 3 removed, 1204 remain
+S LOG:  connection received: host=10.0.0.7 port=51234 ¦ LOG:  connection received: host=10.0.3.9 port=1204
+S DETAIL:  Key (id)=(57) already exists. ¦ DETAIL:  Key (id)=(1204) already exists.
+S Process 57 waits for ShareLock on transaction 1204; blocked by process 58. ¦ Process 61 waits for ShareLock on transaction 9012; blocked by process 7.
+S LOG:  redo done at 0/1A2B3C4D ¦ LOG:  redo done at 0/9F00AA10
+S 57:M 23 Dec 2026 10:00:00.123 * 100 changes in 300 seconds. Saving... ¦ 57:M 23 Dec 2026 10:05:01.456 * 104 changes in 300 seconds. Saving...
+S 57:C 23 Dec 2026 10:00:00.123 * DB saved on disk ¦ 58:C 24 Dec 2026 10:05:00.999 * DB saved on disk
+S 57:M 23 Dec 2026 10:00:00.123 * Background saving started by pid 1204 ¦ 57:M 23 Dec 2026 10:09:00.123 * Background saving started by pid 1377
+S DB 0: 1204 keys (57 volatile) in 2048 slots HT. ¦ DB 0: 9012 keys (3 volatile) in 16384 slots HT.
+S ! AccessDenied: Access Denied status code: 403, request id: 7F1C2A3B4C5D6E7F, host id: aZ9/x+Q== ¦ ! AccessDenied: Access Denied status code: 403, request id: 1A2B3C4D5E6F7081, host id: bK3/y+R==
+S uploaded s3://acme-labels/2026/12/23/57.pdf (12.3 KiB) ¦ uploaded s3://acme-labels/2026/12/24/58.pdf (1.1 MiB)
+S START RequestId: 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b Version: 57 ¦ START RequestId: 7189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a00 Version: 58
+S REPORT RequestId: 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b Duration: 12.34 ms Billed Duration: 13 ms Memory Size: 128 MB Max Memory Used: 57 MB ¦ REPORT RequestId: 7189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a00 Duration: 1204.3 ms Billed Duration: 1205 ms Memory Size: 128 MB Max Memory Used: 99 MB
+S published to arn:aws:sns:us-east-1:123456789012:orders messageId 0189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a8b ¦ published to arn:aws:sns:us-east-1:123456789012:orders messageId 7189f7a2-7c1b-7e0a-b1a2-3c4d5e6f7a00
+S {"level":"error","msg":"upload failed","$metadata":{"httpStatusCode":403,"requestId":"7F1C2A3B","attempts":1,"totalRetryDelay":0}} ¦ {"level":"error","msg":"upload failed","$metadata":{"httpStatusCode":403,"requestId":"9B00A1FF","attempts":3,"totalRetryDelay":204}}
+S {"level":"error","msg":"upload failed","err":{"code":"NoSuchKey","Key":"labels/57.pdf","RequestId":"7F1C2A3B4C5D6E7F","HostId":"aZ9/x+Q=="}} ¦ {"level":"error","msg":"upload failed","err":{"code":"NoSuchKey","Key":"labels/58.pdf","RequestId":"1A2B3C4D5E6F7081","HostId":"bK3/y+R=="}}
+S ! googleapi: Error 403: Rate Limit Exceeded for project 123456789012, rateLimitExceeded ¦ ! googleapi: Error 403: Rate Limit Exceeded for project 998877665544, rateLimitExceeded
+S Falha ao enviar o pedido 57 às 10h30 ¦ Falha ao enviar o pedido 1204 às 9h05
+S El pedido 57 salió a las 10:30 ¦ El pedido 1204 salió a las 9:05
+S La commande n° 57 est partie le 23/12/2026 ¦ La commande n° 1204 est partie le 02/01/2027
+S Bestellung 57 wurde in 1,2 Sekunden gepackt ¦ Bestellung 1204 wurde in 12,7 Sekunden gepackt
+S 주문 57 이(가) 3분 만에 포장되었습니다 ¦ 주문 1204 이(가) 12분 만에 포장되었습니다
+S 订单 57 已打包，用时 1.2 秒 ¦ 订单 1204 已打包，用时 12.7 秒
+S Заказ 57 упакован за 1,2 с ¦ Заказ 1204 упакован за 12,7 с
+S 注文番号：57 は 1,204 個です ¦ 注文番号：58 は 980 個です
+S {"level":"info","msg":"webhook sent","webhook":{"id":"wh_9fK2","attempt":1,"response":{"status":200,"ms":12}}} ¦ {"level":"info","msg":"webhook sent","webhook":{"id":"wh_7bQ1","attempt":2,"response":{"status":200,"ms":120}}}
+S {"level":"info","msg":"cart updated","items":[{"sku":"A-57","qty":1}]} ¦ {"level":"info","msg":"cart updated","items":[{"sku":"B-9","qty":3},{"sku":"C-1","qty":2}]}
+S {"level":"info","msg":"order packed","customer":{"name":"Ana","city":"Natal"}} ¦ {"level":"info","msg":"order packed","customer":{"name":"Leo","city":"Recife"}}
+S {"level":"error","msg":"order refused","reason":"weight","order":{"id":57,"weight":12.5}} ¦ {"level":"error","msg":"order refused","reason":"weight","order":{"id":58,"weight":31}}
+S {"level":"info","msg":"heartbeat","uptime":57,"rss":123456,"loadavg":[0.1,0.2,0.3]} ¦ {"level":"info","msg":"heartbeat","uptime":117,"rss":223456,"loadavg":[1.1,0.9,0.7]}
+S {"level":"error","msg":"queue slow","depth":57,"oldest_seconds":12} ¦ {"level":"error","msg":"queue slow","depth":1204,"oldest_seconds":340}
+S {"level":"error","msg":"queue slow","backlog":57} ¦ {"level":"error","msg":"queue slow","backlog":1204}
+S {"level":"error","msg":"stock short","wanted":57,"left":3} ¦ {"level":"error","msg":"stock short","wanted":12,"left":0}
+S {"level":"warn","msg":"stock short","wanted":57,"left":3} ¦ {"level":"warn","msg":"stock short","wanted":12,"left":0}
+S {"level":"error","msg":"parcel refused","declineReason":"expired","box":{"last4":"4242","shape":"flat"}} ¦ {"level":"error","msg":"parcel refused","declineReason":"expired","box":{"last4":"1881","shape":"flat"}}
+S {"level":"error","msg":"order refused","tenant":"acme","shape":"box"} ¦ {"level":"error","msg":"order refused","tenant":"globex","shape":"box"}
+S {"level":"error","msg":"order refused","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7"} ¦ {"level":"error","msg":"order refused","traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331"}
+S {"level":"error","msg":"order refused","correlationId":"9fK2","warehouse":3} ¦ {"level":"error","msg":"order refused","correlationId":"7bQ1","warehouse":14}
+S {"level":"error","msg":"job failed","jobId":57,"queue":"labels","attemptsMade":1,"processedOn":1766484000123} ¦ {"level":"error","msg":"job failed","jobId":58,"queue":"labels","attemptsMade":3,"processedOn":1766484999999}
+S {"level":"error","msg":"job failed","job":"57"} ¦ {"level":"error","msg":"job failed","job":"58"}
+S {"level":"info","msg":"search","term":"blue van","results":12} ¦ {"level":"info","msg":"search","term":"red box","results":0}
+S {"level":"error","msg":"request failed","err":{"type":"Error","message":"boom","stack":"Error: boom\n    at a (/app/a.js:1:2)"},"req":{"id":1,"remoteAddress":"10.0.0.7","remotePort":51234}} ¦ {"level":"error","msg":"request failed","err":{"type":"Error","message":"boom","stack":"Error: boom\n    at a (/app/a.js:1:2)"},"req":{"id":2,"remoteAddress":"10.0.3.9","remotePort":1204}}
+S {"level":"info","msg":"flag","flags":{"dark":true}} ¦ {"level":"info","msg":"flag","flags":{"dark":true}}
+S level=info msg="order packed" id=57 weight=1.5kg ¦ level=info msg="order packed" id=58 weight=12kg
+S Started GET "/orders/57" for 10.0.0.7 at 2026-12-23 10:00:00 +0000 ¦ Started GET "/orders/58" for 10.0.3.9 at 2026-12-24 11:00:00 +0000
+S Completed 200 OK in 12ms (Views: 3.1ms - ActiveRecord: 1.2ms - Allocations: 1204) ¦ Completed 200 OK in 1204ms (Views: 13.1ms - ActiveRecord: 900.0ms - Allocations: 99120)
+S   Order Load (0.3ms)  SELECT "orders".* FROM "orders" WHERE "orders"."id" = $1 LIMIT $2  [["id", 57], ["LIMIT", 1]] ¦   Order Load (12.3ms)  SELECT "orders".* FROM "orders" WHERE "orders"."id" = $1 LIMIT $2  [["id", 1204], ["LIMIT", 1]]
+S [info] Sent 200 in 12ms ¦ [info] Sent 200 in 980µs
+S info: Microsoft.Hosting.Lifetime[14] Now listening on: http://localhost:5000 ¦ info: Microsoft.Hosting.Lifetime[14] Now listening on: http://localhost:8080
+S Van 7 at 5°47'S 35°12'W ¦ Van 9 at 8°03'S 34°52'W
+S 3 of 57 parcels scanned ¦ 57 of 57 parcels scanned
+S Temperature 4.2 C in van 7 ¦ Temperature 11.9 C in van 9
+S Retrying in 2^3 seconds ¦ Retrying in 2^5 seconds
+S Label ZX-81Q-7 printed ¦ Label BK-07P-3 printed
+S tracking JJD0001234567890 scanned ¦ tracking JJD0009876543210 scanned
+S plate QGH-4F21 parked ¦ plate RNB-9A07 parked
+S MAC 00:1A:2B:3C:4D:5E joined ¦ MAC F0:9F:C2:00:AA:10 joined
+S build 7f1c2ab deployed ¦ build 90ab12c deployed
+S commit 7f1c2ab4d5e6f70812 by CI ¦ commit 90ab12c4d5e6f70899 by CI
+S session sess_a8KdL2mQ opened ¦ session sess_Zq81mmPe opened
+S pod courier-6b7f9c-x2x9p started ¦ pod courier-84dd7f-q8z4t started
+S port 8080 in use, trying 8081 ¦ port 3000 in use, trying 3001
+S week 51: 57 parcels ¦ week 52: 1204 parcels
+S queue labels: 57 waiting, 3 active ¦ queue labels: 0 waiting, 12 active
+S slow request: 1204 ms ¦ slow request: 5.7 s
+S slow query (1204 ms): select 57 ¦ slow query (99 ms): select 58
+S ETA 10:30 ¦ ETA 09:05
+S next run at Thu Dec 24 03:00:00 2026 ¦ next run at Fri Dec 25 03:00:00 2026
+S next run in 2h 5m ¦ next run in 58m 3s
+
+# A value tells them apart; one that is new since a deployment is told beside the sentence.
+V key=orders missing ¦ key=shop missing
+V name=orders missing ¦ name=shop missing
+V host=db lost ¦ host=queue lost
+V TLS 1.2 used ¦ TLS 1.3 used
+V Python 3.11 found ¦ Python 3.12 found
+V temperature -5 ¦ temperature 5
+V {"level":"info","msg":"feature read","enabled":true} ¦ {"level":"info","msg":"feature read","enabled":false}
+V {"level":"info","msg":"cache","hit":true} ¦ {"level":"info","msg":"cache","hit":false}
+V {"level":"info","msg":"cache","cache":"HIT"} ¦ {"level":"info","msg":"cache","cache":"MISS"}
+
+# A person would make them one. Nothing in the words says so, and two too many hide nothing.
+D Task abcdef done ¦ Task 123456 done
+D GET /u/ana/profile 200 5ms ¦ GET /u/leo/profile 200 5ms
+D Customer Ana Souza updated the address ¦ Customer Leo Lima updated the address
+D Lock held by pod courier-5d9c7b8f6-abcde ¦ Lock held by pod courier-6f7c8d9b5-zzxxq

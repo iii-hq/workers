@@ -8,7 +8,10 @@ pub enum About {
     Why,
     /// What was done, and by what part of the program: read as any text is.
     What,
-    /// Which one, who, where, when, how much, or what a visitor wrote.
+    /// The part of the program or the thing it was about, by its name (`host`, `key`, `url`): a
+    /// value, told in the sentence, so a new one is seen.
+    Named,
+    /// Which one of many, who, when, how much, or what a visitor wrote.
     Which,
     /// Nothing under it is said: what a visitor sent, and what every line has.
     Nothing,
@@ -21,6 +24,7 @@ const WHY: &[&str] = &[
     "cause",
     "causes",
     "class",
+    "closecode",
     "code",
     "codes",
     "conclusion",
@@ -31,10 +35,12 @@ const WHY: &[&str] = &[
     "errcode",
     "errno",
     "error",
+    "errorcode",
     "errors",
     "exception",
     "exit",
     "exitcode",
+    "exitstatus",
     "failed",
     "failure",
     "failures",
@@ -42,18 +48,25 @@ const WHY: &[&str] = &[
     "grpc",
     "health",
     "healthy",
+    "hresult",
     "httpstatus",
     "kind",
     "ok",
     "outcome",
     "problem",
     "rc",
+    "rcode",
     "reason",
     "reasons",
+    "responsecode",
     "result",
+    "resultcode",
     "ret",
     "retcode",
+    "returncode",
+    "retval",
     "signal",
+    "sqlcode",
     "sqlstate",
     "status",
     "statuscode",
@@ -64,6 +77,7 @@ const WHY: &[&str] = &[
     "type",
     "verdict",
     "why",
+    "winerror",
 ];
 
 /// What the program was doing.
@@ -84,7 +98,71 @@ const WHAT: &[&str] = &[
     "topic",
 ];
 
-/// Which one, who, where, when, how much, what somebody wrote, and where in the code.
+/// Which part or which thing, by its name.
+const NAMED: &[&str] = &[
+    "column",
+    "dir",
+    "directory",
+    "file",
+    "folder",
+    "from",
+    "function",
+    "host",
+    "hostname",
+    "href",
+    "index",
+    "path",
+    "port",
+    "region",
+    "target",
+    "to",
+    "uri",
+    "url",
+    "version",
+    "zone",
+];
+
+/// `queueName` and `name` alone name a part; `customerName` says who. So does `key`: `configKey`,
+/// not `apiKey`.
+const NAME_OF: &[&str] = &[
+    "bucket",
+    "class",
+    "command",
+    "component",
+    "config",
+    "container",
+    "database",
+    "db",
+    "env",
+    "event",
+    "feature",
+    "field",
+    "file",
+    "flag",
+    "function",
+    "host",
+    "image",
+    "job",
+    "method",
+    "module",
+    "package",
+    "plugin",
+    "queue",
+    "schema",
+    "server",
+    "service",
+    "setting",
+    "stage",
+    "step",
+    "stream",
+    "table",
+    "task",
+    "topic",
+    "variable",
+    "worker",
+];
+
+/// Which one, who, when, how much, what somebody wrote, and where in the code.
 const WHICH: &[&str] = &[
     "addr",
     "address",
@@ -107,7 +185,6 @@ const WHICH: &[&str] = &[
     "capacity",
     "city",
     "client",
-    "column",
     "comment",
     "commit",
     "concurrency",
@@ -128,8 +205,6 @@ const WHICH: &[&str] = &[
     "description",
     "device",
     "digest",
-    "dir",
-    "directory",
     "district",
     "duration",
     "elapsed",
@@ -139,34 +214,25 @@ const WHICH: &[&str] = &[
     "epoch",
     "etag",
     "expires",
-    "file",
     "filename",
     "fingerprint",
     "finished",
-    "folder",
-    "from",
     "func",
     "funcname",
-    "function",
     "gb",
     "guid",
     "hash",
     "heap",
     "height",
-    "host",
-    "hostname",
     "hour",
     "hours",
-    "href",
     "html",
     "id",
     "ids",
-    "index",
     "input",
     "interval",
     "ip",
     "kb",
-    "key",
     "lag",
     "lang",
     "language",
@@ -192,7 +258,6 @@ const WHICH: &[&str] = &[
     "minutes",
     "ms",
     "n",
-    "name",
     "nonce",
     "note",
     "notes",
@@ -205,13 +270,11 @@ const WHICH: &[&str] = &[
     "params",
     "parent",
     "password",
-    "path",
     "pathname",
     "payload",
     "percent",
     "phone",
     "platform",
-    "port",
     "position",
     "progress",
     "prompt",
@@ -226,7 +289,6 @@ const WHICH: &[&str] = &[
     "ref",
     "referer",
     "referrer",
-    "region",
     "remaining",
     "retries",
     "retry",
@@ -255,7 +317,6 @@ const WHICH: &[&str] = &[
     "street",
     "subject",
     "sum",
-    "target",
     "temperature",
     "term",
     "text",
@@ -264,7 +325,6 @@ const WHICH: &[&str] = &[
     "timeout",
     "timezone",
     "title",
-    "to",
     "token",
     "took",
     "total",
@@ -276,15 +336,11 @@ const WHICH: &[&str] = &[
     "uid",
     "updated",
     "uptime",
-    "uri",
-    "url",
     "user",
     "username",
     "uuid",
-    "version",
     "weight",
     "width",
-    "zone",
 ];
 
 /// When, where from and how loud: every line has them.
@@ -366,6 +422,12 @@ fn words(key: &str) -> Vec<String> {
     out.split_off(out.len().saturating_sub(4))
 }
 
+/// `upstream`, `gatewayResponse`: a number of three digits under it is a status.
+pub fn answers(key: &str) -> bool {
+    let words = words(key);
+    words.last().is_some_and(|w| super::words::before_status(w))
+}
+
 /// What the value under `key` is about. `path` is what it stands in, outermost first.
 pub fn about(path: &[&str], key: &str) -> About {
     let whole = key.to_lowercase();
@@ -445,6 +507,10 @@ pub fn about(path: &[&str], key: &str) -> About {
         About::Why
     } else if has(WHAT, last) {
         About::What
+    } else if has(NAMED, last)
+        || matches!(last, "name" | "key") && (words.len() == 1 || has(NAME_OF, before))
+    {
+        About::Named
     } else if has(WHICH, last) || super::words::thing(last) || super::words::names_one(key) {
         About::Which
     } else if matches!(before, "status" | "error" | "exit") {
@@ -461,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_lists_are_sorted_for_the_search() {
-        for list in [WHY, WHAT, WHICH, ENVELOPE, GIVEN] {
+        for list in [WHY, WHAT, NAMED, NAME_OF, WHICH, ENVELOPE, GIVEN] {
             assert!(list.windows(2).all(|w| w[0] < w[1]), "{list:?}");
         }
     }
@@ -506,11 +572,23 @@ mod tests {
             "note",
             "bytes",
             "startedAt",
-            "url",
+            "apiKey",
             "error_id",
             "error_count",
         ] {
             assert_eq!(about(&[], key), About::Which, "{key}");
+        }
+        for key in [
+            "host",
+            "url",
+            "name",
+            "key",
+            "queueName",
+            "config_key",
+            "dbHost",
+            "to",
+        ] {
+            assert_eq!(about(&[], key), About::Named, "{key}");
         }
         for key in ["time", "level", "hostname", "pid", "headers", "@timestamp"] {
             assert_eq!(about(&[], key), About::Nothing, "{key}");

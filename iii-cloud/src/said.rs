@@ -24,8 +24,8 @@ use crate::fold::sentence::{self, Kind, Sentence};
 use crate::place::{self, Place, owner};
 use crate::redact::Hider;
 
-/// The most lines one call reads of a window.
-pub const MAX_LINES: usize = 20_000;
+/// The most lines one call reads of a window: what went wrong first, the others with what is left.
+pub const MAX_LINES: usize = 40_000;
 /// The longest one call reads for.
 const SECONDS: u64 = 8;
 /// Bytes of one message looked at, of one kept, and of all that are kept of a window.
@@ -35,24 +35,29 @@ const BYTES: usize = 32 << 20;
 /// Bytes and pages one call reads in all, as iii cloud sends them.
 const RAW: usize = 512 << 20;
 const PAGES: usize = 2_000;
-/// Parts of a window read at the same time, the bytes of their pages, and the most it is cut into.
+/// Parts of a window read at the same time, the bytes of their pages, and the most it is cut into at once.
 const AT_ONCE: usize = 6;
 const BESIDE: usize = 48 << 20;
 const PARTS: i64 = 24;
 /// Sentences told in one answer; the rest are counted.
 const GROUPS: usize = 400;
 const ANSWER: usize = 1 << 20;
-/// Lines of one sentence in one answer.
+/// Lines of one sentence in one answer, and the most that are looked through for them.
 const LINES: usize = 100;
+const SOUGHT: usize = 20_000;
 /// iii cloud keeps a line this long.
 const KEPT_DAYS: i64 = 7;
+/// Values looked through, in one answer, for those never seen before the deployment.
+const LOOKED: u64 = 100_000;
 /// A sentence said this many times more often is said `more`.
 const MORE: i128 = 3;
 const SECOND: i64 = 1_000_000_000;
 
 // ── The contract's shapes ───────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Debug,
@@ -106,26 +111,46 @@ pub struct SaidRequest {
     pub deployment_id: Option<String>,
 }
 
-/// The log of a window as sentences.
+/// The log of a window as sentences. Warnings and errors are read first, all of them; the other lines whole when
+/// they are few enough, else in pieces spread over the window.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Said {
+    /// Lines in the window, by iii cloud's own count when not all were read; null when it doesn't tell it.
+    pub total: Option<u64>,
     /// Lines read in the window.
     pub read: u64,
-    /// Set when the window was not read to its beginning: what is told is of the time after `at`.
+    /// What of the window was read to the last line.
+    pub whole: Whole,
+    /// Set when something of the window was not read: why, in plain words.
     pub capped: Option<Capped>,
     /// What `state` compares with; null when no deployment serves the environment.
     pub compared: Option<Compared>,
-    /// The new ones first, then the gravest and the commonest; the gone ones last.
+    /// The new ones first, then those with a new value in a hole; of each the gravest and the commonest first; the gone
+    /// ones last.
     pub groups: Vec<SaidGroup>,
     /// Set when there are more sentences than an answer holds: the ones left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
+}
+
+/// Whether every line of a kind was read. A sentence of a kind that wasn't is told by what was found of it: `count`
+/// and the numbers in `buckets` are at least that many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Whole {
+    /// Warnings and errors.
+    pub problems: bool,
+    /// The lines below a warning; true as well when they weren't asked for.
+    pub others: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Capped {
-    /// RFC 3339. Everything since then was read, nothing before.
-    pub at: String,
+    /// RFC 3339. Every line asked for since then was read, not all of those before; null when the only ones missing
+    /// are below a warning, and they are missing all over the window.
+    pub at: Option<String>,
     pub reason: CapReason,
     /// The reason in plain words.
     pub message: String,
@@ -154,9 +179,14 @@ pub struct Compared {
     pub to: Option<String>,
     /// Lines read in that window.
     pub read: u64,
+    /// What of that window was read to the last line; null when nothing was.
+    pub whole: Option<Whole>,
     /// Why every `state` is `unknown`, in plain words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown: Option<String>,
+    /// Why some of them are, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partly: Option<String>,
 }
 
 /// Sentences left out of an answer.
@@ -179,16 +209,17 @@ pub struct SaidGroup {
     /// `worker`, `engine`, `build`, `provisioning` or `release`.
     pub source: String,
     pub level: LogLevel,
-    /// Times said in the window: a stack trace is one.
+    /// Times said in the window, as far as it was read: a stack trace is one.
     pub count: u64,
+    /// The first and the last time it was found.
     pub first: String,
     pub last: String,
-    /// 24 counts across the window.
-    pub buckets: Vec<u64>,
+    /// 24 counts across the window. Null where not every line of its level was read and it wasn't found: never 0.
+    pub buckets: Vec<Option<u64>>,
     pub state: SaidState,
     /// The newest time it was said.
     pub sample: Sample,
-    /// The same sentence in the window before the deployment.
+    /// The same sentence in the window before the deployment, when every line of its level was read there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Before>,
 }
@@ -207,10 +238,12 @@ pub enum SaidState {
     New,
     /// Said three times as often or more since the deployment.
     More,
+    /// Said before the deployment too.
     Same,
     /// Said before the deployment, and not since.
     Gone,
-    /// The log before the deployment can't be read whole: `compared.unknown` says why.
+    /// It wasn't found on one side of the deployment, and not all was read there: `compared.unknown` and
+    /// `compared.partly` say why.
     Unknown,
 }
 
@@ -226,6 +259,11 @@ pub struct Hole {
     pub min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// Where a part or a thing is named (`host=`, `key=`, `url`): the values that were never there before the
+    /// deployment, with how often they were since. The sentence is not new, what it is about is. Told when they are
+    /// five or fewer and all of the sentence's level was read on both sides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<HoleValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -305,6 +343,9 @@ pub struct SaidLines {
     pub cursor: Option<String>,
     /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from there.
     pub capped: Option<Capped>,
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -358,35 +399,57 @@ impl Limits {
     }
 }
 
-/// The newest part of a window: every line since `stop`, or since its beginning.
+/// What was read of a window, the newest line first.
 #[derive(Default)]
 struct Read {
     lines: Vec<Line>,
+    /// The parts of the window that were not read.
+    gaps: Vec<Window>,
+    /// Why there are any.
     stop: Option<Stop>,
+    /// They are all over the window: how often something was said can't be told from what was read.
+    spread: bool,
 }
 
+impl Read {
+    fn take(&mut self, page: Page) {
+        self.lines.extend(page.lines);
+        self.gaps.extend(page.lost);
+    }
+}
+
+#[derive(Clone)]
 struct Stop {
+    /// Every line since then was read.
     at: i64,
     reason: CapReason,
     error: Option<CloudError>,
 }
 
 impl Stop {
-    fn told(&self) -> Capped {
+    fn new(at: i64, reason: CapReason) -> Self {
+        Stop {
+            at,
+            reason,
+            error: None,
+        }
+    }
+
+    /// `narrow`: what is asked for can still be narrowed to errors. `others`: only lines below a warning are missing.
+    fn told(&self, narrow: bool, others: bool) -> Capped {
+        let less = match narrow {
+            true => "Pick a shorter time, or only errors, to see it all.",
+            false => "Pick a shorter time to see it all.",
+        };
         let message = match (self.reason, &self.error) {
-            (CapReason::Lines, _) => format!(
-                "This is as much of the log as is read at once ({MAX_LINES} lines at most). Pick a shorter time to see it all."
-            ),
-            (CapReason::Time, _) => {
-                "Reading the log took too long, so it stopped here. Pick a shorter time to see it all.".into()
-            }
             (CapReason::Failed, Some(e)) if e.code == "ASK_AN_OWNER" => e.message.clone(),
-            (CapReason::Failed, _) => {
-                "iii cloud didn't answer for the time before this. Try again.".into()
-            }
+            (CapReason::Failed, _) => "iii cloud didn't answer for a part of this time. Try again.".into(),
+            (_, _) if others => "Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.".into(),
+            (CapReason::Lines, _) => format!("There is more here than is read at once. {less}"),
+            (CapReason::Time, _) => format!("Reading the log took too long, so not all of it was read. {less}"),
         };
         Capped {
-            at: stamp(self.at),
+            at: (!others).then(|| stamp(self.at)),
             reason: self.reason,
             message,
         }
@@ -405,11 +468,14 @@ fn moment(text: &str) -> Option<i64> {
 
 struct Page {
     lines: Vec<Line>,
-    next: Option<String>,
+    /// iii cloud has older ones.
+    more: bool,
     /// Bytes of its messages, before they were cut.
     raw: usize,
     /// There was no time for the lines after these.
     cut: bool,
+    /// A moment with more lines than a page: the others can't be asked for.
+    lost: Option<Window>,
 }
 
 /// `lines`, an answer's, inside `window`, newest first: each without a secret in it, and cut to what
@@ -417,13 +483,13 @@ struct Page {
 fn page(mut body: Value, window: Window, secrets: &Hider, until: std::time::Instant) -> Page {
     let mut page = Page {
         lines: Vec::new(),
-        next: body
+        more: body
             .get("next_cursor")
             .and_then(Value::as_str)
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned),
+            .is_some_and(|c| !c.is_empty()),
         raw: 0,
         cut: false,
+        lost: None,
     };
     let found = body.get_mut("lines").and_then(Value::as_array_mut);
     for v in found.into_iter().flatten() {
@@ -518,22 +584,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// One answer of the log search. Its lines are inside `window`, whatever the search answers.
-    async fn page(&self, window: Window, cursor: Option<&str>) -> Result<Page, Stop> {
+    fn request(&self, route: &str, window: Window, level: Option<LogLevel>) -> Req {
+        let mut req = Req::get(self.place.route(route));
+        req.query = self.query.clone();
+        if let Some(level) = level {
+            req = req.query("level", level.as_str());
+        }
+        req.query("since", stamp(window.from))
+            .query("until", stamp(window.to))
+    }
+
+    /// The newest lines of `window`. They are inside it, whatever the search answers.
+    async fn page(&self, window: Window, level: Option<LogLevel>) -> Result<Page, Stop> {
         let failed = |reason, error| Stop {
             at: window.to,
             reason,
             error,
         };
-        let mut req = Req::get(self.place.route("/logs"));
-        req.query = self.query.clone();
-        // A millisecond wider: how fine the search reads a time is its own business.
-        req = req
-            .query("since", stamp(window.from.saturating_sub(1_000_000)))
-            .query("until", stamp(window.to.saturating_add(1_000_000)));
-        if let Some(cursor) = cursor {
-            req = req.query("cursor", cursor);
-        }
+        let req = self.request("/logs", window, level);
         let body = tokio::time::timeout_at(self.until, self.ctx.call(&req))
             .await
             .map_err(|_| failed(CapReason::Time, None))?
@@ -561,173 +629,378 @@ impl<'a> Reader<'a> {
         Ok(page)
     }
 
+    /// The newest page of `window`, and what of the window is left before it. iii cloud's own cursor is
+    /// a time, and passes over the other lines of the moment a page ends in: that moment is read again,
+    /// whole, with what is left.
+    async fn newest(
+        &self,
+        window: Window,
+        level: Option<LogLevel>,
+    ) -> Result<(Page, Option<Window>), Stop> {
+        let mut page = self.page(window, level).await?;
+        if !page.more && !page.cut {
+            return Ok((page, None));
+        }
+        let (Some(newest), Some(oldest)) = (page.lines.first(), page.lines.last()) else {
+            return Err(Stop::new(window.to, CapReason::Failed));
+        };
+        let (newest, oldest) = (newest.at, oldest.at);
+        let to = if newest > oldest {
+            page.lines.retain(|l| l.at > oldest);
+            oldest + 1
+        } else {
+            page.lost = Some(Window {
+                from: oldest,
+                to: oldest + 1,
+            });
+            oldest
+        };
+        let left = Window { to, ..window };
+        Ok((page, (!left.is_empty()).then_some(left)))
+    }
+
     /// As much was read as one call reads.
     fn full(&self) -> bool {
         self.raw.load(Ordering::Relaxed) >= RAW || self.pages.load(Ordering::Relaxed) >= PAGES
     }
 
-    /// A part of the window from its newest line back, page after page.
-    async fn part(&self, window: Window, cursor: Option<String>, room: usize) -> Read {
-        let mut read = Read::default();
-        let mut cursor = cursor;
-        let mut bytes = 0;
-        loop {
-            let at = read.lines.last().map_or(window.to, |l| l.at);
-            let page = match self.page(window, cursor.as_deref()).await {
-                Ok(page) => page,
-                Err(stop) => {
-                    read.stop = Some(Stop { at, ..stop });
-                    return read;
-                }
-            };
-            bytes += page.lines.iter().map(|l| l.text.len()).sum::<usize>();
-            read.lines.extend(page.lines);
-            let at = read.lines.last().map_or(window.to, |l| l.at);
-            if page.cut {
-                read.stop = Some(Stop {
-                    at,
-                    reason: CapReason::Time,
-                    error: None,
-                });
-                return read;
-            }
-            let Some(next) = page.next else { return read };
-            if cursor.as_ref() == Some(&next) {
-                read.stop = Some(Stop {
-                    at,
-                    reason: CapReason::Failed,
-                    error: None,
-                });
-                return read;
-            }
-            if read.lines.len() >= room || bytes >= BYTES || self.full() {
-                read.stop = Some(Stop {
-                    at,
-                    reason: CapReason::Lines,
-                    error: None,
-                });
-                return read;
-            }
-            cursor = Some(next);
+    /// Why no more is read after `page`, if it isn't.
+    fn enough(&self, page: &Page, lines: bool) -> Option<CapReason> {
+        match (page.cut, lines || self.full()) {
+            (true, _) => Some(CapReason::Time),
+            (_, true) => Some(CapReason::Lines),
+            _ => None,
         }
     }
 
-    /// The window, at most `room` lines of it: its newest page tells how thick the log is, so the
-    /// rest is cut into parts read side by side. Fails only when nothing could be read.
-    async fn window(&self, window: Window, room: usize) -> Res<Read> {
+    /// A part of the window from its newest line back, page after page.
+    async fn part(&self, window: Window, level: Option<LogLevel>, room: usize) -> Read {
         let mut read = Read::default();
         let mut bytes = 0;
-        let mut to = window.to;
-        while to > window.from {
-            let left = Window { to, ..window };
-            let page = match self.page(left, None).await {
-                Ok(page) => page,
-                Err(Stop { error: Some(e), .. }) if to == window.to => return Err(e),
+        let mut left = window;
+        loop {
+            let (page, next) = match self.newest(left, level).await {
+                Ok(found) => found,
                 Err(stop) => {
-                    read.stop = Some(Stop { at: to, ..stop });
+                    read.stop = Some(Stop {
+                        at: left.to,
+                        ..stop
+                    });
+                    return read;
+                }
+            };
+            let Some(next) = next else {
+                read.lines.extend(page.lines);
+                return read;
+            };
+            bytes += size(&page.lines);
+            let lines = read.lines.len() + page.lines.len() >= room || bytes >= BYTES;
+            let enough = self.enough(&page, lines);
+            read.take(page);
+            if let Some(reason) = enough {
+                read.stop = Some(Stop::new(next.to, reason));
+                return read;
+            }
+            left = next;
+        }
+    }
+
+    /// The window from its newest line back, at most `room` lines of it: its newest page tells how thick
+    /// the log is, so the rest is cut into parts read side by side. Fails only when nothing could be read.
+    async fn window(&self, window: Window, level: Option<LogLevel>, room: usize) -> Res<Read> {
+        let mut read = Read::default();
+        let mut bytes = 0;
+        let mut left = window;
+        while !left.is_empty() {
+            let (page, next) = match self.newest(left, level).await {
+                Ok(found) => found,
+                Err(Stop { error: Some(e), .. }) if left == window => return Err(e),
+                Err(stop) => {
+                    read.stop = Some(Stop {
+                        at: left.to,
+                        ..stop
+                    });
                     break;
                 }
             };
-            let count = page.lines.len();
-            let oldest = page.lines.last().map_or(to, |l| l.at);
-            bytes += page.lines.iter().map(|l| l.text.len()).sum::<usize>();
-            if page.cut || self.full() || bytes >= BYTES {
-                let reason = match page.cut {
-                    true => CapReason::Time,
-                    false => CapReason::Lines,
-                };
-                let more = page.cut || page.next.is_some();
-                read.lines.extend(page.lines);
-                read.stop = more.then_some(Stop {
-                    at: oldest,
-                    reason,
-                    error: None,
-                });
-                break;
-            }
-            let Some(next) = page.next else {
+            let Some(next) = next else {
                 read.lines.extend(page.lines);
                 break;
             };
+            let (count, raw) = (page.lines.len(), page.raw);
+            bytes += size(&page.lines);
+            let enough = self.enough(&page, bytes >= BYTES);
+            read.take(page);
+            if let Some(reason) = enough {
+                read.stop = Some(Stop::new(next.to, reason));
+                break;
+            }
             // How far back the lines still wanted reach, if the log is as thick there as here. No
             // further than a page for each part: a part that is read halfway leaves a gap, and what
             // was read after it is thrown away.
-            let wanted = room.saturating_sub(read.lines.len() + count) as i128;
-            let page_long = i128::from((to - oldest).max(1));
+            let wanted = room.saturating_sub(read.lines.len());
+            let page_long = i128::from((left.to - next.to).max(1));
             let most = page_long * i128::from(PARTS) * 9 / 10;
-            let span = (page_long * wanted * 6 / 5 / count.max(1) as i128).min(most);
-            let reach = oldest
-                - i64::try_from(span)
-                    .unwrap_or(i64::MAX)
-                    .min(oldest - window.from);
-            let pages = i128::from(oldest - reach) * 10 / 9 / page_long + 1;
+            let span = (page_long * wanted as i128 * 6 / 5 / count.max(1) as i128).min(most);
+            let reach = next.to - i64::try_from(span).unwrap_or(i64::MAX).min(next.len());
+            let pages = i128::from(next.to - reach) * 10 / 9 / page_long + 1;
             let parts = i64::try_from(pages).unwrap_or(PARTS).clamp(1, PARTS);
-            if parts <= 2 || count == 0 || oldest == to {
+            if parts <= 2 {
                 // A page or two more: one after the other.
-                let mut more = self
-                    .part(
-                        left,
-                        Some(next),
-                        room.saturating_sub(read.lines.len() + count),
-                    )
-                    .await;
-                read.lines.extend(page.lines);
+                let mut more = self.part(next, level, wanted).await;
                 read.lines.append(&mut more.lines);
-                read.stop = more.stop.map(|s| Stop {
-                    at: read.lines.last().map_or(s.at, |l| l.at),
-                    ..s
-                });
+                read.gaps.append(&mut more.gaps);
+                read.stop = more.stop;
                 break;
             }
-            // The oldest moment of the page may go on in the next: read again, whole.
-            read.lines
-                .extend(page.lines.into_iter().filter(|l| l.at > oldest));
-            let top = oldest + 1;
             let edge = |n: i64| {
-                let part = i128::from(top - reach) * i128::from(n) / i128::from(parts);
-                top - i64::try_from(part).unwrap_or(0)
+                let part = i128::from(next.to - reach) * i128::from(n) / i128::from(parts);
+                next.to - i64::try_from(part).unwrap_or(0)
             };
             let mut reading = stream::iter((0..parts).map(|n| {
                 let part = Window {
-                    from: if n == parts - 1 { reach } else { edge(n + 1) },
+                    from: edge(n + 1),
                     to: edge(n),
                 };
-                self.part(part, None, room)
+                self.part(part, level, room)
             }))
             // Pages of long lines are heavy: fewer of them at once.
-            .buffered((BESIDE / page.raw.max(1)).clamp(1, AT_ONCE));
-            while let Some(part) = reading.next().await {
-                bytes += part.lines.iter().map(|l| l.text.len()).sum::<usize>();
+            .buffered((BESIDE / raw.max(1)).clamp(1, AT_ONCE));
+            for n in 1..=parts {
+                let Some(part) = reading.next().await else {
+                    break;
+                };
+                bytes += size(&part.lines);
                 read.lines.extend(part.lines);
+                read.gaps.extend(part.gaps);
                 read.stop = part.stop;
-                if read.stop.is_some() {
+                if read.stop.is_some() || edge(n) == window.from {
                     break;
                 }
                 if read.lines.len() >= room || bytes >= BYTES || self.full() {
-                    read.stop = read.lines.last().map(|l| Stop {
-                        at: l.at,
-                        reason: CapReason::Lines,
-                        error: None,
-                    });
+                    read.stop = Some(Stop::new(edge(n), CapReason::Lines));
                     break;
                 }
             }
             if read.stop.is_some() {
                 break;
             }
-            to = reach;
+            left = Window { to: reach, ..left };
         }
         // The last part read may hold more than there was room for.
-        if read.lines.len() > room {
+        if let Some(edge) = read.lines.get(room).map(|l| l.at) {
             read.lines.truncate(room);
-            read.stop = read.lines.last().map(|l| Stop {
-                at: l.at,
-                reason: CapReason::Lines,
-                error: None,
+            if read.lines.first().is_some_and(|l| l.at > edge) {
+                read.lines.retain(|l| l.at > edge);
+            }
+            read.stop = Some(Stop::new(edge + 1, CapReason::Lines));
+        }
+        if let Some(stop) = &read.stop {
+            read.gaps.push(Window {
+                to: stop.at,
+                ..window
             });
         }
         Ok(read)
     }
+
+    /// The first part of a window's reading: what went wrong in it, all of it, and the newest page of
+    /// the rest, which tells how much that is.
+    async fn begin(&self, window: Window, level: Option<LogLevel>) -> Res<Log> {
+        let mut log = Log {
+            problems: Read::default(),
+            all: None,
+            thick: None,
+        };
+        if level >= Some(LogLevel::Warn) {
+            log.problems = self.window(window, level, MAX_LINES).await?;
+            return Ok(log);
+        }
+        let (problems, first) = tokio::join!(
+            self.window(window, Some(LogLevel::Warn), MAX_LINES),
+            self.newest(window, level)
+        );
+        let mut all = Read::default();
+        match first {
+            Ok((page, left)) => {
+                if let Some(left) = left {
+                    log.thick = Some(Thick {
+                        lines: page.lines.len().max(1),
+                        raw: page.raw,
+                        long: (window.to - left.to).max(1),
+                    });
+                    all.gaps.push(left);
+                    all.stop = page.cut.then(|| Stop::new(left.to, CapReason::Time));
+                }
+                all.take(page);
+            }
+            Err(stop) => {
+                all.gaps.push(window);
+                all.stop = Some(stop);
+            }
+        }
+        log.problems = match problems {
+            Ok(problems) => problems,
+            Err(_) if all.gaps.is_empty() => Read::default(),
+            Err(e) => return Err(e),
+        };
+        log.all = Some(all);
+        Ok(log)
+    }
+
+    /// The rest of a window, with what what went wrong left of the ceilings: whole when there is room for
+    /// it, else in pieces all over it.
+    async fn finish(&self, log: &mut Log, level: Option<LogLevel>) {
+        let Some(all) = &mut log.all else { return };
+        if let Some(thick) = log.thick.take().filter(|_| all.stop.is_none()) {
+            let room = MAX_LINES.saturating_sub(log.problems.lines.len());
+            let bytes = BYTES.saturating_sub(size(&log.problems.lines));
+            self.spread(all, thick, level, room, bytes).await;
+        }
+        all.spread = !all.gaps.is_empty();
+    }
+
+    /// The gaps of `read`, a page of each at a time, until none is left or there is no room for more.
+    async fn spread(
+        &self,
+        read: &mut Read,
+        thick: Thick,
+        level: Option<LogLevel>,
+        room: usize,
+        bytes: usize,
+    ) {
+        let mut held = size(&read.lines);
+        // A moment that is lost stays so.
+        let (mut lost, gaps): (Vec<Window>, Vec<Window>) = std::mem::take(&mut read.gaps)
+            .into_iter()
+            .partition(|g| g.len() == 1);
+        let mut gaps: Vec<Gap> = gaps
+            .into_iter()
+            .map(|window| Gap {
+                window,
+                page: thick.long,
+            })
+            .collect();
+        while !gaps.is_empty() && read.stop.is_none() {
+            let pages = room.saturating_sub(read.lines.len()) / thick.lines;
+            if pages == 0 || held >= bytes || self.full() {
+                read.stop = Some(Stop::new(0, CapReason::Lines));
+                break;
+            }
+            let mut waiting = pieces(&mut gaps, pages);
+            let mut reading = stream::iter(waiting.clone())
+                .map(|piece| self.newest(piece.window, level))
+                .buffered((BESIDE / thick.raw.max(1)).clamp(1, AT_ONCE));
+            while let Some(found) = reading.next().await {
+                let piece = waiting.remove(0);
+                let stop = match found {
+                    Ok((page, left)) => {
+                        held += size(&page.lines);
+                        let enough = self.enough(&page, held >= bytes);
+                        lost.extend(page.lost);
+                        read.lines.extend(page.lines);
+                        gaps.extend(left.map(|window| Gap {
+                            window,
+                            page: (piece.window.to - window.to).max(1),
+                        }));
+                        enough.map(|reason| Stop::new(0, reason))
+                    }
+                    Err(stop) => {
+                        gaps.push(piece);
+                        Some(stop)
+                    }
+                };
+                // One piece without an answer: the others being asked for may have one.
+                let last = stop.as_ref().is_some_and(|s| s.reason != CapReason::Failed);
+                read.stop = read.stop.take().or(stop);
+                if last {
+                    break;
+                }
+            }
+            gaps.extend(waiting);
+        }
+        if gaps.is_empty() {
+            read.stop = None;
+        }
+        read.gaps = gaps.into_iter().map(|g| g.window).chain(lost).collect();
+        read.lines.sort_by_key(|l| std::cmp::Reverse(l.at));
+    }
+
+    /// How many lines there are, by iii cloud's own count. It tells it to a person's sign-in, not to an
+    /// API key. (Its histogram leaves out the beginning of the window.)
+    async fn total(&self, window: Window, level: Option<LogLevel>) -> Option<u64> {
+        let req = self.request("/logs/facets", window, level);
+        let answer = tokio::time::timeout_at(self.until, self.ctx.call(&req));
+        answer.await.ok()?.ok()?.get("total")?.as_u64()
+    }
+}
+
+/// Bytes of the texts of `lines`.
+fn size(lines: &[Line]) -> usize {
+    lines.iter().map(|l| l.text.len()).sum()
+}
+
+/// A window of the log, being read.
+struct Log {
+    /// Warnings and errors, from the newest back.
+    problems: Read,
+    /// The lines of every level; None when only problems were asked for.
+    all: Option<Read>,
+    /// How thick the newest page was, when there is more than that page.
+    thick: Option<Thick>,
+}
+
+/// A full page: its lines, its bytes as they came, and how long a time it covers.
+struct Thick {
+    lines: usize,
+    raw: usize,
+    long: i64,
+}
+
+/// A part of a window that isn't read yet, and how long a time a page covered next to it.
+#[derive(Clone)]
+struct Gap {
+    window: Window,
+    page: i64,
+}
+
+/// At most `pages` pieces of the gaps, a page of each to be read; the gaps left out stay. Each piece is
+/// what a page holds, when that is enough for all of them; else they are of one length, all over the
+/// gaps. In an order that is spread over them wherever it is stopped.
+fn pieces(gaps: &mut Vec<Gap>, pages: usize) -> Vec<Gap> {
+    let need = |g: &Gap| i128::from(g.window.len()) * 11 / 10 / i128::from(g.page.max(1)) + 1;
+    let all: i128 = gaps.iter().map(need).sum();
+    let long: i128 = gaps.iter().map(|g| i128::from(g.window.len())).sum();
+    let pages = i128::try_from(pages).unwrap_or(1);
+    gaps.sort_by_key(|g| (std::cmp::Reverse(g.window.len()), g.window.from));
+    let mut left = pages;
+    let mut out = Vec::new();
+    gaps.retain(|g| {
+        let len = i128::from(g.window.len());
+        let share = match all <= pages {
+            true => need(g),
+            false => (pages * len + long / 2) / long.max(1),
+        };
+        let n = share.max(1).min(len).min(left);
+        left -= n;
+        let edge = |i: i128| g.window.to - i64::try_from(len * i / n).unwrap_or(0);
+        out.extend((0..n).map(|i| Gap {
+            window: Window {
+                from: edge(i + 1),
+                to: edge(i),
+            },
+            page: g.page,
+        }));
+        n == 0
+    });
+    out.sort_by_key(|g| g.window.from);
+    let mut order: Vec<(u32, Gap)> = out
+        .into_iter()
+        .enumerate()
+        .map(|(i, g)| ((i as u32).reverse_bits(), g))
+        .collect();
+    order.sort_by_key(|(i, _)| *i);
+    order.into_iter().map(|(_, g)| g).collect()
 }
 
 /// A message as long as is kept. A JSON line stays one: its long texts are cut, not its end. What
@@ -838,7 +1111,6 @@ fn asked(
     from: &str,
     to: &str,
     worker: Option<&str>,
-    level: Option<LogLevel>,
     search: Option<&str>,
 ) -> Res<(Window, Vec<(String, String)>)> {
     let time = |name: &str, text: &str| {
@@ -854,16 +1126,14 @@ fn asked(
     let mut query = Vec::new();
     for (name, value) in [("worker", worker), ("q", search)] {
         if let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) {
-            if value.len() > 500 {
+            // What iii cloud takes.
+            if value.chars().count() > 255 || value.chars().any(char::is_control) {
                 return Err(CloudError::invalid(
-                    "worker and search take 500 characters at most",
+                    "worker and search take 255 characters at most, on one line",
                 ));
             }
             query.push((name.to_string(), value.to_string()));
         }
-    }
-    if let Some(level) = level {
-        query.push(("level".into(), level.as_str().into()));
     }
     Ok((window, query))
 }
@@ -996,40 +1266,88 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, compare: bo
         &request.from,
         &request.to,
         request.worker.as_deref(),
-        request.level,
         request.search.as_deref(),
     )?;
     if let Some(id) = &request.deployment_id {
         place::id("deployment_id", id)?;
     }
-    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
+    let _turn = turn(ctx, limits.read).await?;
+    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &known.place, query, known.secrets, limits.read);
+    let level = request.level;
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
-    let (read, compared) = tokio::join!(reader.window(window, MAX_LINES), async {
+    // What went wrong first, before the version and since; the other lines with what that leaves.
+    let (log, compared) = tokio::join!(reader.begin(window, level), async {
         match compare {
-            true => before(&reader, window, now, request.deployment_id.as_deref()).await,
+            true => {
+                let id = request.deployment_id.as_deref();
+                before(&reader, window, level, now, id).await
+            }
             false => Ok(Compare {
                 unknown: Some("Nothing was compared.".into()),
                 ..Compare::default()
             }),
         }
     },);
-    let read = read?;
-    let compared = compared?;
-    let loose = request.search.is_some();
+    let (mut log, mut compared) = (log?, compared?);
+    let missing = log.thick.is_some() || !log.problems.gaps.is_empty();
+    let ((), (), total) = tokio::join!(
+        reader.finish(&mut log, level),
+        async {
+            if let Some(log) = &mut compared.log {
+                reader.finish(log, level).await;
+            }
+        },
+        async {
+            match missing {
+                true => reader.total(window, level).await,
+                false => None,
+            }
+        },
+    );
+    let asked = Asked {
+        window,
+        now,
+        loose: request.search.is_some(),
+        level,
+        total,
+        unhidden: known.unhidden,
+    };
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
-    tokio::task::spawn_blocking(move || tell(read, compared, window, now, loose, limits))
+    tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
         .await
         .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
 }
 
-/// Where the environment is, and what is hidden in its lines.
-async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<(Place, Arc<Hider>)> {
+/// Room for one more log in this worker's memory: each may hold a hundred megabytes of a stranger's
+/// lines. Waited for inside the call's own time.
+async fn turn(ctx: &Ctx, until: Instant) -> Res<tokio::sync::SemaphorePermit<'_>> {
+    match tokio::time::timeout_at(until, ctx.readings.acquire()).await {
+        Ok(Ok(turn)) => Ok(turn),
+        _ => Err(CloudError::new(
+            "LOGS_BUSY",
+            "Other logs are being read. Try again in a moment.",
+        )),
+    }
+}
+
+/// Where the environment is, what is hidden in its lines, and what couldn't be.
+struct Known {
+    place: Place,
+    secrets: Arc<Hider>,
+    unhidden: Option<String>,
+}
+
+async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
     let known = async {
         let place = place::find(ctx, environment).await?;
         let folder = place::home(ctx, &place).await?;
-        let secrets = Hider::new(&place::secrets(ctx, folder.as_deref()));
-        Ok((place, Arc::new(secrets)))
+        let hidden = place::hidden(ctx, folder.as_deref());
+        Ok(Known {
+            place,
+            secrets: Arc::new(Hider::new(&hidden.values)),
+            unhidden: hidden.unread,
+        })
     };
     tokio::time::timeout_at(until, known)
         .await
@@ -1049,16 +1367,18 @@ const TOO_SLOW: &str = "Reading the log before this version took too long.";
 struct Compare {
     version: Option<Version>,
     window: Option<Window>,
-    lines: Vec<Line>,
-    read: u64,
+    log: Option<Log>,
     unknown: Option<String>,
 }
+
+const UNANSWERED: &str = "iii cloud didn't answer for the log before this version.";
 
 /// The lines of the same length of time before the deployment went live. What can't be read is no
 /// failure of the call: the states are unknown, and it says why.
 async fn before(
     reader: &Reader<'_>,
     window: Window,
+    level: Option<LogLevel>,
     now: i64,
     wanted: Option<&str>,
 ) -> Res<Compare> {
@@ -1113,126 +1433,271 @@ async fn before(
             Some("The log before this version is gone: iii cloud keeps it for 7 days.".into());
         return Ok(out);
     }
-    match reader.window(earlier, MAX_LINES).await {
-        Ok(read) => {
-            out.read = read.lines.len() as u64;
-            out.lines = read.lines;
-            out.unknown = read.stop.map(|s| match s.reason {
-                CapReason::Lines => {
-                    "The log before this version is too long to read all of it.".into()
-                }
-                CapReason::Time => TOO_SLOW.into(),
-                CapReason::Failed => {
-                    "iii cloud didn't answer for the log before this version.".into()
-                }
-            });
-        }
-        Err(_) => {
-            out.unknown = Some("iii cloud didn't answer for the log before this version.".into());
-        }
+    match reader.begin(earlier, level).await {
+        Ok(log) => out.log = Some(log),
+        Err(_) => out.unknown = Some(UNANSWERED.into()),
     }
     Ok(out)
 }
 
-fn tell(
-    mut read: Read,
-    mut compared: Compare,
+/// What was asked for, for the answer.
+struct Asked {
     window: Window,
     now: i64,
+    /// A search found the lines: each stands for itself.
     loose: bool,
-    limits: Limits,
-) -> Said {
-    let mut lines = std::mem::take(&mut read.lines);
-    lines.reverse();
-    group::in_order(&mut lines);
+    level: Option<LogLevel>,
+    total: Option<u64>,
+    unhidden: Option<String>,
+}
+
+/// The two kinds of lines: a warning or worse, and the others.
+fn kind(level: Level) -> usize {
+    usize::from(level < Level::Warn)
+}
+
+/// What of a window was read, of one kind of its lines.
+#[derive(Clone, Default)]
+struct Cover {
+    gaps: Vec<Window>,
+    stop: Option<Stop>,
+    spread: bool,
+}
+
+impl Cover {
+    fn whole(&self) -> bool {
+        self.gaps.is_empty()
+    }
+
+    /// Every line since then was read.
+    fn since(&self, window: Window) -> i64 {
+        let gaps = self.gaps.iter().map(|g| g.to);
+        gaps.max().map_or(window.from, |to| to.min(window.to))
+    }
+
+    /// Counts across the window; none where not all was read and nothing was found.
+    fn bars(&self, window: Window, counts: &[u64; BUCKETS]) -> Vec<Option<u64>> {
+        let mut read = [true; BUCKETS];
+        for gap in self.gaps.iter().filter(|g| !g.is_empty()) {
+            read[window.bucket(gap.from)..=window.bucket(gap.to - 1)].fill(false);
+        }
+        let told = counts.iter().zip(read);
+        told.map(|(n, read)| (read || *n > 0).then_some(*n))
+            .collect()
+    }
+}
+
+/// Lines folded together, and the groups of them that are told.
+struct Part {
+    lines: Vec<Line>,
+    entries: Vec<Entry>,
+    groups: Vec<Group>,
+}
+
+/// A window, folded.
+#[derive(Default)]
+struct Folded {
+    parts: Vec<Part>,
+    /// Lines read.
+    read: u64,
+    cover: [Cover; 2],
+}
+
+/// `apart`: warnings and errors by themselves, for they were read by themselves on one side of the
+/// version. Then no other line goes on with one of them, on either side.
+fn fold(
+    log: Log,
+    window: Window,
+    apart: bool,
+    loose: bool,
+    since: impl Fn(&Line) -> bool,
+    skip: impl Fn(&Line) -> bool,
+    until: std::time::Instant,
+) -> Folded {
+    let reads = match log.all {
+        // Nothing else was asked for, so nothing else is missing.
+        None => vec![(log.problems, [true, false])],
+        Some(all) if !apart => vec![(all, [true, true])],
+        Some(all) if all.gaps.is_empty() => {
+            let loud = |l: &&Line| l.level >= Level::Warn;
+            let problems = Read {
+                lines: all.lines.iter().filter(loud).cloned().collect(),
+                ..Read::default()
+            };
+            vec![(problems, [true, false]), (all, [false, true])]
+        }
+        Some(all) => vec![(log.problems, [true, false]), (all, [false, true])],
+    };
+    let mut out = Folded::default();
+    for (read, kinds) in reads {
+        let mut lines = read.lines;
+        lines.retain(|l| !skip(l));
+        lines.reverse();
+        group::in_order(&mut lines);
+        let (entries, mut groups, cut) =
+            group::groups_until(&lines, window, loose, &since, Some(until));
+        let mut cover = Cover {
+            gaps: read.gaps,
+            stop: read.stop,
+            spread: read.spread,
+        };
+        if let Some(at) = cut {
+            // Read, and not folded in time: told as not read.
+            cover.gaps.push(Window { to: at, ..window });
+            cover.stop = Some(Stop::new(at, CapReason::Time));
+        }
+        let told = |level: Level| kinds[kind(level)];
+        let counted = |l: &&Line| told(l.level) && cut.is_none_or(|at| l.at >= at);
+        out.read += lines.iter().filter(counted).count() as u64;
+        groups.retain(|g| told(g.level));
+        for (n, _) in kinds.iter().enumerate().filter(|(_, told)| **told) {
+            out.cover[n] = cover.clone();
+        }
+        out.parts.push(Part {
+            lines,
+            entries,
+            groups,
+        });
+    }
+    out
+}
+
+fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
+    let (window, now) = (asked.window, asked.now);
     let version = compared.version.as_ref();
     let live = version.and_then(|v| v.live).unwrap_or(i64::MAX);
     let ours = |l: &Line| version.is_some_and(|v| l.deployment.as_deref() == Some(v.id.as_str()));
     let since = |l: &Line| l.at >= live || ours(l);
-    let (entries, groups, cut) =
-        group::groups_until(&lines, window, loose, since, Some(limits.fold));
-    if let Some(at) = cut {
-        // Read, and not folded in time: told as not read.
-        read.stop = Some(Stop {
-            at,
-            reason: CapReason::Time,
-            error: None,
-        });
-    }
-    let count = lines.iter().filter(|l| cut.is_none_or(|at| l.at >= at));
-    let count = count.count() as u64;
+    let whole = |log: &Log| log.all.as_ref().is_none_or(|all| all.gaps.is_empty());
+    let apart = !whole(&log) || !compared.log.as_ref().is_none_or(whole);
+    let mut told = fold(
+        log,
+        window,
+        apart,
+        asked.loose,
+        since,
+        |_| false,
+        limits.fold,
+    );
 
+    let earlier = compared.window.unwrap_or(window);
     // The version's own first lines, from before it had the routes, are not the log before it.
-    let mut earlier = std::mem::take(&mut compared.lines);
-    earlier.retain(|l| !ours(l));
-    earlier.reverse();
-    group::in_order(&mut earlier);
-    let whole = compared.window.unwrap_or(window);
-    let (old_entries, old) = if compared.unknown.is_none() {
-        let (entries, groups, cut) =
-            group::groups_until(&earlier, whole, loose, |_| false, Some(limits.before));
-        if cut.is_some() {
-            compared.unknown = Some(TOO_SLOW.into());
-        }
-        (entries, groups)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let known = compared.unknown.is_none();
-    let old = if known { old } else { Vec::new() };
-    let mut old: std::collections::HashMap<String, Group> =
-        old.into_iter().map(|g| (g.id.clone(), g)).collect();
+    let mut old = compared.log.take().map(|log| {
+        let until = limits.before;
+        fold(log, earlier, apart, asked.loose, |_| false, ours, until)
+    });
+    if let Some(log) = old.as_ref().filter(|log| log.read == 0)
+        && let Some(stop) = log.cover.iter().find_map(|c| c.stop.as_ref())
+    {
+        compared.unknown = Some(match stop.reason {
+            CapReason::Lines => "The log before this version is too long to be read.".into(),
+            CapReason::Time => TOO_SLOW.into(),
+            CapReason::Failed => UNANSWERED.into(),
+        });
+        old = None;
+    }
+    let mut before: std::collections::HashMap<String, (usize, Group)> = Default::default();
+    for (n, part) in old.iter_mut().flat_map(|log| &mut log.parts).enumerate() {
+        before.extend(part.groups.drain(..).map(|g| (g.id.clone(), (n, g))));
+    }
 
-    // How long the version's own part of the window is, as far as it was read.
-    let read_from = read.stop.as_ref().map_or(window.from, |s| s.at);
-    let since_from = live.max(read_from);
-    let ran = i128::from(window.to.min(now.max(since_from)) - since_from).max(1);
-    let before = i128::from(whole.len()).max(1);
-    let reached = read_from <= live.max(window.from);
-    let state = |after: u64, said: u64| {
+    // Of one kind of lines, from how often a sentence was said since the version and before it.
+    let state = |kind: usize, after: u64, said: u64| {
+        let Some(old) = &old else {
+            return SaidState::Unknown;
+        };
+        let (new, old) = (&told.cover[kind], &old.cover[kind]);
+        // How long the version's own part of the window is, as far as it was read.
+        let from = live.max(new.since(window));
+        let ran = i128::from(window.to.min(now.max(from)) - from).max(1);
+        let reached = new.since(window) <= live.max(window.from);
+        let long = i128::from(match old.spread {
+            true => earlier.len(),
+            false => earlier.to - old.since(earlier),
+        })
+        .max(1);
         let (after, said) = (i128::from(after), i128::from(said));
-        if !known {
-            SaidState::Unknown
-        } else if after > 0 && said == 0 {
-            SaidState::New
-        } else if after == 0 && reached && said * ran >= before {
-            SaidState::Gone
-        } else if after >= MORE && after * before >= MORE * said * ran {
+        if said == 0 {
+            match old.whole() {
+                true if after > 0 => SaidState::New,
+                true => SaidState::Same,
+                false => SaidState::Unknown,
+            }
+        } else if after == 0 {
+            match reached {
+                true if said * ran >= long => SaidState::Gone,
+                true => SaidState::Same,
+                false => SaidState::Unknown,
+            }
+        } else if new.spread || old.spread {
+            SaidState::Same
+        } else if after >= MORE && after * long >= MORE * said * ran {
             SaidState::More
         } else {
             SaidState::Same
         }
     };
-    let mut told: Vec<SaidGroup> = groups
-        .into_iter()
-        .map(|g| {
-            let earlier = old.remove(&g.id);
-            let state = state(g.since, earlier.as_ref().map_or(0, |e| e.count));
-            let before = known.then(|| Before {
-                count: earlier.as_ref().map_or(0, |e| e.count),
-                buckets: earlier.map_or_else(|| vec![0; BUCKETS], |e| e.buckets.to_vec()),
-            });
-            shown(g, &entries, &lines, state, before)
+    // What it said before is a number only when all of it was read.
+    let then = |kind: usize, g: Option<&Group>| {
+        let whole = old.as_ref().is_some_and(|old| old.cover[kind].whole());
+        whole.then(|| Before {
+            count: g.map_or(0, |g| g.count),
+            buckets: g.map_or_else(|| vec![0; BUCKETS], |g| g.buckets.to_vec()),
         })
-        .collect();
+    };
+    let mut looked = 0;
+    // The names it had not before, in each of its places: for sure only when all was read.
+    let mut news = |kind: usize, g: &Group, then: Option<&Group>| -> Vec<Vec<(String, u64)>> {
+        let whole = old.as_ref().is_some_and(|old| old.cover[kind].whole())
+            && (told.cover[kind].whole() || live <= window.from);
+        let Some(then) = then.filter(|_| whole) else {
+            return Vec::new();
+        };
+        let mut names = |n: usize| {
+            looked += g.places[n].distinct + then.places.get(n).map_or(0, |p| p.distinct);
+            match looked <= LOOKED {
+                true => g.new_names(n, then),
+                false => Vec::new(),
+            }
+        };
+        (0..g.places.len()).map(&mut names).collect()
+    };
+    let mut groups: Vec<SaidGroup> = Vec::new();
+    for part in &mut told.parts {
+        for g in std::mem::take(&mut part.groups) {
+            let earlier = before.remove(&g.id).map(|(_, g)| g);
+            let kind = kind(g.level);
+            let new = news(kind, &g, earlier.as_ref());
+            let state = state(kind, g.since, earlier.as_ref().map_or(0, |e| e.count));
+            let then = then(kind, earlier.as_ref());
+            let bars = told.cover[kind].bars(window, &g.buckets);
+            let mut g = shown(g, &part.entries, &part.lines, state, bars, then);
+            for (hole, new) in g.holes.iter_mut().zip(new) {
+                hole.new = values(new);
+            }
+            groups.push(g);
+        }
+    }
     // What was said before and isn't any more.
-    for (_, g) in old {
-        if state(0, g.count) == SaidState::Gone {
-            let before = Before {
-                count: g.count,
-                buckets: g.buckets.to_vec(),
-            };
-            let mut g = shown(g, &old_entries, &earlier, SaidState::Gone, Some(before));
+    for (n, g) in before.into_values() {
+        let kind = kind(g.level);
+        if let Some(old) = &old
+            && state(kind, 0, g.count) == SaidState::Gone
+        {
+            let part = &old.parts[n];
+            let then = then(kind, Some(&g));
+            let bars = told.cover[kind].bars(window, &[0; BUCKETS]);
+            let mut g = shown(g, &part.entries, &part.lines, SaidState::Gone, bars, then);
             g.count = 0;
-            g.buckets = vec![0; BUCKETS];
-            told.push(g);
+            groups.push(g);
         }
     }
     let rank = |g: &SaidGroup| {
         let state = match g.state {
             SaidState::New => 0,
-            SaidState::More | SaidState::Same | SaidState::Unknown => 1,
-            SaidState::Gone => 2,
+            SaidState::Gone => 3,
+            _ if g.holes.iter().any(|h| !h.new.is_empty()) => 1,
+            SaidState::More | SaidState::Same | SaidState::Unknown => 2,
         };
         let level = match g.level {
             LogLevel::Error => 0,
@@ -1242,9 +1707,9 @@ fn tell(
         };
         (state, level, std::cmp::Reverse(g.count))
     };
-    told.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id)));
+    groups.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id)));
     let mut size = 0;
-    let keep = told
+    let keep = groups
         .iter()
         .take(GROUPS)
         .take_while(|g| {
@@ -1252,25 +1717,52 @@ fn tell(
             size <= ANSWER
         })
         .count();
-    let left = told.split_off(keep);
+    let left = groups.split_off(keep);
     let rest = (!left.is_empty()).then(|| Rest {
         groups: left.len() as u64,
         lines: left.iter().map(|g| g.count).sum(),
     });
+    let whole = |cover: &[Cover; 2]| Whole {
+        problems: cover[0].whole(),
+        others: cover[1].whole(),
+    };
+    let partly = old.as_ref().and_then(|old| match whole(&old.cover) {
+        Whole { others: true, problems: true } => None,
+        Whole { problems: true, .. } => Some("Every warning and error from before this version was read, and a part of the other lines: what is unknown may have been said before."),
+        _ => Some("The log from before this version was read in part: what is unknown may have been said before."),
+    });
+    let capped = told.cover.iter().enumerate().find(|(_, c)| !c.whole());
+    let capped = capped.map(|(kind, cover)| {
+        let reason = cover.stop.as_ref();
+        let stop = Stop {
+            at: cover.since(window),
+            reason: reason.map_or(CapReason::Lines, |s| s.reason),
+            error: reason.and_then(|s| s.error.clone()),
+        };
+        stop.told(asked.level != Some(LogLevel::Error), kind == 1)
+    });
     Said {
-        read: count,
-        capped: read.stop.as_ref().map(Stop::told),
+        total: match &capped {
+            None => Some(told.read),
+            Some(_) => asked.total,
+        },
+        read: told.read,
+        whole: whole(&told.cover),
+        capped,
         compared: compared.version.map(|v| Compared {
             deployment_id: v.id,
             number: v.number,
             live_at: v.live.map(stamp),
             from: compared.window.map(|w| stamp(w.from)),
             to: compared.window.map(|w| stamp(w.to)),
-            read: compared.read,
+            read: old.as_ref().map_or(0, |old| old.read),
+            whole: old.as_ref().map(|old| whole(&old.cover)),
             unknown: compared.unknown,
+            partly: partly.map(str::to_owned),
         }),
-        groups: told,
+        groups,
         rest,
+        unhidden: asked.unhidden,
     }
 }
 
@@ -1279,9 +1771,16 @@ fn weight(g: &SaidGroup) -> usize {
     let values: usize = g
         .holes
         .iter()
-        .flat_map(|h| h.values.iter().map(|v| v.value.len() + 24))
+        .flat_map(|h| h.values.iter().chain(&h.new))
+        .map(|v| v.value.len() + 24)
         .sum();
     400 + g.say.len() + values + g.sample.text.len() + g.sample.body.as_ref().map_or(0, String::len)
+}
+
+fn values(values: Vec<(String, u64)>) -> Vec<HoleValue> {
+    let told = values.into_iter();
+    told.map(|(value, count)| HoleValue { value, count })
+        .collect()
 }
 
 fn shown(
@@ -1289,6 +1788,7 @@ fn shown(
     entries: &[Entry],
     lines: &[Line],
     state: SaidState,
+    buckets: Vec<Option<u64>>,
     before: Option<Before>,
 ) -> SaidGroup {
     let entry = &entries[g.sample];
@@ -1301,14 +1801,11 @@ fn shown(
             .into_iter()
             .map(|p| Hole {
                 kind: p.kind.into(),
-                values: p
-                    .values
-                    .into_iter()
-                    .map(|(value, count)| HoleValue { value, count })
-                    .collect(),
+                values: values(p.values),
                 distinct: p.distinct,
                 min: p.min,
                 max: p.max,
+                new: Vec::new(),
             })
             .collect(),
         worker: g.worker,
@@ -1317,7 +1814,7 @@ fn shown(
         count: g.count,
         first: stamp(g.first),
         last: stamp(g.last),
-        buckets: g.buckets.to_vec(),
+        buckets,
         state,
         sample: Sample {
             at: stamp(line.at),
@@ -1360,17 +1857,54 @@ pub async fn lines(ctx: &Arc<Ctx>, request: SaidLinesRequest) -> Res<SaidLines> 
     lines_within(ctx, request, ctx.secs(SECONDS)).await
 }
 
-/// The lines, and what they say; also since when, if there was no time for all of them.
-type Folded = (Vec<Line>, Vec<Entry>, Option<i64>);
+/// What a call looks through for the lines of one sentence.
+struct Sought {
+    lines: Vec<Line>,
+    entries: Vec<Entry>,
+    /// The warnings and errors by themselves, when there are other lines among them: that is how they
+    /// were folded where not every other line was read.
+    problems: Vec<Entry>,
+    /// Since when, if there was no time for all of them.
+    cut: Option<i64>,
+}
 
-/// Folding is work for a thread of its own.
-async fn folded(lines: Vec<Line>, loose: bool, until: std::time::Instant) -> Res<Folded> {
-    tokio::task::spawn_blocking(move || {
-        let (entries, cut) = entry::entries_until(&lines, loose, Some(until));
-        (lines, entries, cut)
-    })
-    .await
-    .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
+impl Sought {
+    /// Folding is work for a thread of its own.
+    async fn new(lines: Vec<Line>, loose: bool, until: std::time::Instant) -> Res<Self> {
+        tokio::task::spawn_blocking(move || {
+            let (entries, cut) = entry::entries_until(&lines, loose, Some(until));
+            let (at, loud): (Vec<usize>, Vec<Line>) = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.level >= Level::Warn)
+                .map(|(at, l)| (at, l.clone()))
+                .unzip();
+            let mut problems = Vec::new();
+            if loud.len() < lines.len() {
+                problems = entry::entries_until(&loud, loose, Some(until)).0;
+                problems.iter_mut().for_each(|e| e.line = at[e.line]);
+            }
+            Sought {
+                lines,
+                entries,
+                problems,
+                cut,
+            }
+        })
+        .await
+        .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
+    }
+
+    /// The entries that say `wanted`, the newest first.
+    fn say(&self, wanted: &str) -> Vec<&Entry> {
+        let says = |e: &&Entry| group::id_of(&self.lines[e.line], e) == wanted;
+        let mut all: Vec<&Entry> = self.entries.iter().filter(says).collect();
+        let known: std::collections::HashSet<usize> = all.iter().map(|e| e.line).collect();
+        let alone = self.problems.iter().filter(says);
+        all.extend(alone.filter(|e| !known.contains(&e.line)));
+        all.sort_by_key(|e| std::cmp::Reverse(e.line));
+        all
+    }
 }
 
 /// `lines`, in at most `limit`.
@@ -1380,7 +1914,6 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         &request.from,
         &request.to,
         request.worker.as_deref(),
-        request.level,
         request.search.as_deref(),
     )?;
     let wanted = request.group.clone();
@@ -1392,72 +1925,33 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         Some(Some((at, told))) if window.from <= at && at <= window.to => (at, told),
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
-    let (place, secrets) = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &place, query, secrets, limits.read);
+    let _turn = turn(ctx, limits.read).await?;
+    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let reader = Reader::new(ctx, &known.place, query, known.secrets, limits.read);
     let loose = request.search.is_some();
     // Two seconds more: the frames of the first trace come after it.
-    let mut left = Window {
+    let newest = Window {
         from: window.from,
         to: at.saturating_add(2 * SECOND).min(window.to),
     };
-    let mut read: Vec<Line> = Vec::new();
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut stop = None;
-    // A few lines first: a sentence said often is on the first pages.
-    for room in [2_000, 6_000, MAX_LINES - 8_000] {
-        let part = match reader.window(left, room).await {
-            Ok(part) => part,
-            Err(e) if read.is_empty() => return Err(e),
-            Err(e) => {
-                stop = Some(Stop {
-                    at: left.to,
-                    reason: CapReason::Failed,
-                    error: Some(e),
-                });
-                (read, entries, _) = folded(read, loose, limits.before).await?;
-                break;
-            }
-        };
-        // Oldest first, before what was read already.
-        let mut older = part.lines;
-        older.reverse();
-        older.append(&mut read);
-        read = older;
-        group::in_order(&mut read);
-        stop = part.stop;
-        let cut;
-        (read, entries, cut) = folded(read, loose, limits.before).await?;
-        if let Some(at) = cut {
-            stop = Some(Stop {
-                at,
-                reason: CapReason::Time,
-                error: None,
-            });
-            break;
+    let mut level = request.level;
+    let (sought, stop) = loop {
+        let enough = (wanted.as_str(), at, LINES + told + 1);
+        let (sought, stop) = seek(&reader, newest, level, enough, loose, limits.before).await?;
+        // A trace may have its cause on a line of another level: then it is found among all of them.
+        if stop.is_none() && level >= Some(LogLevel::Warn) && sought.say(&wanted).is_empty() {
+            level = None;
+            continue;
         }
-        let said = |e: &&Entry| read[e.line].at <= at && group::id_of(&read[e.line], e) == wanted;
-        let enough = entries.iter().filter(said).count() > LINES + told;
-        match &stop {
-            Some(s) if !enough && s.reason == CapReason::Lines => {
-                // The oldest moment read may go on: it is read again, whole.
-                let edge = s.at;
-                if edge + 1 >= left.to {
-                    break;
-                }
-                read.retain(|l| l.at > edge);
-                entries.clear();
-                left.to = edge + 1;
-            }
-            _ => break,
-        }
-    }
+        break (sought, stop);
+    };
     let mut skip = told;
     let mut found = Vec::new();
     let mut more = false;
     let mut last: Option<(i64, usize)> = None;
-    for entry in entries.iter().rev() {
-        let line = &read[entry.line];
-        if line.at > at || !window.holds(line.at) || group::id_of(line, entry) != wanted {
+    for entry in sought.say(&wanted) {
+        let line = &sought.lines[entry.line];
+        if line.at > at || !window.holds(line.at) {
             continue;
         }
         if line.at == at && skip > 0 {
@@ -1493,9 +1987,136 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
             _ => (at, told),
         })
     };
+    let capped = stop.filter(|_| !more);
     Ok(SaidLines {
         lines: found,
         cursor: next.map(|(at, n)| format!("{at}.{n}")),
-        capped: stop.filter(|_| !more).as_ref().map(Stop::told),
+        capped: capped.map(|s| s.told(false, false)),
+        unhidden: known.unhidden,
     })
+}
+
+/// The lines of `window`, from the newest back, until enough of those until `at` say `wanted`; and where
+/// that stopped, when it isn't the window's beginning.
+async fn seek(
+    reader: &Reader<'_>,
+    window: Window,
+    level: Option<LogLevel>,
+    (wanted, at, enough): (&str, i64, usize),
+    loose: bool,
+    until: std::time::Instant,
+) -> Res<(Sought, Option<Stop>)> {
+    let mut left = window;
+    let mut lines: Vec<Line> = Vec::new();
+    // A few lines first: a sentence said often is on the first pages.
+    let mut room = 2_000;
+    let mut more = [6_000, SOUGHT - 8_000].into_iter();
+    loop {
+        let part = match reader.window(left, level, room).await {
+            Ok(part) => part,
+            Err(e) if lines.is_empty() => return Err(e),
+            Err(e) => Read {
+                stop: Some(Stop {
+                    at: left.to,
+                    reason: CapReason::Failed,
+                    error: Some(e),
+                }),
+                ..Read::default()
+            },
+        };
+        // Oldest first, before what was read already.
+        let mut older = part.lines;
+        older.reverse();
+        older.append(&mut lines);
+        lines = older;
+        group::in_order(&mut lines);
+        let sought = Sought::new(lines, loose, until).await?;
+        if let Some(at) = sought.cut {
+            return Ok((sought, Some(Stop::new(at, CapReason::Time))));
+        }
+        let full = part.stop.as_ref().filter(|s| s.reason == CapReason::Lines);
+        let said = |e: &&&Entry| sought.lines[e.line].at <= at;
+        match (full, more.next()) {
+            (Some(stop), Some(next)) if sought.say(wanted).iter().filter(said).count() < enough => {
+                left.to = stop.at;
+                room = next;
+                lines = sought.lines;
+            }
+            _ => return Ok((sought, part.stop)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gap(from: i64, to: i64, page: i64) -> Gap {
+        Gap {
+            window: Window { from, to },
+            page,
+        }
+    }
+
+    /// The windows, oldest first, and that none overlaps another.
+    fn apart(all: &[Gap]) -> Vec<(i64, i64)> {
+        let mut all: Vec<(i64, i64)> = all.iter().map(|g| (g.window.from, g.window.to)).collect();
+        all.sort_unstable();
+        assert!(all.windows(2).all(|w| w[0].1 <= w[1].0), "{all:?}");
+        assert!(all.iter().all(|(from, to)| from < to), "{all:?}");
+        all
+    }
+
+    #[test]
+    fn a_log_there_is_room_for_is_cut_into_pages_and_a_longer_one_into_pieces_all_over_it() {
+        // Ten pages, and room for more: all of it, each piece less than a page.
+        let mut gaps = vec![gap(0, 1_000, 100)];
+        let cut = pieces(&mut gaps, 40);
+        assert!(gaps.is_empty());
+        let all = apart(&cut);
+        assert_eq!((all[0].0, all[all.len() - 1].1), (0, 1_000));
+        assert_eq!(all.iter().map(|(f, t)| t - f).sum::<i64>(), 1_000);
+        assert!(all.iter().all(|(f, t)| t - f <= 100), "{all:?}");
+        // A thousand pages, room for sixteen: pieces of one length, over all of it.
+        let mut gaps = vec![gap(0, 160_000, 160)];
+        let cut = pieces(&mut gaps, 16);
+        assert!(gaps.is_empty());
+        assert!(apart(&cut).iter().all(|(f, t)| t - f == 10_000));
+        // Wherever it is stopped, what was read isn't all of one end.
+        let first: Vec<i64> = cut[..4].iter().map(|g| g.window.from / 40_000).collect();
+        let mut quarters = first.clone();
+        quarters.sort_unstable();
+        assert_eq!(quarters, [0, 1, 2, 3], "{first:?}");
+        // Several gaps share it by their length; those there is no room for stay.
+        let mut gaps = vec![gap(0, 10, 1), gap(100, 1_100, 1), gap(2_000, 5_000, 1)];
+        let cut = pieces(&mut gaps, 4);
+        assert_eq!(cut.len(), 4);
+        let left = gaps.iter().chain(&cut).cloned().collect::<Vec<_>>();
+        let all = apart(&left);
+        assert_eq!(all.iter().map(|(f, t)| t - f).sum::<i64>(), 4_010);
+        assert_eq!(gaps.len(), 1);
+        // No shorter than a moment.
+        let mut gaps = vec![gap(0, 3, 1)];
+        assert_eq!(pieces(&mut gaps, 50).len(), 3);
+    }
+
+    #[test]
+    fn a_count_of_what_was_not_read_is_none_unless_something_was_found() {
+        let window = Window { from: 0, to: 240 };
+        let mut counts = [0; BUCKETS];
+        (counts[2], counts[20]) = (3, 5);
+        let mut cover = Cover::default();
+        assert_eq!(cover.bars(window, &counts)[0], Some(0));
+        assert_eq!(cover.since(window), 0);
+        // Up to 45 nothing was read, but for what was found; the part from 40 on is not whole.
+        cover.gaps = vec![Window { from: 0, to: 45 }];
+        let bars = cover.bars(window, &counts);
+        assert_eq!(bars[..6], [None, None, Some(3), None, None, Some(0)]);
+        assert_eq!((bars[20], cover.since(window)), (Some(5), 45));
+        // A gap that ends where a part begins isn't in it.
+        cover.gaps = vec![Window { from: 10, to: 20 }, Window { from: 239, to: 240 }];
+        let bars = cover.bars(window, &counts);
+        let none: Vec<usize> = (0..BUCKETS).filter(|n| bars[*n].is_none()).collect();
+        assert_eq!((none, cover.since(window)), (vec![1, 23], 240));
+    }
 }

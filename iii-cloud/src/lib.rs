@@ -53,6 +53,7 @@ pub mod tool;
 pub mod types;
 pub mod ui;
 pub mod values;
+pub mod veil;
 pub mod verify;
 pub mod version;
 pub mod watch;
