@@ -157,6 +157,8 @@ export function Story(props: { of: Worth; flat?: boolean }) {
 }
 
 /** Who reads it and what else they read, and when each environment got its own. */
+/** It has no day: by nobody, but for one that is set all the same, or that can't be read. */
+const UNTOLD: Record<string, string> = { unread: 'can’t be read', set: 'nobody says when', filled: 'nobody says when' }
 export function About(props: { of: Worth; rows: readonly Named[]; envs: readonly Env[]; nameOf: (e: Env) => string }) {
   return (
     <>
@@ -192,7 +194,7 @@ export function About(props: { of: Worth; rows: readonly Named[]; envs: readonly
                   {props.nameOf(e)}
                 </Text>
                 <Text role="small" tone="muted" weight={3} maxLines={1}>
-                  {p()?.at ? (p()?.by ?? 'nobody says who') : 'by nobody'}
+                  {p()?.at ? (p()?.by ?? 'nobody says who') : (UNTOLD[p()?.kind as string] ?? 'by nobody')}
                 </Text>
                 <Timestamp at={p()?.at} style="date" role="codeSmall" tone="muted" visible={!!p()?.at} />
               </Row>

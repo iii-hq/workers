@@ -31,7 +31,7 @@ const WORDS: Partial<Record<Plate['kind'], string>> = {
   absent: 'not read here',
   set: 'set',
   filled: 'only for a try',
-  unread: 'not read',
+  unread: 'can’t be read',
 }
 /** What is on a plate, but for a secret's author and day. */
 const words = (p: Plate): string =>

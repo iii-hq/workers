@@ -175,6 +175,13 @@ describe('the values of several projects', () => {
       /^courier production can’t be read\. \d+ names in 3 environments of 3 projects$/,
     )
   })
+  it('aren’t said to be set by nobody there', async () => {
+    await wall(/^cour-prod$/, PRODUCTION)
+    expect(read(host, 'set-when')).toEqual([
+      'WHEN IT WAS SET',
+      ...['shop', 'Ana', 'courier', 'can’t be read', 'docs', 'by nobody', 'support', 'by nobody'],
+    ])
+  })
   it('don’t wait for ever for a project that can’t be read', async () => {
     const said = await wall(/^cour-/, EVERY)
     expect(said).toMatch(/courier production and courier staging can’t be read\. .* of 3 projects$/)
