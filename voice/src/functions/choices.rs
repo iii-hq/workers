@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
@@ -77,13 +78,24 @@ pub struct Desk {
     host: tokio::sync::Mutex<Option<(Instant, Vec<HostVoice>)>>,
     /// One writer of the settings at a time: they are read, changed and set.
     writing: tokio::sync::Mutex<()>,
+    /// One decision at a time: what is on its way is looked at, stopped,
+    /// replaced and applied as one.
+    deciding: tokio::sync::Mutex<()>,
     on_the_way: Mutex<HashMap<Side, OnTheWay>>,
+    /// Who brings a model, when it is not the engine.
+    carrier: Option<Carrier>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
 }
 
+/// Brings the files of a model into the folder of the models.
+pub type Carrier =
+    Arc<dyn Fn(&'static ModelSpec) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
 struct OnTheWay {
-    option: String,
+    /// What it becomes when it is here: the last wish for it.
+    decision: Decision,
+    coming: Vec<&'static ModelSpec>,
     total: u64,
     received: Arc<AtomicU64>,
     task: Option<AbortHandle>,
@@ -97,9 +109,31 @@ impl Desk {
         }
     }
 
+    pub fn with_carrier(self, carrier: Carrier) -> Self {
+        Self {
+            carrier: Some(carrier),
+            ..self
+        }
+    }
+
+    /// `true`: the same option is on its way with all that `decision` needs,
+    /// so it is one download, and this is what it becomes at the end.
+    fn join(&self, decision: &Decision, needed: &[&'static ModelSpec]) -> bool {
+        let mut on_the_way = locked(&self.on_the_way);
+        let Some(it) = on_the_way.get_mut(&decision.side) else {
+            return false;
+        };
+        let comes = |spec: &&ModelSpec| it.coming.iter().any(|coming| coming.id == spec.id);
+        let same = it.decision.choice.id == decision.choice.id && needed.iter().all(comes);
+        if same {
+            it.decision = decision.clone();
+        }
+        same
+    }
+
     fn getting(&self, side: Side) -> Option<Getting> {
         locked(&self.on_the_way).get(&side).map(|it| Getting {
-            option: it.option.clone(),
+            option: it.decision.choice.id.clone(),
             received_bytes: it.received.load(Ordering::Relaxed).min(it.total),
             total_bytes: it.total,
         })
@@ -192,7 +226,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         workers,
         listens: listens.unwrap_or_default(),
         reads: reads.unwrap_or_default(),
-        chats: HashSet::new(),
+        chats: None,
         tidies,
         host: tts::host_command().is_some(),
         host_voices,
@@ -435,7 +469,8 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         if choice.address.is_none() && new.is_none() {
             return Err("`address` is needed: https://…/v1".into());
         }
-        if new.is_some_and(|new| Some(new) != choice.address.as_ref()) && wish.model.is_none() {
+        let moves = |to: &String| choice.address.is_none() || !Server::of(&cfg, side).is_at(to);
+        if new.is_some_and(moves) && wish.model.is_none() {
             return Err("`model` is needed with a new address".into());
         }
     }
@@ -469,18 +504,6 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         return Err(choices::needs_yes(side, first, total).into());
     }
 
-    // Asked for again while it comes: one download.
-    if let Some(getting) = state.desk.getting(side)
-        && getting.option == choice.id
-        && !coming.is_empty()
-    {
-        return Ok(SetResponse::of(
-            side,
-            false,
-            report(state, &cfg, &facts, side),
-        ));
-    }
-    stop_download(state, side).await;
     let works_now = model.is_none_or(|spec| facts.installed.contains(spec.id))
         && live.is_none_or(|spec| facts.installed.contains(spec.id));
     let decision = Decision {
@@ -489,9 +512,14 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         choice,
         wish,
     };
+    let _deciding = state.desk.deciding.lock().await;
+    let comes_already = !coming.is_empty() && state.desk.join(&decision, &coming);
+    if !comes_already {
+        stop_download(state, side).await;
+    }
     if works_now {
         let cfg = decision.apply(state).await?;
-        if !coming.is_empty() {
+        if !coming.is_empty() && !comes_already {
             decision.bring(state, coming, total);
         }
         facts.in_memory = in_time(state.engine.in_memory()).await;
@@ -501,7 +529,9 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
             report(state, &cfg, &facts, side),
         ));
     }
-    decision.bring(state, coming, total);
+    if !comes_already {
+        decision.bring(state, coming, total);
+    }
     Ok(SetResponse::of(
         side,
         false,
@@ -640,7 +670,8 @@ impl Decision {
         on_the_way.insert(
             self.side,
             OnTheWay {
-                option: self.choice.id.clone(),
+                decision: self.clone(),
+                coming: coming.clone(),
                 total,
                 received: received.clone(),
                 task: None,
@@ -653,30 +684,43 @@ impl Decision {
             let dir = state.cfg.read().await.models_path();
             let mut outcome = Ok(());
             for spec in coming {
-                if let Err(error) = state.engine.install(spec, &dir, &progress).await {
+                let brought = match &desk.carrier {
+                    Some(carrier) => carrier(spec).await,
+                    None => {
+                        let brought = state.engine.install(spec, &dir, &progress).await;
+                        brought.map(|_| ())
+                    }
+                };
+                if let Err(error) = brought {
                     tracing::warn!(model = spec.id, %error, "the model of a choice did not come");
-                    outcome = Err(download_failed(self.side));
+                    outcome = Err(download_failed(side));
                     break;
                 }
             }
             // From here on it is too late to cancel.
-            let ours = |it: &OnTheWay| Arc::ptr_eq(&it.received, &received);
-            {
+            let _deciding = desk.deciding.lock().await;
+            let decision = {
                 let mut on_the_way = locked(&desk.on_the_way);
-                if !on_the_way.get(&side).is_some_and(ours) {
-                    return;
+                let it = on_the_way.remove(&side);
+                match it {
+                    Some(it) if Arc::ptr_eq(&it.received, &received) => it.decision,
+                    // Another took its place.
+                    other => {
+                        on_the_way.extend(other.map(|it| (side, it)));
+                        return;
+                    }
                 }
-                on_the_way.remove(&side);
-            }
+            };
             let outcome = match outcome {
-                Ok(()) => self.apply(&state).await.map(|_| ()).map_err(|error| {
+                Ok(()) => decision.apply(&state).await.map(|_| ()).map_err(|error| {
                     tracing::warn!(%error, "a choice could not be kept");
-                    not_kept(self.side)
+                    not_kept(side)
                 }),
                 Err(problem) => Err(problem),
             };
             if let Err(problem) = outcome {
-                self.tell(&state, ChoiceState::Failed, Some(problem)).await;
+                let failed = ChoiceState::Failed;
+                decision.tell(&state, failed, Some(problem)).await;
             }
         });
         if let Some(it) = on_the_way.get_mut(&side) {
@@ -754,7 +798,7 @@ async fn stop_download(state: &AppState, side: Side) -> bool {
     }
     let event = ChoiceEvent {
         side: Some(side),
-        option: Some(stopped.option),
+        option: Some(stopped.decision.choice.id),
         state: ChoiceState::Cancelled,
         received_bytes: None,
         total_bytes: None,
@@ -914,11 +958,8 @@ pub(super) fn with_address(
     let mut cfg = cfg.clone();
     let address = address.map(address::checked).transpose()?;
     let key_ref = key_ref.map(address::checked_ref).transpose()?;
-    // The key that is kept belongs to the address that is kept.
-    let moved = address.as_ref().is_some_and(|new| {
-        let server = Server::of(&cfg, side);
-        server.base_url.trim_end_matches('/') != new
-    });
+    let moves = |to: &String| !Server::of(&cfg, side).is_at(to);
+    let moved = address.as_ref().is_some_and(moves);
     let key = key_ref.or(moved.then(String::new));
     let (base_url, api_key) = match side {
         Side::Listening => (&mut cfg.stt.openai.base_url, &mut cfg.stt.openai.api_key),
@@ -1009,13 +1050,14 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
     let cfg = state.cfg.read().await.clone();
     let (mut facts, chats) = tokio::join!(
         facts(state, &cfg),
-        in_time(async { router::models(&state.iii, "chat").await.unwrap_or_default() })
+        in_time(async { router::models(&state.iii, "chat").await.ok() })
     );
-    facts.chats = chats.into_iter().map(|model| model.provider).collect();
+    facts.chats = chats.map(|chats| chats.into_iter().map(|model| model.provider).collect());
     let mut removal = choices::removal(&cfg, &facts, &pick).ok_or("`option` is not a service")?;
     if !req.apply {
         return Ok(removal);
     }
+    let _deciding = state.desk.deciding.lock().await;
     for side in [Side::Listening, Side::Reading] {
         let coming = state.desk.getting(side);
         if coming.is_some_and(|getting| getting.option == removal.option) {

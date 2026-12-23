@@ -136,8 +136,8 @@ pub struct Facts {
     pub workers: HashSet<String>,
     pub listens: Vec<RouterSpeechModel>,
     pub reads: Vec<RouterSpeechModel>,
-    /// Providers the Chat has models of.
-    pub chats: HashSet<String>,
+    /// Providers the Chat has models of. `None`: nobody could say.
+    pub chats: Option<HashSet<String>>,
     /// The chat model that would tidy a dictation: the name of its provider,
     /// and its id.
     pub tidies: Option<(String, String)>,
@@ -296,6 +296,11 @@ pub struct Choice {
     /// Only `address`: the reference of its key, never a key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_ref: Option<String>,
+    /// Only `address`: a key is kept for it. Without `key_ref` it is one of
+    /// the settings, in clear or from a variable, which is not shown; it stays
+    /// while voice::choices::set brings neither `key_ref` nor another address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_kept: Option<bool>,
     /// Only `address`: the id of the model is typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub types_model: Option<bool>,
@@ -438,14 +443,6 @@ fn strings(languages: &[&str]) -> Vec<String> {
     languages.iter().map(|tag| tag.to_string()).collect()
 }
 
-fn megabytes(bytes: u64) -> String {
-    if bytes < 1_000_000_000 {
-        format!("{} MB", bytes.div_ceil(1_000_000))
-    } else {
-        format!("{:.1} GB", bytes as f64 / 1e9)
-    }
-}
-
 /// What still comes for `spec`: the model, the graphics card's program, both,
 /// or nothing.
 pub fn parts(facts: &Facts, spec: &ModelSpec) -> Vec<Part> {
@@ -474,7 +471,7 @@ fn total(parts: &[Part]) -> u64 {
 fn download(parts: Vec<Part>) -> Need {
     let size_bytes = total(&parts);
     Need::Download {
-        says: format!("Downloads {} to the engine.", megabytes(size_bytes)),
+        says: format!("Downloads {} to the engine.", memory::said(size_bytes)),
         size_bytes,
         parts,
     }
@@ -945,7 +942,9 @@ fn own_server(cfg: &WorkerConfig, side: Side, chosen: Option<&Pick>) -> Choice {
         needs,
         goes_to: Some(goes(side, Place::Address, name)),
         address: is_set.then(|| server.base_url.to_string()),
-        // A key kept in clear by an older version is not shown.
+        // One in clear or from a variable, as older versions kept it, is told
+        // of and not shown.
+        key_kept: (is_set && !server.api_key.is_empty()).then_some(true),
         key_ref: (is_set && address::is_reference(server.api_key))
             .then(|| server.api_key.to_string()),
         types_model: Some(true),
@@ -1055,7 +1054,7 @@ fn engine_listener(facts: &Facts, spec: &'static ModelSpec, language: Option<&st
         size_bytes: total(&parts),
         says: format!(
             "Faster with this computer's graphics card. Downloads {} more.",
-            megabytes(total(&parts))
+            memory::said(total(&parts))
         ),
     });
     let mut needs = Vec::new();
@@ -1216,7 +1215,7 @@ fn live_source(cfg: &WorkerConfig, facts: &Facts) -> Option<LiveSource> {
     let ready = facts.installed.contains(spec.id);
     let mut says = "Shows English words as you speak, on your engine.".to_string();
     if !ready {
-        says.push_str(&format!(" Downloads {}.", megabytes(spec.size_bytes())));
+        says.push_str(&format!(" Downloads {}.", memory::said(spec.size_bytes())));
     }
     Some(LiveSource {
         id: Pick::Engine(spec.id.to_string()).id(),
@@ -1323,10 +1322,13 @@ pub fn apply(
         }
         (_, Pick::Address) => {
             set(&["backend"], json!("openai"));
+            let moves = |to: &String| !Server::of(cfg, side).is_at(to);
+            let moved = wish.address.as_ref().is_some_and(moves);
+            let key = wish.key_ref.clone().or(moved.then(String::new));
             for (field, value) in [
                 ("base_url", &wish.address),
                 ("model", &wish.model),
-                ("api_key", &wish.key_ref),
+                ("api_key", &key),
             ] {
                 if let Some(value) = value {
                     set(&["openai", field], json!(value));
@@ -1508,6 +1510,7 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
             let on_engine = facts.providers.iter().find(|p| p.id == *id);
             let service = on_engine.map_or_else(|| Service::of(id), Provider::service);
             let worker = facts.store.iter().find(|w| w.provider == *id);
+            let brought = worker.map(|w| w.brings.clone()).unwrap_or_default();
             let worker = worker.map_or_else(|| format!("provider-{id}"), |w| w.worker.clone());
             let key_name = on_engine
                 .and_then(|p| p.key_name.clone())
@@ -1521,9 +1524,14 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                     says,
                 });
             };
-            if facts.chats.contains(id) {
+            // What the Chat may live on does not go on a guess.
+            let chat = match &facts.chats {
+                Some(chats) => chats.contains(id).then_some("the Chat has models of it"),
+                None => there.then_some("the engine did not say whether the Chat uses them"),
+            };
+            if let Some(why) = chat {
                 keeps(format!(
-                    "{worker} and its key stay: the Chat has models of it. Only Voice stops using it."
+                    "{worker} and its key stay: {why}. Only Voice stops using it."
                 ));
             } else {
                 if there && !ours {
@@ -1537,10 +1545,20 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                     });
                 }
                 goes.extend(our_key.map(|name| key(&name, Some(id))));
-                goes.extend((there && ours).then(|| Going::Worker {
-                    says: format!("{worker} is removed from this engine."),
-                    worker,
-                }));
+                if there && ours {
+                    let used = brought.iter().filter(|name| facts.workers.contains(*name));
+                    let used: Vec<&str> = used.map(String::as_str).collect();
+                    if !used.is_empty() {
+                        keeps(format!(
+                            "What {worker} uses stays on this engine, other workers may need it: {}. You can remove it in Workers.",
+                            used.join(", ")
+                        ));
+                    }
+                    goes.push(Going::Worker {
+                        says: format!("{worker} is removed from this engine."),
+                        worker,
+                    });
+                }
             }
             if !on_engine.is_some_and(|p| p.local) {
                 stays.push(Staying {
@@ -1615,19 +1633,19 @@ pub fn forget(stored: &mut Value, pick: &Pick, removal: &Removal) {
     }
 }
 
-/// The refusal of a download nobody said yes to yet.
+/// The refusal of a download nobody said yes to yet. It names no language:
+/// none was asked for.
 pub fn needs_yes(side: Side, spec: &ModelSpec, size_bytes: u64) -> Problem {
     Problem {
         side: Some(side),
         size_bytes: Some(size_bytes),
         model: Some(spec.into()),
-        language: spec.languages.first().unwrap_or(&"en").to_string(),
         ..Problem::new(
             "model_missing",
             format!(
                 "{} is not on the engine yet. It takes a download of {}.",
                 spec.name,
-                megabytes(size_bytes)
+                memory::said(size_bytes)
             ),
             &[WayOut::Download, WayOut::Choose],
         )
@@ -2053,6 +2071,7 @@ mod tests {
     fn what_voice_put_there_goes_with_the_service_and_the_rest_stays() {
         let mut facts = engine_with_eleven(true);
         facts.workers = HashSet::from(["provider-elevenlabs".to_string()]);
+        facts.chats = Some(HashSet::new());
         facts.installed = HashSet::from([LIVE, V2]);
         let pick = Pick::Service("elevenlabs".into());
         let id = "service:elevenlabs";
@@ -2104,10 +2123,32 @@ mod tests {
             ]
         );
         // The Chat has models of it.
-        facts.chats = HashSet::from(["elevenlabs".to_string()]);
+        facts.chats = Some(HashSet::from(["elevenlabs".to_string()]));
         let kept = removal_of(&cfg, &facts);
         assert_eq!(told(&kept)[..2], ["goes choice", "stays worker"]);
         assert!(kept.stays[0].says.contains("the Chat has models of it"));
+        // The router was slow: nothing the Chat may need goes.
+        facts.chats = None;
+        let kept = removal_of(&cfg, &facts);
+        assert_eq!(told(&kept)[..2], ["goes choice", "stays worker"]);
+        assert!(kept.stays[0].says.contains("did not say whether the Chat"));
+        // What came with the worker stays, and is named.
+        facts.chats = Some(HashSet::new());
+        facts.store = vec![StoreWorker {
+            worker: "provider-elevenlabs".into(),
+            provider: "elevenlabs".into(),
+            listens: true,
+            reads: true,
+            brings: vec!["llm-router".into(), "state".into(), "other".into()],
+            author: None,
+            verified: true,
+        }];
+        for name in ["llm-router", "state"] {
+            facts.workers.insert(name.to_string());
+        }
+        let gone = removal_of(&cfg, &facts);
+        assert_eq!(told(&gone)[2..4], ["goes worker", "stays worker"]);
+        assert!(gone.stays[0].says.contains(": llm-router, state."));
         assert_eq!(removal(&cfg, &facts, &Pick::Engine(HOST.into())), None);
     }
 

@@ -18,7 +18,7 @@ use voice::call::driver::Calls;
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
-use voice::functions::{AppState, choices, voices};
+use voice::functions::{AppState, choices, setup, voices};
 use voice::problem::Problem;
 use voice::session::Sessions;
 use voice::store::Store;
@@ -50,7 +50,74 @@ struct World {
     _models: tempfile::TempDir,
 }
 
+/// The downloads of a test: none ends before it is told to.
+#[derive(Default)]
+struct Downloads {
+    begun: Mutex<Vec<&'static str>>,
+    stopped: Mutex<Vec<&'static str>>,
+    ends: tokio::sync::watch::Sender<Option<Result<(), String>>>,
+}
+
+/// One that goes on; dropped before its end, it was stopped.
+struct GoesOn(Option<Arc<Downloads>>, &'static str);
+
+impl Drop for GoesOn {
+    fn drop(&mut self) {
+        if let Some(downloads) = &self.0 {
+            downloads.stopped.lock().unwrap().push(self.1);
+        }
+    }
+}
+
+impl Downloads {
+    fn carrier(self: &Arc<Self>) -> choices::Carrier {
+        let downloads = self.clone();
+        Arc::new(move |spec| {
+            let mut goes_on = GoesOn(Some(downloads.clone()), spec.id);
+            Box::pin(async move {
+                let downloads = goes_on.0.clone().unwrap();
+                downloads.begun.lock().unwrap().push(spec.id);
+                let mut ends = downloads.ends.subscribe();
+                let end = ends.wait_for(Option::is_some).await.unwrap().clone();
+                drop(goes_on.0.take());
+                end.unwrap()
+            })
+        })
+    }
+
+    fn end(&self, how: Result<(), String>) {
+        self.ends.send_replace(Some(how));
+    }
+
+    fn begun(&self) -> Vec<&'static str> {
+        self.begun.lock().unwrap().clone()
+    }
+
+    fn stopped(&self) -> Vec<&'static str> {
+        self.stopped.lock().unwrap().clone()
+    }
+}
+
+/// Waits for `it` for two seconds at most.
+async fn soon(what: &str, it: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if it() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} did not happen");
+}
+
 impl World {
+    async fn downloading(settings: Value) -> (Self, Arc<Downloads>) {
+        let downloads = Arc::new(Downloads::default());
+        let mut world = Self::new(settings).await;
+        let desk = choices::Desk::with_store(Store::at("http://127.0.0.1:9"));
+        world.state.desk = Arc::new(desk.with_carrier(downloads.carrier()));
+        (world, downloads)
+    }
+
     async fn new(settings: Value) -> Self {
         let models = tempfile::tempdir().unwrap();
         let mut configuration = settings;
@@ -452,4 +519,206 @@ async fn what_is_not_an_option_or_not_a_reference_is_refused_without_repeating_i
         .await
         .unwrap();
     assert_eq!(kept["memory"]["unload_after_minutes"], 0);
+}
+
+#[tokio::test]
+async fn the_key_of_a_server_goes_to_no_other_address() {
+    for (side, section) in [("listening", "stt"), ("reading", "tts")] {
+        let server =
+            json!({ "base_url": "https://a.example.com/v1/", "model": "m", "api_key": KEY });
+        let mut settings = json!({});
+        settings[section] = json!({ "backend": "openai", "chosen": true, "openai": server });
+        let world = World::new(settings).await;
+        let set = async |more: Value| {
+            let mut request = json!({ "for": side, "option": "address", "model": "m" });
+            let fields = more.as_object().unwrap().clone();
+            request.as_object_mut().unwrap().extend(fields);
+            world.set(request).await.unwrap();
+            let kept = world.kept()[section]["openai"].clone();
+            (kept["base_url"].clone(), kept["api_key"].clone())
+        };
+        let (a, b) = ("https://a.example.com/v1", "https://b.example.com/v1");
+        // The same address, however it is written, keeps its key.
+        assert_eq!(set(json!({})).await.1, KEY);
+        assert_eq!(set(json!({ "address": a })).await, (a.into(), KEY.into()));
+        assert_eq!(set(json!({ "address": b })).await, (b.into(), "".into()));
+        let named = json!({ "address": a, "key_ref": "secret://A" });
+        assert_eq!(set(named).await, (a.into(), "secret://A".into()));
+        assert_eq!(set(json!({ "key_ref": "" })).await, (a.into(), "".into()));
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_is_not_shown_is_told_of_and_stays() {
+    let server = json!({ "base_url": "https://a.example.com/v1", "model": "m", "api_key": KEY });
+    let stt = json!({ "backend": "openai", "chosen": true, "openai": server });
+    let world = World::new(json!({ "stt": stt })).await;
+    let list = world.list().await;
+    assert!(!list.to_string().contains(KEY));
+    let own = option(&list["listening"], "address");
+    assert_eq!(
+        (&own["key_kept"], &own["key_ref"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(option(&list["reading"], "address")["key_kept"], Value::Null);
+    // Something else of it changes.
+    let request = json!({ "for": "listening", "option": "address", "live_words": false });
+    let set = world.set(request).await.unwrap();
+    assert_eq!(option(&set["listening"], "address")["key_kept"], true);
+    assert_eq!(world.kept()["stt"]["openai"]["api_key"], KEY);
+}
+
+const LIGHT: &str = "engine:whisper-tiny";
+const ACCURATE: &str = "engine:parakeet-tdt-0.6b-v3";
+
+fn yes_to(option: &str, live_words: bool) -> Value {
+    json!({ "for": "listening", "option": option, "live_words": live_words, "download": true })
+}
+
+fn cancel() -> choices::CancelRequest {
+    choices::CancelRequest {
+        side: voice::problem::Side::Listening,
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_download_stops_and_its_choice_is_never_made() {
+    let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
+    let nothing = choices::cancel(&world.state, cancel()).await.unwrap();
+    assert!(!nothing.cancelled);
+    let set = world.set(yes_to(ACCURATE, false)).await.unwrap();
+    assert_eq!(set["applied"], false);
+    assert_eq!(set["listening"]["getting"]["option"], ACCURATE);
+    soon("the download", || !downloads.begun().is_empty()).await;
+    assert!(
+        choices::cancel(&world.state, cancel())
+            .await
+            .unwrap()
+            .cancelled
+    );
+    soon("its end", || !downloads.stopped().is_empty()).await;
+    downloads.end(Ok(()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let ended = [("cancelled".to_string(), ACCURATE.to_string())];
+    assert_eq!(world.events(), ended);
+    assert_eq!(world.kept()["stt"]["backend"], "off");
+    assert_eq!(world.list().await["listening"]["getting"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_download_that_fails_says_so_and_changes_nothing() {
+    let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
+    world.set(yes_to(LIGHT, false)).await.unwrap();
+    downloads.end(Err("the disk is full".into()));
+    soon("the news", || !world.events().is_empty()).await;
+    assert_eq!(world.events(), [("failed".to_string(), LIGHT.to_string())]);
+    let told = world.heard.0.lock().unwrap()[0].clone();
+    assert_eq!(told["problem"]["code"], "download_failed");
+    assert_eq!(world.kept()["stt"]["backend"], "off");
+}
+
+#[tokio::test]
+async fn of_two_choices_at_the_same_instant_one_comes() {
+    let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
+    let (first, second) = tokio::join!(
+        world.set(yes_to(ACCURATE, false)),
+        world.set(yes_to(LIGHT, false))
+    );
+    assert_eq!(
+        (&first.unwrap()["applied"], &second.unwrap()["applied"]),
+        (&json!(false), &json!(false))
+    );
+    let coming = world.list().await["listening"]["getting"]["option"].clone();
+    downloads.end(Ok(()));
+    soon("the choice", || {
+        world.events().iter().any(|(state, _)| state == "chosen")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let events = world.events();
+    let of = |state: &str| events.iter().filter(|(s, _)| s == state).count();
+    assert_eq!((of("cancelled"), of("chosen")), (1, 1), "{events:?}");
+    let ends = downloads.begun().len() - downloads.stopped().len();
+    assert_eq!(ends, 1, "the other goes on by itself");
+    assert_eq!(world.list().await["listening"]["chosen"], coming);
+}
+
+#[tokio::test]
+async fn asked_for_again_it_is_one_download_and_the_last_wish() {
+    let (world, downloads) = World::downloading(json!({ "stt": { "backend": "off" } })).await;
+    world.set(yes_to(ACCURATE, true)).await.unwrap();
+    soon("the download", || !downloads.begun().is_empty()).await;
+    let again = world.set(yes_to(ACCURATE, false)).await.unwrap();
+    assert_eq!(again["applied"], false);
+    downloads.end(Ok(()));
+    soon("the choice", || {
+        world.events().iter().any(|(state, _)| state == "chosen")
+    })
+    .await;
+    assert_eq!(
+        downloads.begun(),
+        ["parakeet-tdt-0.6b-v3", "zipformer-en-20m"]
+    );
+    assert_eq!(downloads.stopped(), [] as [&str; 0]);
+    assert_eq!(
+        world.kept()["stt"]["live_words"],
+        false,
+        "the first wish was kept"
+    );
+}
+
+#[tokio::test]
+async fn a_service_that_is_taken_out_takes_its_download_along() {
+    let (world, downloads) = World::downloading(json!({})).await;
+    world.eleven(true);
+    // Its live words come from a model of the engine.
+    world.set(yes_to("service:elevenlabs", true)).await.unwrap();
+    soon("the download", || !downloads.begun().is_empty()).await;
+    let request = choices::RemoveRequest {
+        option: "service:elevenlabs".into(),
+        apply: true,
+    };
+    choices::remove(&world.state, request).await.unwrap();
+    soon("its end", || !downloads.stopped().is_empty()).await;
+    assert_eq!(world.list().await["listening"]["getting"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_choice_that_needs_a_download_names_no_language() {
+    let world = World::new(json!({})).await;
+    for option in [ACCURATE, LIGHT] {
+        let request = json!({ "for": "listening", "option": option });
+        let refused = world.set(request).await.unwrap_err();
+        assert_eq!(
+            (refused.code.as_str(), refused.language.as_str()),
+            ("model_missing", "")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_language_is_not_found_out_with_a_download_nobody_said_yes_to() {
+    // Nothing can be written here, so that a download would fail at once.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let world = World::new(json!({})).await;
+    let models = file.path().join("models");
+    let cfg = WorkerConfig {
+        models_dir: models.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    *world.state.cfg.write().await = Arc::new(cfg);
+    let loud = (0..3 * 16_000).flat_map(|at| (at as i16 % 400 * 20).to_le_bytes());
+    let loud: Vec<u8> = loud.collect();
+    let request = setup::Request {
+        pcm16_base64: base64::engine::general_purpose::STANDARD.encode(loud),
+        download: false,
+    };
+    let refused = setup::detect_language(&world.state, request).await;
+    let refused = refused.expect_err("it has no model");
+    let problem = Problem::of(&refused).unwrap_or_else(|| panic!("{refused}"));
+    assert_eq!(problem.code, "model_missing");
+    assert_eq!(
+        problem.message,
+        "Finding out your language takes Whisper tiny (multilingual), a download of 78 MB."
+    );
 }

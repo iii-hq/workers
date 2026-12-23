@@ -61,6 +61,12 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// Whether `address`, as `checked` answers it, is where this server is.
+    /// The key that is kept belongs to that address and to no other.
+    pub fn is_at(&self, address: &str) -> bool {
+        self.base_url.trim_end_matches('/') == address
+    }
+
     pub fn is_openai(&self) -> bool {
         host(self.base_url).as_deref() == Some("api.openai.com")
     }
