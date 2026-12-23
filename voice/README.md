@@ -609,6 +609,19 @@ it off. Replacements can change text typed into any focused app, including
 a terminal. In a voice call they can change what the agent receives
 without an edit step. Recogniser hints can send words to a remote provider.
 
+Only the operator should grant or change this trust. Anyone who can write
+the Voice configuration can choose this worker. The repository's
+[`iii-permissions.yaml`](../iii-permissions.yaml) denies agents the four
+configuration writes when its rules apply. In a deployment with agents,
+use the [approval gate](../approval-gate/README.md#permission-model) with
+`never: ["configuration::*"]` to keep configuration calls out of agent
+hands even in full mode. This also blocks reads. Keep direct engine access,
+configuration files and other ways to write them outside agent control.
+Voice receives the stored value and cannot tell who wrote it.
+
+The `agreed` list on a transcription request limits which service may
+receive the audio and dictionary hints. It does not select a dictionary.
+
 Voice checks that the configured worker serves `dictionary::list` in the
 same namespace before and after fetching its list. Both checks must return
 the same worker ID. These registry checks rely on the engine controlling

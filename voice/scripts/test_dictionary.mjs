@@ -178,7 +178,9 @@ dictionary: {worker: words}
     }));
     const prompts = [];
     const models = [];
-    serve(worker, "router::transcribe", ({ prompt, model }) => {
+    const providers = [];
+    serve(worker, "router::transcribe", ({ prompt, model, provider }) => {
+      providers.push(provider);
       models.push(model ?? null);
       prompts.push(prompt ?? null);
       return { provider: "test", model: "listener", text: "triple i" };
@@ -243,9 +245,16 @@ dictionary: {worker: words}
       assert.equal(old.text, "triple i");
       assert.equal(models.at(-1), null);
       assert.equal(prompts.at(-1), null);
+      const recording = { audio_base64: wav.toString("base64"), language: "en" };
+      const before = prompts.length;
+      await assert.rejects(call(caller, "voice::transcribe", {
+        ...recording, agreed: [],
+      }), /not_agreed/);
+      assert.equal(prompts.length, before);
       const next = await call(caller, "voice::transcribe", {
-        audio_base64: wav.toString("base64"), language: "en",
+        ...recording, agreed: ["test"],
       });
+      assert.equal(providers.at(-1), "test");
       assert.equal(models.at(-1), "test::next");
       assert.ok(prompts.at(-1).split(", ").includes("future"));
       assert.equal(next.text, "iii");
