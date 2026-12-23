@@ -1144,6 +1144,24 @@ mod tests {
                 "manda a proposta na sexta feira",
                 "Manda a proposta na quinta-feira.",
             ),
+            // Long enough for a word to go, but not this one, and one written
+            // right, but not into this one.
+            (
+                "ninguém da equipe autorizou o pagamento da fatura de ontem",
+                "A equipe autorizou o pagamento da fatura de ontem.",
+            ),
+            (
+                "manda a proposta inteira pra ana menos a parte do preço",
+                "Manda a proposta inteira pra Ana, a parte do preço.",
+            ),
+            (
+                "onde fica o arquivo de preços da norte na pasta nova",
+                "Fica o arquivo de preços da Norte na pasta nova.",
+            ),
+            (
+                "bem pode apagar o arquivo antigo",
+                "Nem pode apagar o arquivo antigo.",
+            ),
             // The same words, and another thing said.
             (
                 "copy it before you delete it",

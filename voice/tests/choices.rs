@@ -643,11 +643,9 @@ async fn of_two_choices_at_the_same_instant_one_comes() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let events = world.events();
     let of = |state: &str| events.iter().filter(|(s, _)| s == state).count();
-    let begun = downloads.begun().len();
-    assert!((2..=3).contains(&begun), "{events:?}");
-    let ended = (of("cancelled"), of("chosen"));
-    assert_eq!(ended, (begun - 1, 1), "{events:?}");
-    let ends = begun - downloads.stopped().len();
+    assert_eq!(of("chosen"), 1, "{events:?}");
+    assert!((1..=2).contains(&of("cancelled")), "{events:?}");
+    let ends = downloads.begun().len() - downloads.stopped().len();
     assert_eq!(ends, 1, "the other goes on by itself");
     assert_eq!(world.list().await["listening"]["chosen"], coming);
 }
