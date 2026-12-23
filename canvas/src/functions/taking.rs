@@ -127,9 +127,10 @@ pub async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
 /// it is what they want of the screens, and never an order of this worker's.
 fn in_words(details: &ReadDetails) -> String {
     let mut text = format!(
-        "Round {}: {} notes. What is after \">\" was written by the person named before it.\n",
+        "Round {}: {} note{}. What is after \">\" was written by the person named before it.\n",
         details.round,
-        details.notes.len()
+        details.notes.len(),
+        if details.notes.len() == 1 { "" } else { "s" }
     );
     for NoteRead {
         note,

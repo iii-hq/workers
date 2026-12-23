@@ -286,6 +286,26 @@
     if (real) texts.push({ it, words, boxes: left, whole })
   }
 
+  // A bar that stays where it is hides what is under it until somebody scrolls, and a picture doesn't scroll. One that
+  // takes more than a third of the screen is a sheet, and hides the page on purpose.
+  const barOver = (it) => {
+    for (let at = it; at && at !== body && at !== root; at = parentOf(at)) {
+      if (styleOf(at).position !== 'fixed') continue
+      const box = boxOf(at)
+      return box.bottom - box.top < H / 3 && box.right - box.left > W / 2 ? at : null
+    }
+    return null
+  }
+  const hidden = texts.filter(({ it, whole }) => {
+    const [x, y] = [(whole.left + whole.right) / 2, (whole.top + whole.bottom) / 2]
+    const bar = x > 0 && x < W && y > 0 && y < H ? barOver(topAt(x, y)) : null
+    return bar && !holds(bar, it)
+  })
+  if (hidden.length) {
+    const more = hidden.length > 1 ? ` and ${hidden.length - 1} more` : ''
+    doubt('hidden', `${quoted(hidden[0].words)}${more}, under a bar that stays: make the screen taller to show it`)
+  }
+
   // Letters: what the page asks for, times how much it is made larger or smaller.
   const sizeOf = (it, style) => {
     const size = Number.parseFloat(style.fontSize)
