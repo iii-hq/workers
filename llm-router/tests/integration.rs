@@ -3681,6 +3681,109 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     router_iii.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_said() {
+    use futures::StreamExt;
+    use iii_sdk::{InputStream, OutputStream};
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Live {
+        model: Option<String>,
+        audio: InputStream,
+        sample_rate: u32,
+        partials: OutputStream,
+        language: Option<String>,
+    }
+
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    // Counts the bytes of what it hears, and says so at each piece.
+    provider.register_function(
+        "provider::hearer::transcribe_live",
+        RegisterFunction::new_async(|mut live: Live| async move {
+            let mut heard = 0;
+            while let Some(piece) = live.audio.next().await {
+                heard += piece?.len();
+                let so_far = json!({ "text": format!("{heard} so far") });
+                live.partials.send(&so_far).await?;
+            }
+            live.partials.close().await?;
+            Ok::<Value, Error>(json!({
+                "model": live.model.unwrap_or("own-choice".into()),
+                "text": format!("{heard} at {} in {}", live.sample_rate, live.language.unwrap_or_default()),
+                "duration_secs": 0.2,
+            }))
+        }),
+    );
+    for id in ["hearer", "deaf"] {
+        let model = json!({ "id": format!("{id}-1"), "provider": id, "context_window": 0,
+            "max_output_tokens": 0, "speech": { "modality": "stt", "streaming": true } });
+        call(
+            &provider,
+            "router::provider::register",
+            json!({ "id": id, "models": [model] }),
+        )
+        .await
+        .expect("declares");
+    }
+
+    let caller = register_worker(&engine.url, test_init_options());
+    let (say, said) = futures::channel::mpsc::unbounded::<Result<Vec<u8>, String>>();
+    let pipe = call(
+        &caller,
+        "engine::channels::create",
+        json!({ "buffer_size": null }),
+    )
+    .await
+    .expect("a pipe");
+    let read = serde_json::from_value(pipe["reader"].clone()).expect("its read end");
+    let mut partials = InputStream::from_ref(read, &caller)
+        .expect("a stream")
+        .messages::<Value>();
+    let payload = json!({ "model": "hearer-1", "language": "pt-BR",
+        "audio": InputStream::from_stream(said), "partials": pipe["writer"] });
+    let live = tokio::spawn({
+        let caller = caller.clone();
+        async move { call(&caller, "router::transcribe_live", payload).await }
+    });
+    // Each text comes back while the sound still goes on.
+    for (bytes, text) in [(3200, "3200 so far"), (1600, "4800 so far")] {
+        say.unbounded_send(Ok(vec![0; bytes])).unwrap();
+        let partial = tokio::time::timeout(Duration::from_secs(5), partials.next())
+            .await
+            .expect("in time")
+            .expect("a message")
+            .expect("readable");
+        assert_eq!(partial, json!({ "text": text }));
+    }
+    assert!(!live.is_finished());
+    drop(say);
+    let reply = live.await.unwrap().expect("the final text");
+    assert_eq!(
+        reply,
+        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR",
+            "duration_secs": 0.2 })
+    );
+
+    // A provider that does not write live says so, with the router's code.
+    let refused = call(
+        &caller,
+        "router::transcribe_live",
+        json!({ "provider": "deaf", "audio": InputStream::from_bytes(vec![0; 3200]),
+            "partials": pipe["writer"] }),
+    )
+    .await
+    .expect_err("it has no such function");
+    assert!(
+        refused.to_string().contains("router/no_speech_provider"),
+        "{refused}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn voices_list_merges_providers_that_declare_voice_listing() {
     let engine = engine_or_skip!();
