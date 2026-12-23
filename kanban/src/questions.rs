@@ -35,6 +35,17 @@ pub struct AskQuestion {
     pub multi_select: bool,
     #[serde(default)]
     pub options: Vec<AskOption>,
+    /// `false` on a harness worker's question that takes only its options.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub free_text: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -845,4 +856,29 @@ pub async fn record_question(ctx: Arc<Ctx>, input: RecordInput) -> Result<Questi
 
 pub async fn list_questions(ctx: Arc<Ctx>, input: ListInput) -> Result<QuestionList, Error> {
     list(&ctx.store.read().await.map_err(Error::Handler)?, &input).map_err(Error::Handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: the board offering a free-text field for a question whose
+    // answer the harness then refuses, so the card cannot be sent.
+    #[test]
+    fn a_question_keeps_whether_it_takes_free_text() {
+        let fixed: AskQuestion = serde_json::from_value(json!({"header": "TLS",
+            "question": "Use TLS?", "free_text": false,
+            "options": [{"label": "Yes"}, {"label": "No"}]}))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&fixed).unwrap()["free_text"], false);
+        let open: AskQuestion =
+            serde_json::from_value(json!({"header": "DB", "question": "Which?", "options": []}))
+                .unwrap();
+        assert!(
+            serde_json::to_value(&open)
+                .unwrap()
+                .get("free_text")
+                .is_none()
+        );
+    }
 }

@@ -662,6 +662,15 @@ async fn harness_status(ctx: &Ctx, session: &str) -> Result<Value, Error> {
         .await
 }
 
+/// Whether a `harness::status` answer says the session is observing:
+/// `observing`, or the deprecated `expects_wake` a harness built before the
+/// rename sends alone (a current one sends both with the same value).
+fn observing(status: &Value) -> bool {
+    ["observing", "expects_wake"]
+        .iter()
+        .any(|key| status.get(*key).and_then(Value::as_bool) == Some(true))
+}
+
 /// Whether a `harness::status` answer is a session still working or waiting.
 fn session_alive(status: &Value) -> bool {
     if status.get("status").and_then(Value::as_str) == Some("cancelled") {
@@ -670,7 +679,7 @@ fn session_alive(status: &Value) -> bool {
     matches!(
         status.get("status").and_then(Value::as_str),
         Some("running" | "awaiting_functions")
-    ) || status.get("expects_wake").and_then(Value::as_bool) == Some(true)
+    ) || observing(status)
         || status.get("open_asks").and_then(Value::as_u64).unwrap_or(0) > 0
 }
 
@@ -1250,22 +1259,29 @@ mod tests {
     }
 
     #[test]
-    fn session_alive_reads_running_wakes_and_open_questions() {
+    fn session_alive_reads_running_observing_and_open_questions() {
         assert!(session_alive(&json!({ "status": "running" })));
+        // The new key alone, the deprecated key alone, and both.
+        assert!(session_alive(
+            &json!({ "status": "completed", "observing": true })
+        ));
         assert!(session_alive(
             &json!({ "status": "completed", "expects_wake": true })
         ));
+        assert!(session_alive(
+            &json!({ "status": "completed", "observing": true, "expects_wake": true })
+        ));
         assert!(!session_alive(
-            &json!({ "status": "completed", "expects_wake": false })
+            &json!({ "status": "completed", "observing": false, "expects_wake": false })
         ));
         assert!(!session_alive(&json!({ "status": "failed" })));
         for status in ["completed", "failed", "cancelled"] {
             assert_eq!(
-                session_alive(&json!({ "status": status, "expects_wake": false, "open_asks": 1 })),
+                session_alive(&json!({ "status": status, "observing": false, "open_asks": 1 })),
                 status != "cancelled"
             );
             assert!(!session_alive(
-                &json!({ "status": status, "expects_wake": false, "open_asks": 0 })
+                &json!({ "status": status, "observing": false, "open_asks": 0 })
             ));
         }
     }

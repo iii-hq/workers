@@ -6,7 +6,7 @@ import type { Conversation, ObserverWaiting } from '@/types/chat'
 const NONE: ReadonlyMap<string, ObserverWaiting> = new Map()
 
 /**
- * Which sessions a live observer will wake, kept current by the harness's
+ * Which sessions a live observer will notify, kept current by the harness's
  * observers doorbell. Empty on a backend (or an older harness) that cannot
  * say, so the list just shows no waiting marks.
  */

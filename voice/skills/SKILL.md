@@ -31,13 +31,13 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::dictation::push` — feed one base64 PCM chunk (rising `seq`).
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it).
 - `voice::dictation::list` — open sessions.
-- `voice::speak` — read text aloud; returns a `speech_id`.
+- `voice::speak` — read text aloud; returns a `speech_id`. On the `router` backend it passes `language` and `speed` to the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified.
 - `voice::models::remove` — delete a downloaded model.
-- `voice::doctor` — backends, model state, open sessions.
+- `voice::doctor` — backends, model state, open sessions, and `keeps: { sound, words }`: whether the engine's traces keep the sound or the words of a dictation, as configured now. `words` is `true` while the clean-up is on; without `keeps` the worker is older and its traces keep both.
 
 ## Events to observe
 

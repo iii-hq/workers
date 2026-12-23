@@ -73,8 +73,8 @@ import {
 
 /**
  * FunctionCallCard — the canonical rendering of one iii function call:
- * one row of a tool group (ƒ marker, title, settled facts, status glyph,
- * chevron) that opens to the per-family tool view or the request/response
+ * one row of a function call group (ƒ marker, title, settled facts, status glyph,
+ * chevron) that opens to the per-family view or the request/response
  * panes, the function identity strip, and the optional approval bar.
  *
  * Location-agnostic by design: it is props-only (no chat store, no session

@@ -22,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -68,6 +73,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -124,3 +134,50 @@ jobs:
           path: |
             storage/tests/e2e/reports/
           retention-days: 7
+
+  write-controls:
+    # Create-only writes, moves, batch deletes and relay uploads against each
+    # backend directly (tests/e2e/writes.rs): MinIO for S3, fake-gcs-server
+    # for GCS. The harness above covers the same functions through the engine.
+    name: Write controls (MinIO, fake-gcs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: storage-writes
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: storage
+
+      - name: Setup pnpm (for storage UI build.rs)
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - name: Setup Node (for storage UI build.rs)
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+
+      - name: Start MinIO and fake-gcs-server
+        working-directory: storage/tests/e2e
+        run: docker compose --profile cloud --profile gcs up -d --wait minio fake-gcs
+
+      - name: Run the write-control tests
+        working-directory: storage
+        env:
+          STORAGE_E2E_S3_ENDPOINT: http://127.0.0.1:9000
+          STORAGE_E2E_GCS_ENDPOINT: http://127.0.0.1:4443
+        run: cargo test --locked --all-features --test schemas e2e::writes -- --nocapture
+
+      - name: Stop the stack
+        if: always()
+        working-directory: storage/tests/e2e
+        run: docker compose --profile cloud --profile gcs down -v --remove-orphans

@@ -4,7 +4,7 @@
 //! `sandbox::run` — meta-function that composes
 //! create + fs::write + sandbox::exec + sandbox::stop into a single call.
 //!
-//! Workflow TTHW for an AI agent: one tool call.
+//! Workflow TTHW for an AI agent: one function call.
 //!
 //! ```text
 //! agent  ──run({image, code, lang})──▶  sandbox::run

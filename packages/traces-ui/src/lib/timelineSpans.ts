@@ -81,7 +81,7 @@ function kindForOtelSpan(
 /**
  * Activity newer than this (vs. `now`) keeps a trace's bar live and growing;
  * older activity settles the bar at the last activity time. Sized to ride
- * out multi-second gaps between span closes (an LLM call between two tool
+ * out multi-second gaps between span closes (an LLM call between two function-call
  * spans) without parking the bar mid-trace.
  */
 export const TRACE_ACTIVITY_IDLE_MS = 2_000

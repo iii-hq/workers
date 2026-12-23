@@ -6,6 +6,7 @@
 //! `harness::on-config-change`, `harness::observer::deliver`) are
 //! intentionally excluded — they are not part of the agent-facing surface.
 
+use crate::accounts_facade::{self, wire as facade};
 use crate::ask::{AskRequest, AskResponse};
 use crate::compaction::Outcome as CompactOutcome;
 use crate::functions::{
@@ -196,5 +197,25 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::handoff::RENDER_ID,
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
+        // harness-hub W1
+        spec::<facade::ListRequest, facade::ListResponse>(accounts_facade::LIST_ID),
+        spec::<facade::UsageReadRequest, facade::UsageReadResponse>(accounts_facade::USAGE_READ_ID),
+        spec::<facade::PinsRequest, facade::PinsResponse>(accounts_facade::PINS_ID),
+        spec::<facade::SignInStartRequest, facade::SignIn>(accounts_facade::SIGN_IN_START_ID),
+        spec::<facade::SignInStatusRequest, facade::SignIn>(accounts_facade::SIGN_IN_STATUS_ID),
+        spec::<facade::SignInInputRequest, facade::SignIn>(accounts_facade::SIGN_IN_INPUT_ID),
+        spec::<facade::SignInCancelRequest, facade::SignInCancelResponse>(
+            accounts_facade::SIGN_IN_CANCEL_ID,
+        ),
+        spec::<facade::SetDefaultRequest, facade::SetDefaultResponse>(
+            accounts_facade::SET_DEFAULT_ID,
+        ),
+        spec::<facade::SwitchNowRequest, facade::SwitchNowResponse>(accounts_facade::SWITCH_NOW_ID),
+        spec::<facade::PinRequest, facade::PinResponse>(accounts_facade::PIN_ID),
+        spec::<facade::UpdateRequest, facade::Account>(accounts_facade::UPDATE_ID),
+        spec::<facade::RemoveRequest, facade::RemoveResponse>(accounts_facade::REMOVE_ID),
+        spec::<facade::RulesRequest, facade::RulesResponse>(accounts_facade::RULES_ID),
+        spec::<facade::DismissRequest, facade::Empty>(accounts_facade::DISMISS_ID),
+        spec::<facade::ResolveRequest, facade::ResolveResponse>(accounts_facade::RESOLVE_ID),
     ]
 }

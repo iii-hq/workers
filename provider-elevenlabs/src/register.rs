@@ -35,11 +35,13 @@ pub fn declaration() -> ProviderDeclaration {
         // Listing gates the router's refresh-on-config-change call, which
         // must fire so the live voices' models appear as soon as a key lands.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Speech only: no chat model to start with.
         default_models: None,
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // A static slice so a fresh install has speech models to pick before
         // the first refresh; refresh_models replaces it with the live list.
         models: Some(static_models()),
@@ -114,7 +116,7 @@ pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         // xi-api-key is not stripped on cross-host redirects, so never follow one.
         .redirect(reqwest::redirect::Policy::none())

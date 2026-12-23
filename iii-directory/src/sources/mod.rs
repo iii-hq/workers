@@ -234,8 +234,8 @@ fn stage_tmp(dest: &Path, contents: &[u8]) -> Result<PathBuf, String> {
 
 /// Paths this worker just wrote, so the fs watcher can tell its own
 /// writes from external ones (worker-mediated writes already fan out a
-/// precise on-change op; re-reporting them as `external` would double-
-/// wake subscribers). TTL bounds the map when no watcher is draining
+/// precise on-change op; re-reporting them as `external` would notify
+/// subscribers twice). TTL bounds the map when no watcher is draining
 /// (tests, watch-init failure). Best-effort: >TTL watcher lag yields a
 /// spurious extra refresh, never a lost one.
 static SELF_WRITES: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();

@@ -30,14 +30,35 @@
     ],
     "definitions": {
       "AccountRef": {
-        "description": "`account {id, source}`: what the verbose `harness::status` and the turn events show.",
+        "description": "`account {id, source, family?, name?}`: what the verbose `harness::status`, the turn events and another harness's turn show.",
         "properties": {
+          "family": {
+            "description": "The account family (harness-hub D101) when it isn't Claude Code's: `codex`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
-            "description": "The tmux account id.",
+            "description": "The account id in its family.",
             "type": "string"
+          },
+          "name": {
+            "description": "The name people gave it, for the words of a turn that can't run on it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "$ref": "#/definitions/AccountSource"
+          },
+          "why": {
+            "description": "Why a `fallback` turn runs on the built-in account, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -69,28 +90,18 @@
               "global"
             ],
             "type": "string"
+          },
+          {
+            "description": "The family's built-in account, Codex's own sign-in: the worker that holds the family didn't answer, and the default it listed last is another account (harness-hub W8, D479). `why` says so.",
+            "enum": [
+              "fallback"
+            ],
+            "type": "string"
           }
         ]
       },
-      "AgentMessage": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/AssistantMessage"
-          },
-          {
-            "$ref": "#/definitions/FunctionResultMessage"
-          },
-          {
-            "$ref": "#/definitions/CustomMessage"
-          },
-          {
-            "$ref": "#/definitions/UserMessage"
-          }
-        ],
-        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
-      },
-      "ArmedWake": {
-        "description": "One armed wake as `harness::status` reports it — enough for a console or a poller to say \"parked on state operation_meta/status since T, deadline T2\" instead of showing a session that just looks quietly done.",
+      "ActiveObserver": {
+        "description": "One active observer as `harness::status` reports it — enough for a console or a poller to say \"parked on state operation_meta/status since T, deadline T2\" instead of showing a session that just looks quietly done.",
         "properties": {
           "args": true,
           "created_at": {
@@ -121,6 +132,23 @@
           "observer_id"
         ],
         "type": "object"
+      },
+      "AgentMessage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AssistantMessage"
+          },
+          {
+            "$ref": "#/definitions/FunctionResultMessage"
+          },
+          {
+            "$ref": "#/definitions/CustomMessage"
+          },
+          {
+            "$ref": "#/definitions/UserMessage"
+          }
+        ],
+        "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
       },
       "AssistantMessage": {
         "properties": {
@@ -858,6 +886,14 @@
               }
             ],
             "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
+          },
+          "written_at": {
+            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1085,9 +1121,10 @@
             "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only."
           },
           "armed_wakes": {
-            "description": "WHAT the session is parked on, when `expects_wake`: each armed wake's watch and deadline, so \"parked 12m on state operation_meta/status — never written\" is readable from the outside instead of the session just looking quietly done.",
+            "default": null,
+            "description": "Deprecated alias of `observers`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observers`' value under it.",
             "items": {
-              "$ref": "#/definitions/ArmedWake"
+              "$ref": "#/definitions/ActiveObserver"
             },
             "type": [
               "array",
@@ -1122,7 +1159,7 @@
           },
           "expects_wake": {
             "default": false,
-            "description": "The session owns an armed wake (a one-shot notify subscription, claimed or not, until its delivery has seeded the woken turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`expects_wake == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && expects_wake` as still running.",
+            "description": "Deprecated alias of `observing`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observing`'s value under it.",
             "type": "boolean"
           },
           "failure": {
@@ -1161,6 +1198,21 @@
               "integer",
               "null"
             ]
+          },
+          "observers": {
+            "description": "WHAT the session is parked on, when `observing`: each active observer's observed function and deadline, so \"parked 12m on state operation_meta/status — never written\" is readable from the outside instead of the session just looking quietly done.\n\nSerialized under `observers` and, as a deprecated alias of `observers` kept for workers built before the rename, under `armed_wakes`.",
+            "items": {
+              "$ref": "#/definitions/ActiveObserver"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "observing": {
+            "default": false,
+            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
+            "type": "boolean"
           },
           "open_asks": {
             "default": 0,

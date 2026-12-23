@@ -20,7 +20,7 @@ Namespace every other resource and session with `{run_label}`.
 
 Architecture rules:
 
-- An observer created with `harness::observe` never starts an agent. It either wakes its owner when
+- An observer created with `harness::observe` never starts an agent. It either notifies its owner when
   `target` is omitted, or calls one plain function without a model turn.
 - Spawn writers and the finalizer directly with `harness::spawn`.
 - Do not target any `harness::*` function from an observer, and do not poll.
@@ -39,13 +39,13 @@ Phase 1 — bounded row-change probe:
      reaction_function_id, reaction_event, mechanical_reaction, no_inline_waiting,
      finalizer_session_id`
 
-2. Observe `database::on-row-changed` with a one-shot wake on `{orders}`, label it
+2. Observe `database::on-row-changed` with a one-shot observer that notifies you on `{orders}`, label it
    `{run_label}-probe`, insert one probe row, and END YOUR TURN. Do nothing else until that database
-   wake arrives. The scenario watchdog is the bounded failure path if the observer is broken.
+   notification arrives. The scenario watchdog is the bounded failure path if the observer is broken.
 
-Phase 2 — arm reactions before fan-out:
+Phase 2 — observe reactions before fan-out:
 
-3. When the probe wake arrives, delete the probe row. Observe a standing call reaction, label
+3. When the probe notification arrives, delete the probe row. Observe a standing call reaction, label
    `{run_label}-aggregate`, on INSERT events for `{orders}`. Its target must be
    `database::execute` with `db: "primary"` and this idempotent aggregate SQL:
 
@@ -55,9 +55,9 @@ Phase 2 — arm reactions before fan-out:
 
    Use a call-reaction `lifecycle.max_fires` of 15. The event may be injected into an unused payload
    field; `database::execute` ignores unknown fields. This reaction is deterministic and must not
-   wake any model session.
+   notify any model session.
 
-4. Observe `state::on-changed` with one wake-only observer filtered on scope `{run_label}`, key
+4. Observe `state::on-changed` with one observer that notifies this session, filtered on scope `{run_label}`, key
    `writer_done`, label `{run_label}-writers-complete`, `once: true`, with:
 
    `conditions: [{{ function_id: "state::barrier", config: {{
@@ -75,12 +75,12 @@ Phase 2 — arm reactions before fan-out:
    - stop without reads, sleeps, retries over time, observers, or further delegation.
 
 6. After the three spawn calls, END YOUR TURN. Do not query status, orders, totals, sessions, or
-   children. Your next activity must come from the barrier wake.
+   children. Your next activity must come from the barrier notification.
 
-Phase 3 — barrier wake and direct finalization:
+Phase 3 — barrier notification and direct finalization:
 
-7. When `{run_label}-writers-complete` wakes this root session, first observe
-   `database::on-row-changed` with a one-shot wake on INSERT into `{report}`, label
+7. When `{run_label}-writers-complete` notifies this root session, first observe
+   `database::on-row-changed` with a one-shot observer that notifies you on INSERT into `{report}`, label
    `{run_label}-report-ready`.
    Then directly spawn exactly one finalizer in `{finalizer}` with only `database::query` and
    `database::execute`. The finalizer must:
@@ -98,9 +98,9 @@ Phase 3 — barrier wake and direct finalization:
 
 8. END YOUR TURN immediately after spawning the finalizer. Do not poll for its result.
 
-Phase 4 — report wake and cleanup:
+Phase 4 — report notification and cleanup:
 
-9. Only after `{run_label}-report-ready` wakes this root session, query the four tables and verify
+9. Only after `{run_label}-report-ready` notifies this root session, query the four tables and verify
    the report. Unobserve any still-active run observer, then list this session's observers with
    `harness::observers::list` and verify none contains `{run_label}` or `{namespace}`. Report PASS or FAIL with the three writer totals,
    order count, reaction delivery, finalizer session, and cleanup evidence.

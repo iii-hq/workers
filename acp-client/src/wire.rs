@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 /// A terminal's output kept for its tool card: the last 64 KiB.
-const MAX_TERMINAL_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TERMINAL_BYTES: usize = 64 * 1024;
 /// Streamed command output reaches the card at most this often per terminal.
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 /// Calls and terminals kept per connection: their ids are the agent's.
@@ -152,14 +152,7 @@ struct Terminal {
 
 impl Terminal {
     fn text(&self) -> String {
-        let text = String::from_utf8_lossy(&self.output).replace("\r\n", "\n");
-        // A bare `\r` rewrites its line: keep what a terminal would show.
-        let lines = plain(&text);
-        let lines = lines.split('\n').map(|line| {
-            let line = line.trim_end_matches('\r');
-            line.rsplit('\r').next().unwrap_or(line)
-        });
-        let mut text = lines.collect::<Vec<_>>().join("\n");
+        let mut text = shown(&String::from_utf8_lossy(&self.output));
         let last = match (self.code, &self.signal) {
             (Some(code), _) if code != 0 => Some(format!("exit code {code}")),
             (None, Some(signal)) => Some(format!("killed by {signal}")),
@@ -189,6 +182,18 @@ impl Terminal {
         }
         self.output = bytes;
     }
+}
+
+/// What a terminal shows of `text`: no escape sequences, and of a line a
+/// bare `\r` rewrote, only its last text.
+pub(crate) fn shown(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let lines = plain(&text);
+    let lines = lines.split('\n').map(|line| {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// `text` without its escape sequences: CSI (`ESC [` up to a final byte),
@@ -649,7 +654,9 @@ impl Normalizer {
     }
 
     /// v2 `content` as v1 reads it: a terminal as its output so far (left
-    /// out while empty), a diff as one item per changed path.
+    /// out while empty), a diff as one item per change. `path` is the
+    /// transcript's line; `changes` holds the paths alone, for what the edits
+    /// level allows: the old path of a move, and a path that is no string.
     fn v1_content(&self, session: &str, content: &[Value]) -> Vec<Value> {
         let mut out = Vec::new();
         for item in content {
@@ -666,13 +673,14 @@ impl Normalizer {
                         );
                     }
                 }
-                Some("diff") if item["changes"].is_array() => {
+                // One that names no change goes on as it is: what it changes
+                // cannot be read.
+                Some("diff") if item["changes"].as_array().is_some_and(|c| !c.is_empty()) => {
                     let changes = item["changes"].as_array().into_iter().flatten();
-                    out.extend(
-                        changes
-                            .filter(|c| c["path"].is_string())
-                            .map(|c| json!({"type": "diff", "path": c["path"]})),
-                    );
+                    out.extend(changes.map(|c| {
+                        let paths = json!({"path": c["path"], "oldPath": c["oldPath"]});
+                        json!({"type": "diff", "path": c["path"], "changes": [paths]})
+                    }));
                 }
                 _ => out.push(item.clone()),
             }
@@ -1134,16 +1142,56 @@ mod tests {
     #[test]
     fn a_diff_becomes_one_item_per_path() {
         let mut n = Normalizer::default();
-        let diff = json!({"changes": [{"oldPath": "/workspace/old-name.ts", "path": "/workspace/new-name.ts", "operation": "move"}, {"path": "/workspace/b.ts", "operation": "add"}], "patch": {"format": "git_patch", "text": "diff --git"}, "_meta": {"kind": "update"}, "type": "diff"});
+        let diff = json!({"changes": [{"oldPath": "/workspace/old-name.ts", "path": "/workspace/new-name.ts", "operation": "move"}, {"path": "/workspace/b.ts", "operation": "add"}, {"operation": "other"}], "patch": {"format": "git_patch", "text": "diff --git"}, "_meta": {"kind": "update"}, "type": "diff"});
         let u = json!({"toolCallId": "e", "kind": "edit", "status": "completed", "content": [diff, {"type": "content", "content": {"type": "text", "text": "ok"}}], "sessionUpdate": "tool_call_update"});
         assert_eq!(
             updates(&v2(&mut n, "t", u, now()))[0]["content"],
             json!([
-                {"type": "diff", "path": "/workspace/new-name.ts"},
-                {"type": "diff", "path": "/workspace/b.ts"},
+                {"type": "diff", "path": "/workspace/new-name.ts", "changes": [{"path": "/workspace/new-name.ts", "oldPath": "/workspace/old-name.ts"}]},
+                {"type": "diff", "path": "/workspace/b.ts", "changes": [{"path": "/workspace/b.ts", "oldPath": null}]},
+                {"type": "diff", "path": null, "changes": [{"path": null, "oldPath": null}]},
                 {"type": "content", "content": {"type": "text", "text": "ok"}},
             ])
         );
+    }
+
+    /// The edits level reads what an earlier v2 update named as the agent
+    /// sent it: the old path of a move, and a change with no path.
+    #[test]
+    fn the_edits_level_sees_what_a_v2_diff_names() {
+        use crate::allow::{self, ChatFolder, Named};
+        use crate::config::AutoAllow;
+        use std::path::PathBuf;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (proj, out) = (root.join("proj"), root.join("out"));
+        std::fs::create_dir(&proj).unwrap();
+        let file = proj.join("a.txt");
+        let call = json!({"toolCallId": "e", "kind": "move", "locations": [{"path": file}]});
+        let asks = json!({"sessionId": "t", "toolCall": call});
+        // Whether the request passes after an update of its call with `changes`.
+        let allowed = |changes: Value| {
+            let diff = json!({"type": "diff", "changes": changes});
+            let u = json!({"toolCallId": "e", "kind": "move", "status": "in_progress", "content": [diff], "sessionUpdate": "tool_call_update"});
+            let mut named = Named::default();
+            for update in updates(&v2(&mut Normalizer::default(), "t", u, now())) {
+                named.note(Some("t"), &update);
+            }
+            allow::allows(
+                AutoAllow::Edits,
+                &asks,
+                ChatFolder::at(&proj).as_ref(),
+                &named,
+            )
+        };
+        let moved = |from: PathBuf| json!([{"operation": "move", "oldPath": from, "path": file}]);
+        assert!(allowed(moved(proj.join("b.txt"))));
+        assert!(!allowed(moved(out.join("b.txt"))));
+        assert!(!allowed(
+            json!([{"operation": "modify", "path": file}, {"operation": "other"}])
+        ));
+        // A diff that names no change: what it changes cannot be read.
+        assert!(!allowed(json!([])));
     }
 
     #[test]

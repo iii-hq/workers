@@ -272,9 +272,11 @@ async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<V
 }
 
 /// How an agent's work ended, from `harness::status`. `None` while it works,
-/// waits for something it watches, or waits for a person.
+/// is observing something, or waits for a person. A harness from before the
+/// rename reports `observing` as `expects_wake`.
 fn ended(status: &Value) -> Option<Outcome> {
-    let waits = status["expects_wake"] == json!(true)
+    let waits = status["observing"] == json!(true)
+        || status["expects_wake"] == json!(true)
         || status["open_asks"].as_u64().is_some_and(|asks| asks > 0);
     match status["status"].as_str()? {
         "cancelled" => Some(Outcome::Failed("the agent was stopped".to_string())),
@@ -469,7 +471,7 @@ mod tests {
         let harness = Harness::with(&[
             Value::Null,
             json!({ "status": "running" }),
-            json!({ "status": "completed", "expects_wake": true }),
+            json!({ "status": "completed", "observing": true }),
             json!({ "status": "completed", "open_asks": 1 }),
             json!({ "status": "completed" }),
         ]);

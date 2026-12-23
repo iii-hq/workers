@@ -563,16 +563,27 @@ impl Worker {
     /// ([`Worker::keep_failure`]): the turn then fails with it, as a request
     /// the proxy could not sign would. Nothing of the session changes here.
     pub async fn account_folder(&self, id: &str) -> Result<Option<PathBuf>, Failure> {
+        self.account_place(id).await.map(|(dir, _)| dir)
+    }
+
+    /// [`Self::account_folder`], with the pinned account whose folder it is
+    /// (none for the worker's own): the account in use once Claude Code
+    /// starts there (`in_use.rs`).
+    pub async fn account_place(
+        &self,
+        id: &str,
+    ) -> Result<(Option<PathBuf>, Option<String>), Failure> {
         let Some(account) = self
             .with(id, |s| s.account.clone())
             .flatten()
             .filter(SessAccount::pinned)
         else {
-            return Ok(None);
+            return Ok((None, None));
         };
         match self.accounts.home(&account.id).await {
-            Ok(AccountHome::Global) => Ok(None),
-            Ok(AccountHome::Folder(dir)) => Ok((!is_slot(&dir)).then_some(dir)),
+            Ok(AccountHome::Global) => Ok((None, None)),
+            Ok(AccountHome::Folder(dir)) if is_slot(&dir) => Ok((None, None)),
+            Ok(AccountHome::Folder(dir)) => Ok((Some(dir), Some(account.id.clone()))),
             Err(error) => {
                 let message = error.message();
                 tracing::warn!(session = %id, account = %account.id, %message, "the conversation's Claude Code account has no folder to run in");
@@ -1149,9 +1160,17 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
-        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
+        let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
+            // No tmux on this engine: the account a notice names is left
+            // out (`in_use.rs`).
+            crate::accounts::ACCOUNTS_LIST_FN => {
+                Err(crate::accounts::testing::tmux_error("function_not_found"))
+            }
+            other => panic!("unexpected {other}"),
+        });
         Worker::with_accounts(
             iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
             config,

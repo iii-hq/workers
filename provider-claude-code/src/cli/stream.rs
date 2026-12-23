@@ -152,7 +152,7 @@ impl Worker {
         let model = model
             .and_then(crate::cli::catalog::model_id)
             .or(launch_model)
-            .unwrap_or_else(|| "claude-opus-5-5".into());
+            .unwrap_or_else(|| "claude-opus-5-6".into());
         let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
         self.call_void(
             "harness::turn::report",
@@ -308,9 +308,11 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
+                    // During a "Switch now": what the stop caused opens no
+                    // turn (`wake_on_output`).
                     if me.needs_wake(&sid) {
                         let reason = me.wake_reason(&sid);
-                        me.wake(&sid, &reason).await;
+                        me.wake_on_output(&sid, &reason).await;
                     }
                     if !usage.is_null() {
                         me.report_context(&sid, &usage, model.as_deref());

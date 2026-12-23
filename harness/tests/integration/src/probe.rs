@@ -431,8 +431,8 @@ impl ScenarioProbe {
         }
     }
 
-    /// Waits until `expected` turns completed with their session still owning a
-    /// wake (`terminal: false`), which [`Self::wait_for_completion_turns`] skips.
+    /// Waits until `expected` turns completed with their session still observing
+    /// (`terminal: false`), which [`Self::wait_for_completion_turns`] skips.
     pub async fn wait_for_parked_completions(
         &self,
         expected: usize,

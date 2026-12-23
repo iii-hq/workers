@@ -2,7 +2,7 @@
 //! what's happening"). The page hands work to the agent with a marker at the top
 //! of the prompt; the worker finds that session, follows it, and publishes what
 //! the agent is doing as `status.agent`. Only descriptions are ever stored or
-//! emitted: no message body, tool input or result.
+//! emitted: no message body, call input or result.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -626,8 +626,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(h) if h.agent.session_id.is_none() || hand_off_alive(ctx, &h).await => Some(h),
         _ => None,
     };
-    // The same kind already exists and its agent is not working (it ended its turn, waits on a
-    // wake, or stalled): that one is reused, and sent on.
+    // The same kind already exists and its agent is not working (it ended its turn, is
+    // observing, or stalled): that one is reused, and sent on.
     let idle = if same.is_none() {
         ctx.store.read(|s| {
             s.handoffs
@@ -2246,9 +2246,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if obs.status == "working" {
         local.idle_checked = false;
         local.retry_check_at = None;
-        // The agent is up by itself (its wake fired, or it was never idle): a check the person
+        // The agent is up by itself (its observer fired, or it was never idle): a check the person
         // started earlier is old news, and would arrive stale at its next wait. This also drops
-        // one the worker's own continue woke the agent for: if that person's run then fails, nobody
+        // one the worker's own continue notified the agent about: if that person's run then fails, nobody
         // tells the agent (the Done branch judges only the hand-off's own checks). Accepted: the
         // person sees it on the page, and the agent's next idle check judges the problems.
         if handoff.person_check != handoff.person_check_told {
@@ -2281,20 +2281,20 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     };
     let mut question = obs.question.clone();
     let mut phase = phase;
-    // A turn that ended (or went quiet) on a wake the agent armed waits on an
-    // event, not on the person; once the wake fires or expires the rules below apply.
+    // A turn that ended (or went quiet) while the agent is observing waits on an
+    // event, not on the person; once the observer fires or expires the rules below apply.
     let mut waiting_for = None;
-    let mut wake_on: Option<String> = None;
+    let mut observer_on: Option<String> = None;
     if matches!(phase, AgentPhase::Done | AgentPhase::Stalled) && !confirm_pending {
-        match awaited_wake(ctx, &session).await {
+        match awaited_observer(ctx, &session).await {
             Ok(w) => {
                 waiting_for = w.as_ref().map(|(text, _)| text.clone());
-                wake_on = w.and_then(|(_, id)| id);
+                observer_on = w.and_then(|(_, id)| id);
             }
             Err(()) => return Poll::Continue,
         }
     }
-    // The agent ended its turn with no wake, and the person's own check left something of the
+    // The agent ended its turn with no active observer, and the person's own check left something of the
     // agent's: it hears it now (the Done branch judges only the hand-off's own checks).
     let mut person_sent = false;
     if phase == AgentPhase::Done
@@ -2327,7 +2327,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if waiting_for.is_some() {
         phase = AgentPhase::Waiting;
         // A check the person started ended while the agent waits: what it owns goes to
-        // the agent now, whatever the wake says.
+        // the agent now, whatever the observer says.
         if let Some(check_id) = handoff
             .person_check
             .clone()
@@ -2335,8 +2335,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             .filter(|_| fixing(&handoff))
         {
             // None: its run still goes; the failure reaches the agent when the run ends.
-            // The armed wake is on that very run or check: it tells the agent itself.
-            let woken = wake_on.as_deref().is_some_and(|w| {
+            // The active observer is on that very run or check: it notifies the agent itself.
+            let notified = observer_on.as_deref().is_some_and(|w| {
                 w == check_id
                     || ctx.store.read(|s| {
                         s.find_check(&check_id)
@@ -2344,7 +2344,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                             .is_some_and(|r| r.id == w)
                     })
             });
-            let lines = if woken {
+            let lines = if notified {
                 Some(vec![])
             } else {
                 person_check_lines(ctx, &check_id, &handoff.agent.problem_ids)
@@ -2645,26 +2645,29 @@ const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it nee
 const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
 
-/// What the session's armed wake waits for, from `harness::observers::list`.
+/// What the session's active observer waits for, from `harness::observers::list`.
 /// `Ok(None)` when it has none; `Err` when the list fails (nothing is known).
-async fn awaited_wake(ctx: &Ctx, session: &str) -> Result<Option<(String, Option<String>)>, ()> {
+async fn awaited_observer(
+    ctx: &Ctx,
+    session: &str,
+) -> Result<Option<(String, Option<String>)>, ()> {
     let list = ctx
         .plat
         .call("harness::observers::list", json!({ "session_id": session }))
         .await
         .map_err(|_| ())?;
-    Ok(waiting_for(&list, now_ms()).map(|text| (text, woken_by(&list, now_ms()))))
+    Ok(waiting_for(&list, now_ms()).map(|text| (text, observed_id(&list, now_ms()))))
 }
 
-/// The id (run or check) the armed wake is an `iii-cloud::on-change` on: when it ends, the wake
-/// tells the agent itself.
-fn woken_by(list: &Value, now_ms: i64) -> Option<String> {
+/// The id (run or check) the active observer observes `iii-cloud::on-change` for: when it ends, the
+/// observer notifies the agent itself.
+fn observed_id(list: &Value, now_ms: i64) -> Option<String> {
     let o = list
         .get("observers")?
         .as_array()?
         .iter()
         .rev()
-        .find(|o| armed_wake(o, now_ms))?;
+        .find(|o| is_active_observer(o, now_ms))?;
     if o.get("function_id").and_then(Value::as_str) != Some("iii-cloud::on-change") {
         return None;
     }
@@ -2672,7 +2675,7 @@ fn woken_by(list: &Value, now_ms: i64) -> Option<String> {
     f.get("$eq").unwrap_or(f).as_str().map(str::to_owned)
 }
 
-fn armed_wake(o: &Value, now_ms: i64) -> bool {
+fn is_active_observer(o: &Value, now_ms: i64) -> bool {
     let fires = o.get("fires").and_then(Value::as_u64).unwrap_or(0);
     let once = o.get("once").and_then(Value::as_bool).unwrap_or(false);
     let max = o.get("max_fires").and_then(Value::as_u64).unwrap_or(1);
@@ -2683,18 +2686,18 @@ fn armed_wake(o: &Value, now_ms: i64) -> bool {
             .is_none_or(|at| at > now_ms)
 }
 
-/// The newest armed wake in an `harness::observers::list` answer, as plain
+/// The newest active observer in an `harness::observers::list` answer, as plain
 /// text: an observer with no `target` (it notifies the owner session), with
 /// fires left (`once`: none yet; else under `max_fires`, default 1) and not
 /// past `expires_at`.
 pub fn waiting_for(list: &Value, now_ms: i64) -> Option<String> {
-    let armed = |o: &&Value| armed_wake(o, now_ms);
+    let active = |o: &&Value| is_active_observer(o, now_ms);
     let o = list
         .get("observers")?
         .as_array()?
         .iter()
         .rev()
-        .find(armed)?;
+        .find(active)?;
     let text = |k: &str| {
         o.get(k)
             .and_then(Value::as_str)
@@ -2850,8 +2853,8 @@ async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
         return false;
     };
     // That check was already sent to the agent (the poll, or this button a moment ago): not twice,
-    // and the answer is yes. One only marked told (the agent was working, the cap was reached, a
-    // wake was armed) sent nothing: it goes now when the cap allows, else the page's text goes.
+    // and the answer is yes. One only marked told (the agent was working, the cap was reached, the
+    // session was observing) sent nothing: it goes now when the cap allows, else the page's text goes.
     if h.person_check_sent.as_deref() == Some(check_id.as_str()) {
         return true;
     }
@@ -2876,8 +2879,8 @@ async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
 
 /// A check the person started on a hand-off's worktree has ended: when the agent is not
 /// working, the poll tells it what it owns (`person_check_lines`). Called where the check
-/// ends (`check::check`, a request with no hand-off). The agent is not working when it waits on
-/// a wake, is stalled inside a refused continue's grace with one armed, ended its turn
+/// ends (`check::check`, a request with no hand-off). The agent is not working when it is
+/// observing, is stalled inside a refused continue's grace with an active observer, ended its turn
 /// (`Done`), or waits with the worker's own text about the check (`question_source: check`). A
 /// real ask of the agent's is not overridden: the person owes an answer first. Not for a
 /// hand-off the person stopped, one that is retired, or one at its cap of continues.

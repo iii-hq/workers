@@ -201,7 +201,7 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain('Thought for')
   })
 
-  it('reveals a hidden wake pair when the landing targets its notification', () => {
+  it('reveals a hidden notification pair when the landing targets its notification', () => {
     const notification: UserMessage = {
       id: 'e_fire_obs_1_1',
       role: 'user',

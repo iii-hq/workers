@@ -850,11 +850,11 @@ const CASES: &[Case] = &[
         &[],
     ),
     // Harness messages stored as user lines, which `parse_entry` reads as
-    // `notice`: a wake (`[notification] …`), a resume or validation nudge, a
+    // `notice`: an observer's notification (`[notification] …`), a resume or validation nudge, a
     // subtree deletion notice (by their origin), a workflow's reply (by its
     // entry id).
     case(
-        "cron-wake",
+        "cron-notification",
         "notices",
         &[
             (
@@ -869,7 +869,7 @@ const CASES: &[Case] = &[
         &[],
     ),
     case(
-        "state-wake",
+        "state-notification",
         "notices",
         &[
             (
@@ -975,7 +975,7 @@ const CASES: &[Case] = &[
         &[],
     ),
     case(
-        "wake-beside-fact",
+        "notification-beside-fact",
         "notices",
         &[
             (
@@ -2108,7 +2108,7 @@ async fn extraction_eval() {
     let model = match std::env::var("EXTRACTION_MODEL") {
         Ok(m) if !m.is_empty() => m,
         _ => {
-            resolve_model(&iii, "", 5_000)
+            resolve_model(&iii, &WorkerConfig::default(), 5_000)
                 .await
                 .expect("no model (engine up? router running? III_NAMESPACE set?)")
                 .0
@@ -2171,7 +2171,11 @@ async fn extraction_eval() {
         for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
             let items = extract_items(
-                &iii,
+                &ModelCalls {
+                    iii: &iii,
+                    config: None,
+                    local_only: false,
+                },
                 &model,
                 cfg.max_memories_per_turn,
                 120_000,

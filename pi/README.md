@@ -89,7 +89,7 @@ Long turns: use `pi::start` to return immediately, then observe `pi::on-agent-ev
 | --- | --- |
 | `pi::run` | Run one turn, wait, return the final result |
 | `pi::start` | Fire-and-forget turn; progress arrives on `pi::on-agent-event` |
-| `pi::task` | Delegate one task as a SUB-AGENT: hand it off with a call or an observer, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and read the outcome from `agent_tasks/<session id>` in state — which is what an orchestrator observes (`state::on-changed`, filtered on `input.scope` and `input.key`) and is woken by |
+| `pi::task` | Delegate one task as a SUB-AGENT: hand it off with a call or an observer, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and read the outcome from `agent_tasks/<session id>` in state — which is what an orchestrator observes (`state::on-changed`, filtered on `input.scope` and `input.key`) and is notified by |
 | `pi::steer` | Inject a steering instruction into a live run |
 | `pi::follow_up` | Queue a follow-up message for a live run |
 | `pi::stop` | Interrupt a live run |

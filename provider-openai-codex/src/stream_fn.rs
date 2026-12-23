@@ -1,10 +1,11 @@
 //! Resolve the provider session, build a Responses request, and relay frames.
+use crate::accounts::{CodexAuth, requested_account};
 use crate::config::build_config;
 use crate::discovery::PRIORITY_TIER;
 use crate::errors::classify_bus_error;
 use crate::reasoning::{is_reasoning_model, native_reasoning_effort, reasoning_effort_for};
 use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
-use crate::session::AuthManager;
+use crate::session::SessionError;
 use crate::sse::synthetic_error_event;
 use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::{router_client, state};
@@ -21,14 +22,13 @@ use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{
     CredentialSource, ProviderResolveResponse, ProviderStreamInput, ProviderStreamOutput,
 };
-use std::sync::Arc;
 
 pub fn make_stream(
     iii: IIIClient,
     http: reqwest::Client,
     cache: ScaffoldCache,
     aborts: StreamAborts,
-    auth: Arc<AuthManager>,
+    auth: CodexAuth,
 ) -> impl Fn(ProviderStreamInput) -> BoxFuture<'static, Result<ProviderStreamOutput, Error>>
 + Send
 + Sync
@@ -79,7 +79,7 @@ async fn run_stream_call(
     abort_reg: Option<&AbortGuard>,
     input: ProviderStreamInput,
     sink: &dyn FrameSink,
-    auth: Arc<AuthManager>,
+    auth: CodexAuth,
 ) {
     let model = input.model.clone(); // router id (e.g. codex/gpt-5.5)
     let mut warnings = Vec::new();
@@ -104,9 +104,14 @@ async fn run_stream_call(
         }
     };
 
-    let credential = match auth.resolve(None).await {
+    let account = requested_account(input.provider_options.as_ref());
+    let credential = async {
+        let auth = auth.on(account).await?;
+        Ok((auth.resolve(None).await?, auth))
+    };
+    let (credential, auth) = match credential.await {
         Ok(credential) => credential,
-        Err(e) => {
+        Err::<_, SessionError>(e) => {
             let _ = send_event(
                 sink,
                 &synthetic_error_event(&e.message, &model, e.error_kind()),

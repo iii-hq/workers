@@ -876,7 +876,7 @@ async fn dispatch_keeps_questions_in_progress_and_parks_stops_on_events_and_at_b
         let session = dispatch::session_id(&key, seq);
         statuses.lock().unwrap().insert(
             session.clone(),
-            json!({"status":"completed","expects_wake":false,
+            json!({"status":"completed","observing":false,"expects_wake":false,
                 "open_asks":if title == "boot stop" { 0 } else { 1 }}),
         );
         claims.push((key, session));

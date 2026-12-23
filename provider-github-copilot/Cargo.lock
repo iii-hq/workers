@@ -996,6 +996,7 @@ name = "llm-router"
 version = "1.7.3"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "futures",
  "iii-helpers",
@@ -1265,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "provider-github-copilot"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "clap",
  "futures",

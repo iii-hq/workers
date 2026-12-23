@@ -1,0 +1,43 @@
+{
+  "harnesses": [
+    {
+      "id": "codex",
+      "accounts": [
+        {
+          "id": "default",
+          "usage": {
+            "as_of_ms": 1790000000000,
+            "windows": [],
+            "error": {
+              "code": "unauthorized",
+              "message": "Codex needs a new sign-in."
+            }
+          }
+        },
+        {
+          "id": "studio",
+          "usage": {
+            "as_of_ms": 1790000000000,
+            "windows": [
+              {
+                "kind": "five_hour",
+                "used_percent": 34.0,
+                "resets_at_ms": 1790007200000
+              },
+              {
+                "kind": "week",
+                "used_percent": 100.0,
+                "resets_at_ms": 1790086400000
+              }
+            ],
+            "plan": "plus"
+          }
+        },
+        {
+          "id": "client",
+          "usage": null
+        }
+      ]
+    }
+  ]
+}

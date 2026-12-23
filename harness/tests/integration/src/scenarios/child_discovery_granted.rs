@@ -20,7 +20,7 @@
 //! in-turn spawn interleaves the parent's post-spawn step with the child's
 //! opening step in whichever order the scheduler lands them, and ordinal
 //! dispatch cannot tolerate that race. The probe path exercises the same
-//! `child_functions` union (the parentless arm) with a strictly sequential
+//! `child_functions` union (the parentless branch) with a strictly sequential
 //! generation order.
 
 use serde_json::json;

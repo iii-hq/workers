@@ -1,5 +1,5 @@
 /**
- * Zod schemas + helpers for the harness tool family.
+ * Zod schemas + helpers for the harness function family.
  *
  * Wire sources:
  *   workers/harness/src/functions/spawn.rs  -> SpawnRequest / SpawnOptions
@@ -19,7 +19,7 @@ import { AGENT_CALL, isAgentCall } from '@/lib/sessions/stored-records'
 
 export { unwrapEnvelope }
 
-/* Synthetic + namespaced harness tools. `submit_result` is the
+/* Synthetic + namespaced harness functions. `submit_result` is the
    output-contract fallback the harness injects into a turn;
    `harness::spawn` is the sub-agent pending call. */
 export const HARNESS_FUNCTION_IDS = ['submit_result', 'harness::spawn'] as const

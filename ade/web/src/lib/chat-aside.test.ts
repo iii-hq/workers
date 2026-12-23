@@ -721,7 +721,7 @@ describe('pull requests through gh in the folder', () => {
 })
 
 describe('collectChatImages', () => {
-  it('lists attached and tool images, newest first', () => {
+  it('lists attached images and images calls returned, newest first', () => {
     const attached: Message = {
       id: 'u1',
       role: 'user',

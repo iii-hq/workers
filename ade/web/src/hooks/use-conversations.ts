@@ -1512,6 +1512,8 @@ export function applyConversationStatusEvent(
   }
 }
 
+const EMPTY_MODEL_SET: ReadonlySet<string> = new Set()
+
 export function applyCatalogModelFallback(
   conversations: Conversation[],
   validModels: ReadonlySet<string>,
@@ -1523,12 +1525,18 @@ export function applyCatalogModelFallback(
       follow it, so one seated on a fallback while the person's last model
       was still loading moves back once that model is offered again. */
   draftModel: ModelId | null = null,
+  /** The person's picked model when this page saw it offered and the
+      catalog lacks it now: its provider is restarting or reconnecting, not
+      gone. A draft on it keeps it (the picker marks it unavailable) instead
+      of hopping to another provider and back. */
+  missingNow: ReadonlySet<string> = EMPTY_MODEL_SET,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
     // The list is iii's, and another harness's models are never in it.
     // Foreign drafts get their model from ChatView's starting-model effect.
     if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
+    if (c.model && missingNow.has(c.model)) return c
     if (
       draftModel &&
       validModels.has(draftModel) &&
@@ -2436,6 +2444,9 @@ export function useConversations(
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
+  // Every model this page has seen offered: one missing from a later read
+  // belongs to a provider that is restarting, not one that is gone.
+  const offeredModelsRef = useRef(new Set<ModelId>())
   const [connectionState, setConnectionState] = useState<IIIConnectionState>(
     serverEnabled ? 'connecting' : 'connected',
   )
@@ -3722,6 +3733,14 @@ export function useConversations(
     interimModelRef.current = preferred ? null : fallback
     const last = loadLastModel()
     const draftModel = last && valid.has(last) ? last : fallback
+    for (const key of keys) offeredModelsRef.current.add(key)
+    // Only the person's own pick waits out its provider's restart (picking
+    // saves it as the last model); a draft the page seated on a fallback
+    // follows the catalog back to that pick.
+    const missingNow: ReadonlySet<string> =
+      last && offeredModelsRef.current.has(last) && !valid.has(last)
+        ? new Set([last])
+        : new Set()
     setConversations((prev) => {
       return applyCatalogModelFallback(
         prev,
@@ -3729,6 +3748,7 @@ export function useConversations(
         fallback,
         interim,
         draftModel,
+        missingNow,
       )
     })
     // The person's last model is kept even when this read lacks it (a

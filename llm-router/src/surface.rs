@@ -59,15 +59,25 @@ pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provide
      or discovers the first embed-capable one from the live registry, then from embed-only \
      workers; one vector per input, order preserved.";
 
+pub const EMBED_PROVIDERS_ID: &str = "router::embed::providers";
+pub const EMBED_PROVIDERS_DESC: &str = "List the providers with a live embed surface, where each one runs (local, remote or \
+     unknown), and the one a router::embed call that names none reaches now. Calls no provider.";
+
 pub const TRANSCRIBE_ID: &str = "router::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transcribe: {model?, provider?, audio_base64, \
      mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the \
      catalog's stt models when none is named.";
 
 pub const SPEAK_ID: &str = "router::speak";
-pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} \
-     to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts \
+pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
+     language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, \
+     duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts \
      models when none is named.";
+
+pub const VOICES_LIST_ID: &str = "router::voices::list";
+pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {provider?, model?, language?} to {voices: \
+     [{provider, model?, id, name, languages, gender?, description?}], errors?}, gathered from \
+     provider::<id>::voices on providers that declare supports_voice_listing.";
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";
 pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, \
@@ -177,12 +187,20 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(
             EMBED_ID, EMBED_DESC,
         ),
+        spec::<crate::embed::EmbedProvidersRequest, crate::embed::EmbedProvidersResponse>(
+            EMBED_PROVIDERS_ID,
+            EMBED_PROVIDERS_DESC,
+        ),
         spec::<crate::speech::RouterTranscribeRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_ID,
             TRANSCRIBE_DESC,
         ),
         spec::<crate::speech::RouterSpeakRequest, crate::speech::RouterSpeakResponse>(
             SPEAK_ID, SPEAK_DESC,
+        ),
+        spec::<crate::voices::VoicesListRequest, crate::voices::VoicesListResponse>(
+            VOICES_LIST_ID,
+            VOICES_LIST_DESC,
         ),
         spec::<
             crate::count_tokens::RouterCountTokensRequest,

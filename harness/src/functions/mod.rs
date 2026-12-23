@@ -59,9 +59,9 @@ pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait fo
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
      { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
-     wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+     notifies you as `[notification] child <name> finished: …`; if you created another observer that notifies you in \
      the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
-     failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+     failed or max_turns end notifies you (`[notification] child ended: …`). End your turn once every child is spawned; never \
      poll. `harness::status` gives child health; a child transcript read while its status \
      is running is partial. Children are leaves unless options.orchestrator is true. To run \
      the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
@@ -150,7 +150,7 @@ pub use crate::description::SET_DESCRIPTION_ID;
 
 /// Register one typed handler under `id`, mapping `HarnessError` into the bus
 /// error shape (`code: message`).
-fn register<Req, Resp, F, Fut>(
+pub(crate) fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
     id: &str,
@@ -220,7 +220,7 @@ fn register_meta<Req, Resp, F, Fut>(
 /// the default `engine::functions::list` hides it: trusted control-plane /
 /// loop plumbing, invoked by id, never meant for agent discovery (mirrors the
 /// deny rules in iii-permissions.yaml).
-fn register_internal<Req, Resp, F, Fut>(
+pub(crate) fn register_internal<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
     id: &str,
@@ -821,6 +821,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         switch::SWITCH_DESC,
         |d, r| async move { switch::handle(&d, r).await },
     );
+
+    // harness-hub W1: the accounts of every agent harness.
+    crate::accounts_facade::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -991,6 +994,20 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            "harness::accounts::sign_in::start",
+            "harness::accounts::sign_in::status",
+            "harness::accounts::sign_in::input",
+            "harness::accounts::sign_in::cancel",
+            "harness::accounts::set_default",
+            "harness::accounts::switch_now",
+            "harness::accounts::pin",
+            "harness::accounts::update",
+            "harness::accounts::remove",
+            "harness::accounts::rules",
+            "harness::accounts::dismiss",
+            "harness::accounts::resolve",
+            "harness::accounts::on-changed",
+            "harness::accounts::on-tmux-changed",
         ] {
             assert_eq!(
                 seen.get(id),
@@ -1006,6 +1023,9 @@ mod tests {
         assert_eq!(
             public,
             [
+                "harness::accounts::list",
+                "harness::accounts::pins",
+                "harness::accounts::usage::read",
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
@@ -1031,9 +1051,9 @@ mod tests {
             SPAWN_DESC,
             "Spawn a sub-agent in a child session (never an observer target) and return \
              { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
-             wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+             notifies you as `[notification] child <name> finished: …`; if you created another observer that notifies you in \
              the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
-             failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+             failed or max_turns end notifies you (`[notification] child ended: …`). End your turn once every child is spawned; never \
              poll. `harness::status` gives child health; a child transcript read while its status \
              is running is partial. Children are leaves unless options.orchestrator is true. To run \
              the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \

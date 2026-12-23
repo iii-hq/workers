@@ -15,10 +15,10 @@ This is the end-to-end authoring guide: architecture, the message contract, the 
 
 | Family | Module | Predicate | Notable |
 |--------|--------|-----------|---------|
-| `sandbox::*` | [`../web/src/components/chat/sandbox/`](../web/src/components/chat/sandbox) | `isSandboxFunction` | 15 tools, terminal + raw-json tabs, approval previews, shared error handling |
+| `sandbox::*` | [`../web/src/components/chat/sandbox/`](../web/src/components/chat/sandbox) | `isSandboxFunction` | 15 functions, terminal + raw-json tabs, approval previews, shared error handling |
 | `engine::*::list` | [`../web/src/components/chat/engine/`](../web/src/components/chat/engine) | `isEngineListFunction` | read-only list/info views, no preview |
 | `directory::*` | [`../../iii-directory/ui/src/function-call/`](../../iii-directory/ui/src/function-call) | `isDirectoryFunction` | skills / system prompts / agents / registry views; now injected UI shipped by the iii-directory worker |
-| `web::fetch` | [`../web/src/components/chat/web/`](../web/src/components/chat/web) | `isWebFunction` | single tool — smallest end-to-end example |
+| `web::fetch` | [`../web/src/components/chat/web/`](../web/src/components/chat/web) | `isWebFunction` | single function — smallest end-to-end example |
 
 > Starting a brand-new family? Copy [`web/`](../web/src/components/chat/web) for the smallest complete example, or [`sandbox/`](../web/src/components/chat/sandbox) for the full feature set (terminal chrome, error views, previews).
 
@@ -28,7 +28,7 @@ This is the end-to-end authoring guide: architecture, the message contract, the 
 
 ## 1. The principle: opt in, or fall back to JSON
 
-Every tool invocation becomes a `FunctionCallMessage` (see [`../web/src/types/chat.ts`](../web/src/types/chat.ts)). The host component [`FunctionCallCard.tsx`](../web/src/components/function-call/FunctionCallCard.tsx) (FCM) always renders the same chrome:
+Every function call becomes a `FunctionCallMessage` (see [`../web/src/types/chat.ts`](../web/src/types/chat.ts)). The host component [`FunctionCallCard.tsx`](../web/src/components/function-call/FunctionCallCard.tsx) (FCM) always renders the same chrome:
 
 1. **Header** — status dot, `permission to run` / `running` / `ran`, the function id, and duration.
 2. **Body** — depends on lifecycle and whether a custom renderer returned a node.
@@ -40,7 +40,7 @@ The default body is two `ValuePane`s (request + response) with `JsonHighlight`. 
 
 ## 2. How it works today
 
-FCM is the host; each function family is a small plugin module that exports a `ToolView` object plus a `FunctionIdLabel`. FCM imports the four families directly and tries each in turn with the `??` (nullish-coalescing) operator — first non-null wins.
+FCM is the host; each function family is a small plugin module that exports a `FunctionView` object plus a `FunctionIdLabel`. FCM imports the four families directly and tries each in turn with the `??` (nullish-coalescing) operator — first non-null wins.
 
 ```mermaid
 flowchart TB
@@ -49,7 +49,7 @@ flowchart TB
   label["FunctionIdLabel branch"]
   preview["customPreview = chained tryRenderPreview()"]
   terminal["customTerminal = chained tryRender()"]
-  families["Sandbox / Engine / Directory / Web ToolView"]
+  families["Sandbox / Engine / Directory / Web FunctionView"]
   json["ValuePane JSON fallback"]
   tabs["Tabs: terminal + raw json"]
 
@@ -67,16 +67,16 @@ The dispatch as it was hand-chained (now the ordered `FIRST_PARTY_RENDERERS` lis
 
 ```tsx
 const customPreview =
-  SandboxToolView.tryRenderPreview(message) ??
-  EngineToolView.tryRenderPreview(message) ??
-  DirectoryToolView.tryRenderPreview(message) ??
-  WebToolView.tryRenderPreview(message)
+  SandboxFunctionView.tryRenderPreview(message) ??
+  EngineFunctionView.tryRenderPreview(message) ??
+  DirectoryFunctionView.tryRenderPreview(message) ??
+  WebFunctionView.tryRenderPreview(message)
 
 const customTerminal = !pending
-  ? (SandboxToolView.tryRender(message) ??
-    EngineToolView.tryRender(message) ??
-    DirectoryToolView.tryRender(message) ??
-    WebToolView.tryRender(message))
+  ? (SandboxFunctionView.tryRender(message) ??
+    EngineFunctionView.tryRender(message) ??
+    DirectoryFunctionView.tryRender(message) ??
+    WebFunctionView.tryRender(message))
   : null
 ```
 
@@ -109,7 +109,7 @@ The lifecycle flags drive what your renderer should return:
 | **Pending approval** | `pendingApproval: true` | Return your compact preview from `tryRenderPreview`; return `null` from `tryRender`. FCM keeps the approve/deny bar. |
 | **Running** | `running: true`, not pending | `tryRender` with the `running` flag — same shell as done, body shows a muted `executing…` shimmer. |
 | **Done** | neither flag | `tryRender` returns success UI; FCM wraps it in **terminal** (default) + **raw json** tabs when non-null. |
-| **Failed** | `output` carries an error | Detect and return error UI from `tryRender` **before** success parsing (see [error shapes](#43-structured-tool-errors-sandboxerrorwire)). |
+| **Failed** | `output` carries an error | Detect and return error UI from `tryRender` **before** success parsing (see [error shapes](#43-structured-function-errors-sandboxerrorwire)). |
 
 Wire shapes come straight from the harness/engine and are **not** normalized in the UI layer except inside your `parsers.ts`.
 
@@ -129,7 +129,7 @@ What the Rust/Python handler returns directly, e.g. sandbox `ExecResponse`:
 
 ### 4.2 Harness agent envelope
 
-The harness's `agent_call` dispatch wraps many tool results before relaying them to the agent. The console receives the same shape:
+The harness's `agent_call` dispatch wraps many function results before relaying them to the agent. The console receives the same shape:
 
 ```json
 {
@@ -147,7 +147,7 @@ import { unwrapEnvelope } from '@/components/chat/sandbox/parsers'
 const payload = unwrapEnvelope(message.output) // -> details, or the input unchanged
 ```
 
-### 4.3 Structured tool errors (`SandboxErrorWire`)
+### 4.3 Structured function errors (`SandboxErrorWire`)
 
 A flat, Stripe-style error object inside `details` (or raw output):
 
@@ -202,9 +202,9 @@ Mirror `sandbox/` (example family `myfeature/`):
 
 ```
 ../web/src/components/chat/myfeature/
-  index.tsx           # dispatcher: is<Family>Function, tryRender, tryRenderPreview, <Family>FunctionIdLabel, exported ToolView
+  index.tsx           # dispatcher: is<Family>Function, tryRender, tryRenderPreview, <Family>FunctionIdLabel, exported FunctionView
   parsers.ts          # Zod schemas + unwrapEnvelope re-export + safeParseRequest/Response + *_FUNCTION_IDS allowlist
-  SomeToolView.tsx    # one component per function_id (or grouped by response shape)
+  SomeFunctionView.tsx    # one component per function_id (or grouped by response shape)
   format.ts           # display helpers (bytes, paths, durations) — optional
   ErrorView.tsx       # domain errors — optional; most families reuse sandbox/ErrorView
   shared.tsx          # Chip / MetaRow / StatusPill — or import from sandbox/shared.tsx
@@ -218,7 +218,7 @@ The `web/` family is the smallest real instance of this layout — [`index.tsx`]
 
 ## 6. The dispatcher (`index.tsx`)
 
-Export a single `ToolView` object. Every family today exposes the same surface:
+Export a single `FunctionView` object. Every family today exposes the same surface:
 
 | Member | When called | Contract |
 |--------|-------------|----------|
@@ -252,7 +252,7 @@ function tryRender(message: FunctionCallMessage): React.ReactNode | null {
   }
 }
 
-export const WebToolView = {
+export const WebFunctionView = {
   isWebFunction,
   tryRender,
   tryRenderRunning: tryRender,
@@ -305,7 +305,7 @@ The `web` family re-exports `unwrapEnvelope` and the two `safeParse*` helpers fr
 
 ## 8. Views
 
-Each per-tool view accepts `{ input, output?, running? }` and returns `null` internally if parsing fails (the dispatcher already returned `null` for unknown ids, so this only guards malformed payloads).
+Each per-function view accepts `{ input, output?, running? }` and returns `null` internally if parsing fails (the dispatcher already returned `null` for unknown ids, so this only guards malformed payloads).
 
 - **Reuse design tokens** rather than raw colors: `border-rule`, `border-rule-2`, `bg-bg`, `bg-paper-2`, `text-ink`, `text-ink-faint`, `text-warn`, `font-mono`. They flip correctly across light/dark themes.
 - **Reuse shared chrome** from [`sandbox/shared.tsx`](../web/src/components/chat/sandbox/shared.tsx): `Chip`, `MetaRow`, `StatusPill`, `ActionLine`. And UI primitives from [`../web/src/components/ui/`](../web/src/components/ui) (`Badge`, `Button`, `Tabs`, `Cell`, `EmptyState`).
@@ -339,17 +339,17 @@ Add one entry to `FIRST_PARTY_RENDERERS` in [`renderer-registry.tsx`](../web/src
 ```tsx
 import {
   MyFeatureFunctionIdLabel,
-  MyFeatureToolView,
+  MyFeatureFunctionView,
 } from '@/components/chat/myfeature'
 
 export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
   // ...existing entries
   {
     id: 'first-party/myfeature',
-    isMatch: MyFeatureToolView.isMyFeatureFunction,
-    tryRender: MyFeatureToolView.tryRender, // settled call
-    tryRenderRunning: MyFeatureToolView.tryRenderRunning, // optional; tryRender is used when absent
-    tryRenderPreview: MyFeatureToolView.tryRenderPreview, // optional; shown while approval is pending
+    isMatch: MyFeatureFunctionView.isMyFeatureFunction,
+    tryRender: MyFeatureFunctionView.tryRender, // settled call
+    tryRenderRunning: MyFeatureFunctionView.tryRenderRunning, // optional; tryRender is used when absent
+    tryRenderPreview: MyFeatureFunctionView.tryRenderPreview, // optional; shown while approval is pending
     FunctionIdLabel: MyFeatureFunctionIdLabel, // header label
   },
 ]
@@ -377,7 +377,7 @@ import type { FunctionCallMessage } from '@/types/chat'
 
 const now = Date.now()
 
-/** Harness `{ content, details, terminate }` envelope — use for tools that go through agent_call. */
+/** Harness `{ content, details, terminate }` envelope — use for functions that go through agent_call. */
 export function wrapHarness(details: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(details, null, 2) }], details, terminate: true }
 }
@@ -570,9 +570,9 @@ pnpm storybook   # smoke: family gallery (toggle tabs) + your Playground scenari
 
 | File | Role |
 |------|------|
-| `<family>/index.tsx` | Dispatcher + `<Family>FunctionIdLabel` + exported `ToolView` |
+| `<family>/index.tsx` | Dispatcher + `<Family>FunctionIdLabel` + exported `FunctionView` |
 | `<family>/parsers.ts` | Zod schemas + envelope unwrap + allowlist |
-| `<family>/*View.tsx` | Per-tool UI |
+| `<family>/*View.tsx` | Per-function UI |
 | `<family>/__tests__/parsers.test.ts` | Unit tests |
 | `stories/fixtures/<family>-fixtures.ts` | Fixture data (required) |
 | [`components/chat/FunctionCallMessage.stories.tsx`](../web/src/components/chat/FunctionCallMessage.stories.tsx) | Registers the `FamilyGallery` story |

@@ -44,7 +44,7 @@ scenario through one global `allow: ["*"]` policy:
 - `reactive_automation`: orchestrates three parallel database writers,
   observer-driven aggregate reactions, and a single finalizer. The CI stack uses
   SQLite, so the scenario proves bounded `database::on-row-changed` discovery
-  and the `state::on-changed` barrier wake. The evaluator queries the resulting
+  and the `state::on-changed` barrier notification. The evaluator queries the resulting
   tables, verifies observer provenance from session metadata, and checks that
   all run-owned observers were removed.
 - `shell_coder_sandbox`: performs 12 required operations across worker setup,
@@ -54,16 +54,16 @@ scenario through one global `allow: ["*"]` policy:
   evaluator verifies every effect, exact stdout from both environments,
   operation ordering, shutdown, and scenario-owned cleanup. Recovered function
   errors reduce its quality score without overriding those validated effects.
-- `research_pipeline`: arms article and fan-in wakes before fetching a
+- `research_pipeline`: observes the article and fan-in keys before fetching a
   Wikipedia page, directly spawns two least-privilege analysts, and returns
   their barrier-gated research brief in the coordinator session.
 - `mechanical_reaction`: mirrors a state event through a zero-token call
-  binding, then wakes the original session from the mirrored state write.
-- `timer_wake`: parks the original session on a relative timer, verifies the
-  fired wake turn, and checks automatic binding retirement.
+  binding, then notifies the original session from the mirrored state write.
+- `timer_observer`: parks the original session on a relative timer, verifies the
+  turn its notification starts, and checks automatic binding retirement.
 - `receiving_operation`: runs three least-privilege database couriers, keeps a
   live ledger without model turns, and verifies a single database completion
-  wake with no polling, surviving observers or database triggers.
+  notification with no polling, surviving observers or database triggers.
 
 List the code-defined ids used by CI:
 

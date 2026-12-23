@@ -231,6 +231,64 @@ async fn a_changed_command_with_the_earlier_messages_says_so() {
     );
 }
 
+/// An agent that can load a session, after its first turn in the chat's folder.
+async fn loads_after_one_turn() -> Started {
+    let can_load = caps(json!({"loadSession": true}));
+    let script = json!({"answers": can_load, "prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    run_turn(&s, "t1").await;
+    s
+}
+
+#[tokio::test]
+async fn a_chat_that_moved_to_another_folder_starts_a_new_session_there() {
+    let s = loads_after_one_turn().await;
+    let other = tempfile::tempdir().unwrap();
+    s.host
+        .answer(RENDER, json!({"text": "EARLIER", "omitted": null}));
+    let moved = json!({"cwd": other.path()});
+    s.turn("s1", "t2", moved).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    // A load in another folder leaves the session where it was, or is refused.
+    assert_eq!(count(&s, "session/load"), 0);
+    let opened = logged(&s, "session/new");
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1]["cwd"], json!(other.path()));
+    assert_eq!(
+        notice_text(&s),
+        "This chat's folder changed, so Fake starts a new agent session there, which gets the earlier messages as text."
+    );
+    assert_eq!(
+        logged(&s, "session/prompt")[1]["prompt"][0]["text"],
+        "EARLIER"
+    );
+}
+
+#[tokio::test]
+async fn a_moved_chat_whose_turn_never_prompts_says_nothing_was_handed_over() {
+    let s = loads_after_one_turn().await;
+    let other = tempfile::tempdir().unwrap();
+    let moved = json!({"cwd": other.path(), "model": "nope"});
+    s.turn("s1", "t2", moved).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(
+        notice_text(&s),
+        "This chat's folder changed, so Fake starts a new agent session there, which does not remember the earlier messages."
+    );
+}
+
+#[tokio::test]
+async fn the_same_folder_spelled_another_way_keeps_the_session() {
+    let s = loads_after_one_turn().await;
+    // Not equal as a path, the same folder once resolved.
+    std::fs::create_dir(s.folder.path().join("sub")).unwrap();
+    let spelled = format!("{}/sub/..", s.folder.path().display());
+    s.turn("s1", "t2", json!({"cwd": spelled})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(count(&s, "session/load"), 1);
+    assert_eq!(count(&s, "session/new"), 1);
+}
+
 #[tokio::test]
 async fn an_exit_before_the_prompt_keeps_todays_wording() {
     let slash = json!({"message": {"role": "user", "timestamp": 0, "content": [{"type": "text", "text": "/review"}]}});

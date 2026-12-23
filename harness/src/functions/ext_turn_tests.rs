@@ -50,6 +50,9 @@ pub(crate) struct Data {
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `provider::openai-codex::accounts::list` answers: unset, it is
+    /// not registered; `"down"`, it fails.
+    pub(crate) codex_owner: Value,
     /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
     /// `"error"`, an error; `"hang"`, no answer at all.
     pub(crate) steer: Value,
@@ -148,6 +151,12 @@ impl Data {
                     .map(|(_, v)| v)
                     .collect::<Vec<_>>()
             )),
+            "state::list_keys" => Ok(json!({ "keys": self
+                .state
+                .keys()
+                .filter(|(s, _)| s == scope)
+                .map(|(_, key)| key)
+                .collect::<Vec<_>>() })),
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())
             }
@@ -261,10 +270,18 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
-            crate::events::ON_ASK_SETTLED_FN => Ok(json!({})),
+            crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
+            "provider::openai-codex::accounts::describe" if self.codex_owner.is_null() => {
+                Err("function_not_found".into())
+            }
+            "provider::openai-codex::accounts::describe" => Ok(codex_owner_describe()),
+            "provider::openai-codex::accounts::list" if self.codex_owner == "down" => {
+                Err("the owner timed out".into())
+            }
+            "provider::openai-codex::accounts::list" => Ok(self.codex_owner.clone()),
             f if f.ends_with("::harness::steer") && self.steer == "hang" => Err(NO_REPLY.into()),
             f if f.ends_with("::harness::steer") && self.steer == "error" => {
                 Err("steer crashed".into())
@@ -356,9 +373,10 @@ impl Stack {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
-                    // An observed, engine-dispatched settle event, so its
-                    // calls reach this mock.
-                    let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    // Observed, engine-dispatched events, so their calls
+                    // reach this mock.
+                    let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
+                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
@@ -597,6 +615,102 @@ async fn a_repeated_idempotency_key_answers_the_first_response() {
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
 }
 
+// Prevents: a message its agent runs twice, when the harness died after it
+// started the turn and before it noted the send's key, and the client, which
+// heard nothing, sent it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_repeated_after_a_crash_is_known_from_its_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let send = |key: &'static str| {
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": key, "idempotency_key": key })),
+        )
+    };
+    let forget_key = || {
+        let key = (crate::state::IDEM_SCOPE.to_string(), "k1".to_string());
+        stack.data.lock().unwrap().state.remove(&key).unwrap();
+    };
+    let turns = || stack.calls("acp-fake::harness::turn").len();
+
+    // While that turn runs, once it ended, and after another one took over.
+    let first = send("k1").await.unwrap();
+    forget_key();
+    let while_it_runs = send("k1").await.unwrap();
+    complete_turn(&stack, &first.turn_id).await;
+    let once_it_ended = send("k1").await.unwrap();
+    let next = send("k2").await.unwrap();
+    complete_turn(&stack, &next.turn_id).await;
+    let after_another = send("k1").await.unwrap();
+    for again in [while_it_runs, once_it_ended, after_another] {
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(again.turn_id, first.turn_id);
+        assert_eq!((again.queued, again.merged), (None, None));
+    }
+    assert_eq!(turns(), 2);
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a message that never gets an answer, when a send repeated after a
+// crash passes for one its agent has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_send_its_agent_never_answered_is_new() {
+    for ended in ["stopping", "stopped", "cancelled", "undelivered"] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().fail_turn = ended == "undelivered";
+        let send = || {
+            handle(
+                &stack.deps,
+                request(json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k1" })),
+            )
+        };
+        let first = send().await.unwrap();
+        match ended {
+            // Its agent is told, and has not ended yet.
+            "stopping" => {
+                stop_with_deadline(&stack.deps, &stop_req(None), 60_000)
+                    .await
+                    .unwrap();
+                assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+            }
+            "stopped" => {
+                stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(stack.record("s1").await.status, TurnStatus::Cancelled);
+            }
+            // The person stopped the agent itself, not through the harness.
+            "cancelled" => {
+                let ack = report(
+                    &stack.deps,
+                    report_req(json!({ "session_id": "s1", "turn_id": first.turn_id,
+                                       "kind": "completed", "status": "cancelled" })),
+                );
+                assert!(ack.await.unwrap().ok);
+                assert!(!stack.record("s1").await.stopping);
+            }
+            _ => {
+                assert!(stack.record("s1").await.undelivered_entry_id.is_some());
+                stack.data.lock().unwrap().fail_turn = false;
+            }
+        }
+        let key = (crate::state::IDEM_SCOPE.to_string(), "k1".to_string());
+        stack.data.lock().unwrap().state.remove(&key).unwrap();
+
+        let again = send().await.unwrap();
+        assert_eq!(again.deduplicated, None, "{ended}");
+        if ended == "stopping" {
+            assert_eq!(again.queued, Some(true));
+            continue;
+        }
+        assert_ne!(again.turn_id, first.turn_id, "{ended}");
+        assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    }
+}
+
 // Prevents: a second writer in the transcript while the agent writes its
 // turn, and a queued message that runs on the previous send's model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -802,6 +916,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         name: "Fake".into(),
         worker: "fake".into(),
         accounts: false,
+        account_family: None,
         retry: false,
         compact: false,
         steer: false,
@@ -867,6 +982,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -1000,6 +1116,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -1528,7 +1645,7 @@ async fn status_answers_from_the_record() {
         (1200, 200000, 198800)
     );
     assert_eq!(verbose.pending_function_calls, Some(vec![]));
-    assert!(verbose.children.is_empty() && !verbose.expects_wake);
+    assert!(verbose.children.is_empty() && !verbose.observing);
     let lean = status(
         &stack.deps,
         &StatusRequest {
@@ -1824,6 +1941,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -2275,6 +2393,13 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
 async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     let open = |turn: &str| ask_open_req(turn, json!({}));
     let settled = |stack: &Stack| stack.calls(crate::events::ON_ASK_SETTLED_FN);
+    // The open questions the turn's end announces: the ones left after the
+    // withdrawal.
+    let announced = |stack: &Stack| {
+        let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        ends[0]["open_asks"].clone()
+    };
 
     // The worker is gone for 30 s. An earlier turn's card is not this
     // end's to withdraw.
@@ -2315,6 +2440,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         settled(&stack)[0]["withdraw"],
         json!({"reason": "hook_gone"})
     );
+    assert_eq!(announced(&stack), 1);
     drop(stack);
 
     // The Stop deadline passes without a report.
@@ -2339,6 +2465,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
             .and_then(|w| w.reason),
         Some(crate::ask_store::WithdrawReason::TurnStopped)
     );
+    assert_eq!(announced(&stack), 0);
     drop(stack);
 
     // The worker reports the end: it withdraws its own card.
@@ -2357,6 +2484,34 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Open
     );
     assert!(settled(&stack).is_empty());
+    assert_eq!(announced(&stack), 1);
+}
+
+// Prevents: a turn that ended on a question announced with none open (the
+// board moves its card on, a runner takes the turn as the end) because the
+// count could not be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_whose_open_questions_cannot_be_counted_announces_one() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    ask_open(&stack.deps, ask_open_req(&turn, json!({})))
+        .await
+        .unwrap();
+
+    stack.data.lock().unwrap().fail_ask_list = true;
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+
+    // The turn still ends: nothing would end it again.
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["open_asks"], 1);
 }
 
 // Prevents: an ended turn's card left open and answerable because a page of
@@ -2401,10 +2556,10 @@ fn direct_observe_req(value: Value) -> crate::functions::observe::DirectObserveR
     serde_json::from_value(value).unwrap()
 }
 
-// Prevents: an agent another harness runs that can never leave a wake for its
+// Prevents: an agent another harness runs that can never leave an observer for its
 // own conversation (it reaches iii only through the CLI, outside any turn).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_wake_for_a_foreign_session_starts_a_turn_in_its_worker() {
+async fn a_direct_observer_for_a_foreign_session_starts_a_turn_in_its_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let observed = crate::functions::observe::direct_observe(
@@ -2450,19 +2605,19 @@ async fn a_direct_wake_for_a_foreign_session_starts_a_turn_in_its_worker() {
         "{}",
         turns[0]["message"]
     );
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
-        .expect("the wake is in the transcript");
-    assert_eq!(wake["origin"]["notification"], true);
+        .expect("the notification is in the transcript");
+    assert_eq!(notification["origin"]["notification"], true);
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
-// Prevents: a wake that lands mid-turn and never runs, or runs as if a person
+// Prevents: a notification that lands mid-turn and never runs, or runs as if a person
 // typed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wake_during_a_foreign_turn_runs_after_it_as_a_notification() {
+async fn an_observer_notification_during_a_foreign_turn_runs_after_it() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "first").await;
@@ -2490,12 +2645,12 @@ async fn a_wake_during_a_foreign_turn_runs_after_it_as_a_notification() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["user_entry_id"], "e_fire_1");
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == "e_fire_1")
         .unwrap();
-    assert_eq!(wake["origin"], origin);
+    assert_eq!(notification["origin"], origin);
 }
 
 // Prevents: a direct observe that names no session, or one that does not exist.
@@ -2521,10 +2676,10 @@ async fn a_direct_observe_names_an_existing_session() {
     assert!(err.contains("session `s-none` does not exist"), "{err}");
 }
 
-// Prevents: a wake on an iii session that never ran a turn, which could only
+// Prevents: an observer that notifies an iii session that never ran a turn, which could only
 // fail at delivery (no model to run it on).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_wake_for_an_iii_session_without_a_turn_is_refused() {
+async fn a_direct_observer_for_an_iii_session_without_a_turn_is_refused() {
     let stack = Stack::new().await;
     let err = crate::functions::observe::direct_observe(
         &stack.deps,
@@ -2688,7 +2843,7 @@ async fn a_repeat_of_a_notice_a_failed_drain_left_queued_runs_one_turn() {
     );
 }
 
-// Prevents: a wake lost while the owning worker restarts under a running
+// Prevents: a notification lost while the owning worker restarts under a running
 // turn; the queue needs no route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_queues_while_the_running_turns_worker_is_gone() {
@@ -2723,10 +2878,10 @@ async fn a_direct_post_turn_observe_on_a_foreign_session_is_refused() {
 }
 
 // Prevents: an agent another harness runs that spawns an iii sub-agent naming
-// its own session as the parent and is never woken when the child ends. The
-// report a direct spawn arms (no parent turn) reaches it through its worker.
+// its own session as the parent and is never notified when the child ends. The
+// report a direct spawn creates (no parent turn) reaches it through its worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
+async fn a_direct_spawns_child_report_notifies_a_foreign_parent_once() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let link = crate::types::turn::ParentLink {
@@ -2734,11 +2889,11 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    let armed = crate::child_report::arm(&stack.deps, &link, None, "c1", "Reader")
+    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
         .await
         .unwrap();
     assert_eq!(
-        armed.report(),
+        added.report(),
         crate::child_report::Report::On(crate::child_report::Mode::All)
     );
     let mut child = crate::types::turn::tests::record();
@@ -2766,19 +2921,19 @@ async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["session_id"], "s1");
-    let wake = stack
+    let notification = stack
         .appended("s1")
         .into_iter()
         .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
         .expect("the report is in the transcript");
-    let text = wake["message"]["content"][0]["text"]
+    let text = notification["message"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default();
     assert!(
         text.starts_with("[notification] child Reader finished: session c1"),
         "{text}"
     );
-    assert_eq!(wake["origin"]["notification"], true);
+    assert_eq!(notification["origin"]["notification"], true);
 }
 
 fn handoff_path() -> Vec<Value> {
@@ -2941,6 +3096,366 @@ async fn a_conversation_that_names_no_account_follows_the_global_one() {
             json!({"id":"main","source":"global"})
         );
     }
+}
+
+// ── Codex accounts in a foreign harness (harness-hub W8) ──
+
+/// A harness that declares `account_family: "codex"`, as acp-client's
+/// built-in Codex does, running session `s1`; the Codex owner answers
+/// `owner` (see [`Data::codex_owner`]).
+async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
+    let mut registry = vec!["acp-codex::harness::describe", "acp-codex::harness::turn"];
+    if !owner.is_null() {
+        registry.push("provider::openai-codex::accounts::describe");
+        registry.push("provider::openai-codex::accounts::list");
+    }
+    let stack = Stack::new().await.with_registry(&registry).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert(
+            "acp-codex".into(),
+            json!({"id":"acp-codex","name":"Codex","worker":"acp-client","state":"ready",
+                "account_family":"codex","capabilities":{"stop":true}}),
+        );
+        data.harness = json!("acp-codex");
+        data.metadata = metadata;
+        data.codex_owner = owner;
+        data.tmux = tmux_accounts();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    (stack, dir)
+}
+
+fn codex_owner_describe() -> Value {
+    json!({"contract":1,"owner":true,"can_own":true,"families":[{"id":"codex","name":"Codex",
+        "multi":true,"sign_in":["device_code"],
+        "can":{"add":true,"set_default":true,"update":true,"remove":true,"sign_out":false,
+            "rules":false,"usage":true,"pin":["conversation","project","window"]},
+        "runs":["openai-codex","acp-codex"]}]})
+}
+
+/// The Codex owner's list: Personal (built in) and Studio, `default` the
+/// default account.
+fn codex_accounts(default: Value) -> Value {
+    let account = |id: &str, name: &str| {
+        json!({"id":id,"name":name,"color":"blue","builtin":id == "default","state":"ok",
+            "usage":null,"used_by":{"conversations":0,"windows":0}})
+    };
+    json!({"contract":1,"harnesses":[{"id":"codex","name":"Codex","owner":"provider-openai-codex",
+        "state":"ready","runs":["openai-codex","acp-codex"],"multi":true,"sign_in":["device_code"],
+        "can":{"add":true,"set_default":true,"update":true,"remove":true,"sign_out":false,
+            "rules":false,"usage":true,"pin":["conversation","project","window"]},
+        "default":default,"revision":3,
+        "accounts":[account("default","Personal"),account("studio","Studio")],"sign_ins":[]}]})
+}
+
+/// A project pinned to Codex's `account`; its id.
+async fn codex_project(stack: &Stack, account: &str) -> String {
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    let projects = &stack.deps.projects;
+    let new = crate::projects::NewProject {
+        name: "acme-web".into(),
+        color: "teal".into(),
+        folders: vec!["/home/dev/acme-web".into()],
+        account: None,
+        autocompact: None,
+        skip_permissions: None,
+    };
+    let id = projects.create(&path, new, None).await.unwrap().project.id;
+    let pin = json!({"mode":"pinned","account_id":account});
+    let patch = crate::projects::ProjectPatch {
+        accounts: Some(BTreeMap::from([("codex".to_string(), pin)])),
+        ..Default::default()
+    };
+    projects.update(&path, &id, patch, None).await.unwrap();
+    id
+}
+
+async fn codex_turn(stack: &Stack) -> Vec<Value> {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    stack.calls("acp-codex::harness::turn")
+}
+
+// Prevents: a Codex conversation that runs on the default account while it,
+// or its project, names another one (harness-hub W8), or one that asks tmux
+// (Claude Code's accounts) for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_runs_on_its_conversation_s_project_s_or_the_default_account() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    let project = codex_project(&stack, "studio").await;
+    let cases = [
+        (
+            json!({"accounts":{"codex":"studio"}}),
+            "studio",
+            "session",
+            "Studio",
+        ),
+        (
+            json!({"project_id": project}),
+            "studio",
+            "project",
+            "Studio",
+        ),
+        (
+            json!({"project_id": project, "accounts":{"codex":"global"}}),
+            "default",
+            "global",
+            "Personal",
+        ),
+        // Claude Code's choice is another family's.
+        (
+            json!({"claude_account":"studio"}),
+            "default",
+            "global",
+            "Personal",
+        ),
+        (json!({}), "default", "global", "Personal"),
+    ];
+    for (metadata, id, source, name) in cases {
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        stack.data.lock().unwrap().calls.clear();
+        let turns = codex_turn(&stack).await;
+        assert_eq!(turns.len(), 1, "{metadata}");
+        let expected = json!({"id":id,"source":source,"family":"codex","name":name});
+        assert_eq!(turns[0]["account"], expected, "{metadata}");
+        let record = stack.record("s1").await;
+        assert_eq!(record.account_family.as_deref(), Some("codex"));
+        assert_eq!(record.account.as_ref().map(|a| a.id.as_str()), Some(id));
+        assert_eq!(verbose_status(&stack).await["account"], expected);
+        assert!(stack.calls("tmux::accounts::list").is_empty());
+        // The turn ends, so the next one starts.
+        let turn_id = record.turn_id.clone();
+        report(
+            &stack.deps,
+            report_req(json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" })),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+// Prevents: a Codex turn pinned to an account that is gone (or that can't be
+// read) running on another account (D308), or the old Claude Code words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_pinned_to_an_account_that_is_gone_fails_in_words() {
+    let (stack, _dir) = codex_harness(
+        json!({"accounts":{"codex":"client"}}),
+        codex_accounts(json!("default")),
+    )
+    .await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    let failure = record.failure.as_ref().unwrap();
+    assert_eq!(failure.code, "harness.unknown_account");
+    assert!(!failure.retryable);
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("the failure row");
+    assert_eq!(
+        row["custom"]["data"]["summary"],
+        "The Codex account client no longer exists."
+    );
+
+    let (stack, _dir) = codex_harness(json!({"accounts":{"codex":"studio"}}), json!("down")).await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let record = stack.record("s1").await;
+    let failure = record.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+    assert!(failure.retryable);
+    assert_eq!(
+        stack.calls("provider::openai-codex::accounts::list").len(),
+        2,
+        "asked once more"
+    );
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("the failure row");
+    assert_eq!(
+        row["custom"]["data"]["summary"],
+        "The Codex account for this turn could not be decided."
+    );
+}
+
+// Prevents: a Codex turn failed where no worker holds the Codex accounts
+// (today's behaviour: the agent's own sign-in), or a pinned one that runs
+// there anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_codex_owner_only_a_pinned_codex_turn_fails() {
+    let (stack, _dir) = codex_harness(json!({}), Value::Null).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+    assert!(stack.record("s1").await.account.is_none());
+
+    let (stack, _dir) = codex_harness(json!({"accounts":{"codex":"studio"}}), Value::Null).await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+
+    // A default the owner can't name yet: no account, as before.
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(Value::Null)).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+}
+
+// Prevents: a Codex turn that runs on Codex's own sign-in while the
+// conversation reads the default account's name (harness-hub W8, D479): the
+// owner left after it listed Studio as the default. One whose last default
+// was the built-in account, or that was never heard, runs as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_whose_owner_left_runs_on_the_built_in_account_and_says_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+
+    // The owner goes (a restart, say): no worker holds the family now.
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    let why = "Codex's accounts didn't answer; this ran on the built-in sign-in.";
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(turns[0]["account"], expected);
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let record = stack.record("s1").await;
+    assert_eq!(
+        record.account.as_ref().map(|a| a.id.as_str()),
+        Some("default")
+    );
+    assert!(record.failure.is_none());
+
+    // A pin is never kept on the built-in account instead.
+    let turn_id = record.turn_id.clone();
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    stack.data.lock().unwrap().metadata = json!({"accounts":{"codex":"studio"}});
+    stack.data.lock().unwrap().calls.clear();
+    assert!(codex_turn(&stack).await.is_empty());
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+
+    // Its last default was the built-in account: as before, no account.
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+}
+
+// Prevents: a turn its worker ran on Codex's own sign-in (an owner too old
+// to name Studio's folder) kept as Studio's in the record and the status
+// (CodeRabbit on #2495, D479).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_its_worker_ran_on_the_built_in_account_is_recorded_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let why = "The worker that holds the Codex accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in.";
+    let ran = json!({"id": "default", "why": why});
+    let progress =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "progress", "account": ran });
+    report(&stack.deps, report_req(progress)).await.unwrap();
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": ran });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        serde_json::to_value(record.account.unwrap().public()).unwrap(),
+        expected
+    );
+
+    // A worker that ran it on the turn's own account changes nothing.
+    stack.data.lock().unwrap().calls.clear();
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let same = json!({"id": "studio"});
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": same });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let account = stack.record("s1").await.account.unwrap();
+    assert_eq!(
+        (account.id.as_str(), account.source),
+        ("studio", crate::accounts::AccountSource::Global)
+    );
+}
+
+// Prevents: a Codex turn decided from a listing its owner couldn't read
+// (`unavailable`, no default, no accounts): an unpinned one ran on Codex's
+// own sign-in, a pinned one failed for good as unknown (CodeRabbit on #2495).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_owner_that_can_t_read_its_accounts_fails_the_turn_for_now() {
+    let mut unreadable = codex_accounts(Value::Null);
+    let family = &mut unreadable["harnesses"][0];
+    family["state"] = json!("unavailable");
+    family["detail"] = json!("The accounts file can't be read.");
+    family["error"] = json!({"code":"failed","message":"The accounts file can't be read."});
+    family["accounts"] = json!([]);
+    for metadata in [json!({}), json!({"accounts":{"codex":"studio"}})] {
+        let (stack, _dir) = codex_harness(metadata.clone(), unreadable.clone()).await;
+        assert!(codex_turn(&stack).await.is_empty(), "{metadata}");
+        let record = stack.record("s1").await;
+        let failure = record.failure.unwrap();
+        assert_eq!(failure.code, "harness.accounts_unavailable", "{metadata}");
+        assert!(failure.retryable, "{metadata}");
+        // Nothing remembered from it: no fallback reads its missing default.
+        assert!(stack.deps.accounts_facade.last_listed("codex").is_none());
+    }
+}
+
+// Prevents: a harness that declares neither `accounts` nor a family handed
+// one, or the Codex owner asked for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_of_no_family_never_asks_the_codex_owner() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.codex_owner = codex_accounts(json!("default"));
+        data.metadata = json!({"accounts":{"codex":"studio"}});
+    }
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        stack
+            .calls("provider::openai-codex::accounts::list")
+            .is_empty()
+    );
+    let turn = &stack.calls("acp-fake::harness::turn")[0];
+    assert!(turn.get("account").is_none(), "{turn}");
 }
 
 // Prevents: a turn failed, or handed a made-up account, where no tmux runs
@@ -3183,6 +3698,61 @@ async fn a_retry_hands_over_the_message_a_refused_turn_never_delivered() {
     assert!(turns[1].get("message").is_none());
 }
 
+// Prevents: an account's folder deleted under a turn of the Claude Code
+// harness, which has no record among iii's own turns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_turn_keeps_its_account_s_folder() {
+    use crate::accounts_facade::conversations::{Taken, reserve};
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    let taken = reserve(&stack.deps, "work").await.unwrap_err();
+    assert!(matches!(taken, Taken::Running(1)), "{taken:?}");
+    drop(reserve(&stack.deps, "main").await.unwrap());
+    let turn_id = stack.record("s1").await.turn_id;
+    fail_by_usage_limit(&stack, &turn_id).await;
+    drop(reserve(&stack.deps, "work").await.unwrap());
+}
+
+// Prevents: a turn that starts Claude Code in a folder that is going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_on_an_account_being_removed_is_refused_as_retryable() {
+    let stack = claude_harness(json!({"claude_account":"work"}), tmux_accounts()).await;
+    let removing = crate::accounts_facade::conversations::reserve(&stack.deps, "work")
+        .await
+        .unwrap();
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    let failure = record.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+    assert!(failure.retryable);
+
+    drop(removing);
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+}
+
 // Prevents: a queued message lost when the conversation's metadata cannot be
 // read as its turn starts: it has left the queue, so its turn must fail with
 // it kept for a retry rather than error out with no record.
@@ -3191,7 +3761,8 @@ async fn a_metadata_read_that_fails_refuses_the_turn_as_retryable() {
     let stack = claude_harness(json!({}), tmux_accounts()).await;
     stack.data.lock().unwrap().fail_session_get = true;
 
-    let resolved = crate::accounts::resolve_foreign(&stack.deps, "s1").await;
+    let resolved =
+        crate::accounts::resolve_foreign(&stack.deps, "s1", crate::accounts::PROVIDER).await;
 
     let crate::accounts::Resolved::Unavailable(detail) = resolved else {
         panic!("{resolved:?}");
@@ -3617,7 +4188,7 @@ async fn a_redelivery_refused_again_keeps_the_new_message_queued() {
     assert_eq!(turns[1]["user_entry_id"], waiting[0].as_str());
 }
 
-// Prevents: an observer's wake after a held refusal that runs before the
+// Prevents: an observer's notification after a held refusal that runs before the
 // refused message and leaves it without a turn record to retry from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_after_a_held_refusal_waits_behind_its_redelivery() {

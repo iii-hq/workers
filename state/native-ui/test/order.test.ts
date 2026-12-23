@@ -462,6 +462,44 @@ describe('what it costs the store', () => {
     expect(store.asked()).toHaveLength(asked + 1)
   })
 
+  const REACHED = [
+    ['key', { page: 'key', params: { scope: 's', key: 'k10199' } }],
+    ['scope', { page: 'scope', params: { scope: 's' } }],
+  ] as const
+  it.each(REACHED)('a key that changes during each check is still live: the page of the %s', async (page, where) => {
+    const fake = busy()
+    fake.ordered = false
+    const { host } = await start({ fake, ...where } as Parameters<typeof start>[0])
+    let n = 0
+    // In doubt once, so that a list checks it too.
+    fake.change('s', 'k10199', { n: ++n, status: 'a' }, null)
+    await fake.write('s', 'k10199', { n: ++n, status: 'a' })
+    await host.tick(1500)
+    const from = fake.reads().length
+    const store = slow(host, fake, 3000)
+    for (let t = 0; t < 100_000; t += 100) {
+      if (t % 2000 === 0) await fake.write('s', 'k10199', { n: ++n, status: 'a' })
+      await host.tick(100)
+      await store.answer()
+      expect(subtitle(host) ?? '').not.toContain('not live')
+    }
+    const reads = fake.reads().length - from
+    expect(reads).toBeGreaterThan(1)
+    expect(reads).toBeLessThanOrEqual(5)
+    // Once they stop the store has the last word, also of a change never heard, and is asked no more.
+    fake.put('s', { k10199: { n: 7777, status: 'a' } })
+    for (let t = 0; t < 40_000; t += 100) {
+      await host.tick(100)
+      await store.answer()
+    }
+    const last = fake.reads().length
+    expect(last - from - reads).toBeLessThanOrEqual(2)
+    const held = page === 'key' ? host.prop('value', 'value') : (host.items('table') as Any[])[0]
+    expect(JSON.stringify(held)).toMatch(/7,?777/)
+    await host.tick(60_000)
+    expect(fake.reads()).toHaveLength(last)
+  })
+
   it('a key is read by its name alone, and its neighbours once', async () => {
     const { host, fake } = await open()
     const reads = fake.calls('entries')

@@ -1206,12 +1206,12 @@ async fn the_events_say_ids_times_and_states_and_nothing_else() {
     };
     let called = create(&keeper, named.clone()).await;
     let agent = json!({ "agent": { "prompt": secret, "session_id": secret, "model": secret } });
-    let woken = Wanted {
+    let agent_run = Wanted {
         target: Some(serde_json::from_value(agent).unwrap()),
         ..named
     };
-    let woken = create(&keeper, woken).await;
-    for id in [&called, &woken] {
+    let agent_run = create(&keeper, agent_run).await;
+    for id in [&called, &agent_run] {
         keeper.run_now(id, None).await.unwrap();
         until("it failed", || log(&keeper, id).totals.failed == 1).await;
         assert!(log(&keeper, id).latest.as_ref().unwrap().error.is_some());

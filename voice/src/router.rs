@@ -168,26 +168,53 @@ pub async fn transcribe_within(
     ))
 }
 
+/// What a caller may ask of one `router::speak` call beyond the text; empty
+/// fields fall back to the `tts.router` configuration or the provider.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SpeakOptions<'a> {
+    /// Voice id or name as the provider knows it.
+    pub voice: Option<&'a str>,
+    /// BCP-47 language hint for multilingual voices.
+    pub language: Option<&'a str>,
+    /// Speaking-rate multiplier; 1.0 is the voice's own pace.
+    pub speed: Option<f64>,
+}
+
+/// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
+/// hints stay off the wire, so a provider that ignores them sees the same
+/// request as before.
+fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Value {
+    let voice = opts
+        .voice
+        .and_then(non_empty)
+        .or_else(|| non_empty(&cfg.tts.router.voice));
+    let mut payload = json!({
+        "model": non_empty(&cfg.tts.router.model),
+        "text": text,
+        "voice": voice,
+        "format": non_empty(&cfg.tts.router.format).unwrap_or("mp3"),
+    });
+    if let Some(language) = opts.language.and_then(non_empty) {
+        payload["language"] = json!(language);
+    }
+    if let Some(speed) = opts.speed {
+        payload["speed"] = json!(speed);
+    }
+    payload
+}
+
 /// Speak `text` through `router::speak`. Returns the audio bytes, their
 /// MIME type and the `provider::model` that produced them.
 pub async fn speak(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     text: &str,
-    voice: Option<&str>,
+    opts: SpeakOptions<'_>,
 ) -> Result<(Vec<u8>, String, String), String> {
-    let voice = voice
-        .and_then(non_empty)
-        .or_else(|| non_empty(&cfg.tts.router.voice));
     let reply = call(
         iii,
         "router::speak",
-        json!({
-            "model": non_empty(&cfg.tts.router.model),
-            "text": text,
-            "voice": voice,
-            "format": non_empty(&cfg.tts.router.format).unwrap_or("mp3"),
-        }),
+        speak_payload(cfg, text, opts),
         SPEAK_TIMEOUT_MS,
     )
     .await?;
@@ -231,5 +258,53 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
         )),
         Ok(_) => None,
         Err(e) => Some(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speak_sends_language_and_speed_when_asked() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.router.model = "elevenlabs::eleven_v3".into();
+        let payload = speak_payload(
+            &cfg,
+            "Hallo",
+            SpeakOptions {
+                voice: Some("v1"),
+                language: Some(" de "),
+                speed: Some(1.25),
+            },
+        );
+        assert_eq!(
+            payload,
+            json!({
+                "model": "elevenlabs::eleven_v3",
+                "text": "Hallo",
+                "voice": "v1",
+                "format": "mp3",
+                "language": "de",
+                "speed": 1.25,
+            })
+        );
+    }
+
+    #[test]
+    fn speak_leaves_absent_hints_off_the_wire() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.router.voice = "configured".into();
+        let payload = speak_payload(
+            &cfg,
+            "Hi",
+            SpeakOptions {
+                language: Some("  "),
+                ..SpeakOptions::default()
+            },
+        );
+        assert_eq!(payload["voice"], "configured");
+        assert!(payload.get("language").is_none());
+        assert!(payload.get("speed").is_none());
     }
 }

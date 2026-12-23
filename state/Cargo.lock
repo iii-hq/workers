@@ -774,6 +774,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-function-titles"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "iii-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "iii-helpers"
 version = "0.28.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -847,12 +858,13 @@ dependencies = [
 
 [[package]]
 name = "iii-state"
-version = "0.23.6"
+version = "0.24.2"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
  "iii-console-ui",
+ "iii-function-titles",
  "iii-helpers",
  "iii-native-ui",
  "iii-sdk",

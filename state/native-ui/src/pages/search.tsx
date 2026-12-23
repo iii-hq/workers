@@ -195,7 +195,8 @@ export function SearchPage() {
       const had = names().find((one) => one.scope === scope)?.keys.length
       leaveOut({ name: scope, keys: sizes.get(scope) ?? had ?? 0 })
     }
-    if (moved.has(scope)) patchSoon()
+    // It, or one that waited for its place.
+    if (moved.size) patchSoon()
   }
   /** Puts what was heard in the names; a scope that is new since they were read is read. */
   const patch = () => {
@@ -207,6 +208,8 @@ export function SearchPage() {
     }
     const had = new Map(names().map(({ scope, keys }) => [scope, keys]))
     const left = new Set(skipped().map(({ name }) => name))
+    // The ones on their way have their places too.
+    let free = MAX_SCOPES - new Set([...had.keys(), ...coming]).size
     const again: string[] = []
     const over: Scope[] = []
     batch(() => {
@@ -214,11 +217,15 @@ export function SearchPage() {
         if (coming.has(scope)) continue
         const was = had.get(scope)
         const enough = was && changes && !left.has(scope)
-        const asks = !enough && (was || (!left.has(scope) && had.size < MAX_SCOPES))
+        // The last places are of ones on their way, or asked for just now, which may not come: it waits for them.
+        if (!was && !left.has(scope) && free <= 0 && (coming.size || again.length) && had.size < MAX_SCOPES) continue
+        const asks = !enough && (was || (!left.has(scope) && free > 0))
         if (asks && now < rested) {
           patchSoon()
           continue
         }
+        // Its place is taken once it is on its way: one that waits to rest keeps none.
+        if (asks && !was) free--
         moved.delete(scope)
         if (!enough) unplaced.delete(scope)
         if (enough) {

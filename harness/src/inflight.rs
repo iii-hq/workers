@@ -15,8 +15,10 @@
 //! every turn awaiting one that has not moved for [`ORPHAN_REDRIVE_AFTER_MS`] and
 //! is not executing here. Re-enqueueing is safe because steps are
 //! at-least-once: the queue is FIFO per `session_id` and `generate_step` acks
-//! any delivery whose `(turn_id, step)` is no longer current, so a duplicate
-//! of a step that was only delayed is dropped.
+//! any delivery of another turn or of an older step, so a duplicate of a step
+//! that was only delayed is dropped. A delivery ahead of the record (the state
+//! worker lost the write that advanced to it) runs the record's step, which
+//! replays its stored reply when that reply's calls already ran.
 //!
 //! What runs a pass — never a clock ([`run`]):
 //!
@@ -35,6 +37,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+use crate::accounts_facade::conversations;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -137,6 +140,9 @@ pub async fn read_all_turns(deps: &Deps) -> Result<crate::state::TurnListing, Ha
         .iter()
         .map(|r| (r.session_id.clone(), r.awaits_step()))
         .collect();
+    let parsed = listing.records.iter().map(conversations::Turn::from);
+    let turns = parsed.chain(listing.unparsed.iter().cloned());
+    conversations::all(&deps.iii, conversations::Kind::Iii, turns);
     Ok(listing)
 }
 

@@ -16,7 +16,7 @@ import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
 import { fetchEngineWorkersList } from '@/pages/Workers/api/workers'
 import { JUDGE_HUB_WORKER, workerSource } from './catalog'
-import { type Done, type WakeSource, waitForEvents } from './event-wait'
+import { type Done, type ObservedSource, waitForEvents } from './event-wait'
 import { awaitFunctions } from './functions'
 import type { PlanStep, ProviderState, ToolScan } from './plan'
 import { setPath } from './plan'
@@ -421,7 +421,7 @@ function newOperationId(): string {
   return `ade-setup:${id}`
 }
 
-function operationProgress(operationId: string): WakeSource {
+function operationProgress(operationId: string): ObservedSource {
   return {
     function_id: COMPOSE_OPERATION_PROGRESS_FN,
     filters: { 'input.operation_id': { $eq: operationId } },
@@ -495,7 +495,7 @@ async function composeAdd(
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::compose',
     sources: [operationProgress(requested)],
-    start: async (arm) => {
+    start: async (observe) => {
       report({ note: 'Adding to worker-compose.yaml' })
       const file = await composeProjectFile([ROUTER_WORKER])
       const accepted = await client.call<{ operation_id?: string }>(
@@ -511,7 +511,7 @@ async function composeAdd(
       if (id && id !== requested) {
         // An older compose ignored ours: follow the id it chose.
         operationId = id
-        await arm(operationProgress(id))
+        await observe(operationProgress(id))
       } else if (!id) {
         operationId = null
       }
@@ -826,7 +826,7 @@ function providerEvents(providerId: string) {
         function_id: ROUTER_PROVIDER_CHANGED_FN,
         filters: { 'input.provider': { $eq: providerId } },
       },
-    ] satisfies WakeSource[],
+    ] satisfies ObservedSource[],
     onEvent: (payload: unknown) =>
       eventProvider(payload) === providerId ? ('check' as const) : 'ignore',
   }

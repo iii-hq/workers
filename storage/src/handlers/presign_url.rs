@@ -1,6 +1,6 @@
 //! `storage::presignUrl` — short-lived URL for browser direct upload/download.
 
-use super::{AppState, err_to_str, validate_key};
+use super::{AppState, IfNoneMatch, err_to_str, validate_key};
 use crate::backend::{PresignMethod, PresignReq as BackendPresignReq};
 use crate::error::{StorageError, backend_error_to_storage};
 use crate::fx::{Gcs, LocalObjects, OnObjectCreated, R2, S3};
@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use iii_sdk::fx::{Call, Delete, Fx, Get, Post, Read, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const MIN_EXPIRY: u64 = 30;
 const MAX_EXPIRY: u64 = 86400;
@@ -26,6 +27,11 @@ pub struct PresignReq {
     /// GET-only: override `Content-Type` header on the served response.
     /// Rejected with `INVALID_PRESIGN_PARAMS` if set on a PUT presign.
     pub response_content_type: Option<String>,
+    /// PUT-only, `"*"`: the upload succeeds only when the key holds no
+    /// object (HTTP 412 otherwise, nothing written). The answer's `headers`
+    /// carry the header the provider checks; send them all.
+    #[serde(default)]
+    pub if_none_match: Option<IfNoneMatch>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone, Copy)]
@@ -43,6 +49,11 @@ fn default_expires() -> u64 {
 pub struct PresignResp {
     pub url: String,
     pub expires_at: DateTime<Utc>,
+    /// PUT: the headers the upload must send exactly as given (they are
+    /// signed into the URL): `Content-Type`, and with `if_none_match` the
+    /// provider's create-only header. Absent for GET.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
 }
 
 pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<PresignResp, String> {
@@ -62,6 +73,11 @@ pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<Pre
     if matches!(method, PresignMethod::Put) && req.content_type.is_none() {
         return Err(err_to_str(StorageError::InvalidPresignParams {
             reason: "content_type is required for PUT presigns to prevent type smuggling".into(),
+        }));
+    }
+    if matches!(method, PresignMethod::Get) && req.if_none_match.is_some() {
+        return Err(err_to_str(StorageError::InvalidPresignParams {
+            reason: "if_none_match is only valid for PUT presigns".into(),
         }));
     }
     if matches!(method, PresignMethod::Put)
@@ -87,11 +103,16 @@ pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<Pre
             }));
         }
     }
-    let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let backend = match method {
+        PresignMethod::Put => state.writable(&req.bucket).await,
+        PresignMethod::Get => state.backend(&req.bucket).await,
+    }
+    .map_err(err_to_str)?;
     let resp = backend
         .presign(BackendPresignReq {
             key: req.key.clone(),
             method,
+            if_none_match: req.if_none_match.is_some(),
             content_type: req.content_type,
             expires_in_seconds: req.expires_in_seconds,
             response_content_disposition: req.response_content_disposition,
@@ -121,6 +142,7 @@ pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<Pre
     Ok(PresignResp {
         url: resp.url,
         expires_at: resp.expires_at,
+        headers: resp.headers,
     })
 }
 

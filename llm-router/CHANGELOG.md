@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`router::speak` always reports a duration it can measure.** When a
+  provider leaves out `duration_secs`, the router reads it from the returned
+  audio's container headers for PCM or float WAV, single-track Ogg Opus
+  (chained streams add up), MP3 (whole audio frames with LAME trim), and
+  raw PCM whose `mime` carries `rate`. A positive numeric duration from
+  the provider still wins. When neither source gives a duration the
+  router returns the audio unchanged without one.
+- **Word timings on `router::speak`.** `words: true` is passed to the
+  provider (and sent only then), and its `words: [{text, start, end}]`
+  come back to a caller that asked: the input text's words split on
+  whitespace, markup tags left out, seconds from the start of the audio. A
+  `words` or `characters_billed` in another shape is dropped, not fatal.
+- **`characters_billed` on `router::speak`**, passed through when the
+  provider reports what its upstream charged; absent means unknown.
+- **Voice settings on `router::speak`.** The router passes a nonempty
+  `settings` object to `provider::<id>::speak` as `voice_settings`, keeping
+  its fields separate from the rest of the request.
+- **`router::voices::list {provider?, model?, language?}`** lists the voices
+  `router::speak` can use: `{voices: [{provider, model?, id, name,
+  languages, gender?, description?}], errors?}`. It asks every connected
+  provider whose declaration says `supports_voice_listing: true` through
+  `provider::<id>::voices`, merges, filters by model and language, and
+  sorts. Providers declared without the new flag are asked only when named,
+  so existing providers and callers are unchanged. Rust code that builds a
+  `ProviderDeclaration` field by field adds `supports_voice_listing: None`
+  (every provider in this repository does).
+
 ## 1.7.0
 
 ### Added

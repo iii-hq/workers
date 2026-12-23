@@ -121,8 +121,8 @@ pub struct TurnStartedEvent {
 }
 
 /// `harness::on-turn-completed`: a turn reached a terminal status. A turn that ended
-/// with a wake armed and was then stopped completes twice: `terminal: false`, then
-/// `terminal: true` when its last wake is gone.
+/// while its session was observing and was then stopped completes twice:
+/// `terminal: false`, then `terminal: true` when its last observer is gone.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
     #[serde(default)]
@@ -131,7 +131,7 @@ pub struct TurnCompletedEvent {
     pub turn_id: String,
     /// `completed`, `cancelled` or `failed`.
     pub status: String,
-    /// `false` while the session still owns an armed wake (claimed or not), or
+    /// `false` while the session is still observing (an active observer, fired or not), or
     /// when this turn drained a queued message and reseeds the session: the
     /// run continues and a later turn carries the real outcome.
     pub terminal: bool,
@@ -340,8 +340,8 @@ impl TurnEvents {
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
              agents cannot observe it. A sub-agent's end reaches its spawning session \
-             as a `[notification] child …` wake, except a cancelled child, and a successful \
-             one when the spawn result says only failures report.",
+             as a `[notification] child …` notification, except a cancelled child, and a \
+             successful one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
@@ -349,8 +349,8 @@ impl TurnEvents {
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
              infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
-             session as a `[notification] child …` wake, except a cancelled child, and a \
-             successful one when the spawn result says only failures report.",
+             session as a `[notification] child …` notification, except a cancelled child, and \
+             a successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
@@ -558,8 +558,8 @@ impl TurnEvents {
         if !self.iii.is_observed(ON_TURN_COMPLETED_FN) {
             return;
         }
-        // `terminal: false` marks a turn whose session still owns an armed
-        // wake (a one-shot notify) — the run continues and a later turn in the
+        // `terminal: false` marks a turn whose session is still observing (an
+        // active one-shot observer that notifies it) — the run continues and a later turn in the
         // same session carries the real outcome. Consumers should treat
         // non-terminal completions as progress and finalize only on
         // `terminal: true`.
@@ -838,6 +838,9 @@ mod tests {
             id: "work".into(),
             source: crate::accounts::AccountSource::Project,
             project_id: Some("prj_1".into()),
+            family: None,
+            name: None,
+            why: None,
         };
         let mut started = json!({ "session_id": "s_1", "turn_id": "t_1", "timestamp": 1,
             "depth": 0 });

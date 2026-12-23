@@ -47,6 +47,7 @@ async fn native_local_round_trip_and_signed_download() {
             content_type: "application/octet-stream".into(),
             cache_control: None,
             metadata: HashMap::new(),
+            if_none_match: false,
         })
         .await
         .expect("put");
@@ -78,6 +79,7 @@ async fn native_local_round_trip_and_signed_download() {
             expires_in_seconds: 60,
             response_content_disposition: None,
             response_content_type: None,
+            if_none_match: false,
         })
         .await
         .expect("presign GET");

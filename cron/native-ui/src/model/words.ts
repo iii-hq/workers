@@ -44,11 +44,11 @@ export function ownerOf(s: Schedule): string {
   return kind === 'agent' ? 'Made by an agent' : 'Made by hand'
 }
 
-/** What a fire does, in a few words: a function's id, or who it wakes. */
+/** What a fire does, in a few words: a function's id, the agent it runs, or the chat it notifies. */
 export function doesOf(s: Schedule): string {
   if (s.target?.kind === 'function') return s.target.fn
-  if (s.target?.kind === 'agent') return s.target.sessionId ? 'wakes an agent in its chat' : 'wakes an agent'
-  return s.owner.name ? `wakes the chat ${s.owner.name}` : 'wakes its chat'
+  if (s.target?.kind === 'agent') return s.target.sessionId ? 'runs an agent in its chat' : 'runs an agent'
+  return s.owner.name ? `notifies the chat ${s.owner.name}` : 'notifies its chat'
 }
 
 /** `Weekdays`, `Every day`, `Mondays`, `Mon, Wed and Fri`. Days count from Monday, 0. */

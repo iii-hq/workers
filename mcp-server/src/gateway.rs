@@ -321,6 +321,14 @@ async fn iii_secret_store<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
         Some(Value::String(d)) => payload["description"] = Value::String(d.clone()),
         Some(_) => return error("description must be a string"),
     }
+    // A secrets worker without a manager token takes the payload as it is.
+    if let Ok(status) = ctx
+        .bus
+        .call(iii_secrets_manager::STATUS_FN, json!({}), None)
+        .await
+    {
+        iii_secrets_manager::attach(&mut payload, &status);
+    }
     match ctx.bus.call(SECRET_SET_FN, payload, None).await {
         Ok(stored) => {
             let mut out = serde_json::Map::new();

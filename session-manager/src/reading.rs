@@ -354,7 +354,7 @@ pub fn save_sentence(meta: &AttachmentMeta, lead: &str, f: &RecipeFunctions) -> 
         }
     }
     format!(
-        "{lead} {} prints the copy's path (or its error) as value_preview; open that path with tools run through shell::exec.",
+        "{lead} {} prints the copy's path (or its error) as value_preview; open that path with commands run through shell::exec.",
         save_call(meta),
     )
 }
@@ -577,7 +577,7 @@ mod tests {
             r#"To open it with your own tools, save a copy in a temporary folder outside your working folder: fp::pipe {"through":[{"function":"session::get-attachment","payload":{"session_id":"s_1","attachment_id":"a_1"}},{"function":"fp::get","payload":{"path":"/data"}},{"function":"shell::exec","payload":{"command":"sh","args":["-c","exec 2>&1; d=$(mktemp -d) && base64 -d > \"$d/$0\" && printf \"%s\\n\" \"$d/$0\"","report.pdf"]},"into":"/stdin"},{"function":"fp::get","payload":{"path":"/stdout"}}]}"#
         ));
         assert!(text.ends_with(
-            " prints the copy's path (or its error) as value_preview; open that path with tools run through shell::exec."
+            " prints the copy's path (or its error) as value_preview; open that path with commands run through shell::exec."
         ));
     }
 

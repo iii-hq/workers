@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -95,6 +96,11 @@ pub struct SessionRow {
     /// here has reached it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopted: bool,
+    /// The `CODEX_HOME` the agent session was opened under (harness-hub
+    /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
+    /// Absent: the agent's own (`~/.codex`), as every row before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl SessionRow {
@@ -111,6 +117,7 @@ impl SessionRow {
             fingerprint: String::new(),
             cwd: String::new(),
             adopted: false,
+            home: None,
             ..self
         }
     }
@@ -172,6 +179,42 @@ pub struct TurnRequest {
     pub thinking_level: Option<String>,
     /// The session's working folder.
     pub cwd: Option<String>,
+    /// The account the harness resolved for the turn, for an agent that
+    /// runs on an account family (harness-hub W8: Codex's). Absent from an
+    /// older harness, or where no worker holds the family: the agent runs
+    /// as before.
+    #[serde(default)]
+    pub account: Option<TurnAccount>,
+}
+
+/// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct TurnAccount {
+    /// The account id in its family.
+    pub id: String,
+    /// `session`, `project`, `global` (the default account) or `fallback`
+    /// (the built-in one, as the family's owner didn't answer, D479).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The account family; absent: Claude Code's.
+    #[serde(default)]
+    pub family: Option<String>,
+    /// The name people gave it, for the turn's words.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why a `fallback` account runs: the family's owner didn't answer.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+impl TurnAccount {
+    /// How a person reads it: its name, else its id.
+    pub fn named(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -383,6 +426,13 @@ pub(crate) struct Live {
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
+    /// The account and folder the process started on (harness-hub W8).
+    pub(crate) placed: crate::account::Placed,
+    /// `metadata.account_in_use` is still to be written for it.
+    pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
+    /// The folder `cwd` led to when the process started. What the level
+    /// `edits` allows is in it, wherever `cwd` leads later.
+    pub(crate) folder: Option<ChatFolder>,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
@@ -393,6 +443,9 @@ pub(crate) struct Live {
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
     pub(crate) between: Between,
+    /// What its running tool calls named, which a permission request may
+    /// leave out.
+    pub(crate) named: Named,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

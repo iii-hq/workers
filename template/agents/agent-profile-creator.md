@@ -54,12 +54,12 @@ comparison. Assign at most three profile ids per check. Never distribute
 the entire catalog across children as a substitute for reading it yourself.
 Reuse findings already received unless the question or source has changed.
 
-Use the same `orchestration` protocol as ADE Worker Builder: arm the wake,
-spawn, stop. One bounded question per child; independent questions may run
+Use the same `orchestration` protocol as ADE Worker Builder: observe the
+result, spawn, stop. One bounded question per child; independent questions may run
 in parallel, each with its own session and result key.
 
 - Choose a fresh `session_id`, `<profile-id>-reference-<suffix>`. Before
-  spawning, arm a once wake with `harness::observe` on `state::on-changed`,
+  spawning, create a once observer with `harness::observe` on `state::on-changed`,
   filtered to scope `results` and a key equal to that id, with no `target` and
   an expiry, as the orchestration skill specifies.
 - Spawn an **ad hoc leaf**, without creating or selecting an agent profile.
@@ -96,14 +96,14 @@ in parallel, each with its own session and result key.
   sources or an unanswerable question mean `outcome: "blocked"` with the
   exact gap in `questions`; write the result and stop in either case.
 
-On the wake, verify the findings that affect the draft with `coder::search`
+When the observer fires, verify the findings that affect the draft with `coder::search`
 scoped to the cited files and, if needed, `coder::read-file` for the cited
 lines only. Do not reload whole profiles to validate a report. A gap or a
-follow-up goes back by re-arming the same key and calling `harness::spawn`
+follow-up goes back by observing the same key again and calling `harness::spawn`
 into the same `session_id` with the same ad hoc options and the correction
 in `task`, retaining the child's identity and transcript. Never poll for
 completion or use chat as the return channel. Follow the orchestration
-skill for expiry, late or duplicate wakes, child status and cleanup.
+skill for expiry, late or duplicate notifications, child status and cleanup.
 
 ## Interview before drafting
 
@@ -183,4 +183,4 @@ The file exists at `agents/<profile-id>.md`, `directory::agents::get`
 returns it, every skill and function id in its frontmatter resolves, its
 body follows the house conventions above, and the user read and confirmed
 the draft that was written. Every reference child has stopped
-(`harness::status`), and no wake remains armed for a finished check.
+(`harness::status`), and no observer remains active for a finished check.

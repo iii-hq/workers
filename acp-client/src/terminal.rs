@@ -211,7 +211,8 @@ mod pty {
             }
         }
 
-        fn reap(&mut self) -> Option<Option<u32>> {
+        /// The exit of a command that ended, as `wait` gives it, without waiting.
+        pub fn reap(&mut self) -> Option<Option<u32>> {
             if self.exit.is_none() {
                 let exit = match self.child.try_wait() {
                     Ok(None) => return None,

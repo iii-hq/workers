@@ -188,7 +188,7 @@ describe('an agent’s', () => {
   it('shows what the agent is told', async () => {
     await schedule({ id: 'digest' })
     expect(read(host, 'words')).toEqual(['Weekdays at 09:00'])
-    expect(read(host, 'does')).toEqual(['Wakes', 'an agent'])
+    expect(read(host, 'does')).toEqual(['Runs', 'an agent'])
     expect(read(host, 'prompt')).toEqual(['Tells it', 'Summarise open PRs'])
   })
 

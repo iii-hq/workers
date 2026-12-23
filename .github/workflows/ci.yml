@@ -5,9 +5,12 @@ on:
   push:
     branches: [main]
 
+# A new push to a pull request replaces its run. Every push to main runs to the
+# end: its result is that commit's, and its caches are what the next pull
+# requests start from.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,10 +32,10 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: pip install --quiet pytest pyyaml
+      - run: pip install --quiet pytest pytest-xdist pyyaml
       # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
-      - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
+      - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark
@@ -48,6 +51,20 @@ jobs:
           tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
           /tmp/actionlint -color
 
+  # The retired observer vocabulary ("arm a wake", "re-arm", `expects_wake`)
+  # stays out: observe / observer / observing / notify.
+  terminology:
+    name: Terminology
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep
+      - run: scripts/check-terminology.sh --self-test
+      - run: scripts/check-terminology.sh
+
   # ──────────────────────────────────────────────────────────────
   # Discover: enumerate changed catalog workers and bucket their artifact
   # kinds for the matrix jobs below.
@@ -56,9 +73,9 @@ jobs:
     name: Discover changed workers
     runs-on: ubuntu-latest
     outputs:
-      rust: ${{ steps.bucket.outputs.rust }}
+      rust: ${{ steps.remaining.outputs.rust || steps.bucket.outputs.rust }}
       go: ${{ steps.bucket.outputs.go }}
-      binary: ${{ steps.bucket.outputs.binary }}
+      smoke: ${{ steps.bucket.outputs.smoke }}
       node: ${{ steps.bucket.outputs.node }}
       python: ${{ steps.bucket.outputs.python }}
       crates: ${{ steps.bucket.outputs.crates }}
@@ -80,22 +97,19 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
 
       - name: Compute base ref
         id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
           PUSH_BEFORE: ${{ github.event.before || '' }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            base_ref="${PR_BASE_REF:-main}"
-            # No --depth: the checkout is complete, and a depth-1 fetch would cut the
-            # base history at its tip, so the merge-base of `base...head` is lost.
-            git fetch --no-tags origin "$base_ref"
-            echo "ref=origin/$base_ref" >> "$GITHUB_OUTPUT"
+            echo "ref=HEAD^1" >> "$GITHUB_OUTPUT"
           elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
             echo "ref=$PUSH_BEFORE" >> "$GITHUB_OUTPUT"
           else
@@ -109,6 +123,24 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/discover_changed_workers.py --base "$BASE"
+
+      # A new push repeats only the workers whose content changed since they
+      # last passed on a pull request, in the last seven days. The push to
+      # main runs every changed worker again.
+      - name: Leave out the workers whose content already passed
+        id: remaining
+        if: github.event_name == 'pull_request' && steps.bucket.outputs.rust != '[]'
+        env:
+          RUST: ${{ steps.bucket.outputs.rust }}
+          CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_ENDPOINT }}
+          CI_CACHE_BUCKET: ${{ vars.CI_CACHE_BUCKET }}
+          CI_CACHE_ACCESS_KEY_ID: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          CI_CACHE_SECRET_ACCESS_KEY: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          mapfile -t workers < <(jq -r '.[]' <<< "$RUST")
+          python3 .github/scripts/ci_cache.py unpassed --job rust "${workers[@]}" > remaining.txt
+          echo "rust=$(jq -Rnc '[inputs]' < remaining.txt)" >> "$GITHUB_OUTPUT"
 
       # iii fx: the workers whose interface.json the change can make stale.
       - name: fx targets
@@ -135,46 +167,46 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────
   # PR gates: README present, package version monotonic, catalog entry valid.
-  # Runs once per changed worker.
+  # One job checks every changed worker: a check takes a second, a job twenty.
   # ──────────────────────────────────────────────────────────────
   pr-checks:
-    name: "${{ matrix.worker }}: PR checks"
+    name: PR checks
     needs: discover
     if: github.event_name == 'pull_request' && needs.discover.outputs.changed_workers != '[]'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        worker: ${{ fromJSON(needs.discover.outputs.changed_workers) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 0
 
-      - name: Fetch base
+      - name: Validate workers
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'main' }}
-        run: git fetch --no-tags origin "$BASE_REF"
-
-      - name: Validate worker
-        env:
-          WORKER: ${{ matrix.worker }}
+          WORKERS: ${{ needs.discover.outputs.changed_workers }}
           BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'main' }}
           SOURCE_CHANGED: ${{ needs.discover.outputs.source_changed }}
         run: |
           set -euo pipefail
+          git fetch --quiet --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
           pip install --quiet pyyaml
-          python3 .github/scripts/validate_worker.py \
-            --worker "$WORKER" \
-            --base-ref "origin/$BASE_REF" \
-            --source-changed "$SOURCE_CHANGED"
+          failed=()
+          while IFS= read -r worker; do
+            echo "::group::$worker"
+            python3 .github/scripts/validate_worker.py \
+              --worker "$worker" \
+              --base-ref "origin/$BASE_REF" \
+              --source-changed "$SOURCE_CHANGED" || failed+=("$worker")
+            echo "::endgroup::"
+          done < <(jq -r '.[]' <<< "$WORKERS")
+          if (( ${#failed[@]} )); then
+            echo "::error::PR checks failed for: ${failed[*]}"
+            exit 1
+          fi
 
   # ──────────────────────────────────────────────────────────────
   # Rust per-worker lint + test
   # ──────────────────────────────────────────────────────────────
   rust:
-    name: "${{ matrix.worker }}: rust lint + test"
+    name: "${{ matrix.worker }}: rust lint + test + boot"
     needs: discover
     if: needs.discover.outputs.rust != '[]'
     runs-on: ubuntu-latest
@@ -185,20 +217,15 @@ jobs:
     defaults:
       run:
         working-directory: ${{ matrix.worker }}
-    # One sccache compile cache shared by every worker and every run, on the
-    # GitHub Actions cache backend. GitHub scopes those entries by ref: pull
-    # requests read main's entries and never write (READ_ONLY), and only the
-    # trusted push after merge publishes. Release builds (_deploy-build.yml)
-    # use their own S3 cache and never read this one. rust-cache keeps the
-    # per-worker target/ below: when it restores, Cargo compiles almost
-    # nothing; when it misses (new lockfile, evicted entry), sccache serves
-    # the dependencies another worker already compiled. A lookup the cache
-    # service rate-limits (HTTP 429) is compiled as a miss.
-    env:
-      SCCACHE_GHA_ENABLED: 'true'
-      SCCACHE_GHA_VERSION: ci-rust-v1
-      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
     steps:
+      # First in every job that starts an engine on a fixed port: an outgoing
+      # connection may get the same one (docs/architecture/testing-and-ci.md).
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -218,27 +245,17 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
           workspaces: ${{ matrix.worker }} -> target
 
-      - name: Install sccache
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      # One compile cache for every worker and every run, an entry per crate
+      # (docs/architecture/testing-and-ci.md). rust-cache above restores the
+      # worker's target/ and Cargo compiles almost nothing; when it misses (new
+      # lockfile, evicted entry), sccache serves what any worker compiled
+      # before. After rust-cache, so its variables do not change that key.
+      - uses: ./.github/actions/sccache
         with:
-          # SCCACHE_GHA_RW_MODE needs a recent sccache; pin it instead of
-          # resolving the latest release on every run.
-          version: v0.19.0
-
-      # Set after rust-cache so its key does not change. sccache cannot cache
-      # incremental builds. A missing binary or an unreachable cache service
-      # (fork token, rate limit, outage) compiles without the cache instead
-      # of failing the job.
-      - name: Enable sccache
-        run: |
-          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
-          if sccache rustc -vV >/dev/null 2>&1; then
-            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-          else
-            sccache --stop-server >/dev/null 2>&1 || true
-            echo '::warning::sccache unavailable; compiling without the shared cache'
-          fi
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
       # Workers and their direct local Rust dependencies can embed a frontend
       # through build.rs. For example, approval-gate's tests depend on harness,
@@ -307,11 +324,20 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer. Installed by the pre-build.
+      # renderer; canvas: the page, the cards and the scenes. Installed by the
+      # pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'canvas'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      # What a canvas holds asks no other server until the person taps: the
+      # built page in a real browser. Playwright is ade/web's.
+      - name: UI browser test (canvas)
+        if: matrix.worker == 'canvas'
+        run: |
+          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
+          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
@@ -402,11 +428,14 @@ jobs:
           echo "III_REDIS_URL=redis://localhost:6379" >> "$GITHUB_ENV"
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
-      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud)
-        if: matrix.worker == 'iii-cloud'
+      # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
+      # (observers, accounts, the ask relay), two of them an iii 0.28 or later
+      # (tests/support/engine.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
@@ -418,8 +447,40 @@ jobs:
           iii --version
 
       - name: Run tests
-        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
+        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
+
+      # `cargo test` runs one test binary at a time, and the harness's mostly
+      # wait. Its unit and integration tests take as long as each other and
+      # share nothing (an integration test starts its own engine on a free
+      # port), so they run side by side, in half the time. The three
+      # selections together are all that `cargo test` runs.
+      - name: Run tests (harness)
+        if: matrix.worker == 'harness'
+        run: |
+          set -euo pipefail
+          cargo test --locked --all-features --no-run
+          declare -A running
+          start() {
+            cargo test --locked --all-features "${@:2}" > "$RUNNER_TEMP/$1.log" 2>&1 &
+            running[$1]=$!
+          }
+          start unit --lib --bins
+          start integration --test '*'
+          start doc --doc
+          failed=0
+          for tests in unit integration doc; do
+            if wait "${running[$tests]}"; then
+              echo "::group::$tests tests"
+            else
+              failed=1
+              echo "::error::harness $tests tests failed"
+              echo "::group::$tests tests (failed)"
+            fi
+            cat "$RUNNER_TEMP/$tests.log"
+            echo "::endgroup::"
+          done
+          exit "$failed"
 
       - name: Run tests (default features)
         if: matrix.worker == 'browser'
@@ -520,6 +581,28 @@ jobs:
           sudo apt-get update && sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --target x86_64-unknown-linux-musl
+
+      # Boots the worker against a live engine as the registry publish does.
+      # Voice boots its release archive instead (interface-smoke below).
+      - name: Interface boot smoke
+        if: github.event_name == 'pull_request' && matrix.worker != 'voice'
+        uses: ./.github/actions/interface-smoke
+        with:
+          worker: ${{ matrix.worker }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The next push to this pull request skips the worker if nothing it is
+      # built or tested from changed (discover). main never skips.
+      - name: Record that this content passed
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        env:
+          WORKER: ${{ matrix.worker }}
+          CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_ENDPOINT }}
+          CI_CACHE_BUCKET: ${{ vars.CI_CACHE_BUCKET }}
+          CI_CACHE_ACCESS_KEY_ID: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          CI_CACHE_SECRET_ACCESS_KEY: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+        run: python3 .github/scripts/ci_cache.py passed --job rust "$WORKER"
 
       - name: sccache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
@@ -687,6 +770,12 @@ jobs:
       run:
         working-directory: sandbox-libkrun
     steps:
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -1726,22 +1815,14 @@ jobs:
           }
 
   # ──────────────────────────────────────────────────────────────
-  # Interface boot smoke: build each changed binary worker from source,
-  # boot it against a live engine exactly as the registry-publish flow
-  # does, and assert its interface is collectable & non-empty. This is
-  # the PR-time guard for the class of failure that broke publish in
-  # #104 (database/v0.2.6): the worker compiled and passed the 2s
-  # liveness check but then crashed building its SQLite pool because
-  # the default `sqlite:./data/iii.db` parent dir was missing — so
-  # `Collect worker interface` timed out at release time, never on PRs.
-  # Scoped to Rust and Go workers (the binary-deploy bucket);
-  # building from source means a clean checkout with no `data/` dir,
-  # which is precisely the condition that triggered the crash.
+  # Interface boot smoke of what the rust job does not boot itself: Go workers,
+  # and Voice, the one worker booted from its release archive.
+  # See .github/actions/interface-smoke.
   # ──────────────────────────────────────────────────────────────
   interface-smoke:
     name: "${{ matrix.worker }}: interface boot smoke"
     needs: discover
-    if: github.event_name == 'pull_request' && needs.discover.outputs.binary != '[]'
+    if: github.event_name == 'pull_request' && needs.discover.outputs.smoke != '[]'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -1751,7 +1832,9 @@ jobs:
     # (deployment_targets.py, GLIBC_BUILD_IMAGE), so its archive passes the
     # release's glibc ceiling whatever image ubuntu-latest moves to (Ubuntu
     # 26.04 ships glibc 2.43). Every other worker runs on the runner itself.
-    container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
+    # A container has a network of its own and can't change its sysctls: its
+    # fixed ports are reserved when it is created.
+    container: ${{ matrix.worker == 'voice' && fromJSON('{"image":"ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3","options":"--sysctl net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771"}') || '' }}
     # Voice compiles without the rust job's target/ cache (see below).
     timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
     defaults:
@@ -1762,17 +1845,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: ${{ fromJSON(needs.discover.outputs.binary) }}
-    # This job restores the `rust` job's target/ (same rust-cache key), which
-    # was built with RUSTC_WRAPPER=sccache. The cmake crate records that as
-    # CMAKE_C_COMPILER_LAUNCHER in the cached CMakeCache.txt, so a cmake build
-    # (llama.cpp in the judge workers) calls sccache here too: install it the
-    # same way, read-only.
-    env:
-      SCCACHE_GHA_ENABLED: 'true'
-      SCCACHE_GHA_VERSION: ci-rust-v1
-      SCCACHE_GHA_RW_MODE: READ_ONLY
+        worker: ${{ fromJSON(needs.discover.outputs.smoke) }}
     steps:
+      - name: Reserve the fixed ports
+        if: matrix.worker != 'voice'
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       # A job container starts bare. Give it what the steps below expect of a
       # runner (git before the checkout, so the checkout is a repository), as
       # the release's "Prepare the build container" step does. Its Python is
@@ -1786,7 +1866,7 @@ jobs:
           set -euo pipefail
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip
+            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip iproute2
           # The container runs as root over a workspace the runner's user owns.
           # actions/checkout trusts it only in a temporary HOME it drops again,
           # so every later git call (the SSH rewrite, the build's rev-parse)
@@ -1806,139 +1886,66 @@ jobs:
       - run: pip install --quiet pyyaml
         if: matrix.worker != 'voice'
 
-      # Some workers have no static Registry interface: stdio servers (e.g. iii-lsp)
-      # exit on stdin EOF while backgrounded, and pure discovery consumers
-      # register no interface to collect. Their catalog validation is
-      # `interface: skipped`; every downstream step is gated on this so the
-      # rest of the matrix is unaffected.
-      - name: Check Registry interface opt-out
-        id: optout
-        env:
-          WORKER: ${{ matrix.worker }}
-        run: |
-          set -euo pipefail
-          skip=$(WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print("true" if m.validation.get("interface") == "skipped" else "false")')
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
-          WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print("kind=" + m.artifact_kind); print("go_version=" + str(m.artifact.get("toolchain", {}).get("version", "")))' >> "$GITHUB_OUTPUT"
-          if [[ "$skip" == "true" ]]; then
-            echo "::notice::$WORKER has no static Registry interface (iii.worker.yaml registry_interface: false)"
-          fi
-
       - name: Rewrite SSH to HTTPS for public deps
-        if: steps.optout.outputs.skip != 'true'
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: matrix.worker == 'voice'
         with:
           toolchain: 1.97.1
 
-      # The rust job saves this cache on the runner. Voice builds in the job
-      # container, where build scripts compiled against the runner's newer
-      # glibc would not run, so it restores none.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
+      # No rust-cache for Voice: the rust job's holds build scripts linked
+      # against the runner's glibc, which do not run in the container.
+      - uses: ./.github/actions/sccache
+        if: matrix.worker == 'voice'
         with:
-          shared-key: worker-${{ matrix.worker }}
-          save-if: false
-          workspaces: ${{ matrix.worker }} -> target
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
-      - name: Install sccache
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
-        continue-on-error: true
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
-        with:
-          version: v0.19.0
-
-      - name: Enable sccache
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
-        run: |
-          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
-          if sccache rustc -vV >/dev/null 2>&1; then
-            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-          else
-            sccache --stop-server >/dev/null 2>&1 || true
-            echo '::warning::sccache unavailable; compiling without the shared cache'
-          fi
+      - name: Read the Go version
+        id: go
+        if: matrix.worker != 'voice'
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; print("version=" + str(_lib.read_worker(os.environ["WORKER"]).artifact["toolchain"]["version"]))' >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
+        if: matrix.worker != 'voice'
         with:
-          go-version: ${{ steps.optout.outputs.go_version }}
+          go-version: ${{ steps.go.outputs.version }}
           cache-dependency-path: ${{ matrix.worker }}/go.sum
 
-      # Workers that embed a Vite SPA into the binary (e.g. ade) have a
-      # build.rs that shells out to pnpm. Pre-build the dist so `cargo build`
-      # short-circuits it — mirrors the `rust` job above. provider-opencode-go
-      # embeds the llm-router UI transitively, so it needs that UI prepared too.
-      - name: Setup pnpm (workers with bundled web/)
-        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
+      # Voice's build.rs embeds its ui/; the release build below expects the
+      # bundle already built (SKIP_UI_BUILD).
+      - name: Setup pnpm (Voice)
+        if: matrix.worker == 'voice'
         # Version comes from the repo-root package.json packageManager field.
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
 
-      - name: Setup Node (workers with bundled web/)
-        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
+      - name: Setup Node (Voice)
+        if: matrix.worker == 'voice'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: 'pnpm'
-          # ade/web is a member of the repo-root pnpm workspace (root
-          # pnpm-lock.yaml); the glob also covers standalone web/ locks.
           cache-dependency-path: '**/pnpm-lock.yaml'
 
-      - name: Pre-build frontend bundle (web/, ui/ and/or native-ui/)
-        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
-        run: |
-          set -euo pipefail
-          for d in "${{ matrix.worker }}/web" "${{ matrix.worker }}/ui" "${{ matrix.worker }}/native-ui"; do
-            if [[ -f "$d/package.json" ]]; then
-              (cd "$d" && pnpm install --frozen-lockfile && pnpm build)
-            fi
-          done
-          if [[ "${{ matrix.worker }}" == "provider-opencode-go" ]]; then
-            (cd llm-router/ui && pnpm install --frozen-lockfile && pnpm build)
-          fi
-
-      - name: Provision static ONNX Runtime (iii-directory)
-        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'iii-directory'
-        run: |
-          set -euo pipefail
-          root="$(ORT_LIB_PATH="$RUNNER_TEMP/onnxruntime" "$GITHUB_WORKSPACE/iii-directory/scripts/provision-onnxruntime.sh")"
-          {
-            echo "ORT_LIB_PATH=$root"
-            echo "ORT_PREFER_DYNAMIC_LINK=0"
-          } >> "$GITHUB_ENV"
-
-      # Drop symlinks a cache restore left dangling in target/.
-      - name: Provision llama.cpp build tools (llama.cpp workers)
-        if: steps.optout.outputs.skip != 'true' && (matrix.worker == 'judge-semif' || matrix.worker == 'judge-decider' || matrix.worker == 'judge-laya' || matrix.worker == 'judge-clef')
-        run: |
-          sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
-          find "${{ matrix.worker }}/target" -xtype l -print -delete 2>/dev/null || true
-
-      - name: Install libcap-ng (sandbox-libkrun)
-        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'sandbox-libkrun'
-        run: |
-          sudo apt-get install -y libcap-ng-dev \
-            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+      - name: Pre-build frontend bundle (Voice)
+        if: matrix.worker == 'voice'
+        run: pnpm --dir voice/ui install --frozen-lockfile && pnpm --dir voice/ui build
 
       # Same tools and bindings as the release's Linux build: the container has
       # no libclang, so whisper-rs-sys uses the bindings it ships.
       - name: Provision Whisper build tools (Voice)
-        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        if: matrix.worker == 'voice'
         run: |
           sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
           echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
 
-      # Build with default features so we boot the same artifact that ships
-      # in the GitHub Release (the release build uses default features).
-      - name: Build worker binary
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
-        working-directory: ${{ matrix.worker }}
-        run: cargo build --locked
-
       - name: Build Voice release archive
-        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        if: matrix.worker == 'voice'
         env:
           SKIP_UI_BUILD: '1'
           SOURCE_DATE_EPOCH: '0'
@@ -1954,7 +1961,7 @@ jobs:
           sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        if: matrix.worker == 'voice'
         with:
           name: voice-linux-x86_64-release
           path: voice-release/
@@ -1962,161 +1969,16 @@ jobs:
           retention-days: 7
 
       - name: Build Go worker binary
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
+        if: matrix.worker != 'voice'
         working-directory: ${{ matrix.worker }}
         run: make build
 
-      - name: Install iii CLI + engine
-        if: steps.optout.outputs.skip != 'true'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
-          sh /tmp/install-iii.sh
-          {
-            echo "$HOME/.local/bin"
-            echo "$HOME/.iii/bin"
-          } >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
-          iii --version
-
-      - name: Start III engine
-        if: steps.optout.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          printf 'workers: []\n' > config.yaml
-          iii --config config.yaml --no-update-check > iii-engine.log 2>&1 &
-          echo "$!" > iii-engine.pid
-
-          deadline=$((SECONDS + 60))
-          while (( SECONDS < deadline )); do
-            if ! kill -0 "$(cat iii-engine.pid)" 2>/dev/null; then
-              echo "::error::iii engine exited before becoming ready"
-              cat iii-engine.log
-              exit 1
-            fi
-            if timeout --signal=KILL 5s iii call 'engine::workers::list' --json '{}' >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-
-          echo "::error::iii engine did not become ready"
-          cat iii-engine.log || true
-          exit 1
-
-      - name: Snapshot engine baseline
-        if: steps.optout.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          iii call 'engine::workers::list' --json '{}' > workers-baseline.json
-
-      - name: Start worker from source
-        if: steps.optout.outputs.skip != 'true'
-        env:
-          WORKER: ${{ matrix.worker }}
-          KIND: ${{ steps.optout.outputs.kind }}
-        run: |
-          set -euo pipefail
-          # Resolve the executable from the canonical catalog.
-          bin=$(WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print(m.binary or m.catalog_id)')
-
-          worker_log="worker-$WORKER.log"
-          # Interface collection only needs the worker to connect and register
-          # its functions — not a working backend. A worker may
-          # ship config.collect.yaml to boot a lighter copy for this. storage's
-          # default config.yaml declares a local bucket and spawns a rustfs
-          # sidecar that isn't available here, crashing startup with
-          # LOCAL_BACKEND_BIN_NOT_FOUND; config.collect.yaml gives it a
-          # sidecar-free config instead. Kept in lockstep with
-          # the release registry workflow so this smoke mirrors publication.
-          collect_args=()
-          if [[ -f "$WORKER/config.collect.yaml" ]]; then
-            echo "Using interface-collection config: $WORKER/config.collect.yaml"
-            collect_args+=(--config ./config.collect.yaml)
-          fi
-          executable="./target/debug/$bin"
-          if [[ "$WORKER" == voice ]]; then
-            executable="./target/x86_64-unknown-linux-gnu/release/$bin"
-          fi
-          if [[ "$KIND" == go-binary ]]; then
-            executable="./bin/$bin"
-            collect_args+=(--local-config --collect-interface)
-          fi
-          # Boot the llama.cpp workers on their committed tiny fixtures so
-          # nothing can trigger a multi-gigabyte download.
-          if [[ "$WORKER" == judge-semif ]]; then
-            export III_SEMIF_GGUF="$PWD/judge-semif/tests/fixtures/tiny-qwen3.gguf"
-          elif [[ "$WORKER" == judge-decider ]]; then
-            export III_DECIDER_GGUF="$PWD/judge-decider/tests/fixtures/tiny-qwen3.gguf"
-          elif [[ "$WORKER" == judge-laya ]]; then
-            export III_LAYA_CHECKPOINT_DIR="$PWD/judge-laya/tests/fixtures/tiny"
-          elif [[ "$WORKER" == judge-clef ]]; then
-            export III_CLEF_CHECKPOINT_DIR="$PWD/judge-clef/tests/fixtures/tiny"
-          fi
-          # mcp-server boots with its config.collect.yaml (interface_only:
-          # registers its functions, serves nothing), so it needs neither
-          # rbac-proxy nor an http worker here.
-          # Run from inside the worker dir — this is what makes a relative
-          # default db path (sqlite:./data/iii.db) resolve against a clean
-          # checkout with no data/ dir, reproducing the publish boot exactly.
-          pushd "$WORKER" >/dev/null
-          echo "Starting local worker: (cd $WORKER && $executable ${collect_args[*]})"
-          "$executable" "${collect_args[@]}" > "../$worker_log" 2>&1 &
-          echo "$!" > ../worker.pid
-          popd >/dev/null
-
-          sleep 2
-          if ! kill -0 "$(cat worker.pid)" 2>/dev/null; then
-            echo "::error::$WORKER exited before interface collection"
-            cat "$worker_log" || true
-            exit 1
-          fi
-
-      - name: Collect worker interface
-        if: steps.optout.outputs.skip != 'true'
-        env:
-          WORKER: ${{ matrix.worker }}
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/collect_worker_interface.py \
-            --worker "$WORKER" \
-            --out worker-interface.json \
-            --observers-out worker-observers.json \
-            --wait-seconds 120 \
-            --workers-baseline workers-baseline.json
-
-      # The functions must be non-empty and typed; no observer the worker
-      # created may be in state `error` (rejected by the observed function's
-      # host, not acked in time, or invalid against its registration).
-      - name: Assert worker interface and observers
-        if: steps.optout.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/collect_worker_interface.py \
-            --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json \
-            --assert-observers worker-observers.json
-
-      - name: Dump logs on failure
-        if: failure()
-        run: |
-          echo "::group::iii engine log"
-          tail -n 200 iii-engine.log || true
-          echo "::endgroup::"
-          echo "::group::worker log"
-          tail -n 200 "worker-${{ matrix.worker }}.log" || true
-          echo "::endgroup::"
-
-      - name: Stop processes
-        if: always()
-        run: |
-          if [[ -f worker.pid ]]; then
-            kill "$(cat worker.pid)" 2>/dev/null || true
-          fi
-          if [[ -f iii-engine.pid ]]; then
-            kill "$(cat iii-engine.pid)" 2>/dev/null || true
-          fi
+      - name: Interface boot smoke
+        uses: ./.github/actions/interface-smoke
+        with:
+          worker: ${{ matrix.worker }}
+          executable: ${{ matrix.worker == 'voice' && 'voice/target/x86_64-unknown-linux-gnu/release/voice' || '' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # ──────────────────────────────────────────────────────────────
   # Harness integration tests (non-required). Pull requests and the
@@ -2131,11 +1993,37 @@ jobs:
       contents: read
     uses: ./.github/workflows/_harness-integration.yml
     with:
-      # Pull requests and the trusted main push build on the standard runner:
-      # the 8-core pool missed the 10-minute p95 that kept it
-      # (docs/architecture/testing-and-ci.md).
-      runner: ubuntu-latest
-      save-cache: ${{ github.event_name == 'push' }}
+      # Pull requests test the stack built without LTO (same optimization
+      # level, a fraction of the compile time). The push to main tests the
+      # profile that ships.
+      profile: ${{ github.event_name == 'push' && 'release' || 'ci' }}
+      runner: ${{ !github.event.pull_request.head.repo.fork && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+      execution-runner: ${{ !github.event.pull_request.head.repo.fork && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    secrets:
+      CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_ENDPOINT }}
+      CI_CACHE_ACCESS_KEY_ID: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+      CI_CACHE_SECRET_ACCESS_KEY: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+
+  # What the next pull requests start from: main publishes the stack in the
+  # profile they build, one entry per worker.
+  harness-stack-cache:
+    name: publish harness stack cache
+    needs: discover
+    if: github.event_name == 'push' && needs.discover.outputs.integration_changed == 'true'
+    runs-on: ${{ vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/harness-stack
+        with:
+          profile: ci
+          bin-dir: target/harness-stack-bin
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
   # ──────────────────────────────────────────────────────────────
   # Harness E2E (non-required). A pull request from this repository that
@@ -2231,8 +2119,8 @@ jobs:
 
       - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
         id: e2e
-        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@3d1c3566d116882f4efdb07a9c445d9b662fe9c0
+        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml and keeps the OpenAI key out of the memory stacks.
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
         with:
           token: ${{ steps.app.outputs.token }}
           comment-token: ${{ github.token }}
@@ -2351,6 +2239,15 @@ jobs:
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''
         working-directory: ${{ matrix.worker }}
         run: npm test
+
+      # What a wiki page holds asks no other site until the person taps: the
+      # real page in a real browser.
+      - name: Browser test (openwiki)
+        if: matrix.worker == 'openwiki'
+        working-directory: openwiki
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
 
   # ──────────────────────────────────────────────────────────────
   # Python per-worker lint (ruff) + test (pytest)

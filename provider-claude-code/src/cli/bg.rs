@@ -19,6 +19,17 @@
 //!   that started it asks whether to copy it to that account before it takes
 //!   the first message (`owner.rs`); `--fork-session` asks the same. A copy
 //!   of a session resumed as it was runs under a new Claude session id.
+//! - Checked on Claude Code 2.1.348, 2.1.353 and 2.1.354: `claude agents`
+//!   lists `busy` both for a session at work and for one whose turn ended
+//!   with only a command or a monitor left in the background. The process's
+//!   own record, `<folder>/sessions/<pid>.json`, tells them apart: its
+//!   `status` is `busy` for a turn, a sub-agent or a foreground command,
+//!   `waiting` for a permission or a dialog, `idle`, and [`SHELL`] for the
+//!   second one (harness-hub D397). The job's `state.json` is not asked for
+//!   that: a model sums the job up there after each turn (`tempo`, `state`),
+//!   so its words follow the reply's text, not what runs. Only its
+//!   `inFlight.kinds` is read, for a sub-agent: a session that says
+//!   [`SHELL`] while its job lists a `local_agent` is busy, as tmux reads it.
 
 use std::path::Path;
 use std::time::Duration;
@@ -28,6 +39,10 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use crate::cli::config::{Config, clean_env};
+
+/// The status Claude Code gives a session whose turn ended and that only
+/// has commands or monitors left in the background.
+const SHELL: &str = "shell";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +56,7 @@ pub struct AgentRow {
     pub kind: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
-    /// `idle` or `working`.
+    /// `idle`, `busy`, `waiting`, or [`SHELL`] ([`unflatten`]).
     #[serde(default)]
     pub status: Option<String>,
     /// `blocked`, `done`…
@@ -61,10 +76,11 @@ impl AgentRow {
     }
 
     /// Whether Claude Code is busy in the session, for a restart that would
-    /// cut what it does: any status but `idle` (2.1.347 lists `busy` while a
-    /// turn runs, older ones `working`; `waiting` on the person), or
-    /// something it waits for (`waitingFor`, such as a permission prompt or
-    /// `dialog open`). A job `blocked` with an `idle` status and nothing in
+    /// cut what it does: any status but `idle` and [`SHELL`] (2.1.347 lists
+    /// `busy` while a turn runs, older ones `working`; `waiting` on the
+    /// person), or something it waits for (`waitingFor`, such as a
+    /// permission prompt or `dialog open`). A command or a monitor alone
+    /// does not hold a restart (harness-hub D392): one may run for ever. A job `blocked` with an `idle` status and nothing in
     /// `waitingFor` is not: Claude Code 2.1.348 marks a job so when its
     /// reply ends with a question in its text, and the next message is the
     /// person's answer, a turn of theirs a restart may take. A row without
@@ -73,7 +89,10 @@ impl AgentRow {
         // An ended row keeps its job's last state with no pid and no status:
         // never busy, whatever it says.
         self.running()
-            && (self.status.as_deref().is_some_and(|s| s != "idle")
+            && (self
+                .status
+                .as_deref()
+                .is_some_and(|s| s != "idle" && s != SHELL)
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
     }
 
@@ -95,7 +114,7 @@ impl AgentRow {
             && self
                 .status
                 .as_deref()
-                .is_none_or(|s| s == "idle" || s == "waiting")
+                .is_none_or(|s| s == "idle" || s == "waiting" || s == SHELL)
     }
 }
 
@@ -180,8 +199,67 @@ async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<s
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    serde_json::from_slice(&output.stdout)
-        .context("claude agents --json did not answer a JSON array")
+    let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
+        .context("claude agents --json did not answer a JSON array")?;
+    for row in &mut rows {
+        unflatten(&config.config_dir, row);
+        // A sub-agent holds it whatever Claude Code calls the rest, and so
+        // does a job that can't tell (what runs is not known).
+        if row["status"] == SHELL
+            && row["kind"] != "interactive"
+            && sub_agent_runs(&config.config_dir, row["id"].as_str().unwrap_or_default())
+                != Some(false)
+        {
+            row["status"] = "busy".into();
+        }
+    }
+    Ok(rows)
+}
+
+/// Whether the job `id` in `folder` has a sub-agent running: its
+/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`
+/// (tmux reads it the same way). `None` when that can't be told: no such
+/// file, one that can't be read or has no `inFlight.kinds` list, or an id
+/// that names no job folder.
+fn sub_agent_runs(folder: &Path, id: &str) -> Option<bool> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return None;
+    }
+    let file = folder.join("jobs").join(id).join("state.json");
+    std::fs::read(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|job| job["inFlight"]["kinds"].as_array().cloned())
+        .map(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
+}
+
+/// Gives a `busy` row of `claude agents` the status its process recorded in
+/// `folder` when that is [`SHELL`], which the listing flattens into `busy`
+/// (harness-hub D397). The record must be the row's own: its pid's file,
+/// naming the same session. With no such record, one that cannot be read, or
+/// any other word in it, the row stays `busy`: at work.
+fn unflatten(folder: &Path, row: &mut serde_json::Value) {
+    if row["status"] != "busy" {
+        return;
+    }
+    let (Some(pid), Some(session)) = (row["pid"].as_u64(), row["sessionId"].as_str()) else {
+        return;
+    };
+    let file = folder.join("sessions").join(format!("{pid}.json"));
+    let record = match std::fs::read(&file)
+        .map_err(|error| error.to_string())
+        .and_then(|raw| {
+            serde_json::from_slice::<serde_json::Value>(&raw).map_err(|error| error.to_string())
+        }) {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::debug!(file = %file.display(), %error, "a busy session's record could not be read: it counts as at work");
+            return;
+        }
+    };
+    if record["sessionId"] == session && record["status"] == SHELL {
+        row["status"] = SHELL.into();
+    }
 }
 
 /// The background session `id`, when the daemon still runs it.
@@ -1010,6 +1088,87 @@ mod tests {
         }
     }
 
+    /// The table of what makes a session at work, the same file as tmux's
+    /// (harness-hub D392, D397).
+    const AT_WORK: &str = include_str!("../../tests/fixtures/at-work.json");
+
+    // Prevents: a restart (an account the person picked) held for hours by a
+    // command left in the background, which `claude agents` lists as `busy`;
+    // and, the other way, a restart that cuts a turn, a sub-agent or a
+    // permission prompt.
+    #[tokio::test]
+    async fn only_a_turn_a_sub_agent_or_the_person_makes_a_session_busy() {
+        let table: serde_json::Value = serde_json::from_str(AT_WORK).unwrap();
+        let (dir, config) = fake_claude(r#"cat "$OUT/rows""#);
+        let sessions = config.config_dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut seen = 0;
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            // Claude Code in a terminal is never a conversation's session.
+            if case["row"]["kind"] != "background" {
+                continue;
+            }
+            seen += 1;
+            let mut row = case["row"].clone();
+            row["id"] = "5f0c2d1e".into();
+            row["pid"] = 7.into();
+            row["sessionId"] = "5f0c2d1e-0000".into();
+            std::fs::write(
+                dir.path().join("rows"),
+                serde_json::json!([row]).to_string(),
+            )
+            .unwrap();
+            let record = sessions.join("7.json");
+            let _ = std::fs::remove_file(&record);
+            match &case["record"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(raw) => std::fs::write(&record, raw).unwrap(),
+                value => {
+                    let mut value = value.clone();
+                    if value["sessionId"].is_null() {
+                        value["sessionId"] = "5f0c2d1e-0000".into();
+                    }
+                    std::fs::write(&record, value.to_string()).unwrap();
+                }
+            }
+            let job = config.config_dir.join("jobs/5f0c2d1e/state.json");
+            std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&job);
+            match &case["job"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(raw) => std::fs::write(&job, raw).unwrap(),
+                value => std::fs::write(&job, value.to_string()).unwrap(),
+            }
+            let row = find_strict(&config, "5f0c2d1e").await.unwrap().unwrap();
+            let expected = !case["at_work"].is_null();
+            assert_eq!(row.busy(), expected, "{name}");
+            assert_eq!(row.only_waits(), case["at_work"] == "waiting", "{name}");
+            // Every way a restart reads the row says the same.
+            let (known, _) = find_known(&config, "5f0c2d1e").await.unwrap();
+            assert_eq!(known.unwrap().busy(), expected, "{name}");
+        }
+        assert!(seen > 20, "{seen}");
+    }
+
+    // Prevents: the table drifting from tmux's: both workers decide by one
+    // rule.
+    #[test]
+    fn the_table_is_tmuxs_too() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let other = root.join("tmux/tests/fixtures/at-work.json");
+        match std::fs::read_to_string(&other) {
+            Ok(other) => assert!(other == AT_WORK, "tests/fixtures/at-work.json differs"),
+            // Only outside the repository (this crate alone, as published)
+            // is there nothing to compare with.
+            Err(error) => assert!(
+                !root.join(".git").exists(),
+                "{} is not in the repository checkout: {error}",
+                other.display()
+            ),
+        }
+    }
+
     // Prevents: `claude rm` deleting the worktree a session entered
     // (EnterWorktree), or forgetting a session about which anything is
     // unknown: it may still run, it ran elsewhere, the daemon does not list
@@ -1204,6 +1363,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         (dir, config)
     }

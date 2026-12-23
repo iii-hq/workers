@@ -169,6 +169,55 @@ async fn router_channel_creation_uses_default_namespace_from_a_namespaced_worker
     router.shutdown();
 }
 
+/// A provider's input declaration rides its stream function's registration
+/// metadata, and `engine::functions::info` hands it back for the function
+/// id, so a reader learns it from the build serving that id. A function
+/// registered without one reads back as no declaration.
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
+    use llm_router::provider_scaffold::inputs::{declared, with_mappings};
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    const MAPPINGS: &[InputMapping] = &[
+        InputMapping::new("chat_completions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
+    ];
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    let handler =
+        || RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(json!({})) });
+    iii.register_function(
+        "provider::declares::stream",
+        handler().metadata(with_mappings(json!({ "internal": true }), MAPPINGS)),
+    );
+    iii.register_function("provider::silent::stream", handler());
+    let info = |id: &'static str| {
+        let iii = iii.clone();
+        async move {
+            call_until(
+                &iii,
+                "engine::functions::info",
+                json!({ "function_ids": [id] }),
+                // until the registration has landed: an earlier answer is `not_found`
+                |value| {
+                    value["functions"][0]["function_id"] == id
+                        && value["functions"][0].get("error").is_none()
+                },
+            )
+            .await["functions"][0]
+                .clone()
+        }
+    };
+    let declares = info("provider::declares::stream").await;
+    assert_eq!(declares["metadata"]["internal"], true);
+    assert_eq!(
+        declared(declares.get("metadata")).as_deref(),
+        Some(MAPPINGS)
+    );
+    let silent = info("provider::silent::stream").await;
+    assert_eq!(declared(silent.get("metadata")), None);
+    iii.shutdown();
+}
+
 /// Register the minimal state surface on a bare engine and fail exactly one
 /// numbered write. Used to prove router stores do not publish uncommitted
 /// in-memory state when persistence rejects a mutation.
@@ -3310,6 +3359,26 @@ async fn complete_fails_fast_when_the_provider_worker_is_gone() {
     router_iii.shutdown();
 }
 
+/// A 16 kHz mono 16-bit WAV of `samples` zero samples, base64.
+fn silent_wav_base64(samples: u32) -> String {
+    use base64::Engine as _;
+    let data_len = samples * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list() {
     let engine = engine_or_skip!();
@@ -3333,16 +3402,25 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
             }))
         }),
     );
+    let (sink, requests) = std::sync::mpsc::channel();
     provider.register_function(
         "provider::speech::speak",
-        RegisterFunction::new_async(|input: Value| async move {
+        RegisterFunction::new(move |input: Value| {
             let model = input["model"].as_str().unwrap_or("say-1");
-            Ok::<Value, Error>(json!({
+            // Half a second of 16 kHz mono silence, with no duration_secs:
+            // the router measures it. Word timings only when asked.
+            let mut reply = json!({
                 "model": model,
-                "audio_base64": "AAAA",
+                "audio_base64": silent_wav_base64(8_000),
                 "mime": if input["format"] == json!("wav") { "audio/wav" } else { "audio/mpeg" },
                 "voice": input["voice"],
-            }))
+                "characters_billed": input["text"].as_str().map(str::len),
+            });
+            if input["words"] == json!(true) {
+                reply["words"] = json!([{ "text": "hello", "start": 0.05, "end": 0.45 }]);
+            }
+            sink.send(input).unwrap();
+            Ok::<Value, Error>(reply)
         }),
     );
     let declared = call(
@@ -3419,6 +3497,80 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     assert_eq!(said["model"], json!("say-1"));
     assert_eq!(said["mime"], json!("audio/wav"));
     assert_eq!(said["voice"], json!("v1"));
+    assert_eq!(said["duration_secs"], json!(0.5));
+    assert_eq!(said["characters_billed"], json!(5));
+    assert!(said.get("words").is_none(), "no words unless asked: {said}");
+    let declined = call(
+        &router_iii,
+        "router::speak",
+        json!({ "provider": "speech", "text": "hello", "words": false, "settings": null }),
+    )
+    .await
+    .expect("words: false is not sent on");
+    assert!(declined.get("words").is_none(), "{declined}");
+
+    // Old requests and explicit opt-outs leave both optional fields off the wire.
+    for request in [requests.try_recv().unwrap(), requests.try_recv().unwrap()] {
+        assert!(request.get("words").is_none(), "{request}");
+        assert!(request.get("voice_settings").is_none(), "{request}");
+        assert!(request.get("settings").is_none(), "{request}");
+    }
+
+    // words: true reaches the provider and its timings reach the caller.
+    let timed = call(
+        &router_iii,
+        "router::speak",
+        json!({
+            "provider": "speech", "text": "hello", "format": "wav", "words": true,
+            "settings": {}
+        }),
+    )
+    .await
+    .expect("speak with words");
+    assert_eq!(
+        timed["words"],
+        json!([{ "text": "hello", "start": 0.05, "end": 0.45 }])
+    );
+
+    assert!(requests.try_recv().unwrap().get("voice_settings").is_none());
+
+    // Voice settings also work independently of word timings.
+    let mut settings = json!({ "stability": 1.0, "similarity_boost": 1.0 });
+    call(
+        &router_iii,
+        "router::speak",
+        json!({ "provider": "speech", "text": "hello", "settings": settings }),
+    )
+    .await
+    .expect("speak with voice settings");
+    let request = requests.try_recv().unwrap();
+    assert_eq!(request["voice_settings"], settings);
+    assert!(request.get("words").is_none());
+
+    // Even keys shared with the outer request stay inside voice_settings.
+    settings["speed"] = json!(0.9);
+    settings["words"] = json!(false);
+    let tuned = call(
+        &router_iii,
+        "router::speak",
+        json!({
+            "model": "say-1", "text": "hello", "voice": "v1", "format": "opus",
+            "language": "en", "speed": 1.1, "words": true, "settings": settings
+        }),
+    )
+    .await
+    .expect("speak with words and voice settings");
+    assert_eq!(tuned["words"], timed["words"]);
+    // The engine stamps the caller after the router sends the request.
+    let mut request = requests.try_recv().unwrap();
+    request.as_object_mut().unwrap().remove("_caller_worker_id");
+    assert_eq!(
+        request,
+        json!({
+            "model": "say-1", "text": "hello", "voice": "v1", "format": "opus",
+            "language": "en", "speed": 1.1, "words": true, "voice_settings": settings
+        })
+    );
 
     // The wrong family and an absent surface are typed errors, not silence.
     let wrong = call(
@@ -3452,6 +3604,303 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     assert_eq!(remote_code(&refused), "router/invalid_request");
 
     provider.shutdown();
+    router_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voices_list_merges_providers_that_declare_voice_listing() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+
+    let provider = register_worker(&engine.url, test_init_options());
+    // Lists voices and says so; answers the language hint itself.
+    provider.register_function(
+        "provider::talker::voices",
+        RegisterFunction::new_async(|input: Value| async move {
+            let all = json!([
+                { "id": "anna", "name": "Anna", "languages": ["de-DE"], "gender": "female" },
+                { "id": "bob", "name": "Bob", "languages": ["en-US"] }
+            ]);
+            let voices: Vec<Value> = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| match input["language"].as_str() {
+                    Some("de") => v["id"] == json!("anna"),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            Ok::<Value, Error>(json!({ "voices": voices }))
+        }),
+    );
+    // Lists voices but cannot reach its upstream right now.
+    provider.register_function(
+        "provider::keyless::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Err::<Value, Error>(Error::Handler(
+                "provider/not_configured: private-marker".into(),
+            ))
+        }),
+    );
+    provider.register_function(
+        "provider::malformed::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Ok::<Value, Error>(json!({ "voices": "not an array" }))
+        }),
+    );
+    // Has a voices function but declared before the flag: never asked.
+    provider.register_function(
+        "provider::legacy::voices",
+        RegisterFunction::new_async(|_: Value| async move {
+            Ok::<Value, Error>(json!({ "voices": [{ "id": "ghost", "name": "Ghost" }] }))
+        }),
+    );
+    let tts = |id: &str, provider: &str| {
+        json!({ "id": id, "provider": provider, "context_window": 0, "max_output_tokens": 0,
+                "speech": { "modality": "tts" } })
+    };
+    for (id, flag, model) in [
+        ("talker", Some(true), "talk-1"),
+        ("legacy", None, "old-1"),
+        ("malformed", None, "bad-1"),
+        // Declares the flag but registers no voices function.
+        ("mute", Some(true), "mute-1"),
+        // Neither declares the flag nor serves a voices function.
+        ("plain", None, "plain-1"),
+        ("keyless", Some(true), "keyless-1"),
+    ] {
+        let mut declaration = json!({ "id": id, "models": [tts(model, id)] });
+        if id == "talker" {
+            let mut listen = tts("listen", id);
+            listen["speech"]["modality"] = json!("stt");
+            declaration["models"].as_array_mut().unwrap().push(listen);
+        }
+        if let Some(flag) = flag {
+            declaration["supports_voice_listing"] = json!(flag);
+        }
+        let declared = call(&provider, "router::provider::register", declaration)
+            .await
+            .expect("declares");
+        assert_eq!(declared["ok"], json!(true));
+    }
+
+    // Everyone who lists voices is asked; a failure is reported, not fatal.
+    let all = call(&router_iii, "router::voices::list", json!({}))
+        .await
+        .expect("voices");
+    assert_eq!(
+        all["voices"],
+        json!([
+            { "provider": "talker", "id": "anna", "name": "Anna", "languages": ["de-DE"], "gender": "female" },
+            { "provider": "talker", "id": "bob", "name": "Bob", "languages": ["en-US"] }
+        ])
+    );
+    let failed: Vec<&str> = all["errors"]
+        .as_array()
+        .expect("errors")
+        .iter()
+        .filter_map(|e| e["provider"].as_str())
+        .collect();
+    assert_eq!(failed, vec!["keyless", "mute"]);
+    assert!(
+        all["errors"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("provider/not_configured")),
+        "{all}"
+    );
+    assert!(
+        all["errors"][1]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("router/provider_unavailable")),
+        "{all}"
+    );
+
+    // The model and language reach the provider; the model is stamped on.
+    let german = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "model": "talk-1", "language": "de" }),
+    )
+    .await
+    .expect("german voices");
+    assert_eq!(german["voices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(german["voices"][0]["id"], json!("anna"));
+    assert_eq!(german["voices"][0]["model"], json!("talk-1"));
+    assert!(german.get("errors").is_none(), "{german}");
+
+    // Talker ignores the model hint. Neither spelling may stamp a
+    // transcription model onto the voices it returns.
+    for input in [
+        json!({ "provider": "talker", "model": "listen" }),
+        json!({ "model": "talker::listen" }),
+    ] {
+        let err = call(&router_iii, "router::voices::list", input)
+            .await
+            .expect_err("not a speech synthesis model");
+        assert_eq!(remote_code(&err), "router/no_provider_for_model");
+    }
+
+    // A model whose only owner does not list voices says so.
+    let old = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "model": "old-1" }),
+    )
+    .await
+    .expect("old model");
+    assert_eq!(old["voices"], json!([]));
+    assert_eq!(old["errors"][0]["provider"], json!("legacy"));
+
+    // A named provider is asked even without the flag; one without the
+    // surface is the caller's typed error.
+    let legacy = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "legacy" }),
+    )
+    .await
+    .expect("named legacy provider");
+    assert_eq!(legacy["voices"][0]["id"], json!("ghost"));
+    for (id, code) in [
+        ("mute", "router/provider_unavailable"),
+        ("plain", "router/no_voice_listing"),
+        ("malformed", "router/bad_provider_response"),
+    ] {
+        let err = call(
+            &router_iii,
+            "router::voices::list",
+            json!({ "provider": id }),
+        )
+        .await
+        .expect_err("named provider should fail");
+        assert_eq!(remote_code(&err), code, "{id}: {err:?}");
+    }
+    // Retain the provider code without exposing its upstream response.
+    assert!(!all.to_string().contains("private-marker"));
+    let keyless = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "keyless" }),
+    )
+    .await
+    .expect_err("provider error");
+    assert_eq!(remote_code(&keyless), "provider/not_configured");
+    assert!(!format!("{keyless:?}").contains("private-marker"));
+    let ghost = call(
+        &router_iii,
+        "router::voices::list",
+        json!({ "provider": "ghost" }),
+    )
+    .await
+    .expect_err("unknown provider");
+    assert_eq!(remote_code(&ghost), "router/unknown_provider");
+
+    provider.shutdown();
+    router_iii.shutdown();
+}
+
+/// Registers `provider::<id>::embed` on `iii`, counting its calls.
+fn register_embedder(iii: &IIIClient, id: &'static str, metadata: Value) -> Arc<AtomicU64> {
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    iii.register_function(
+        format!("provider::{id}::embed"),
+        RegisterFunction::new_async(move |input: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let vectors = vec![[1.0]; input["input"].as_array().map_or(0, Vec::len)];
+            async move {
+                Ok::<Value, Error>(json!({ "model": format!("{id}-embed"), "embeddings": vectors }))
+            }
+        })
+        .metadata(metadata),
+    );
+    calls
+}
+
+#[tokio::test]
+async fn a_local_only_embed_never_calls_a_remote_provider() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let workers = register_worker(&engine.url, test_init_options());
+    let remote = register_embedder(&workers, "cloud", json!({ "internal": true }));
+    let local = register_embedder(
+        &workers,
+        "inproc",
+        json!({ "internal": true, "locality": "local" }),
+    );
+    call(
+        &workers,
+        "router::provider::register",
+        json!({
+            "id": "cloud",
+            "credential_optional": true,
+            "defaults": { "api_url": "https://api.example.test/v1" }
+        }),
+    )
+    .await
+    .expect("the remote provider declares");
+
+    let listed = call(&router_iii, "router::provider::list", json!({}))
+        .await
+        .expect("provider list");
+    assert_eq!(listed["providers"][0]["locality"], "remote", "{listed}");
+    let any = call(&router_iii, "router::embed::providers", json!({}))
+        .await
+        .expect("embed providers");
+    assert_eq!(any["automatic"], "cloud", "{any}");
+    let rows: Vec<_> = any["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap(), p["locality"].as_str().unwrap()))
+        .collect();
+    assert_eq!(rows, [("cloud", "remote"), ("inproc", "local")]);
+    let only = call(
+        &router_iii,
+        "router::embed::providers",
+        json!({ "local_only": true }),
+    )
+    .await
+    .expect("embed providers");
+    assert_eq!(only["automatic"], "inproc", "{only}");
+
+    let embedded = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a", "b"], "local_only": true }),
+    )
+    .await
+    .expect("the local provider answers");
+    assert_eq!(embedded["provider"], "inproc");
+    let refused = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a"], "provider": "cloud", "local_only": true }),
+    )
+    .await
+    .expect_err("a named remote provider is refused");
+    assert!(
+        refused.to_string().contains("router/not_local"),
+        "{refused}"
+    );
+    assert_eq!(remote.load(Ordering::SeqCst), 0);
+    assert_eq!(local.load(Ordering::SeqCst), 1);
+
+    // The same call without the flag still goes to the registered provider.
+    let default = call(&router_iii, "router::embed", json!({ "input": ["a"] }))
+        .await
+        .expect("the remote provider answers");
+    assert_eq!(default["provider"], "cloud");
+    assert_eq!(remote.load(Ordering::SeqCst), 1);
+
+    workers.shutdown();
     router_iii.shutdown();
 }
 

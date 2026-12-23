@@ -82,6 +82,10 @@ pub const SIDE_CHAT_SUMMARIES: &str = "side_chat_summaries";
 /// conversation) and how many messages the fork copied (so a pane counts
 /// only the side chat's own).
 pub const SIDE_CHAT_FORK_POINT: &str = "side_chat_fork_point";
+/// Session metadata of a chat that its opener says only reads (sentinel's
+/// investigations): the chat's own id. A fork copies it, and says so of itself
+/// from its first turn on. Clients show it beside the composer.
+pub(crate) const HELD_TO_READS: &str = "held_to_reads";
 /// Turn metadata (`options.metadata`) of a `summarize` turn.
 pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 
@@ -378,7 +382,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
 /// continues from it as from any previous turn — the same system prompt,
 /// skills, policy, working folder and language — so the request it sends
 /// is the conversation's. Nothing that belongs to the conversation's
-/// running work travels: no calls, no parent, no wakes, no budget.
+/// running work travels: no calls, no parent, no observers, no budget.
 pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     let mut record = parent.clone();
     let now = AgentMessage::now_ms();
@@ -394,7 +398,9 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
-    record.took_wakes.clear();
+    record.fired_observers.clear();
+    // What it answered was sent to the conversation.
+    record.sends.clear();
     record.watermark_entry_id = None;
     record.stream_request_id = None;
     record.calls.clear();
@@ -426,11 +432,13 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.options.budget_ledger = None;
     record.options.max_total_tokens = None;
     record.options.max_cost_usd = None;
-    // Only the working folder survives from the turn's own metadata.
+    // Only the working folder survives from the turn's own metadata, and
+    // that the conversation is held to it.
     record.options.metadata = record
         .options
         .filesystem_root()
         .map(|root| json!({ FS_SCOPE_KEY: { FS_SCOPE_ROOT_KEY: root } }));
+    record.options.keep_to_folder_as(&parent.options);
     record
 }
 
@@ -653,6 +661,7 @@ pub async fn open(
         &entry_id,
         copied,
         req.quote,
+        parent.meta_str(HELD_TO_READS) == Some(parent_id),
     )
     .await;
     match tagged {
@@ -669,6 +678,7 @@ pub async fn open(
 }
 
 /// Lock and tag a fresh fork; returns its session record.
+#[allow(clippy::too_many_arguments)]
 async fn tag(
     deps: &Deps,
     session: &SessionClient,
@@ -677,6 +687,7 @@ async fn tag(
     entry_id: &str,
     copied: u64,
     quote: Option<SideChatQuote>,
+    says_it_only_reads: bool,
 ) -> Result<Value, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // The fork's copy of the entry it was cut at: its last copied message.
@@ -745,7 +756,7 @@ async fn tag(
     patch.unset = SPAWN_LINK_KEYS
         .iter()
         .chain(OWN_NAME_KEYS.iter())
-        .chain([SIDE_CHAT_SUMMARIES].iter())
+        .chain([SIDE_CHAT_SUMMARIES, crate::accounts::IN_USE_KEY].iter())
         .map(|key| key.to_string())
         .collect();
     // A kept side chat that is now a conversation still carries its own
@@ -755,6 +766,9 @@ async fn tag(
             patch.set.insert(SIDE_CHAT_QUOTES.into(), json!([quote]));
         }
         None => patch.unset.push(SIDE_CHAT_QUOTES.into()),
+    }
+    if says_it_only_reads && seeded.options.keeps_to_folder() {
+        patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));
     }
     session.patch_meta(side_chat_id, &patch).await
 }
@@ -865,8 +879,16 @@ async fn lazy_lock(
         crate::state::put_turn(&deps.iii, &seeded_record(&record, session_id), timeout).await?;
     }
     save_lock(deps, &lock).await?;
-    let display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
-    if let Err(error) = deps.session().await.patch_meta(session_id, &display).await {
+    let session = deps.session().await;
+    let mut display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
+    // It is held from here on as its conversation is, so it says so as well.
+    if record.options.keeps_to_folder()
+        && let Ok(Some((_, conversation))) = session.origin(parent).await
+        && conversation.get(HELD_TO_READS) == Some(&json!(parent))
+    {
+        display.set.insert(HELD_TO_READS.into(), json!(session_id));
+    }
+    if let Err(error) = session.patch_meta(session_id, &display).await {
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))

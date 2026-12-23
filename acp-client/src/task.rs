@@ -1,7 +1,7 @@
 //! `<ns>::task`: another agent hands this agent one task. The task is sent
 //! with `harness::send`, so the harness owns its session and transcript as
 //! for a person's message, and the end of the turn it runs in is written to
-//! state scope `agent_tasks`, where the delegating agent is woken by it, as
+//! state scope `agent_tasks`, where an observer notifies the delegating agent of it, as
 //! `claude::task` and `pi::task` do.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -111,7 +111,7 @@ pub fn description(entry: &AgentEntry) -> String {
     format!(
         "Delegate one task to {name} through ACP and return its session id immediately: the sub-agent shape, it never parks the caller. \
          The task runs as one turn of the {ns} harness in that session; pass `parent_session_id` to nest it under the session that delegated it, and `display.name` (two or three words) to name it for the person. \
-         To be woken when it ends: choose a session_id, observe state::on-changed with filters {{ \"input.scope\": {{ \"$eq\": \"{TASK_SCOPE}\" }}, \"input.key\": {{ \"$eq\": session_id }} }} BEFORE calling, then pass that session_id here with the task. \
+         To be notified when it ends: choose a session_id, observe state::on-changed with filters {{ \"input.scope\": {{ \"$eq\": \"{TASK_SCOPE}\" }}, \"input.key\": {{ \"$eq\": session_id }} }} BEFORE calling, then pass that session_id here with the task. \
          A session_id you leave out is minted, and that observer never fires. \
          The event's new_value is the outcome: session_id, parent_session_id, agent, task, status (done or error), result (the agent's last reply), error. \
          A child whose worker restarts writes no outcome: set lifecycle.expires_in_ms on the observer.",

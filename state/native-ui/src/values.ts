@@ -145,7 +145,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
       const [heardThen, wroteThen, hearingThen] = [heard, wrote, hearing]
       // What was heard until now is in the answer.
       clearTimeout(check)
-      return (page, [key]) => {
+      return (page, [key], checked) => {
         if (key === undefined || key !== at()?.key) return
         if (hearing === hearingThen) answered = true
         batch(() => {
@@ -157,7 +157,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
           if (heard !== heardThen && older !== false) {
             if (older) return void (over && setMine(undefined))
             // Not known to be newer than what was heard: asked again, and what is on screen stays.
-            doubt()
+            again(key, checked.has(key))
             if (!blank()) return
           }
           if (over) setMine(undefined)
@@ -179,6 +179,12 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     quiet = QUIET
     const key = at()?.key
     if (key !== undefined) channel.doubts.doubt(who, key, now)
+  }
+  /** Asked again as it was: a change heard since puts no doubt on a key that was only checked. */
+  const again = (key: string, checked: boolean) => {
+    if (!checked) return doubt()
+    quiet = QUIET
+    channel.doubts.check(who, key)
   }
   /** The places went back: the store is asked, and places are not believed until it answers. */
   const distrust = () => {

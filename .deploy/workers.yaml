@@ -1,4 +1,5 @@
 workers:
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   a2ui:
     source:
       path: a2ui
@@ -38,7 +39,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   acp:
     source:
       path: acp
@@ -1274,6 +1275,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   stories:
     source:
       path: stories
@@ -1305,7 +1307,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   llm-router:
     source:
       path: llm-router
@@ -2044,6 +2046,7 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:
       path: security-scan
@@ -2075,7 +2078,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: true
+    publish: false
   sentinel:
     source:
       path: sentinel
@@ -2366,6 +2369,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   telegram-bot:
     source:
       path: telegram-bot
@@ -2377,7 +2381,7 @@ workers:
         version: 1.97.1
       binary: telegram-bot
       targets: *id001
-    publish: true
+    publish: false
   tmux:
     source:
       path: tmux
@@ -2535,6 +2539,7 @@ workers:
         outputs:
         - dist
     publish: true
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   vscode:
     source:
       path: vscode
@@ -2560,7 +2565,7 @@ workers:
       include:
       - dist/bundle/index.mjs
       - iii.worker.yaml
-    publish: true
+    publish: false
   web:
     source:
       path: web

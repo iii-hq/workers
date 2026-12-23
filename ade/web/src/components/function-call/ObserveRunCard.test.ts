@@ -40,6 +40,7 @@ describe('an observe run', () => {
         observe(undefined, {
           unloaded: true,
           output: undefined,
+          // Legacy model prose, an intentional fixture the title normalises.
           description: 'Arming the observer for sub-agent',
         }),
         observe(undefined, { unloaded: true, output: undefined }),

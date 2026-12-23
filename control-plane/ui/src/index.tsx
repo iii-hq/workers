@@ -38,6 +38,7 @@ import {
 } from '../../src/types'
 import { AskAboutButton, NeedsYou, needLabel, QuestionLog, stallVersion, type ControlPlaneActions } from './NeedsYou'
 import { resolveSummary, summaryIsFresh, type ControlPlaneSummary } from '../../src/summary'
+import { isObserving } from '../../src/model'
 import { formatAge } from './format'
 
 type ControlPlaneView = 'overview' | 'needs-you' | 'assumptions' | 'decided' | 'runs'
@@ -615,8 +616,8 @@ const RUN_LABEL = {
   failed: 'Failed',
 } as const
 function runLabel(run: ControlPlaneRun) {
-  return run.state === 'waiting' && run.status.expects_wake && !run.status.open_asks && !run.needsYou.length
-    ? 'Waiting for wake'
+  return run.state === 'waiting' && isObserving(run.status) && !run.status.open_asks && !run.needsYou.length
+    ? 'Waiting for observer'
     : RUN_LABEL[run.state]
 }
 function RunState({ run }: { run: ControlPlaneRun }) {
@@ -718,7 +719,7 @@ function Overview({
 }) {
   const host = useControlPlaneHost()
   const waiting = data.runs.filter(
-    (run) => run.state === 'stalled' || (run.state === 'waiting' && runLabel(run) !== 'Waiting for wake'),
+    (run) => run.state === 'stalled' || (run.state === 'waiting' && runLabel(run) !== 'Waiting for observer'),
   ).length
   const active = data.releases.filter((release) => release.status === 'active')
   const diary =
@@ -1255,7 +1256,7 @@ function Runs({
     return (
       <EmptyState
         title="No runs in this project yet"
-        description="Root sessions with work, questions or armed wakes appear here, along with linked runs that ended in the last day."
+        description="Root sessions with work, questions or active observers appear here, along with linked runs that ended in the last day."
         action={{
           label: 'Open the board',
           onClick: () =>
@@ -1372,7 +1373,7 @@ function Runs({
                     <Eyebrow as="dt">Session</Eyebrow>
                     <dd>
                       {runLabel(run)}
-                      {run.status.expects_wake ? ' · wake armed' : ' · nothing armed'}
+                      {isObserving(run.status) ? ' · observing' : ' · no observers'}
                       {run.status.open_asks ? ` · ${run.status.open_asks} questions open` : ''}
                     </dd>
                   </div>

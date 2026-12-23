@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-state"
-version = "0.23.6"
+version = "0.24.2"
 edition = "2024"
 description = "State worker for iii — key-value state (state::* functions) with an observable change event (state::on-changed)"
 license = "Apache-2.0"
@@ -48,6 +48,7 @@ redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs

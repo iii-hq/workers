@@ -43,6 +43,9 @@ pub struct BucketSummary {
     pub display: Option<BucketDisplay>,
     /// Some credential field is a `secret://` / `env://` reference.
     pub uses_secrets: bool,
+    /// Configured `read_only: true`: every write through the worker answers
+    /// `BUCKET_READ_ONLY`.
+    pub read_only: bool,
     /// A presigned GET (`storage::presignUrl`) gives a URL a client can
     /// fetch: false for gcs without signing credentials or with an
     /// `endpoint_url` override (read through ranged `storage::getObject`).
@@ -109,6 +112,7 @@ pub async fn handle_list_buckets(
                 worker: None,
                 display: None,
                 uses_secrets: false,
+                read_only: false,
                 direct_downloads: backend.direct_downloads(),
                 error: None,
                 error_stage: None,
@@ -147,6 +151,7 @@ fn summarize(
         },
         display: bucket.display().and_then(BucketDisplay::sanitized),
         uses_secrets: bucket.uses_secrets(),
+        read_only: bucket.read_only(),
         direct_downloads: backend
             .map(|b| b.direct_downloads())
             .unwrap_or_else(|| static_direct_downloads(bucket)),
@@ -221,6 +226,7 @@ fn summarize_invalid(name: &str, invalid: &InvalidBucket) -> BucketSummary {
         provider,
         display,
         uses_secrets,
+        read_only: invalid.raw.get("read_only") == Some(&Value::Bool(true)),
         direct_downloads: false,
         error: Some(invalid.message.clone()),
         error_stage: Some(Stage::Config),

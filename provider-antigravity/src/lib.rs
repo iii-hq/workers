@@ -2,6 +2,7 @@
 //! chat turns by driving the Antigravity CLI (`agy acp`, Agent Client
 //! Protocol) on the worker host and reuses agy's own sign-in.
 
+pub mod accounts;
 pub mod acp;
 pub mod antigravity;
 pub mod configuration;

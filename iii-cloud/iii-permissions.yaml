@@ -17,7 +17,7 @@
 # page, and the agent only sees that it was saved.
 #
 # A deny here blocks only the agent: the gate is the harness's pre-call hook
-# on agent tool calls, and the page calls the worker directly.
+# on agent function calls, and the page calls the worker directly.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
 # iii-permissions.yaml, which carries these same rules. This per-worker copy

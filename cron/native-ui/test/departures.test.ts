@@ -32,7 +32,7 @@ describe('departures', () => {
     ])
     expect(lines(d, 'today')).toEqual([
       '15:00 Back up Postgres | Every 6 hours · backup::run',
-      '16:00 Release freeze reminder | Once · wakes the chat Release 2.4',
+      '16:00 Release freeze reminder | Once · notifies the chat Release 2.4',
       '17:30 billing::run | Weekdays · billing worker',
       '21:00 harness::sweep-pending | Together with Back up Postgres !',
     ])
@@ -46,7 +46,7 @@ describe('departures', () => {
     // What does not run today or tomorrow is still one tap away.
     expect(lines(d, 'later')).toEqual([
       '08:00 certs::check | Mon 21 · Mondays · certs worker',
-      '09:00 Summarise open PRs | Mon 21 · Weekdays · wakes an agent',
+      '09:00 Summarise open PRs | Mon 21 · Weekdays · runs an agent',
     ])
   })
 
@@ -110,7 +110,7 @@ describe('departures', () => {
     expect(lines(d, 'idle')).toEqual([
       '--:-- Back up Postgres | Paused · Every 6 hours · backup::run',
       '--:-- certs::check | Its worker is away · Mondays · certs worker',
-      '--:-- Release freeze reminder | Ended: nothing left to run · Once · wakes the chat Release 2.4',
+      '--:-- Release freeze reminder | Ended: nothing left to run · Once · notifies the chat Release 2.4',
     ])
     const empty = departures(listing([]), windowOf(w.from, w.to, 400, []), new Map(), NOW)
     expect(empty).toEqual({ next: null, skipped: [], live: [], sections: [] })

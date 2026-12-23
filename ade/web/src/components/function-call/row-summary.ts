@@ -1,5 +1,5 @@
 /**
- * The one-line facts a settled tool row shows at its trailing edge, and the
+ * The one-line facts a settled function-call row shows at its trailing edge, and the
  * one-line reason a failed row shows under its title. Both read the raw
  * output a card is allowed to display (post-`redactRaw`), so nothing here
  * can leak a value the card itself would mask.

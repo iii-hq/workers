@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "iii-cron"
-version = "0.22.5"
+version = "0.23.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -737,6 +737,7 @@ dependencies = [
  "clap",
  "cron",
  "iii-console-ui",
+ "iii-function-titles",
  "iii-helpers",
  "iii-native-ui",
  "iii-sdk",
@@ -758,6 +759,17 @@ checksum = "094d0c00bdbc6185024ec4830d8a732a68dad579d02cecec198df66a356efe17"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "iii-function-titles"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "iii-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

@@ -437,7 +437,7 @@ runs the first time.
 An agent can save a schedule only through a harness that checks it, as told in
 [Saved schedules](#saved-schedules), and no released harness does yet. Until then an
 agent reads the schedules, and to do something at a time it observes
-`cron::on-tick` with `harness::observe`: its own chat is woken at each one.
+`cron::on-tick` with `harness::observe`: its own chat is notified at each one.
 
 `iii-permissions.yaml` allows the functions that read: `cron::schedules::list`,
 `get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones

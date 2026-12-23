@@ -13,7 +13,7 @@ no partial investigation is started. A failed send leaves a durable failed row;
 retrying its request returns that same record, not another model invocation.
 
 The installed directory profile is resolved server-side; its prompt and model
-are frozen into the request. Profile tools, metadata, filesystem scope and
+are frozen into the request. Profile functions, metadata, filesystem scope and
 preloaded skills are deliberately not granted. Joint mode can read source only through sentinel::source::read, bound to an
 invocation session, authorized member and configured Sentinel project mapping.
 No generic coder root, shell, web/GitHub mutation or delegation is granted.
@@ -104,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
   "engine": { "trace_store": "memory", "logs": true },
   "sources": { "trace": true, "log": true },
   "ingest": { "processed_total": 0, "redactions": 0, "lost_before_capture": 0, "…": 0 },
+  "stored": { "rows_read": 0, "rows_rewritten": 0, "finished_ms": 1790000000000 },
   "groups": { "open": 0, "regressed": 0, "ignored": 0, "resolved": 0 },
   "repositories": [{ "id": "workers", "path": "/home/me/workspaces/workers", "exists": true, "workers": ["harness"] }]
 }
@@ -131,11 +132,24 @@ and the logs of that trace.
 read the checkout mapped to the failing worker, and you can write to it at any
 time; a message lands in the turn that is already running. When it has a
 cause it records one by calling `sentinel::diagnosis::record`, which is the
-only write to this worker its policy allows. Besides reads of the code and
-the evidence, it can reach GitHub and the web, writes included (a PR merge,
-a POST); the engine's raw telemetry is not on the list at all. Each recording is a version;
-the most recent one stands and the earlier ones stay, so the same failure
-diagnosed twice can be compared.
+only write its policy allows. Besides that it reads the evidence and the code
+of that one checkout, and searches GitHub; the engine's raw telemetry is not on
+the list at all. Each recording is a version; the most recent one stands and
+the earlier ones stay, so the same failure diagnosed twice can be compared.
+
+The chat keeps those functions for as long as it lives: a message can take some
+away and never bring one back, whatever is typed in it, and the ADE says so
+beside the composer. To change something, open a new chat.
+
+What the agent reads can still leave the machine. The provider of its model
+gets the whole conversation, GitHub gets the words of a search, under the login
+of `gh` on this machine, and the diagnosis goes into this worker's store. The
+agent can't pick another server: it has no web, and none of the GitHub functions
+that take the name of a repository, because an address can carry a file out. A
+picture is an address too, in a reply or in a diagnosis (both are drawn as
+Markdown), and a browser that draws one asks for it. With a harness from before
+a session could be held, an investigation gets no code to read, and the first
+message you type in it brings back every function the chat would have.
 
 **Open in chat** does the same thing without running anything: the session is
 created with the evidence already in the transcript and waits for you to
@@ -235,7 +249,7 @@ sources:
   trace: { enabled: true }              # traces that hold an error, queued from each span-activity tick
   log:   { enabled: true, join_window_ms: 2000 }   # an ERROR log waits this long for the span of its own trace
 redaction:
-  patterns: []                          # extra value shapes to redact on capture; the built-in set always runs
+  patterns: []                          # extra value shapes to redact on capture, from the next failure on; the built-in set always runs
 evidence:
   max_bytes: 1048576                    # ceiling for one frozen bundle
   settle_delay_ms: 5000                 # re-read the trace once, to catch ancestors still open at capture
@@ -263,10 +277,67 @@ runs beside the group's page where you can watch it and stop it, and a ceiling
 that fires mid-investigation throws away the context that was about to pay
 off.
 
-Secrets never reach a model or the store: every captured value — messages,
-stack traces, log bodies, attributes — passes a redactor before the first
-insert, and the agent reaches live telemetry only through proxies that apply
-the same redactor. `status.ingest.redactions` shows it working.
+Every captured value — messages, stack traces, log bodies, attributes — passes
+a redactor before the first insert, and the agent reaches live telemetry only
+through proxies that apply the same redactor. It takes what has the shape of a
+secret (keys with a known prefix, JWTs, PEM blocks, credentials in an address,
+webhooks, the signature of an S3, Azure, Google or CloudFront address) and what
+is assigned to the name of one (`DB_PASSWORD=`, `"accessToken":`, `Cookie:`,
+`x-api-key:`). After a colon and a space a sentence can follow as well as a
+value, so there most names lose only what is quoted or looks made up:
+`clientSecret: x7Rk29…` goes, `TokenExpiredError: jwt expired` stays, and so
+does a password that is one plain word. It is a list, and what is not on it
+passes: a secret after a command's flag (`--password x`), in a sentence, in a
+shape nobody knows, or under a name that says nothing. Add its pattern to
+`redaction.patterns`. `status.ingest.redactions` shows it working. A text over
+64 KB is cut before this, after a whole word, and ends in `…`.
+
+What is already stored goes through the built-in set again after each start and
+once a day, so a shape that a new version knows reaches it too; a problem keeps
+its place and its history. The groups go first, and new failures wait for them
+in the queue, ten minutes at most; the rest goes while they come in. A pass
+that stops is tried again within minutes: `status.stored` counts its rows and
+says when one last ended, or why the last try did not. A pattern of your own in
+`redaction.patterns` holds for the failures captured after you write it, not
+for the ones already stored.
+
+Two groups that differed only in a secret read the same after that. Both stay,
+with their history: one goes on counting, and `sentinel::groups::get` of the
+other says which in `same_as`. It is the one whose next failure is heard of
+first: an open one, then a resolved one, then one that waits for a version or
+for more failures, and last one ignored for ever; of two alike the older.
+
+Version 0.2.10 and older took only the beginning of some values
+(`[redacted:key_value] dXNlcjpw…`). The rest goes, once, when it is quoted or
+is one long made-up word (16 characters or more, with no `-`, `_`, `/` or `.`);
+a shorter one or a plain word stays until retention removes it, since nothing
+tells it from the sentence around it. Once means once for a store: after you go
+back to such a version and forward again, what it captured in between keeps the
+rest of those values, and only the other shapes go.
+
+A text that went is overwritten in the SQLite file. Pieces of some can stay in
+its free space until somebody compacts it (`VACUUM`, with the worker stopped),
+and in Postgres until its own vacuum has run. Backups keep what they had.
+
+What a failure says is somebody else's text, and an investigation reads it.
+The message it opens with begins with a sentence of Sentinel's and quotes the
+title, the messages, the spans and the logs line by line, with no control
+character in them; the names of the worker and the function and its version
+stand in Sentinel's own lines. What that text could talk the agent into is
+bounded by what the agent can call: it is held to its functions and to the
+checkout of the worker that failed (`projects`), whatever the harness's own
+filesystem boundary is, and gets no code at all when no checkout is mapped.
+
+A `harness` from before it could hold a session to one folder
+(`harness::filesystem::info` does not answer `session_boundary: true`) gets
+investigations that read no code either: the agent is told so, works from the
+evidence, and the page says "no checkout — evidence only". Update `harness` to
+have it read code again.
+
+On SQLite, the store is a file of the `database` worker's
+(`./data/iii.db` unless its `url` says otherwise), created with the rights any
+new file gets there: on most systems the machine's other users can read it.
+Where that matters, take the right to its folder away from them.
 
 Every field and its default lives in
 [`src/config.rs`](src/config.rs).

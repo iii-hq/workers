@@ -283,7 +283,7 @@ describe('the week by hour', () => {
     const c = cellOf(grid, window, l, hues, 3 * 24 + 9, NOW)
     expect([c.title, c.subtitle]).toEqual(['Monday 21, 09:00', '2 runs in this hour'])
     expect(c.rows.map((r) => [r.title, r.detail])).toEqual([
-      ['Summarise open PRs', 'Weekdays, wakes an agent'],
+      ['Summarise open PRs', 'Weekdays, runs an agent'],
       ['Back up Postgres', 'Every 6 hours, backup::run'],
     ])
     expect(c.together.map((s) => s.id)).toEqual(['digest', 'backup'])

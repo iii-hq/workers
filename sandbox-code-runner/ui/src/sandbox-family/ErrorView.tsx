@@ -22,7 +22,7 @@ import { cx, Streams } from './shared'
 /**
  * Visualises the flat `{ type, code, message, docs_url, retryable,
  * fix, fix_note }` shape produced by `SandboxError::to_payload`. The
- * card is a warn-toned slab so it stands out from successful tool
+ * card is a warn-toned slab so it stands out from successful call
  * cards without being as loud as the alert-red used for transport
  * errors. `S200` (exec timeout) deliberately leaks through here
  * rather than into `ExecView`: it carries no `ExecResponse`, so the

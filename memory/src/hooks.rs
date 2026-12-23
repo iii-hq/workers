@@ -310,7 +310,7 @@ pub async fn pre_generate(
     input: PreGenerateInput,
     observed: bool,
 ) -> Result<HookResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if input.session_id.is_empty() {
         return Ok(HookResponse::pass());
     }
@@ -1653,7 +1653,7 @@ pub async fn turn_completed(
     deps: &Arc<Deps>,
     input: TurnCompletedInput,
 ) -> Result<AckResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     // The bank the turn was injected with; forgotten either way.
     let bank = input
         .turn_id
@@ -1712,8 +1712,9 @@ fn is_sub_agent(parent: Option<&Value>, parent_session_id: Option<&str>) -> bool
 /// which the next turn's pass would otherwise sweep into ITS bank — is
 /// extracted into the bank it was injected with (`bank`: what the hook
 /// recorded, `None` when this process never saw the turn). A turn that ran
-/// without memory, or with extraction off (`enabled` false: turned back
-/// on, it never reads what was said meanwhile), only steps the cursor past
+/// without memory, or with extraction off or held by local-only mode
+/// (`enabled` false: turned back on, it never reads what was said meanwhile),
+/// only steps the cursor past
 /// itself, which needs its end, or the skip could swallow the next turn too.
 pub(crate) fn plan_extraction(
     input: &TurnCompletedInput,
@@ -1838,8 +1839,8 @@ const PAST_HINT: &str = "If the user points at something said before and recall 
      must match.";
 
 /// Extraction reads only user and assistant messages, so a finding seen only
-/// in tool output is lost unless the agent notes it.
-const NOTE_HINT: &str = "One exception: extraction reads your messages, not tool output. If \
+/// in a function result is lost unless the agent notes it.
+const NOTE_HINT: &str = "One exception: extraction reads your messages, not function results. If \
      `memory::save` is available to you and you verified a finding that a later session would \
      need and that you do not state in your messages (the cause of a failing command, for \
      example), save it as one self-contained sentence with no secret in it. Most turns need no \

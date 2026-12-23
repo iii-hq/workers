@@ -11,7 +11,7 @@
 //! D25); every write of it goes through `session::patch-meta` (D9).
 //! Refusals are one JSON object in the error, `{code, message, ...}`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
 
 use schemars::JsonSchema;
@@ -31,7 +31,7 @@ use super::folders::{
 pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
-     it answers { version, revision, projects: [{ id, name, color, folders, account, autocompact, \
+     it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
      skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
@@ -49,6 +49,8 @@ pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { n
      folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
+     accounts: { <family>: { mode, account_id? } } pins it to accounts of other families than \
+     Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
      without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); \
      bring_existing applies to the folders added in this call. \
@@ -146,6 +148,11 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub account: Option<Value>,
+    /// Its accounts in other families (harness-hub D112), by family id, each
+    /// as `account`. A family left out keeps the one it has.
+    #[serde(default)]
+    #[schemars(with = "Option<BTreeMap<String, Map<String, Value>>>")]
+    pub accounts: Option<BTreeMap<String, Value>>,
     /// The project's autocompact setting (chat-projects phase 3), checked
     /// as on create: `{mode: "inherit" | "off"}` or `{mode: "tokens", tokens}`.
     #[serde(default)]
@@ -344,6 +351,7 @@ pub async fn update(
                 color: request.color,
                 folders: request.folders,
                 account: request.account,
+                accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
             },
@@ -438,6 +446,7 @@ async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str
             "change": change,
         }))
         .await;
+    crate::accounts_facade::projects_changed(deps).await;
 }
 
 // ── membership ──
@@ -636,6 +645,7 @@ mod tests {
             color: "blue".into(),
             folders: folders.iter().map(|f| f.to_string()).collect(),
             account: projects::default_account(),
+            accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
             created_at_ms: 1,
@@ -797,6 +807,7 @@ mod tests {
             color: None,
             folders: None,
             account: None,
+            accounts: None,
             autocompact: None,
             skip_permissions,
             bring_existing: None,
@@ -1130,6 +1141,7 @@ mod tests {
                 color: None,
                 folders: Some(vec!["/w/web".into(), "/w/api".into(), "/w/infra".into()]),
                 account: None,
+                accounts: None,
                 autocompact: None,
                 skip_permissions: None,
                 bring_existing: Some(true),

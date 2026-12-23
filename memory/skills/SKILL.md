@@ -24,7 +24,7 @@ and the `# Memory` header says which case applies to yours:
   acknowledge it — no save call is needed. With `agent_notes_in_captured` on,
   the header also asks you to save, with `memory::save`, a verified finding a
   later session needs that your messages do not state (extraction reads your
-  messages, not tool output); most turns need no note.
+  messages, not function results); most turns need no note.
 - **Not captured** (a sub-agent's turn: its session has a parent, or the
   harness reports a parent for the turn; or extraction off): nothing is saved
   automatically. If `memory::save` is available to you, save short notes of
@@ -177,8 +177,8 @@ rule; point-in-time information belongs in memories.
   message, may hold only some of them. With a line's `session_id` and
   `entry_id` instead of `query`: that conversation in order, up to 12,000
   characters, the user's messages kept first, then the replies nearest the
-  line, each cut to 500. Never from your own session, a sub-agent or tool
-  output. A bank created again under a deleted bank's name finds only
+  line, each cut to 500. Never from your own session, a sub-agent or function
+  results. A bank created again under a deleted bank's name finds only
   messages written after its latest deletion, and reads around none.
   `retrieval: session-search-unavailable` means no answer, not no match.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
@@ -205,6 +205,10 @@ rule; point-in-time information belongs in memories.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
   coverage (with the embed error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.
+- `memory::providers` — where extraction and embeddings send data: provider,
+  model, why that one, `local` / `remote` / `unknown`, what blocks it and its
+  latest failure. Calls no provider. Blocked by `local_only`, capture is off and
+  recall is lexical-only: tell the user, never turn the mode off for them.
 - `memory::reload` — re-read every bank from disk after hand-editing files;
   refused from inside a turn.
 
@@ -226,6 +230,6 @@ polling `memory::list` / `memory::bank::list`.
 3. **How to observe** — neither function takes args; select calls with
    filters: `harness::observe { "function_id": "memory::on-item-changed",
    "filters": { "input.bank": { "$eq": "blog" } }, "once": false, "lifecycle":
-   { "expires_in_ms": 3600000 } }` wakes this session on each change for an
+   { "expires_in_ms": 3600000 } }` notifies this session on each change for an
    hour, and a `target: { "function_id": ... }` calls that function
    instead. Delivery is fire-and-forget and unordered.

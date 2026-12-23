@@ -1,0 +1,58 @@
+{
+  "function_id": "harness::accounts::rules",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The rules to change; what is left out stays (claude-code: tmux's `RulesInput`).",
+    "properties": {
+      "at": {
+        "description": "`week_80`, `week_90` or `limit`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "back_after_reset": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "five_hour": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "harness": {
+        "type": "string"
+      },
+      "mode": {
+        "description": "`off`, `suggest` or `switch`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "order": {
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "harness"
+    ],
+    "title": "RulesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": true,
+    "title": "Map_of_AnyValue",
+    "type": "object"
+  }
+}

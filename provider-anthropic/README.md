@@ -134,10 +134,10 @@ research preview with the `fast-mode-2026-02-01` beta header (an account
 without fast-mode access is refused and falls back to standard). The catalog
 advertises it as a `speeds` tier with its card (2x the standard price on
 every token class). A response that reports `usage.speed: "fast"` is
-priced on that card. A 429 (fast mode has its own rate limit) or a 400/403
-about the speed is retried once without `speed`, with a warning; the log line
-carries Anthropic's reason. Any other model runs at standard speed with a
-warning.
+priced on that card. A 429 (fast mode has its own rate limit; a usage limit
+is not retried, see Notes) or a 400/403 about the speed is retried once
+without `speed`, with a warning; the log line carries Anthropic's reason.
+Any other model runs at standard speed with a warning.
 
 ## Notes
 
@@ -173,6 +173,15 @@ warning.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited`, 413/context →
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`.
   The worker never retries — the router owns retry policy.
+- **Usage limits:** Anthropic answers a subscription account's used-up plan
+  with a 429 whose `anthropic-ratelimit-unified-status` header is `rejected`;
+  this provider sees it when `api_url` points at a gateway that passes those
+  `anthropic-ratelimit-unified-*` headers through. That 429 stays
+  `rate_limited` but carries `error_details {usage_limit, window?,
+  resets_at_ms?}` from the unified headers, so the router does not retry it
+  (see llm-router's README). On a fast-mode request it is not retried at
+  standard speed either. Any other 429 stays a plain, retried
+  `rate_limited`.
 - **Credentials:** resolved per request via `router::provider::resolve`
   (config slice → `ANTHROPIC_API_KEY` on the router → none). Both `api_key`
   (x-api-key) and `oauth` (Bearer) shapes work; v1 performs no OAuth refresh.

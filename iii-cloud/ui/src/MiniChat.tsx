@@ -742,14 +742,14 @@ function DeployCard({ d, serving }: { d: Deploy; serving: string | null }) {
   )
 }
 
-/** `onFile`: a tool line that names a file opens it (in the IDE); absent, it stays text. */
+/** `onFile`: a function call line (wire role `tool`) that names a file opens it (in the IDE); absent, it stays text. */
 function Lines({ lines, onFile }: { lines: FeedLine[]; onFile?: (path: string) => void }) {
   if (!lines.length) return null
   return (
     <div className="iii-cloud-mini-lines" role="log" aria-label="Its chat">
       {lines.slice(-LINES).map((l) =>
         l.role === 'tool' ? (
-          <div key={l.id} className="iii-cloud-mini-tool">
+          <div key={l.id} className="iii-cloud-mini-function">
             <FileText aria-hidden />
             {l.path && onFile ? (
               <button

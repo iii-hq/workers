@@ -71,7 +71,7 @@ function fake() {
               turn_id: 'run',
               children: [],
               open_asks: 0,
-              expects_wake: false,
+              observing: false,
             }
       if (id === 'session::messages-tail') return { messages: [] }
       if (id === 'kanban::ticket::list') return { tickets: [] }

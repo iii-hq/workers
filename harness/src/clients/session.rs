@@ -21,7 +21,7 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
-    /// The writer-supplied origin: absent on a person's message, `notification: true` on a wake or child report, `{turn_id}` on an agent worker's own writes.
+    /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
 }
@@ -525,6 +525,18 @@ impl SessionClient {
             .meta(session_id)
             .await?
             .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
+    }
+
+    /// The session `session::fork` copied this one from, when it did, and this
+    /// one's metadata: `Ok(None)` when it does not exist.
+    pub async fn origin(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(Option<String>, serde_json::Map<String, Value>)>, HarnessError> {
+        Ok(self
+            .meta(session_id)
+            .await?
+            .map(|meta| (meta.forked_from, meta.metadata.unwrap_or_default())))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session

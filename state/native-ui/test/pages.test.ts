@@ -1,4 +1,5 @@
 /** The live feed, the search and a new key. */
+import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { acme, FakeState, type Json, start } from './fake'
 
@@ -290,6 +291,80 @@ describe('go to any key', () => {
     // One that never stops is read all the same, now and then.
     expect(await churn(90)).toBeLessThanOrEqual(4)
     expect(fake.calls('list_keys').length).toBeGreaterThan(asked + 2)
+  })
+
+  it('a scope that comes while the last places are taken gets one that is given back', async () => {
+    const fake = new FakeState()
+    for (let i = 0; i < 298; i++) fake.put(`s${i}`, { k: 1 })
+    const { host } = await start({ fake, page: 'search' })
+    fake.hold('list_keys')
+    await fake.write('new-a', 'fresh', 1)
+    await fake.write('new-b', 'fresh', 1)
+    await host.tick(1500)
+    await fake.write('new-c', 'fresh', 1)
+    await host.tick(1500)
+    await fake.release('list_keys', new HostError('timeout', 'state::list_keys'))
+    await host.tick(35_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 299 keys in 299 scopes. 2 scopes not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'new-c')).toHaveLength(1)
+  })
+
+  it('a scope heard with the ones that take the last places gets the place of one that is not read', async () => {
+    const fake = new FakeState()
+    for (let i = 0; i < 298; i++) fake.put(`s${i}`, { k: 1 })
+    const { host } = await start({ fake, page: 'search' })
+    fake.overrides.list_keys = (p) => {
+      if (p.scope === 'new-a') throw new HostError('timeout', 'state::list_keys')
+      return fake.own('list_keys', p)
+    }
+    for (const scope of ['new-a', 'new-b', 'new-c']) await fake.write(scope, 'fresh', 1)
+    await host.tick(35_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 300 keys in 300 scopes. 1 scope not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'new-c')).toHaveLength(1)
+  })
+
+  it('two scopes heard while it rests, for the last place: the second is read when the first cannot be', async () => {
+    const fake = new FakeState()
+    for (let i = 0; i < 298; i++) fake.put(`s${i}`, { k: 1 })
+    let answer = () => {}
+    fake.overrides.list_keys = (p) => {
+      if (p.scope === 'slow')
+        return new Promise((resolve) => {
+          answer = () => resolve({ keys: ['k'] })
+        })
+      if (p.scope === 'new-a') throw new HostError('timeout', 'state::list_keys')
+      return fake.own('list_keys', p)
+    }
+    const { host } = await start({ fake, page: 'search' })
+    // A read that takes a second: it rests for ten after it.
+    await fake.write('slow', 'k', 1)
+    await host.tick(3000)
+    await host.tick(1000)
+    answer()
+    await host.settle()
+    for (const scope of ['new-a', 'new-b']) await fake.write(scope, 'fresh', 1)
+    await host.tick(3000)
+    expect(host.prop('searched', 'text')).not.toContain('not searched')
+    await host.tick(35_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 300 keys in 300 scopes. 1 scope not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'new-b')).toHaveLength(1)
+  })
+
+  it('reads as many as fit of the scopes that come at once, and leaves out the rest', async () => {
+    const { host, fake } = await start({ fake: new FakeState().put('first', { k: 1 }), page: 'search' })
+    const asked = fake.calls('list_keys').length
+    for (let i = 0; i < 1000; i++) await fake.write(`new-${i}`, 'k', 1)
+    await host.tick(10_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 300 keys in 300 scopes. 701 scopes not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys')).toHaveLength(asked + 299)
   })
 
   it('leaves out a scope whose keys do not fit anymore', async () => {

@@ -7,7 +7,7 @@ persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
 
-The always-on harness observers (`harness::on-turn-completed` → wake,
+The always-on harness observers (`harness::on-turn-completed` → `workflow::advance`,
 `harness::hook::on-pre-call` → stamp-reply, `harness::hook::on-post-turn` →
 validate-result, `harness::hook::on-pre-generate` → inject-result-contract)
 are created once at startup. An
@@ -38,7 +38,7 @@ the outcome; prefer push over polling `workflow::status` in a loop.
 0. **Observe the run (for an AGENT caller).** For a call from an agent turn,
    `workflow::start` returns `{run_id, next}`, plus `budget` when the run joins
    an objective whose ledger exists. `next` is the
-   `harness::observe` call that wakes your session when the run ends. Make it
+   `harness::observe` call that notifies your session when the run ends. Make it
    exactly as given, then end your turn:
 
    ```jsonc
@@ -61,8 +61,8 @@ the outcome; prefer push over polling `workflow::status` in a loop.
 
    The outcome arrives as `[notification] workflow r_…: {…}`, at once if the
    run already ended: the worker replays a finished run to an observer of it.
-   The wake expires an hour before the run is collected (24 h after it ended),
-   so an expired wake can observe again and still get the replay; a collected
+   The observer expires an hour before the run is collected (24 h after it ended),
+   so a session whose observer expired can observe again and still get the replay; a collected
    run is refused with `UNKNOWN_RUN`. A notification cut at the harness's
    8,000-character limit is incomplete: call `workflow::status` once for the
    run. `next` is present only when the pre-call hook stamped your session; you
@@ -332,15 +332,17 @@ invalid one is refused with the cause so the node calls again.
 sessions: a turn that submitted passes, and so does a final message that is
 itself a valid JSON value (one fenced code block is tolerated); anything else
 is denied with the cause and the schema, so the harness re-prompts the turn,
-at most `max_validation_retries` times. A turn that ends with a wake armed
-(`harness::status` reads `expects_wake`) passes whatever it says, so a node can
-park on a status line and answer on the woken turn. A node that submitted
-settles when its turn ends, even with a wake armed, or at its `timeout_ms`
+at most `max_validation_retries` times. A turn that ends while observing
+(`harness::status` reads `observing`, or `expects_wake` from a harness built
+before the rename) passes whatever it says, so a node can park on a status line
+and answer on the turn its observer's notification starts. A node that submitted
+settles when its turn ends, even while observing, or at its `timeout_ms`
 when the turn is still running then: done with the submitted result, never
 refired or failed with `node_timeout`. The worker then stops its
-session tree: armed wakes are disposed, and background shell jobs and child
-sessions are killed. A node that must wait for a wake submits on the woken
-turn. A node that must leave a background job running ends with no wake armed.
+session tree: its observers are disposed, and background shell jobs and child
+sessions are killed. A node that must wait for an observer submits on the turn
+its notification starts. A node that must leave a background job running ends
+with no active observer.
 When the node settles, reconcile checks its result again and stores the parsed
 value. A result that does not parse or match (a turn the hook did not check,
 for example while this worker restarted) gets the same correction sent into the
@@ -355,7 +357,7 @@ model writes it. The node session's harness result (`harness::status` `result`,
 that session receives) is the answer text; the parsed value is only in
 `workflow::status` and `workflow::node-result`.
 
-There is no separate finish signal: with no wake armed, a final message that
+There is no separate finish signal: with no active observer, a final message that
 parses and matches the schema settles the node. A node that may park needs a
 schema with `required` fields a status line cannot satisfy. Under
 `{"type": "object"}` alone, or any schema with no `required`, a status object
@@ -577,7 +579,7 @@ run behaves as before.
   reservation. With `max_cost_usd`, a node whose model has no pricing fails.
 - A node whose turn ends on the budget (`failure.code`
   `harness.budget_exceeded` on `harness::status`) fails with
-  `run budget exceeded: <the harness's text>`, even with a wake armed or
+  `run budget exceeded: <the harness's text>`, even while observing or
   `on_error: "continue"`. The run then stops its remaining nodes, as
   `workflow::stop` does, and fails with a `result_error` that names the
   limits, what the ledger used of each, and the node:
@@ -1058,7 +1060,8 @@ list:
   "state": "running", "label": "KAN-12 · x", "phase": "code", "model": "m",
   "profile": "deepwork-lead", "session_id": "wf_r_ab_kan-12@r0", "attempt": 0,
   "started_at": 1, "finished_at": 2, "elapsed_ms": 1,
-  "harness_status": "completed", "expects_wake": true, "last_generate_at": 3,
+  "harness_status": "completed", "observing": true, "expects_wake": true,
+  "last_generate_at": 3,
   "usage": {"complete": true, "sessions": 3, "turns": 12, "function_calls": 40,
             "function_call_errors": 0, "input_tokens": 1, "output_tokens": 1,
             "cache_read_tokens": 1, "cache_write_tokens": 1,
@@ -1086,7 +1089,9 @@ console orders nodes that have not started by it.
 
 `usage` comes from `harness::metrics` over the node session's tree, and `model`
 and `last_generate_at` from its context snapshots. `harness_status` and
-`expects_wake` come from `harness::status`, for running nodes only. A running
+`observing` come from `harness::status`, for running nodes only. `expects_wake`
+is a deprecated alias of `observing`, always the same value, kept for readers
+built before the rename. A running
 node waiting for its [transient retry](#transient-provider-failures) also has
 `retry_at`, the epoch ms its continue is due; until then its `harness_status`
 reads `failed`. A node whose
@@ -1133,7 +1138,7 @@ only its own runs. The console's Workflow section calls it.
   get `null` exactly as for a node whose `when` did not hold
   (`skip_if_read_skipped` and a function node's implied skip apply). A running
   node's session is stopped the way `workflow::stop` stops it, which also
-  disposes the wakes of a parked node; a node that has not started is marked
+  disposes the observers of a parked node; a node that has not started is marked
   at once. A result or failure the stopped turn delivers later is ignored,
   also one it submitted before the skip.
   - `node` is a node id, a fanout copy `<id>#<i>`, a loop pass `<id>#it<k>`
@@ -1163,35 +1168,35 @@ only its own runs. The console's Workflow section calls it.
 
 ## Limits
 
-- **Parked nodes and stop.** A node whose session waits on an armed wake stays
+- **Parked nodes and stop.** A node whose session is observing stays
   running until a later turn ends it, unless it already submitted its result.
   When this worker stops a node session (timeout, refire, `workflow::stop`, a
-  run ending with nodes in flight, a submitted node settling with a wake armed),
+  run ending with nodes in flight, a submitted node settling while observing),
   it disposes every observer in the session's tree after the stop, so a parked
-  session ends cancelled instead of waking later. That stop also kills the
+  session ends cancelled instead of being notified later. That stop also kills the
   session tree's background shell jobs and child sessions; for a submitted node
   the session reads cancelled in the harness while the node is done. This needs
   harness v1.9.4 or newer: an older harness ignores `quiet_deadlines`, so
-  disposing a parked node's armed wake sends it a `[notification] wake removed`
-  message and starts a new turn right away. A wake that delivers between the
-  stop and the disposal starts one more turn, which a second stop cancels; wakes
-  that turn arms before the second stop stay armed, so the session can still
-  wake once more. If `harness::stop` fails, the observers stay and the session
-  can still wake; nothing retries the stop or the disposal for a refired,
+  disposing a parked node's active observer sends it an observer-removed
+  notification and starts a new turn right away. An observer that fires between
+  the stop and the disposal starts one more turn, which a second stop cancels;
+  observers that turn creates before the second stop stay active, so the session
+  can still be notified once more. If `harness::stop` fails, the observers stay
+  and the session can still be notified; nothing retries the stop or the disposal for a refired,
   timed-out, skipped or settled submitted node; only `workflow::stop` gets a
-  second pass when the run finalizes. A skipped node's session that wakes
+  second pass when the run finalizes. A skipped node's session notified
   that way runs once more, and its output is ignored. The node's new state is
   written before its stop, so a worker that exits between the two leaves that
-  session unstopped: it runs its current turn out and keeps its wakes, and its
-  output is ignored. A node stopped from outside while it holds armed wakes
-  settles only when its wakes retire or at its `timeout_ms`, unless it had
+  session unstopped: it runs its current turn out and keeps its observers, and its
+  output is ignored. A node stopped from outside while it is observing
+  settles only when its observers retire or at its `timeout_ms`, unless it had
   submitted. A submitted one settles at once from its turn's status: done if the
   turn had completed, cancelled if the stop cancelled a running turn.
 - **A finished node settles on a second poll.** A node whose `harness::status`
   reads finished is polled again 2 s later and settles from that reply, so a
   parked node does not settle on its parking turn. Each tick or sweep pass that
   settles a node takes about 2 s longer, holding the run lock and one of the 10
-  tick-queue slots that all runs share. A wake whose turn starts more than 2 s
+  tick-queue slots that all runs share. An observer notification whose turn starts more than 2 s
   after its claim, or whose dispatch fails after the claim, can still settle the
   parking turn. A message that reaches a finished node session within the 2 s
   makes the node settle on that later turn.
@@ -1279,12 +1284,12 @@ only its own runs. The console's Workflow section calls it.
   ended has none.
 - **`reply_to` runs after an upgrade.** A run started with `reply_to` before
   the upgrade gets no delivery: its record still loads, but nothing posts its
-  outcome and nothing wakes its caller. To recover, prompt the caller to
+  outcome and nothing notifies its caller. To recover, prompt the caller to
   observe the run with args `{ run_id }` (a run that already ended is replayed
   at once; one still running reports when it ends) or to read
   `workflow::status`, within 24 h of the run's end.
 - **Forgotten observe.** An agent that never makes the `next` call is not
-  woken; the outcome stays in `workflow::status` for 24 h. The worker logs a
+  notified; the outcome stays in `workflow::status` for 24 h. The worker logs a
   warning and counts `workflow.runs.ended_unobserved` for a run with a stamped
   caller, no `notify` and no observer of that run (an every-run observer does
   not count). A run that ends before its
@@ -1326,9 +1331,9 @@ to wait for one run, use args, never filters.
 | Observed function | Args / filters | Target | Target receives |
 |---|---|---|---|
 | `cron::on-tick` | args `{ expression: <sweep_expression> }` | `workflow::sweep` | the tick (`capture: [output]`, read as `payload.output`) |
-| `harness::on-turn-completed` | filters `{ "input.session_id": { "$prefix": "wf_" } }` | `workflow::wake` | `TurnCompletedEvent` of a node session (`capture: [output]`, read as `payload.output`) |
+| `harness::on-turn-completed` | filters `{ "input.session_id": { "$prefix": "wf_" } }` | `workflow::advance` | `TurnCompletedEvent` of a node session (`capture: [output]`, read as `payload.output`) |
 | `harness::hook::on-pre-call` | args `{ functions: ["workflow::start", "workflow::list", "workflow-result::submit"], on_error: "fail_closed", timeout_ms: 30000 }` | `workflow::stamp-reply` | the pre-call hook input; returns the hook decision, with the caller's session stamped as `caller_session_id` and, on `workflow::start` without a `title`, the call's `description` as `title`. A hook error or timeout refuses the agent's call |
-| `harness::hook::on-post-turn` | args `{ sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 30000, retry_prompt: <answer-format nudge> }` | `workflow::validate-result` | the post-turn hook input; returns `deny` with a reason for a JSON node's answer that is not a JSON value matching its schema, unless a wake is armed. An error or timeout passes the turn, and reconcile still checks the result |
+| `harness::hook::on-post-turn` | args `{ sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 30000, retry_prompt: <answer-format nudge> }` | `workflow::validate-result` | the post-turn hook input; returns `deny` with a reason for a JSON node's answer that is not a JSON value matching its schema, unless the session is observing. An error or timeout passes the turn, and reconcile still checks the result |
 | `harness::hook::on-pre-generate` | args `{ sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 5000, input: ["generate.system_prompt"] }` | `workflow::inject-result-contract` | the envelope and the system prompt; returns the prompt with the JSON node's result contract appended, or no mutation for a text node, a finished or stale attempt and any failed read. An error or timeout leaves the prompt as it is |
 | `harness::hook::on-pre-generate` | args `{ on_error: "fail_open", inject_prompt: <workflow guidance> }`, filters `{ "$and": [{ "$not": { "input.session_id": { "$prefix": "wf_" } } }, { "input.agent_id": { "$nin": ["workflow"] } }] }`, only while `inject_guidance` is on | `workflow::inject-guidance` | not called: the harness joins `inject_prompt` into the system prompt |
 | `configuration::on-updated` | filters on `input.id` and `input.event_type` (through `iii-config-client`) | `workflow::on-config-change` | the configuration event (`capture: [output]`, read as `payload.output`) |
@@ -1394,7 +1399,7 @@ Without one, nodes get the harness default folder. A non-agent caller (CLI, work
 `caller_fs_root` is used as sent; an empty one is refused. A node granted
 `workflow::start` and `workflow::on-run-completed` (its `next` observe;
 `workflow::*` is denied by default) passes its own folder to a nested run and
-is woken when it ends. The hook runs only on
+is notified when it ends. The hook runs only on
 calls made from an agent turn, so the harness refuses `workflow::start` as an
 observer binding target and `fp` refuses it as a pipe step; both need the
 harness and `fp` releases that carry those refusals.

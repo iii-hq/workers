@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- **Default speaks of observers, not wakes.** `agents/default.md` now says an observer with no `target` notifies the
+  session, that an observer you create on the work in a turn makes that turn's children report only their failures,
+  and that a child is finished once it is no longer `observing` (`expects_wake` on a harness before 1.23.6), where it
+  said you arm a wake and checked `expects_wake`. The rules and their conditions are unchanged.
+
 ## 0.1.1
 
 - **A child spawned at the session's 64-observer limit is no longer left to chance.** Default counts its wakes and

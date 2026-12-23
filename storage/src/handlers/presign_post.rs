@@ -58,7 +58,7 @@ pub async fn handle_presign_post(
             reason: "max_size_bytes must be greater than zero".into(),
         }));
     }
-    let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let response = backend
         .presign_post(BackendPresignPostReq {
             key: req.key.clone(),

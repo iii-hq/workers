@@ -127,6 +127,7 @@ pub fn enrich(id: &str) -> Model {
         thinking_budgets: None,
         pricing: pricing(id),
         speeds: speed_tiers(id),
+        inputs: None,
         speech: None,
     }
 }

@@ -116,7 +116,7 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain('aria-description="waiting for your answer"')
   })
 
-  it('marks a finished chat a live observer will wake as waiting, not idle', () => {
+  it('marks a finished chat a live observer will notify as waiting, not idle', () => {
     const html = renderToStaticMarkup(
       <ConversationRow
         conversation={conversation('Watch PR checks', {

@@ -67,6 +67,12 @@ INTEGRATION_DOC_GLOBS = (
     "**/AGENTS-*.md",
 )
 INTEGRATION_INFRA_PATHS = {
+    ".github/actions/harness-stack/action.yml",
+    ".github/actions/sccache/action.yml",
+    ".github/scripts/ci_cache.py",
+    ".github/scripts/harness_stack.mk",
+    ".github/scripts/harness_stack_build.sh",
+    ".github/scripts/harness_stack_bundle.sh",
     ".github/scripts/discover_changed_workers.py",
     ".github/workflows/ci.yml",
     ".github/workflows/_harness-integration.yml",
@@ -135,10 +141,10 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
-    # a2ui, approval-gate, fp, opengantry (a Node test) and workflow each have a test that
+    # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
-    "iii-permissions.yaml": ("a2ui", "approval-gate", "fp", "opengantry", "workflow"),
+    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "workflow"),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
     # workflow's orchestration tests run function nodes through fp's transforms,
@@ -576,7 +582,9 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"source_changed={json.dumps(source_changed)}\n")
             for lang in ("rust", "go", "node", "python"):
                 f.write(f"{lang}={json.dumps(by_language[lang])}\n")
-            f.write(f"binary={json.dumps(sorted(by_language['rust'] + by_language['go']))}\n")
+            # The rust job boots its own workers, but for Voice.
+            smoke = sorted(by_language["go"] + [w for w in by_language["rust"] if w == "voice"])
+            f.write(f"smoke={json.dumps(smoke)}\n")
             f.write(
                 f"integration_changed={'true' if integration_changed else 'false'}\n"
             )

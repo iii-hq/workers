@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "iii-function-titles"
+version = "0.1.0"
+edition = "2024"
+description = "For workers' tests: the functions a worker registers and what is wrong with their titles, with no engine"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# A worker's dev-dependency, by path; never published.
+publish = false
+
+[dependencies]
+# One iii-sdk per build graph. The range takes the exact pin every worker
+# carries and, on `feat/effects`, the iii alpha of the workers with effects
+# (iii fx), as crates/console-ui does. The exact pin comes back when they move
+# to the official release. Update iii-sdk with `--precise`.
+iii-sdk = ">=0.27.0, <0.28.0-beta"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt", "time"] }
+tokio-tungstenite = "0.28"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }

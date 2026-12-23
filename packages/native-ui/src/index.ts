@@ -68,6 +68,7 @@ export type {
   DotTone,
   ErrorCode,
   GaugeKind,
+  HoldPhase,
   Hue,
   ImageFit,
   ImeAction,
@@ -75,9 +76,11 @@ export type {
   ListAnchor,
   MainArrange,
   MarkState,
+  MicEnd,
   Overflow,
   PickerKind,
   RemoteMode,
+  SnapAlign,
   SortDir,
   StatChart,
   StatusVariant,
@@ -89,6 +92,7 @@ export type {
   ToastKind,
   Tone,
   ValueKind,
+  WaveSource,
 } from './generated/catalog'
 export { CATALOG_VERSION, FEATURES, ICONS, LIMITS } from './generated/catalog'
 export type { EventName } from './generated/events'
@@ -96,6 +100,7 @@ export type * from './generated/props'
 export { useCall, useEnv, useNav, useObserve, usePage } from './hooks'
 export {
   type CallOptions,
+  type Chat,
   type Env,
   type Iii,
   IiiError,
@@ -103,6 +108,11 @@ export {
   type KeyboardType,
   type KvStorage,
   type MenuAction,
+  type Mic,
+  type MicEnded,
+  type MicOptions,
+  type MicRecording,
+  type MicTarget,
   type Nav,
   type ObserveSource,
   type ShareFile,
@@ -121,6 +131,7 @@ export {
   type ListProps,
   type ListSource,
 } from './list'
+export { regionAround } from './region'
 export type {
   Binding,
   Bound,
@@ -135,12 +146,18 @@ export type {
   GridSummary,
   GridSummaryPart,
   HeatCell,
+  HostFile,
   IconName,
   JsonObject,
   JsonValue,
   LineMarks,
+  MarkdownImage,
+  MarkdownImages,
   NodeRef,
   Padding,
+  PageShortcut,
+  PicturePoint,
+  PictureRegion,
   Prop,
   SentencePart,
   SentenceSlot,
@@ -154,6 +171,7 @@ export type {
   ValueOption,
   ValuePath,
   ValueProp,
+  VideoMark,
 } from './types'
 export { parseUrl } from './url'
 export { valueAt, withValueAt } from './value'

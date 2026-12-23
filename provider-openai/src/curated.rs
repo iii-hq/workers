@@ -168,6 +168,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,                 // effort enum, not token budgets
             pricing: pricing.filter(|_| healthcare_base.is_none()),
             speeds: speed_tiers(id),
+            inputs: None,
             speech: None,
         },
         None => {
@@ -190,6 +191,7 @@ pub fn enrich(id: &str) -> Model {
                 thinking_budgets: None,
                 pricing: None,
                 speeds: speed_tiers(id),
+                inputs: None,
                 speech: None,
             }
         }

@@ -42,8 +42,13 @@ impl EngineDispatcher {
 
     /// The payload and the timeout of the call of the object function of
     /// `event`, or the answer at once: `true` when nothing observes the
-    /// bucket, `false` when the event does not serialize.
+    /// bucket or the key is the worker's own, `false` when the event does not
+    /// serialize.
     fn prepare(&self, event: ObjectEventNormalized) -> Result<(Value, u64), bool> {
+        // The worker's own keys (the S3 delete probe) are nobody's event.
+        if crate::backend::is_reserved_key(&event.key) {
+            return Err(true);
+        }
         let function_id = source::function_id(event.event_kind);
         // One hash lookup on the bucket's key: an event nobody watches is
         // never built.

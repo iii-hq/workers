@@ -1,7 +1,7 @@
 //! `storage::listObjects` — paginated object/prefix listing.
 
 use super::{AppState, err_to_str};
-use crate::backend::ListReq as BackendListReq;
+use crate::backend::{ListReq as BackendListReq, is_reserved_key};
 use crate::error::{StorageError, backend_error_to_storage};
 use crate::uri::object_uri;
 use chrono::{DateTime, Utc};
@@ -81,9 +81,11 @@ pub async fn handle_list_objects(
             ))
         })?;
     Ok(ListObjectsResp {
+        // The worker's own keys (the S3 delete probe) are never listed.
         objects: response
             .objects
             .into_iter()
+            .filter(|object| !is_reserved_key(&object.key))
             .map(|object| ObjectSummary {
                 uri: object_uri(&req.bucket, &object.key),
                 key: object.key,
@@ -93,7 +95,11 @@ pub async fn handle_list_objects(
                 content_type: object.content_type,
             })
             .collect(),
-        common_prefixes: response.common_prefixes,
+        common_prefixes: response
+            .common_prefixes
+            .into_iter()
+            .filter(|prefix| !is_reserved_key(prefix))
+            .collect(),
         next_cursor: response.next_cursor,
     })
 }
@@ -160,5 +166,35 @@ mod tests {
         );
         // Prefixes are folders, not objects: they stay plain strings.
         assert_eq!(listed["common_prefixes"], json!(["q4/logs/"]));
+    }
+
+    #[tokio::test]
+    async fn the_worker_s_own_keys_are_never_listed() {
+        let mock = Arc::new(MockBackend::default());
+        let object = |key: &str| BackendObject {
+            key: key.into(),
+            etag: "\"e\"".into(),
+            size: 1,
+            last_modified: Utc::now(),
+            content_type: None,
+        };
+        mock.responses.lock().unwrap().list = Some(Ok(ListResp {
+            objects: vec![
+                object(".iii-storage/probe/delete-if-match-1"),
+                object("a.txt"),
+            ],
+            common_prefixes: vec![".iii-storage/".into(), "docs/".into()],
+            next_cursor: None,
+        }));
+        let state = AppState::new(HashMap::from([("b".to_string(), mock as Arc<dyn Backend>)]));
+        let listed = handle_list_objects(
+            &state,
+            serde_json::from_value(json!({"bucket": "b", "delimiter": "/"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        let keys: Vec<&str> = listed.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, vec!["a.txt"]);
+        assert_eq!(listed.common_prefixes, vec!["docs/"]);
     }
 }

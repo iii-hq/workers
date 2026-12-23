@@ -256,8 +256,14 @@ pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActO
         semantic.invalidate();
     }
     let _after = InvalidateOnDrop(session.semantic.as_ref());
-    let detail = dispatch(session.driver(), planned).await?;
-    Ok(ActOutput { ok: true, detail })
+    let detail = dispatch(session.driver(), planned).await;
+    // Whatever the input did, the live view shows it without waiting for
+    // the screencast's next tick.
+    session.frame_soon();
+    Ok(ActOutput {
+        ok: true,
+        detail: detail?,
+    })
 }
 
 async fn by_ref(session: &Arc<Session>, req: &ActInput, verb: Verb) -> Result<ActOutput, Error> {
@@ -307,10 +313,9 @@ async fn by_ref(session: &Arc<Session>, req: &ActInput, verb: Verb) -> Result<Ac
     };
     let _guard = session.act_lock.lock().await;
     session.touch();
-    let detail = layer
-        .act(r.to_string(), verb, text)
-        .await
-        .map_err(SemanticError::into_iii)?;
+    let detail = layer.act(r.to_string(), verb, text).await;
+    session.frame_soon();
+    let detail = detail.map_err(SemanticError::into_iii)?;
     Ok(ActOutput { ok: true, detail })
 }
 

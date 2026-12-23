@@ -3414,7 +3414,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "storage"
-version = "0.2.13"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3439,6 +3439,7 @@ dependencies = [
  "iii-sdk",
  "iii-worker-paths",
  "libc",
+ "md-5",
  "percent-encoding",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -3450,6 +3451,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "token-source",
  "tokio",
  "tokio-util",
  "tower-http",

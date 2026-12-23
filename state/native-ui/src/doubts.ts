@@ -26,8 +26,8 @@ export interface Doubter {
   scope(): string
   /** Not now: a page that has them is on its way. It calls `go` once it came. */
   busy?(): boolean
-  /** The store is being asked for `keys`: what to do with the part of them it answers. */
-  asked(keys: readonly string[]): (page: PageRead, keys: readonly string[]) => void
+  /** The store is being asked for `keys`: what to do with the part of them it answers. `checked`: were not in doubt. */
+  asked(keys: readonly string[]): (page: PageRead, keys: readonly string[], checked: ReadonlySet<string>) => void
   failed?(why: string): void
 }
 
@@ -75,6 +75,8 @@ interface Doubt {
   since: number
   /** The store is being asked for it, and nothing was heard of it since. */
   asked: boolean
+  /** The store is being asked for it, and it was only to be checked since: that is all there is to do after an answer. */
+  checkAfter?: boolean
 }
 
 export function createDoubts(): Doubts {
@@ -125,18 +127,23 @@ export function createDoubts(): Doubts {
     const asked = [...wanted].map(([who, all]) => {
       const mine = all.filter((key) => chosen.has(key))
       const doubts = open.get(who)
+      const checked = new Set(mine.filter((key) => doubts?.get(key)?.since === NEVER))
       for (const key of mine) doubts?.set(key, { since: doubts.get(key)?.since ?? Date.now(), asked: true })
-      return { who, mine, take: who.asked(mine) }
+      return { who, mine, checked, take: who.asked(mine) }
     })
     try {
       const page = await state.some(scope, keys)
-      for (const { who, mine, take } of asked) {
+      for (const { who, mine, checked, take } of asked) {
         const doubts = open.get(who)
         if (!doubts) continue
         // What did not fit the answer is still to be asked for.
         const sent = mine.filter((key) => page.next === null || byteOrder(key, page.next) <= 0)
-        for (const key of sent) if (doubts.get(key)?.asked) doubts.delete(key)
-        take(page, sent)
+        for (const key of sent) {
+          const doubt = doubts.get(key)
+          if (doubt?.asked) doubts.delete(key)
+          else if (doubt?.checkAfter) doubts.set(key, { since: NEVER, asked: false })
+        }
+        take(page, sent, checked)
       }
       return true
     } catch (err) {
@@ -144,7 +151,7 @@ export function createDoubts(): Doubts {
         const doubts = open.get(who)
         for (const key of mine) {
           const doubt = doubts?.get(key)
-          if (doubt) doubt.asked = false
+          if (doubt) doubt.asked = doubt.checkAfter = false
         }
         if (doubts) who.failed?.(readable(err))
       }
@@ -189,7 +196,11 @@ export function createDoubts(): Doubts {
     const mine = open.get(who) ?? new Map<string, Doubt>()
     open.set(who, mine)
     const had = mine.get(key)
-    if (!had || had.asked) mine.set(key, { since, asked: false })
+    if (!had) mine.set(key, { since, asked: false })
+    else if (since === NEVER) {
+      // In doubt until the read under way answers: it may fail.
+      if (had.asked) mine.set(key, { since: had.since, asked: false, checkAfter: true })
+    } else if (had.asked || had.checkAfter) mine.set(key, { since, asked: false })
     else had.since = Math.min(had.since, since)
   }
 

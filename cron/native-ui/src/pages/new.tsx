@@ -131,14 +131,14 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     (raw) => setAgents(readAgents(raw)),
     (e: unknown) => setAgentsError(why(e)),
   )
-  /** Why no agent can be woken from here, or null. */
+  /** Why no agent can run from here, or null. */
   const noAgent = (): string | null => {
     const a = agents()
     if (agentsError()) return `Couldn’t read what an agent can run as: ${agentsError()}`
     if (!a) return null
-    if (!a.harness) return 'This engine has no harness to wake an agent with'
+    if (!a.harness) return 'This engine has no harness to run an agent with'
     if (!a.profiles.length && !a.models.length)
-      return 'No agent profile here names a model, and no model takes tools: add one to wake an agent'
+      return 'No agent profile here names a model, and no model can call functions: add one to run an agent'
     return null
   }
   const oldAgent = target?.kind === 'agent' ? target : null
@@ -160,9 +160,9 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   }
   /** Whether a new chat needs it: one that goes on in a chat somebody chose has its model there. */
   const needsAs = () => !oldAgent?.sessionId
-  const [wakesChosen, setWakes] = createSignal<boolean | null>(target ? target.kind === 'agent' : null)
-  /** Waking an agent is the first choice, when one can be woken here. */
-  const wakes = () => wakesChosen() ?? !(agentsError() || noAgent())
+  const [runsAgentChosen, setRunsAgent] = createSignal<boolean | null>(target ? target.kind === 'agent' : null)
+  /** Running an agent is the first choice, when one can run here. */
+  const runsAgent = () => runsAgentChosen() ?? !(agentsError() || noAgent())
   const [prompt, setPrompt] = createSignal(target?.kind === 'agent' ? (target.prompt ?? '') : '')
   const [fn, setFn] = createSignal(target?.kind === 'function' ? target.fn : '')
   const firstInput =
@@ -193,10 +193,10 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     setSlot(firstSlot(said.form))
     if (said.task === undefined) return
     if (FUNCTION.test(said.task)) {
-      setWakes(false)
+      setRunsAgent(false)
       setFn(said.task)
     } else {
-      setWakes(true)
+      setRunsAgent(true)
       setPrompt(sentenceCase(said.task))
     }
   }
@@ -212,7 +212,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
       line: line(),
       form: form(),
       timezone: timezone(),
-      wakes: wakesChosen(),
+      runsAgent: runsAgentChosen(),
       as: chosenAs(),
       prompt: prompt(),
       fn: fn(),
@@ -242,7 +242,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
       setLine(d.line)
       setForm(d.form)
       setTimezone(d.timezone)
-      setWakes(d.wakes)
+      setRunsAgent(d.runsAgent)
       setAs(d.as)
       setPrompt(d.prompt)
       setFn(d.fn)
@@ -351,11 +351,11 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     }
   })
   const shortName = () => {
-    const text = wakes() ? prompt().trim().split('\n')[0] : fn().trim()
+    const text = runsAgent() ? prompt().trim().split('\n')[0] : fn().trim()
     return text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text
   }
   const payloadTarget = (): JsonObject => {
-    if (wakes()) {
+    if (runsAgent()) {
       const as = runsAs()
       return {
         agent: {
@@ -374,7 +374,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     }
   }
   const sameTarget = () => {
-    if (!target || wakes() !== (target.kind === 'agent')) return false
+    if (!target || runsAgent() !== (target.kind === 'agent')) return false
     if (target.kind === 'agent') {
       const as = runsAs()
       const sameAs =
@@ -403,13 +403,13 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     if ('error' in w) return w.error
     if (refused() && !timesKept()) return refused()
     if (preview() && !preview()?.fires.length && !timesKept()) return 'This time has already passed'
-    if (wakes() && !prompt().trim()) return 'Say what the agent should do'
-    if (wakes() && needsAs() && noAgent()) return noAgent()
-    if (wakes() && needsAs() && !runsAs())
+    if (runsAgent() && !prompt().trim()) return 'Say what the agent should do'
+    if (runsAgent() && needsAs() && noAgent()) return noAgent()
+    if (runsAgent() && needsAs() && !runsAs())
       return agents() ? 'Choose what the agent runs as' : 'Reading what an agent can run as'
-    if (!wakes() && !FUNCTION.test(fn().trim())) return 'Give the function’s id, like billing::run'
+    if (!runsAgent() && !FUNCTION.test(fn().trim())) return 'Give the function’s id, like billing::run'
     const g = given()
-    if (!wakes() && 'error' in g) return 'The input is not JSON'
+    if (!runsAgent() && 'error' in g) return 'The input is not JSON'
     if (s && !name().trim()) return 'Give it a name'
     return null
   })
@@ -633,12 +633,12 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
           <Section title="THEN">
             <Segmented
               testTag="does"
-              options={['Wake an agent', 'Call a function']}
-              selected={wakes() ? 0 : 1}
-              onSelect={(i: number) => setWakes(i === 0)}
+              options={['Run an agent', 'Call a function']}
+              selected={runsAgent() ? 0 : 1}
+              onSelect={(i: number) => setRunsAgent(i === 0)}
             />
             <Show
-              when={wakes()}
+              when={runsAgent()}
               fallback={
                 <Column gap={10}>
                   <TextField
@@ -707,7 +707,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
                 </Show>
               </Column>
             </Show>
-            <Text role="small" tone="muted" testTag="no-agent" visible={!wakes() && !!noAgent()}>
+            <Text role="small" tone="muted" testTag="no-agent" visible={!runsAgent() && !!noAgent()}>
               {noAgent() ?? ''}
             </Text>
             <TextField

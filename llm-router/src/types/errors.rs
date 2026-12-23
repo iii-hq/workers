@@ -8,6 +8,8 @@ pub enum RouterCode {
     NoProviderForModel,
     AmbiguousModel,
     ProviderUnavailable,
+    NoVoiceListing,
+    BadProviderResponse,
     NotConfigured,
     StructuredOutputUnsupported,
     RegistrationRejected, // token mismatch (spec adaptation: identity binding)
@@ -32,6 +34,8 @@ impl RouterCode {
             RouterCode::NoProviderForModel => "router/no_provider_for_model",
             RouterCode::AmbiguousModel => "router/ambiguous_model",
             RouterCode::ProviderUnavailable => "router/provider_unavailable",
+            RouterCode::NoVoiceListing => "router/no_voice_listing",
+            RouterCode::BadProviderResponse => "router/bad_provider_response",
             RouterCode::NotConfigured => "router/not_configured",
             RouterCode::StructuredOutputUnsupported => "router/structured_output_unsupported",
             RouterCode::RegistrationRejected => "router/registration_rejected",

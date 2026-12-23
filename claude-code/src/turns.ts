@@ -2,7 +2,7 @@
  * Turn settles on engine state. Scope `claude_turns`, key = the session id:
  * every Claude Code turn this worker sees end (a headless run, or a session
  * whose iii plugin hooks reach it) writes one record there, so a caller
- * observes `state::on-changed` once and is woken when a turn settles, with no
+ * observes `state::on-changed` once and is notified when a turn settles, with no
  * polling.
  */
 
@@ -31,7 +31,7 @@ export type TurnSettle = {
 
 /**
  * Publish a settle. Best-effort: a missing `state` worker costs the observer
- * its wake-up, never the turn.
+ * its notification, never the turn.
  */
 export async function recordTurn(iii: IIIClient, settle: TurnSettle): Promise<void> {
   try {
@@ -66,7 +66,7 @@ export function isHeadless(id: string): boolean {
 /**
  * At startup, a run record still `working` belongs to a turn that died with
  * the previous process: save it as `error` and settle it, so an observer
- * waiting on that turn is woken. Each record is re-read just before it is
+ * waiting on that turn fires. Each record is re-read just before it is
  * written: a run saves its final status before releasing its slot, so one
  * still `working` and not `ranHere` (live) belongs to no run of this process.
  * The listing is retried at the `startupRetry` delays while it fails; `null`

@@ -228,7 +228,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::search` | Literal/regex content + path search over a folder or one file, with context lines, bounded by match/byte budgets. `respect_gitignore: true` skips what `.gitignore` hides; `fuzzy_paths: true` ranks path matches quick-open style, best first. |
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
-| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. |
+| `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (code `INVALID_COMPOSE_FILE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is. |
 | `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
@@ -403,7 +403,7 @@ Conventions (hold these when adding functions to either surface):
   `shell::config-status` (reload health), `shell::workspace::*` (console
   working-directory picker and the explorer's chunked byte reads) and
   `shell::turns::*` (per-session change history and its `revert`) are
-  operator/console control plane, not agent tools.
+  operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.
 
@@ -474,7 +474,7 @@ One observer per consumer pattern:
 ```ts
 // each target receives the Observed envelope; the event is its `output`
 
-// wake on one background job, once
+// observe one background job, once
 iii.observe(
   { function_id: 'shell::on-job-finished', args: { job_id }, capture: ['output'] },
   'builds::on-job-finished',
@@ -547,7 +547,7 @@ receives the completion once.
 For a harness agent, generate a new ID, such as `job-` followed by a UUID.
 Call `harness::observe` with that ID and wait for it to return before starting
 the job. Save its returned `observer_id` for cleanup if execution cannot
-start. Omitting `target` wakes the calling session; sibling workers observe
+start. Omitting `target` notifies the calling session; sibling workers observe
 with their own function as the target, as above:
 
 ```json
@@ -579,8 +579,8 @@ with the saved observer ID:
 ```
 
 Set `expires_in_ms` to how long the job should take (one hour in this example):
-a one-shot wake without it expires after ten minutes. An expiry notification
-reports that the wake ended; it is not a job completion event, and the job may
+a one-shot observer without it expires after ten minutes. An expiry notification
+reports that the observer ended; it is not a job completion event, and the job may
 still be running. Observe again to keep waiting: a job that ended in the gap is
 replayed while its record remains in memory.
 
@@ -646,7 +646,7 @@ observer's own transcript. The workspace UI opts in to count them.
 
 The worker calls the function once per change, and iii delivers the call to
 the observers of the watch that saw it. The engine hands each target its
-observer's `metadata`; the harness matches a wake to its `__binding` that
+observer's `metadata`; the harness matches a notification to its `__binding` that
 way.
 
 Observers of one directory (and `include_ignored` setting) share one

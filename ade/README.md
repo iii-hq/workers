@@ -29,7 +29,7 @@ This worker used to be called `console`. Its worker identity and function namesp
 - function IDs: `console::*` → `ade::*` (case-sensitive), including `ade::status`, `ade::ui-manifest`, `ade::configuration-id`, `ade::ui-content`, `ade::ui::asset`, `ade::ui::on-assets-changed`, `ade::workspace::*` and `ade::compose::*`; the observable change functions `ade::workspace::on-changed` and `ade::compose::on-changed` also use `ade::`
 - the `iii::console::*` stream topics, the `console` configuration entry and the asset paths shared through `iii-console-ui` / `@iii-dev/console-ui` keep their existing names
 
-Update consumers, observers, permissions and agent tool lists together with ADE. The old function IDs are no longer registered; there are no compatibility aliases.
+Update consumers, observers, permissions and agent function lists together with ADE. The old function IDs are no longer registered; there are no compatibility aliases.
 
 ## Install
 
@@ -57,11 +57,15 @@ The browser hits `/` for the SPA shell and upgrades `/ws` to the engine WebSocke
 
 ### Bring up the chat stack
 
-Chat runs on the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) durable turn loop. Its manifest declares the whole stack as dependencies — [`session-manager`](https://github.com/iii-hq/workers/tree/main/session-manager) (the conversation store the sidebar, transcripts, and live token rendering are backed by), [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router) (generation + the model catalog), [`context-manager`](https://github.com/iii-hq/workers/tree/main/context-manager) (the `/compact` summariser), [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) (human-in-the-loop approvals), [`document`](https://github.com/iii-hq/workers/tree/main/document) (the text of attached office documents), and the provider workers — so a single command resolves and installs all of it:
+Chat runs on the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) durable turn loop. Its manifest declares the core chat dependencies — [`session-manager`](https://github.com/iii-hq/workers/tree/main/session-manager) (the conversation store the sidebar, transcripts, and live token rendering are backed by), [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router) (generation + the model catalog), [`context-manager`](https://github.com/iii-hq/workers/tree/main/context-manager) (the `/compact` summariser), [`document`](https://github.com/iii-hq/workers/tree/main/document) (the text of attached office documents), and the provider workers — so a single command resolves and installs all of it:
 
 ```bash
 iii call compose::add worker=harness
 ```
+
+For human approval of tool calls, add [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) separately. The console works without `harness`; the chat offers **Add harness** when it is missing and waits for the worker to connect before enabling messages.
+
+Dictation is optional. Opening the console does not install `voice`. Click the microphone in the composer to install it through Compose and start dictating once the microphone is ready.
 
 ### Connect a model: the setup wizard
 
@@ -132,7 +136,7 @@ A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives 
 - **Background shells and monitors** — a conversation on a harness whose `harness::harnesses::list` row declares `capabilities.background` (Claude Code, `claude-code`), on an engine with all four of that harness's background functions (`<harness>::background::list`, `read`, `stop`, `on-changed`; internal; the chat harnesses spec, H26), shows what the agent left running: a row in the composer strip while something runs ("2 shells · 1 monitor", the oldest one's clock) opens the list (a bottom sheet on a phone); an item opens its live output or a monitor's events, with Stop; a shell's call gets a chip ("Running in background · shell 2", "Exited 1", "Lost", "Stopped by you") and a monitor's call a card with its last five events. Only a running item is green; a nonzero exit, a lost item and a failed stop are red. A sub-agent's conversation shows the items it started. Without the capability or any of the four functions, nothing shows
 - **Checklist** — the agent's execution list (`harness::todo`, read from `harness::status` → `todo`) is a strip above the composer: the done count and the current step, opening onto the whole list by group. It stays while a step is open; a finished list leaves the strip at once and is kept under **Checklists** in the context pane, newest first, each opening onto its steps. The transcript draws no rows for the todo calls, only one "Checklist started · 4 steps" (or "updated", "completed", "cleared") notice per exchange. A screen reader hears the done count and the current step each time the list moves, and "Checklist completed" when it leaves the strip
 - **Streaming** — abortable mid-flight; live thought stream removed from the DOM on completion
-- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs
+- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs; a picture from another origin is a chip naming its host until you tap "Show picture"
 - **Conversation sidebar** — create, delete, auto-title from the first message; **Conversation details** (F2, a double-click or the row menu) edits the name, the one-line description, the agent's switch and the project in one `session::patch-meta` (`session::set-meta` on an older session-manager). On an engine with chat projects (`harness::projects`, chat-projects phase 1) the list groups by project — a colour dot, the folder count, the 3 newest conversations then "N more", "No project" last — with **New project**, **Edit project**, **Move to project** and a second line per row (the status, else the description, else the folder); without them it groups by folder as before. Saved folders live in `harness::folders` ("Add folder"), with the old `harness::projects` ids on an older harness
 - **Chat header** — the name, the description in a muted line with "by agent · 2m" when the agent wrote it (`harness::set-description`, whose calls the transcript hides), the project and folder chips, and the context pane button (⌘⌥0 / Ctrl+Alt+0)
 - **Context pane** — Checklists first (the lists the agent finished, read from `harness::status`), then Agents, Pull requests, Links, Attachments and Images, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; every row has "Show in conversation". On a phone it is a drawer from the right with filter chips and the item count on the header button
@@ -322,6 +326,7 @@ data_dir: data/ade    # ephemeral per-instance state: the workspace layout (defa
 | `http_port` | `3113` | Initial TCP port seed for `/`, `/assets/*`, and `/ws`; the stored `console.http_port` wins thereafter |
 | `injectable_ui` | `true` | When `false`, skips the `ade::ui::asset` and `ade::ui::on-assets-changed` functions, the `/ui` + `/vendor` routes, and the SPA loader (`ade::ui-manifest` answers `disabled: true`) |
 | `data_dir` | `data/ade` | Initial seed for the directory holding ephemeral per-instance state — the workspace tabs/panes layout (`workspace.json`). Relative paths resolve against `III_COMPOSE_DIR` (or the process directory outside Compose); absolute and `~/` paths keep their meaning. The stored `console.data_dir` wins thereafter |
+| `allowed_origins` | `[]` | Origins (`https://console.example`) the ADE answers under when it is served under a host name, for example behind a TLS proxy. A page opened by IP address or `localhost` needs no entry. The stored `console.allowed_origins` wins over the seed and applies without a restart |
 
 The configuration entry also stores UI preferences and
 `injectableUi.disabledWorkers`. Port, `data_dir` and per-worker UI changes apply
@@ -338,6 +343,16 @@ network client that can reach the listener. The browser `Origin` check does
 not authenticate clients, and clients without an `Origin` header are accepted.
 For remote access, use a reverse proxy that enforces authentication and TLS,
 and restrict direct access to the ADE listener to that proxy.
+
+The ADE answers only requests whose `Host` is an IP address, `localhost`, a
+name under `localhost`, or the host of an origin listed in `allowed_origins`;
+anything else gets `403`. A browser upgrade to `/ws` (or a stream socket) is
+further admitted only from a page of the ADE itself (an `http` origin on such
+an address whose host and port match the request) or from a listed origin. A
+host name has to be listed because a page on any domain can re-point its own
+name at this machine (DNS rebinding) and is then same-origin with the ADE.
+Behind a proxy that serves the ADE as `https://console.example`, list that
+origin.
 
 When ADE, or an `iii compose` stack containing it, runs inside a container
 with its own network namespace, `127.0.0.1` is local to that container. A
@@ -460,13 +475,27 @@ fired, retired — with host fallbacks for every slot), and
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
 `@<provider>(id=…)` chat mentions; the generic card covers a renderer that
-is absent or throws). There is no generic schema-generated form fallback. A
-configuration form can opt into `{ layout: 'full' }` to receive the entire
-available editor width and height; contained layout remains the default.
+is absent or throws). Settings lists operator configurations even when no
+form is registered. You can find those entries by name and read their
+descriptions, but Settings does not fetch their values or offer field links.
+There is no generic schema-generated form fallback. A configuration form
+can opt into `{ layout: 'full' }` to receive the entire available editor
+width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
 `data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
 reference; `cron/ui/` is the observer-activity renderer reference.
+
+In the workspace, a configuration form can call `props.requestCloseSettings?.()`
+to dismiss Settings with the same unsaved changes prompt as the Close button.
+Cancelling keeps the draft. Standalone pages, embedded editors and older hosts
+omit the callback.
+
+A form can request a pane with `host.panels.open({ pageId })` first. The two
+requests are independent. Closing Settings does not wait for the workspace
+to select the pane, and cancelling the close leaves the pane request intact.
+If the form needs to confirm that the destination is visible, leave Settings
+open for the user to dismiss.
 
 ## Tech stack
 

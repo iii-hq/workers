@@ -32,6 +32,20 @@ impl Harness for IiiHarness {
             .call("directory::agents::get", json!({"id":id}))
             .await
     }
+    async fn holds_to_a_folder(&self) -> bool {
+        match self
+            .runtime
+            .call("harness::filesystem::info", json!({}))
+            .await
+        {
+            Ok(info) => says_it_holds(&info),
+            Err(error) => {
+                tracing::warn!(%error, "could not ask the harness how it scopes a session");
+                false
+            }
+        }
+    }
+
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         if root.is_empty() {
             return;
@@ -101,10 +115,7 @@ impl Harness for IiiHarness {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_string(),
-            expects_wake: response
-                .get("expects_wake")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            observing: observing(&response),
             error: response
                 .get("result_error")
                 .and_then(Value::as_str)
@@ -242,6 +253,22 @@ impl EngineWindow for IiiEngineWindow {
     }
 }
 
+/// Whether the harness holds a session to its folder and its functions. An
+/// older one does not say, and its boundary depends on whether approval-gate
+/// is up: that is a no.
+fn says_it_holds(info: &Value) -> bool {
+    info["session_boundary"] == json!(true)
+}
+
+/// Whether the session is observing: `observing`, or the deprecated
+/// `expects_wake` a harness built before the rename still sends. A current
+/// harness sends both with the same value.
+fn observing(response: &Value) -> bool {
+    ["observing", "expects_wake"]
+        .iter()
+        .any(|key| response.get(*key).and_then(Value::as_bool) == Some(true))
+}
+
 /// First key present, so a harness that renamed a metric still reports one.
 fn pick<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|key| value.get(*key))
@@ -263,5 +290,32 @@ mod tests {
             Some(0.25)
         );
         assert!(pick(&response, &["duration_ms", "wall_ms"]).is_none());
+    }
+
+    #[test]
+    fn only_a_harness_that_says_it_holds_a_session_is_taken_to() {
+        assert!(says_it_holds(&json!({ "session_boundary": true })));
+        for info in [
+            json!({ "boundary": "workspace", "enforced": true }),
+            json!({ "session_boundary": false }),
+            json!({ "session_boundary": "true" }),
+            json!({ "session_boundary": null }),
+            Value::Null,
+        ] {
+            assert!(!says_it_holds(&info), "{info}");
+        }
+    }
+
+    #[test]
+    fn observing_is_read_from_the_new_key_the_old_key_or_both() {
+        assert!(observing(&json!({ "observing": true })));
+        assert!(observing(&json!({ "expects_wake": true })));
+        assert!(observing(
+            &json!({ "observing": true, "expects_wake": true })
+        ));
+        assert!(!observing(
+            &json!({ "observing": false, "expects_wake": false })
+        ));
+        assert!(!observing(&json!({ "status": "completed" })));
     }
 }

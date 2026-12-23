@@ -1,4 +1,4 @@
-/** A schedule that wakes an agent runs as a profile or a model, which the worker wants for a chat of its own. */
+/** A schedule that runs an agent runs as a profile or a model, which the worker wants for a chat of its own. */
 import { readFileSync } from 'node:fs'
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,13 +26,13 @@ describe('waking an agent', () => {
     })
   })
 
-  it('is not the first choice when nothing can be woken, and the page says why', async () => {
+  it('is not the first choice when no agent can run, and the page says why', async () => {
     for (const [agents, said] of [
       [
         { profiles: [], models: [], harness: true },
-        'No agent profile here names a model, and no model takes tools: add one to wake an agent',
+        'No agent profile here names a model, and no model can call functions: add one to run an agent',
       ],
-      [{ ...AGENTS, harness: false }, 'This engine has no harness to wake an agent with'],
+      [{ ...AGENTS, harness: false }, 'This engine has no harness to run an agent with'],
     ] as const) {
       await page({}, agents)
       expect(host.prop('does', 'selected')).toBe(1)

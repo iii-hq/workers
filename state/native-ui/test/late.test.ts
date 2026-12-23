@@ -4,6 +4,7 @@
  * and a read that took long. A doubt costs a read, never a wrong screen.
  */
 
+import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { acme, FakeState, type Json, start, WIDE, words } from './fake'
 
@@ -309,6 +310,42 @@ describe('a list whose changes have no place', () => {
     expect(row()).not.toContain('B')
   })
 
+  it('ends as the store when the count was asked for between two changes', async () => {
+    const fake = new FakeState().put(
+      's',
+      Object.fromEntries(Array.from({ length: 700 }, (_, i) => [`k${1000 + i}`, { is: 'A' }])),
+    )
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    const row = () => JSON.stringify((host.items('table') as Any[])[0])
+    // The count is asked for with this key, and the answer has its next change before that is heard.
+    await fake.write('s', 'k9', { is: 'A' })
+    const there = fake.change('s', 'k9', { is: 'B' }, null)
+    await host.tick(2000)
+    expect(row()).toContain('B')
+    await fake.write('s', 'k9', { is: 'A' })
+    await fake.tell(there)
+    await host.tick(3000)
+    expect(row()).toContain('"k9","A"')
+  })
+
+  it('a value too large to be sent is not asked for at each change', async () => {
+    const large = (n: number) => `${n}`.repeat(200_001)
+    const fake = new FakeState().put('s', { k: large(0), other: 'C' })
+    fake.large.set('s/k', 9_000_000)
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    // In doubt once.
+    fake.change('s', 'k', 'small', null)
+    await fake.write('s', 'k', 'other')
+    await host.tick(4000)
+    for (let i = 0; i < 40; i++) {
+      await fake.write('s', 'k', large(i % 10))
+      await host.tick(4000)
+    }
+    expect(fake.reads().length).toBeLessThanOrEqual(6)
+  })
+
   it('does not ask about changes heard in order', async () => {
     const fake = new FakeState().put('s', Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`k${i}`, { n: 0 }])))
     fake.ordered = false
@@ -318,6 +355,31 @@ describe('a list whose changes have no place', () => {
       await host.tick(2000)
     }
     expect(fake.reads()).toEqual([])
+  })
+})
+
+describe('a read that fails while a key goes on changing', () => {
+  it.each(['key', 'scope'])('leaves the page not live, as before the change: the page of the %s', async (page) => {
+    const fake = new FakeState().put('s', { k: { is: 'A' }, other: { is: 'C' } })
+    fake.ordered = false
+    const { host } = await start({ fake, page, params: { scope: 's', ...(page === 'key' ? { key: 'k' } : {}) } })
+    const says = () => host.findAll({ type: 'Page' }).at(-1)?.props?.subtitle as string
+    // One that does not go on from there, and while the store is asked one that does.
+    const read = fake.reads().length
+    fake.hold('entries')
+    fake.change('s', 'k', { is: 'B' }, null)
+    await fake.write('s', 'k', { is: 'A' })
+    await host.tick(200)
+    expect(fake.reads()).toHaveLength(read + 1)
+    await fake.write('s', 'k', { is: 'D' })
+    await host.tick(1500)
+    await fake.release('entries', new HostError('timeout', 'state::entries'))
+    fake.failReads(100)
+    await host.tick(4000)
+    expect(says()).toContain('not live')
+    fake.failReads(0)
+    await host.tick(35_000)
+    expect(says()).not.toContain('not live')
   })
 })
 
@@ -384,6 +446,20 @@ describe('how many keys there are', () => {
     }
     expect(fake.reads().length - asked).toBeLessThanOrEqual(1)
     expect(says(host)).toContain('1,065 keys')
+  })
+
+  it('is asked for until it is answered, whatever is heard of the key asked for', async () => {
+    const nulls = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`a${i}`, null]))
+    const { host, fake } = await start({ fake: thousand(nulls), page: 'scope', params: { scope: 's' } })
+    // Never there, and among the keys read; then five that were, past them.
+    await fake.tell(fake.change('s', 'k1990-none', undefined, null))
+    for (const key of Object.keys(nulls)) await fake.write('s', key, undefined)
+    fake.failReads(1)
+    await host.tick(1500)
+    expect(fake.reads().map(({ keys }) => keys)).toEqual([['k1990-none']])
+    await fake.write('s', 'k1990-none', { n: 1 })
+    await host.tick(10_000)
+    expect(says(host)).toContain('1,001 keys')
   })
 
   it('does not go back to an answer from before the page that came after it', async () => {

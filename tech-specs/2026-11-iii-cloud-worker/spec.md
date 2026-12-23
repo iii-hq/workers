@@ -59,7 +59,7 @@ Non-goals (v1):
 
 - An ephemeral test environment, a cloud build-check, a local image build or
   an image upload, or a required GitHub check (design: "Para depois").
-- Restricting the agent. It has every tool (owner decision, 25/11). Only
+- Restricting the agent. It can call every function (owner decision, 25/11). Only
   secret values stay out of its context.
 - Opening pull requests. The agent does that with the person's own `git` and
   `gh`; the cloud's GitHub App stays read-only.
@@ -107,7 +107,7 @@ Workers repo, reused as they are:
 | Vault | `secrets::compare-and-set {name, expected, value, consumers}`, `secrets::resolve {ref}` → `{name, value}`; console `secrets::set` | `secrets/src/api.rs:94-162`, `secrets/README.md` |
 | Device code + vault precedent | device start and poll, token kept with compare-and-set | `provider-openai-codex/src/session.rs:165-232` |
 | Private event function | the worker calls it fire-and-forget (`CallAction::Void`); pages and agents observe it | `github/src/events.rs`, `secrets/src/events.rs` |
-| Agent wake | `harness::observe {function_id, filters: {"input.kind": {"$eq": …}}}`, once by default | `harness/src/functions/observe.rs:84-125` |
+| Agent notification | `harness::observe {function_id, filters: {"input.kind": {"$eq": …}}}`, once by default | `harness/src/functions/observe.rs:84-125` |
 | Trace hiding | metadata `trace_hidden: true`; `.observable(false)` refuses observers | `docs/sops/trace-hidden-functions.md`, `secrets/src/functions.rs:153` |
 | Profiles and skills from a worker | `<worker>/agents/<id>.md` → `agents/<id>.md`; `<worker>/skills/SKILL.md` → id `<worker>/index`; `skills/<rel>.md` → `<worker>/<rel>` | `docs/architecture/skills-and-permissions.md`, `iii-directory/src/fs_source.rs:223-250`, `kanban/agents/` |
 | Open a page beside the chat | `ade::workspace::open {screen: "ext:<page>"}`; move the session: `ade::working-directory::propose` | `ade/skills/SKILL.md:47-50,103-105` |
@@ -709,7 +709,7 @@ type ChangeEvent = {
 
 - The page observes all of it once per tab, with the hub pattern of
   `console-injectable-ui` ("Live data pattern"), and upserts records.
-- The agent is woken with `harness::observe {function_id:
+- The agent is notified through `harness::observe {function_id:
   "iii-cloud::on-change", filters: {"input.kind": {"$eq": "deploy"},
   "input.terminal": {"$eq": true}}}`, and the same for `run`, `secret` and
   `connection`.
@@ -1544,7 +1544,7 @@ An independent review (cloud refs at iii-cloud origin/main d31ed945) found defec
 4. **Ready pins what is merged (§4, §7, §8).** `ready` needs `base` to be an ancestor of `commit` and a clean worktree (the run's own files excluded); merge with `gh pr merge --match-head-commit <commit>`; after the merge, the merge commit's first parent must be `base`.
 5. **No route (§9, §6).** Read deployment events, match "but no function of this release serves a route"; add `GET …/health` to the evidence. The run here skips NO_ROUTE when the plan has `settings.web` or `settings.site`.
 6. **Secrets in runs (§5, §6, §10).** Redact `.env` and binding values from log tails, stage details and errors; never write a tracked `.env` (`local: "skipped"`).
-7. **Wake-ups (§9, §10).** `replaced` is not terminal; `needs_action` wakes the agent; `deploy {check_id, deployment_id}` confirms a waiting deployment whose plan digest matches (merge done on GitHub). The skill filters on the id of the deploy it started.
+7. **Notifications (§9, §10).** `replaced` is not terminal; `needs_action` notifies the agent; `deploy {check_id, deployment_id}` confirms a waiting deployment whose plan digest matches (merge done on GitHub). The skill filters on the id of the deploy it started.
 8. **Crash recovery (§6).** On start: fail `running` runs, remove their containers, `iii kill --compose` a leftover run copy, delete it.
 9. **Excludes (§3).** `.iii/` without a leading slash; remove it on teardown.
 10. **Worktree reuse (§3).** Reset a reused clean branch whose commits were merged; otherwise use a new branch name.

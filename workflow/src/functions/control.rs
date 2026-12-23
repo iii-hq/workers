@@ -242,7 +242,7 @@ pub async fn skip(deps: &Deps, req: SkipRequest) -> Result<SkipResponse, Error> 
     state::put_run(&deps.iii, &record).await?;
     let dispatch_timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     for sid in &sessions {
-        // Also disposes the tree's observers, which retires a parked node's wakes.
+        // Also disposes the tree's observers, which retires a parked node's observers.
         super::harness_stop_session(deps, sid, dispatch_timeout_ms).await;
     }
     follow_up_tick(deps, &record).await;

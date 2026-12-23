@@ -120,6 +120,7 @@ mod tests {
             last_modified: Utc::now(),
             size: 5,
             offset: 0,
+            headers: None,
         })));
         let resp = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
@@ -146,6 +147,7 @@ mod tests {
             last_modified: Utc::now(),
             size: INLINE_BODY_CAP + 1,
             offset: 0,
+            headers: None,
         })));
         let err = super::handle_get(&st, req(json!({"bucket":"uploads","key":"k"})))
             .await
@@ -161,6 +163,7 @@ mod tests {
             last_modified: Utc::now(),
             size: 10,
             offset: 0,
+            headers: None,
         }))
     }
 
@@ -216,6 +219,7 @@ mod tests {
             last_modified: Utc::now(),
             size: big,
             offset: 0,
+            headers: None,
         })));
         let resp = super::handle_get(
             &st,

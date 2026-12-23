@@ -20,7 +20,7 @@ pub struct DeleteResp {
 
 pub async fn handle_delete(state: &AppState, req: DeleteReq) -> Result<DeleteResp, String> {
     validate_key(&req.key).map_err(err_to_str)?;
-    let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let backend = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let r = backend
         .delete(BackendDeleteReq {
             key: req.key.clone(),

@@ -166,7 +166,7 @@ impl Transcript {
             })
     }
 
-    /// A tool result or a user message starts another wait for assistant text.
+    /// A function result or a user message starts another wait for assistant text.
     pub fn has_reply_text(&self) -> bool {
         self.entries
             .iter()

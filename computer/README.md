@@ -189,6 +189,31 @@ catalog, or a remote endpoint. It is injected into any running console at
 registration time — nothing to install, nothing to rebuild. Every `computer::*`
 call in chat and traces renders through the same asset.
 
+On a phone or tablet the viewport takes touch, in one of two modes picked
+in the status bar (Touch | Trackpad; the choice is kept in this browser, and
+without one a picture drawn under half its real size starts in Trackpad).
+Touch: the picture is the desktop; tap to click (at once), tap twice to
+double-click, press and hold (or tap with two fingers) to right-click, drag
+with one finger, and scroll with two. Trackpad: the whole pane is a
+trackpad and a drawn pointer shows where the next action lands; slide to
+move it (a fast slide goes further; the desktop's own pointer follows at the
+next action, so a slide never interrupts an agent's run), tap to click, tap
+twice to double-click, tap with two fingers to right-click, hold then slide
+to drag, and scroll with two fingers. The picture sits at the top with the
+pad below it; in landscape, with no room below, the picture itself is the
+pad.
+In both, a pinch zooms the picture (up to 4×, back with Fit in the status
+bar) to reach small targets; taps still land where they look, and on a
+trackpad the zoomed picture follows the pointer. A desktop that takes no
+screenshots (a Linux desktop on Wayland, semantic only) says so instead of
+waiting for a picture. The keyboard button in the status bar opens the soft
+keyboard, and what you type there goes to the desktop. On a narrow pane the
+session list opens each desktop with one tap, and Stop sits in the open
+desktop's header (at every width); stopping a sandbox, which throws its
+desktop away, asks first. While the console's connection is down the viewport
+says so and sends nothing, and a browser tab in the background (or a locked
+phone) stops the screencast until it is shown again.
+
 When an agent drives a session (`computer::act`, `computer::run`), a live
 preview of it floats in a corner of the console, like the browser's and the
 iOS simulator's: drag it, pinch or double-click to resize, tap to fan several
@@ -293,11 +318,14 @@ iii.observe(
 `computer::screencast::start` / `stop`, `computer::frame` and the observable
 function `computer::on-frame-changed` drive the live viewport. The worker
 captures at `screencast_fps` and keeps only the newest frame per session in
-memory (no history). After each frame it calls `computer::on-frame-changed`
-with a small, image-free notification; the viewer reads the frame with
-`computer::frame` (notify, then fetch), so the console and any number of
-watchers follow the desktop without polling, and a slow watcher skips frames
-instead of queueing them.
+memory (no history). After each frame that differs from the last it calls
+`computer::on-frame-changed` with a small, image-free notification; the viewer
+reads the frame with `computer::frame` (notify, then fetch), so the console and
+any number of watchers follow the desktop without polling, and a slow watcher
+skips frames instead of queueing them. A still screen sends nothing (the
+capture goes on, so a change the desktop makes by itself shows within a
+frame), and each `computer::act` asks for a capture right after it, so the
+result of a click shows without waiting for the next tick.
 
 Each viewer (the page, a corner preview, in any console window) calls `start`
 when it opens and `stop` when it closes; the capture runs while one remains,
