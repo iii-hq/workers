@@ -119,13 +119,31 @@ export const wentOf = (run: Run): string => wentText(run)
 export const whyOf = (run: Run, clock: Clock): string | null => (isBad(run.status) || run.status === 'skipped' || run.status === 'missed' ? noteOf(run, clock) : null)
 
 /**
- * The Last run column. Of a schedule written in code or made by the chat only the calls that went out are known, so it
- * says Sent, never that it passed.
+ * The Last run column. Of a schedule written in code or made by a chat the cron worker says how the last call went when
+ * the engine does; else it is not confirmed, never that it passed.
  */
 export function lastOf(row: Schedule, sent: ReadonlyMap<string, Run>): { tone: RunTone; word: string; at: number | null; why: string | null } | null {
   if (row.saved?.running.length) return { tone: 'running', word: 'Running', at: null, why: null }
   const last = row.saved ? row.saved.last : sent.get(row.id)
   return last ? { tone: toneOfRun(last.status), word: wentText(last), at: runAt(last), why: last.error } : null
+}
+
+/**
+ * No event tells of a run of a schedule in code or of a chat: the list is read again once its next time came, and while
+ * how its last call went may still come.
+ */
+export function isBehind({ rows, sent }: Pick<Schedules, 'rows' | 'sent'>, now: number): boolean {
+  return rows.some((r) => !r.saved && r.enabled && r.nextAt !== null && r.nextAt <= now) || isAwaited({ sent }, now, 10 * MINUTE)
+}
+
+/** Whether a call that went out in the last `within` has no answer yet, and may have one. */
+export const isAwaited = ({ sent }: Pick<Schedules, 'sent'>, now: number, within = MINUTE): boolean => [...sent.values()].some((run) => run.status === 'sent' && !run.sessionId && now - (runAt(run) ?? 0) < within)
+
+/** What "Not confirmed" means, under the runs that say it. */
+export function sentNote(runs: readonly Run[]): string | null {
+  const sent = runs.find((run) => run.status === 'sent')
+  if (!sent) return null
+  return sent.sessionId ? 'Each run wakes the chat. How its agent did is in the chat.' : 'Not confirmed: it was called, and the engine has no answer from it. It may have failed, or still be running.'
 }
 
 // --- the day as a lane -----------------------------------------------------------------------------------
@@ -190,7 +208,8 @@ export function lanesOf(all: Schedules, now: number): Map<string, Lane> {
         return { x: place(m.at), kind, small: small && kind !== 'failed' && kind !== 'next' }
       })
       const count = (kind: LaneMark['kind']) => drawn.filter((m) => m.kind === kind).length
-      const words = (['ok', 'sent', 'failed', 'missed', 'running'] as const).flatMap((kind) => (count(kind) > 0 ? [`${count(kind)} ${kind === 'ok' ? 'passed' : kind}`] : []))
+      const said = { ok: 'passed', sent: 'called', failed: 'failed', missed: 'missed', running: 'running' } as const
+      const words = (['ok', 'sent', 'failed', 'missed', 'running'] as const).flatMap((kind) => (count(kind) > 0 ? [`${count(kind)} ${said[kind]}`] : []))
       if (next != null && next < to) words.push(`next at ${clockTime(all.clock, next)}`)
       return [row.id, { ...base, marks: drawn, label: words.length > 0 ? `Today: ${words.join(', ')}` : 'Nothing today' }]
     }),
@@ -247,10 +266,10 @@ export function sortSchedules(rows: readonly ScheduleRow[], sort: ScheduleSort):
   return [...rows].sort((a, b) => (sort === 'name' ? byName(a, b) : next(a) === next(b) ? byName(a, b) : next(a) - next(b)))
 }
 
-export function scheduleCounts(rows: readonly ScheduleRow[]): { total: number; failed: number; paused: number } {
+export function scheduleCounts(rows: readonly ScheduleRow[], sent: ReadonlyMap<string, Run> = new Map()): { total: number; failed: number; paused: number } {
   return {
     total: rows.length,
-    failed: rows.filter((r) => r.broken || (r.saved?.last && isBad(r.saved.last.status))).length,
+    failed: rows.filter((r) => r.broken || lastOf(r, sent)?.tone === 'failed').length,
     paused: rows.filter((r) => !r.broken && !r.enabled && r.origin === 'saved').length,
   }
 }

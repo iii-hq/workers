@@ -134,6 +134,9 @@ The event, the function's input and what its observers observe:
   records them, and may run once for them.
 - **Day of week.** Write it as a name (`Mon` ... `Sun`). Numerically the crate
   counts Sunday as 1, so `0 0 9 * * 1` fires on Sunday, not Monday.
+- **By hand.** When a person asks for a run of an observer, the tick has
+  `only`, that observer's id, in its input, and nobody else of the expression
+  gets it. `scheduled_time` is then the time it was asked for.
 - **Private.** Only this worker calls `cron::on-tick`; a call from another
   worker is refused with `FORBIDDEN`, and the function cannot be an
   observer's target.
@@ -219,8 +222,13 @@ with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week. For a schedule in
-code or from a chat, `runs` are the ticks sent since this worker started, with
-status `sent`: an observer's target does not say how it went.
+code or from a chat, `runs` are the ticks sent since this worker started. How
+each went is read from its trace, where the called worker's SDK records what it
+answered: `ok` or `failed`, as above; `skipped`, with why in `error`, when a
+chat's schedule has a condition that said no; and `sent` while the engine does
+not say, because the target still works, was not there, or its trace is off or no
+longer kept. A schedule that wakes a chat is never `ok`: the message arrived, and
+how its agent did is in the chat (`session_id`).
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
@@ -359,7 +367,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, folder? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, folder? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has the function it calls, or none when its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |
@@ -476,7 +484,9 @@ registers `cron::activities::snapshot` and the private event function
   a child of the chat's session (`parent_id`), which is all it exists for:
   stopping the session takes it along, after the session, and the chat's own
   agent stops it without asking.
-- No actions on any other (a schedule belongs to whoever registered the
+- Any observer takes `run`, a tick now for it alone (`cron::on-tick`'s `only`),
+  except a chat's that ends after a number of runs, which would lose one.
+- No other action on any other (a schedule belongs to whoever registered the
   observer) and no parent: the control plane makes the owner a `worker`. The
   call each fire makes carries `iii.started_from = cron`, with the schedule's
   activity id as `iii.started_from.ref` when one schedule holds the expression

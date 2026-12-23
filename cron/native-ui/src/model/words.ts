@@ -113,7 +113,7 @@ const WENT: Record<RunStatus, string> = {
   interrupted: 'Interrupted',
   skipped: 'Skipped',
   missed: 'Missed',
-  sent: 'Sent',
+  sent: 'Not confirmed',
 }
 export const wentText = (run: Run): string =>
   run.onRequest
@@ -125,15 +125,18 @@ export const wentText = (run: Run): string =>
 /** Of a time somebody asked to skip, never of one the run before was still going at. */
 export const skippedText = (by: Asker | null): string => (by?.agent ? 'Skipped by an agent' : 'Skipped on request')
 
-/** The catalogue's mark has no state for `blocked` or `interrupted`: they did not do their work, so they are drawn as failed. */
+/**
+ * The catalogue's mark has no state for `blocked` or `interrupted`: they did not do their work, so they are drawn as
+ * failed. Only one that passed is drawn as passed: of a call nobody confirmed, that would be a guess.
+ */
 export const markOf = (status: RunStatus): MarkState =>
   isBad(status)
     ? 'failed'
     : status === 'running'
       ? 'running'
-      : status === 'skipped' || status === 'missed'
-        ? 'missed'
-        : 'ok'
+      : status === 'ok'
+        ? 'ok'
+        : 'missed'
 
 export const toneOf = (status: RunStatus): Tone =>
   isBad(status) ? 'danger' : status === 'ok' ? 'success' : status === 'running' ? 'accent' : 'muted'
@@ -166,7 +169,7 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'running':
       return 'Waiting for its answer.'
     case 'sent':
-      return 'The tick went out. Whoever listens does not say how it went.'
+      return run.sessionId ? 'It woke the chat. How the agent did is there.' : 'It was called, and the engine has no answer from it. It may have failed, or still be running.'
     default: {
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null

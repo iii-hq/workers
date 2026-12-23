@@ -69,6 +69,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let activities = crate::activities::register(&iii);
     let caller = OnTickCaller::new(iii.clone(), activities.clone());
     let scheduler = Arc::new(Scheduler::new(Arc::new(caller)));
+    activities.run_through(&scheduler);
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
     // The saved schedules are scheduled tasks too, and their runs say so.
     keeper.tell_to(activities.watch());

@@ -209,7 +209,10 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
     active,
     unused: flags.orphans,
     phone: small,
-    onSettled: work.refresh,
+    onSettled: () => {
+      work.refresh()
+      schedules.refresh()
+    },
     onOpenHistory: () => setView('history'),
     onOpenPolicies: () => setView('policies'),
     onOpenAttention: () => setView('attention'),
@@ -634,7 +637,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
           }
           messageHandlers={messageHandlers}
           messageRows={messageRows}
-          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows.filter((r) => inProject(r, active, filters.project !== 'all' ? filters.project : null))).rows)}
+          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows.filter((r) => inProject(r, active, filters.project !== 'all' ? filters.project : null))).rows, schedules.data.sent)}
           schedules={
             <SchedulesView
               data={schedules}

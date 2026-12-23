@@ -37,6 +37,7 @@ use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::past::past;
 use crate::reader::serve;
 use crate::scheduler::{Scheduler, Sent};
+use crate::went::{self, Calls};
 use crate::zone::{self, Clock};
 
 pub const LIST_FN: &str = "cron::schedules::list";
@@ -639,6 +640,10 @@ pub(crate) struct Chat {
     title: Option<String>,
     /// What the agent called this observer.
     label: Option<String>,
+    /// The function each fire calls. `None` when it wakes the chat.
+    calls: Option<String>,
+    /// It ends after a number of runs.
+    pub(crate) limited: bool,
 }
 
 impl Chat {
@@ -667,6 +672,8 @@ pub(crate) fn chats(listing: &Value) -> HashMap<String, Chat> {
                 observer_id: text(row, "observer_id"),
                 title: text(row, "title"),
                 label: text(row, "label"),
+                calls: text(row, "target"),
+                limited: row["once"] == true || row["max_fires"].is_u64(),
             };
             Some((text(row, "engine_observer_id")?, chat))
         })
@@ -800,7 +807,14 @@ impl Planned {
                 session_id: chat.map(|chat| chat.session_id.clone()),
                 since: None,
             };
-            (Origin::Chat, name, owner, None)
+            let target = chat.and_then(|chat| chat.calls.clone()).map(|calls| {
+                RowTarget::Function(Target {
+                    function_id: calls,
+                    namespace: None,
+                    input: None,
+                })
+            });
+            (Origin::Chat, name, owner, target)
         } else {
             let owner = Owner {
                 kind: OwnerKind::Worker,
@@ -1158,6 +1172,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The ticks sent to one observer of `cron::on-tick`.
+pub struct TicksOf {
+    pub origin: Origin,
+    pub owner: Owner,
+    /// The function each fire calls. `None` when it wakes a chat.
+    calls: Option<String>,
+    pub sent: Vec<Sent>,
+}
+
 /// What the functions read: the saved schedules, the engine's observers and
 /// the jobs this worker runs for them.
 pub struct Schedules {
@@ -1253,9 +1276,10 @@ impl Schedules {
         self.internal.mark(&bus, rows).await;
     }
 
-    /// The ticks sent to the observer `id`, the newest first, where it comes
-    /// from and whose it is. `None` when it is none of this worker's.
-    pub async fn sent(&self, id: &str) -> Result<Option<(Origin, Owner, Vec<Sent>)>, Error> {
+    /// The ticks sent to the observer `id`, the newest first, and where it
+    /// comes from, whose it is and what it calls. `None` when it is none of
+    /// this worker's.
+    pub async fn sent(&self, id: &str) -> Result<Option<TicksOf>, Error> {
         let Some(sent) = self.scheduler.sent(id).await else {
             return Ok(None);
         };
@@ -1263,7 +1287,26 @@ impl Schedules {
         Ok(planned
             .iter()
             .find(|schedule| schedule.id == id)
-            .map(|schedule| (schedule.origin, schedule.owner.clone(), sent)))
+            .map(|schedule| TicksOf {
+                origin: schedule.origin,
+                owner: schedule.owner.clone(),
+                calls: match &schedule.target {
+                    Some(RowTarget::Function(target)) => Some(target.function_id.clone()),
+                    _ => None,
+                },
+                sent,
+            }))
+    }
+
+    /// Says of each of `runs`, some of the `ticks` sent to the observer `id`,
+    /// how it went.
+    pub async fn went(&self, id: &str, ticks: &TicksOf, runs: &mut [Run]) {
+        let calls = match (&ticks.origin, &ticks.calls) {
+            (Origin::Chat, Some(_)) => Calls::ForChat,
+            (_, Some(function_id)) => Calls::Function(function_id),
+            (_, None) => Calls::WakesChat(ticks.owner.session_id.as_deref()),
+        };
+        went::tell(&EngineBus::new(self.iii.clone()), id, &calls, runs).await;
     }
 
     pub async fn list(&self, request: ListRequest) -> Result<ListResponse, Error> {

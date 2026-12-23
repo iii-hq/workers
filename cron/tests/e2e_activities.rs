@@ -241,7 +241,7 @@ async fn a_chats_schedule_says_whose_it_is_and_can_be_removed() {
     }));
     let known = until(POLL, |a| a["context"]["session_id"] == "s_build").await;
     assert_eq!(known["name"], "Backup every 5 minutes", "{known}");
-    assert_eq!(known["capabilities"], json!(["stop"]), "{known}");
+    assert_eq!(known["capabilities"], json!(["run", "stop"]), "{known}");
     assert_eq!(
         known["parent_id"], "default:harness:agent.session:s_build",
         "stopping its session takes it along"

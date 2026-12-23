@@ -78,8 +78,8 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, and skipped_by \
      when somebody asked to skip it; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
-     one in code or from a chat, runs are the ticks sent since the worker started (status \
-     'sent'): they do not say how it went.";
+     one in code or from a chat, runs are the ticks sent since the worker started: 'sent' means \
+     that how it went is not known, never that it went well.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
      status, scheduled_at?, started_at?, took_ms?, late?, count?, until?, on_request? } }. One without \
@@ -676,24 +676,25 @@ impl Manager {
     async fn runs(&self, request: RunsRequest) -> Result<RunsResponse, Error> {
         let limit = request.limit.unwrap_or(DEFAULT_RUNS).clamp(1, MAX_RUNS);
         let before = request.before.as_deref();
-        if let Some(sent) = self.schedules.sent(&request.id).await? {
-            let (origin, owner, sent) = sent;
-            let ticks = sent
-                .into_iter()
+        if let Some(ticks) = self.schedules.sent(&request.id).await? {
+            let runs = ticks
+                .sent
+                .iter()
                 .map(|tick| Run {
                     started_at: Some(tick.at.timestamp_millis()),
                     ..Run::new(
-                        tick.scheduled.timestamp_millis().to_string(),
+                        tick.id.clone(),
                         RunStatus::Sent,
-                        Some(tick.scheduled.timestamp_millis()),
+                        tick.scheduled.map(|at| at.timestamp_millis()),
                     )
                 })
                 .collect();
-            let (runs, before) = page(ticks, before, limit);
+            let (mut runs, before) = page(runs, before, limit);
+            self.schedules.went(&request.id, &ticks, &mut runs).await;
             return Ok(RunsResponse {
                 id: request.id,
-                origin,
-                owner,
+                origin: ticks.origin,
+                owner: ticks.owner,
                 totals: None,
                 hours: Vec::new(),
                 runs,
