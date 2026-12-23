@@ -74,12 +74,12 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "http::on-request",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -196,7 +196,7 @@
           "place": {
             "memory": "bound-listeners"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -261,7 +261,7 @@
           "place": {
             "memory": "bound-listeners"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     }

@@ -42,7 +42,7 @@ ORDERS = interface(
     [
         function(
             "orders::place",
-            {"kind": "call", "function": "state::set", "grade": "seen"},
+            {"kind": "call", "function": "state::set", "evidence": "seen"},
             {"kind": "write", "name": "state:Entry", "from": {"function": "state::set", "grade": "declared"}},
         )
     ],
@@ -51,7 +51,7 @@ ORDERS = interface(
 AUDIT = interface(
     "audit",
     {"iii.worker.yaml": "sha256:9", "main.go": "sha256:10"},
-    [function("audit::log", {"kind": "call", "function": "state::get", "grade": "seen"})],
+    [function("audit::log", {"kind": "call", "function": "state::get", "evidence": "seen"})],
 )
 NOTES = interface("notes", {"iii.worker.yaml": "sha256:11"}, [function("notes::save")])
 

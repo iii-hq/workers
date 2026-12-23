@@ -52,7 +52,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.1'
+  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.2'
 
 jobs:
   fx-check:

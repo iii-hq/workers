@@ -234,7 +234,7 @@ def test_maps_the_effects_of_a_function_to_effects_grade_and_laws() -> None:
     `metadata.registry_name` gives the row another name. A function with no
     effects gets none of the three keys."""
     items = [
-        {"kind": "write", "name": "state:scope", "place": {"memory": "scope"}, "grade": "ran"},
+        {"kind": "write", "name": "state:scope", "place": {"memory": "scope"}, "evidence": "ran"},
         {"kind": "call", "function": "state::get", "from": {"function": "state::get"}},
     ]
     interface = normalize_worker_interface(

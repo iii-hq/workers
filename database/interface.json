@@ -169,7 +169,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -180,7 +180,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -191,7 +191,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -202,7 +202,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -213,7 +213,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -222,7 +222,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -231,7 +231,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -241,7 +241,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -526,7 +526,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -537,7 +537,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -548,7 +548,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -559,7 +559,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -570,7 +570,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -579,7 +579,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -588,7 +588,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -598,7 +598,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -753,7 +753,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -764,7 +764,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -775,7 +775,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -786,7 +786,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -797,7 +797,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -806,7 +806,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -815,7 +815,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -825,7 +825,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -864,7 +864,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -873,7 +873,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -883,7 +883,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -894,7 +894,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -905,7 +905,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -916,7 +916,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -927,7 +927,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -938,7 +938,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -947,7 +947,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -956,7 +956,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -966,12 +966,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1010,7 +1010,7 @@
             "file": null,
             "config": "databases.*.tls.client_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1019,7 +1019,7 @@
             "file": null,
             "config": "databases.*.tls.client_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1028,7 +1028,7 @@
             "file": null,
             "config": "databases.*.tls.ca_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1039,7 +1039,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1050,7 +1050,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1061,7 +1061,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1070,7 +1070,7 @@
             "file": null,
             "config": "databases.*.ssh.private_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1081,7 +1081,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1092,7 +1092,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1101,7 +1101,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1111,7 +1111,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1120,7 +1120,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1129,7 +1129,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1138,7 +1138,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1148,27 +1148,27 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::set",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -1216,7 +1216,7 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -1234,7 +1234,7 @@
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1467,7 +1467,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1478,7 +1478,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1489,7 +1489,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1500,7 +1500,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1511,7 +1511,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1520,7 +1520,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1529,7 +1529,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1539,7 +1539,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1707,7 +1707,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1718,7 +1718,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1729,7 +1729,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1740,7 +1740,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1751,7 +1751,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1760,7 +1760,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1769,7 +1769,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1779,7 +1779,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1878,7 +1878,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1889,7 +1889,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1900,7 +1900,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1911,7 +1911,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -1922,7 +1922,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1931,7 +1931,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1940,7 +1940,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1950,7 +1950,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -2028,7 +2028,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2037,7 +2037,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -2047,7 +2047,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "connect",
@@ -2058,7 +2058,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2069,7 +2069,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2080,7 +2080,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2091,7 +2091,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2102,7 +2102,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2111,7 +2111,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2120,7 +2120,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2130,12 +2130,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2247,7 +2247,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -2256,7 +2256,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -2266,7 +2266,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "connect",
@@ -2277,7 +2277,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2288,7 +2288,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2299,7 +2299,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2310,7 +2310,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2321,7 +2321,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2330,7 +2330,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2339,7 +2339,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2349,12 +2349,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2552,7 +2552,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2563,7 +2563,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2574,7 +2574,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2585,7 +2585,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -2596,7 +2596,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2605,7 +2605,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2614,7 +2614,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2624,7 +2624,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -2730,7 +2730,7 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2790,7 +2790,7 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -3183,7 +3183,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3194,7 +3194,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3205,7 +3205,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3216,7 +3216,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3227,7 +3227,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3236,7 +3236,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3245,7 +3245,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3255,7 +3255,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -3331,7 +3331,7 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -3416,7 +3416,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3425,7 +3425,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3435,7 +3435,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "connect",
@@ -3446,7 +3446,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3457,7 +3457,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3468,7 +3468,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3479,7 +3479,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3490,7 +3490,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3499,7 +3499,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3508,7 +3508,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3518,12 +3518,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -3860,7 +3860,7 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -3956,7 +3956,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3967,7 +3967,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3978,7 +3978,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -3989,7 +3989,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4000,7 +4000,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4009,7 +4009,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4018,7 +4018,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4028,7 +4028,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -4313,7 +4313,7 @@
             "file": null,
             "config": "databases.*.tls.client_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4322,7 +4322,7 @@
             "file": null,
             "config": "databases.*.tls.client_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4331,7 +4331,7 @@
             "file": null,
             "config": "databases.*.tls.ca_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4342,7 +4342,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4353,7 +4353,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4364,7 +4364,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4373,7 +4373,7 @@
             "file": null,
             "config": "databases.*.ssh.private_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4384,7 +4384,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4395,7 +4395,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4404,7 +4404,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4414,7 +4414,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4423,7 +4423,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4432,7 +4432,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4441,7 +4441,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4451,22 +4451,22 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4797,7 +4797,7 @@
             "file": null,
             "config": "databases.*.tls.client_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4806,7 +4806,7 @@
             "file": null,
             "config": "databases.*.tls.client_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4815,7 +4815,7 @@
             "file": null,
             "config": "databases.*.tls.ca_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4826,7 +4826,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4837,7 +4837,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4848,7 +4848,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4857,7 +4857,7 @@
             "file": null,
             "config": "databases.*.ssh.private_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4868,7 +4868,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -4879,7 +4879,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4888,7 +4888,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4898,7 +4898,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4907,7 +4907,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4916,7 +4916,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4925,7 +4925,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4935,17 +4935,17 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5020,7 +5020,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5031,7 +5031,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5042,7 +5042,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5053,7 +5053,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5064,7 +5064,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5073,7 +5073,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5082,7 +5082,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5092,7 +5092,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -5195,7 +5195,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5206,7 +5206,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5217,7 +5217,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5228,7 +5228,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5239,7 +5239,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5248,7 +5248,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5257,7 +5257,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5267,12 +5267,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -5290,7 +5290,7 @@
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -5363,7 +5363,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5372,7 +5372,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5382,7 +5382,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5393,7 +5393,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5404,7 +5404,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5415,7 +5415,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5426,7 +5426,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5437,7 +5437,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5446,7 +5446,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5455,7 +5455,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5465,7 +5465,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5548,7 +5548,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5557,7 +5557,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5567,7 +5567,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5576,7 +5576,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5585,7 +5585,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5595,7 +5595,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5606,7 +5606,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5617,7 +5617,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5628,7 +5628,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5639,7 +5639,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5650,7 +5650,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5761,7 +5761,7 @@
             "file": null,
             "config": "databases.*.tls.client_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5770,7 +5770,7 @@
             "file": null,
             "config": "databases.*.tls.client_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5779,7 +5779,7 @@
             "file": null,
             "config": "databases.*.tls.ca_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5790,7 +5790,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5801,7 +5801,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5812,7 +5812,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5821,7 +5821,7 @@
             "file": null,
             "config": "databases.*.ssh.private_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5832,7 +5832,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -5843,7 +5843,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5852,7 +5852,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5862,7 +5862,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5871,7 +5871,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5880,7 +5880,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5889,7 +5889,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5899,27 +5899,27 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::set",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5976,7 +5976,7 @@
         {
           "kind": "call",
           "function": "state::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -5994,7 +5994,7 @@
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -6092,7 +6092,7 @@
         {
           "kind": "call",
           "function": "state::set",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -6403,7 +6403,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6414,7 +6414,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6425,7 +6425,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6436,7 +6436,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6447,7 +6447,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6456,7 +6456,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6465,7 +6465,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6475,7 +6475,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -6533,7 +6533,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -6542,7 +6542,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -6552,7 +6552,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6563,7 +6563,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6574,7 +6574,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6585,7 +6585,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6596,7 +6596,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6607,7 +6607,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6616,7 +6616,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6625,7 +6625,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6635,12 +6635,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -6874,7 +6874,7 @@
             "file": null,
             "config": "databases.*.tls.client_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6883,7 +6883,7 @@
             "file": null,
             "config": "databases.*.tls.client_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6892,7 +6892,7 @@
             "file": null,
             "config": "databases.*.tls.ca_cert"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6903,7 +6903,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6914,7 +6914,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6925,7 +6925,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6934,7 +6934,7 @@
             "file": null,
             "config": "databases.*.ssh.private_key"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6945,7 +6945,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -6956,7 +6956,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6965,7 +6965,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6975,17 +6975,17 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -7093,7 +7093,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7102,7 +7102,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7112,7 +7112,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "connect",
@@ -7123,7 +7123,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7134,7 +7134,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7145,7 +7145,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7156,7 +7156,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7167,7 +7167,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7176,7 +7176,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7185,7 +7185,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7195,12 +7195,12 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "database::on-row-changed",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7268,7 +7268,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7277,7 +7277,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7287,7 +7287,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7298,7 +7298,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7309,7 +7309,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7320,7 +7320,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7331,7 +7331,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7342,7 +7342,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7351,7 +7351,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7360,7 +7360,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7370,7 +7370,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7456,7 +7456,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7465,7 +7465,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -7475,7 +7475,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7484,7 +7484,7 @@
             "file": null,
             "config": "databases.*.journal"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7493,7 +7493,7 @@
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7503,7 +7503,7 @@
             "config": "databases.*.database",
             "default": "./data/iii.db"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7514,7 +7514,7 @@
             "host": "localhost",
             "port": 22
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7525,7 +7525,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7536,7 +7536,7 @@
             "host": "localhost",
             "port": 3306
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7547,7 +7547,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "connect",
@@ -7558,7 +7558,7 @@
             "host": "localhost",
             "port": 5432
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
