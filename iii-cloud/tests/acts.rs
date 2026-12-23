@@ -106,7 +106,7 @@ impl Agent {
             handoff_id: self.id.clone(),
             reach: to,
         };
-        reach(&self.s.h.ctx, r).await.unwrap();
+        as_person(reach(&self.s.h.ctx, r)).await.unwrap();
     }
 
     // ---- its work, and GitHub
@@ -527,12 +527,69 @@ async fn it_waits_for_the_checks_of_its_pull_request() {
     a.deploy_and_push("main").await.unwrap();
 }
 
+/// The same, in a repository whose production branch has workflows on GitHub.
+async fn with_workflows() -> Agent {
+    let mut s = setup().await;
+    let tree = s.root.path().join("workflows");
+    let at = tree.display().to_string();
+    git(
+        &s.checkout,
+        &["worktree", "add", "-q", "--detach", &at, "origin/main"],
+    );
+    std::fs::create_dir_all(tree.join(".github/workflows")).unwrap();
+    std::fs::write(tree.join(".github/workflows/test.yml"), "on: push\n").unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-qm", "run the tests"]);
+    git(&tree, &["push", "-q", "origin", "HEAD:main"]);
+    s.v2 = git(&tree, &["rev-parse", "HEAD"]);
+    s.cloud.lock().unwrap().deployments[1]["commit"]["sha"] = json!(s.v2);
+    let (id, chat) = s.trusted().await;
+    Agent { s, id, chat }
+}
+
+/// H1. The pull request was open before anybody looked, at a commit GitHub has no checks of yet: the agent opened it
+/// itself, or pushed to it a second ago.
 #[tokio::test]
-async fn checks_that_are_slow_to_start_are_not_taken_for_none() {
-    let a = trusted().await;
+async fn an_open_pull_request_without_checks_yet_waits_for_them() {
+    let a = with_workflows().await;
     let sha = a.fixed();
+    a.merges(&sha);
+    let queued = json!([a.pull(&sha, json!([{"status": "QUEUED"}]))]).to_string();
+    let passed = json!([a.pull(
+        &sha,
+        json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}])
+    )])
+    .to_string();
+    // Nothing, then one of them that passed, and only then the one that takes long.
+    for first in [json!([a.pull(&sha, json!([]))]).to_string(), passed.clone()] {
+        a.s.h
+            .ctx
+            .store
+            .update(|st| st.handoffs[0].live.pushed = None);
+        a.gh("list.json", &first);
+        let list = a.s.root.path().join("fakegh/list.json");
+        let (out, _) = tokio::join!(a.deploy(), async {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            std::fs::write(&list, &queued).unwrap();
+        });
+        assert_eq!(code(out), "PR_CHECKS");
+        assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+    }
+    // They pass, and the wait is over: it does not start again with every call.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    a.gh("list.json", &passed);
+    let looks = a.gh_calls("pr list").len();
+    a.deploy_and_push("main").await.unwrap();
+    assert_eq!(a.gh_calls("pr list").len(), looks + 1);
+}
+
+/// Whether there are workflows is what production's branch says on GitHub: the agent took the folder out of its copy.
+#[tokio::test]
+async fn an_agent_that_deletes_the_workflows_waits_as_long() {
+    let a = with_workflows().await;
     let ws = a.s.handoff(&a.id).workspace_path;
-    std::fs::create_dir_all(std::path::Path::new(&ws).join(".github/workflows")).unwrap();
+    git(std::path::Path::new(&ws), &["rm", "-rq", ".github"]);
+    let sha = a.fixed();
     a.merges(&sha);
     let f = a.s.root.path().join("fakegh").display().to_string();
     a.gh("one.json", &format!("[{}]", a.pull(&sha, json!([]))));
@@ -549,6 +606,229 @@ async fn checks_that_are_slow_to_start_are_not_taken_for_none() {
     );
     assert_eq!(code(a.deploy().await), "PR_CHECKS");
     assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+}
+
+/// M3. `gh pr merge` says yes there too, and merges nothing yet.
+#[tokio::test]
+async fn a_merge_queue_is_the_persons() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    a.merges(&sha);
+    a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+    a.gh("queue", "");
+    let e = a.deploy().await.unwrap_err();
+    assert_eq!(e.code, "ASK_THE_PERSON");
+    assert!(e.message.contains("merge queue"), "{}", e.message);
+    assert_eq!(a.last().outcome, ActOutcome::NotSent);
+    // GitHub does not say whether there is one.
+    for answer in ["exit 1", "echo '{\"data\":{}}'", "echo no"] {
+        a.gh("queue.sh", answer);
+        assert_eq!(code(a.deploy().await), "GH_FAILED", "{answer}");
+    }
+    assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
+}
+
+#[tokio::test]
+async fn merged_is_said_when_github_says_so() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    a.merges(&sha);
+    a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+    a.gh(
+        "merge.sh",
+        "echo 'Pull request acme/courier#7 will be merged when ready'\n",
+    );
+    let e = a.deploy().await.unwrap_err();
+    assert_eq!(e.code, "ASK_THE_PERSON");
+    assert!(e.message.contains("it is still open"), "{}", e.message);
+    // It was asked for, and may still happen: not "sent", not "not sent", and nothing says merged.
+    let act = a.last();
+    assert_eq!(act.outcome, ActOutcome::Unknown);
+    assert_eq!(act.merge, None);
+    let note = act.note.unwrap();
+    assert!(!note.contains("is merged"), "{note}");
+    assert!(note.contains("also after a stop"), "{note}");
+}
+
+/// M5. In production the deployment is of the merge, never of the commit that was checked.
+#[tokio::test]
+async fn a_failed_deployment_of_its_own_merge_is_tried_again() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    a.merges(&sha);
+    a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+    let d = a.deploy_and_push("main").await.unwrap();
+    assert_ne!(d.commit.sha, sha);
+    assert_eq!(a.last().merge.as_deref(), Some(d.commit.sha.as_str()));
+    let fail = |id: &str| {
+        let mut c = a.s.cloud.lock().unwrap();
+        let d = c.deployments.iter_mut().find(|x| x["id"] == *id).unwrap();
+        d["status"] = json!("failed");
+    };
+    fail(&d.id);
+    let again = a.retry(&d.id).await.unwrap();
+    assert_eq!(
+        a.s.writes().last().unwrap(),
+        &format!("POST /deployments/{}/retry", d.id)
+    );
+    // Another merge, that nobody checked, is not it.
+    fail(&again.id);
+    let other = a.failed("abc1234abc1234abc1234abc1234abc1234abc12");
+    assert_eq!(code(a.retry(&other).await), "NOT_READY");
+    // Nor is this one once a newer check says something else.
+    let ws = a.s.handoff(&a.id).workspace_path;
+    std::fs::write(std::path::Path::new(&ws).join("orders.js"), "pool(11)\n").unwrap();
+    git(std::path::Path::new(&ws), &["commit", "-qam", "11"]);
+    let newer = git(std::path::Path::new(&ws), &["rev-parse", "HEAD"]);
+    found_ready(&a.s, &a.id, &newer);
+    assert_eq!(code(a.retry(&d.id).await), "NOT_READY");
+}
+
+/// M6. "Call again when they are done": it does, for as long as they take.
+#[tokio::test]
+async fn asking_whether_the_checks_are_done_uses_nothing_up() {
+    let a = trusted().await;
+    let sha = a.fixed();
+    a.merges(&sha);
+    a.gh(
+        "list.json",
+        &json!([a.pull(&sha, json!([{"status": "IN_PROGRESS"}]))]).to_string(),
+    );
+    for look in 0..45 {
+        assert_eq!(code(a.deploy().await), "PR_CHECKS", "look {look}");
+    }
+    // One line of it on the record, for the person.
+    assert_eq!(a.acts().len(), 1);
+    a.gh("list.json", &json!([a.pull(&sha, json!([]))]).to_string());
+    a.deploy_and_push("main").await.unwrap();
+    assert_eq!(a.last().outcome, ActOutcome::Sent);
+}
+
+/// L1. Nothing was sent, so there is nothing to go back from.
+#[tokio::test]
+async fn what_changed_nothing_offers_no_way_back() {
+    let a = trusted().await;
+    a.s.cloud.lock().unwrap().refuse = Some(409);
+    a.rollback(V1).await.unwrap_err();
+    assert_eq!(
+        (a.last().outcome, a.last().undo),
+        (ActOutcome::NotSent, None)
+    );
+    let sha = a.fixed();
+    a.merges(&sha);
+    a.gh(
+        "list.json",
+        &json!([a.pull(&sha, json!([{"status": "IN_PROGRESS"}]))]).to_string(),
+    );
+    a.deploy().await.unwrap_err();
+    assert_eq!(
+        (a.last().outcome, a.last().undo),
+        (ActOutcome::NotSent, None)
+    );
+    // One that was sent, and whose answer was lost, may have changed it.
+    a.s.cloud.lock().unwrap().refuse = Some(503);
+    a.rollback(V1).await.unwrap_err();
+    assert_eq!(a.last().undo.as_deref(), Some(V2));
+}
+
+/// L4. The disk is full: after a restart nobody could tell that it was sent, nor count it.
+#[tokio::test]
+async fn nothing_is_sent_to_production_that_is_not_written_down() {
+    let a = trusted().await;
+    // The store writes next to its file first.
+    let tmp = a.s.h.ctx.store.dir().join("state.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let e = a.rollback(V1).await.unwrap_err();
+    assert_eq!(e.code, "NOT_KEPT");
+    assert!(a.s.writes().is_empty() && a.acts().is_empty());
+    std::fs::remove_dir(&tmp).unwrap();
+    a.rollback(V1).await.unwrap();
+    // What went out was on the disk by then.
+    let kept = std::fs::read_to_string(a.s.h.ctx.store.dir().join("state.json")).unwrap();
+    assert!(kept.contains(&a.last().id));
+}
+
+/// M2. Outside production too, with a reach or without one: the hand-off's own chat, and its whole id.
+#[tokio::test]
+async fn only_its_own_chat_acts_on_staging_and_with_the_whole_id() {
+    for automatic in [false, true] {
+        let s = setup().await;
+        let made = s
+            .start(HandoffRequest {
+                environment_id: Some(STAGING.into()),
+                ..fix()
+            })
+            .await;
+        let chat = made.session_id.clone().unwrap();
+        if automatic {
+            // As `create` leaves one: nobody said how far it goes.
+            s.h.ctx.store.update(|st| {
+                let h = &mut st.handoffs[0];
+                h.kind = HandoffKind::Auto;
+                h.mode = Some(AutoMode::Test);
+                h.live.reach = None;
+            });
+        }
+        let c = &s.h.ctx;
+        let whole = made.id.clone();
+        let short = made.id[..8].to_string();
+        // All five, one after another; the code each ends with.
+        let all = async |id: &str| {
+            let on = |deployment: &str| AutoDeploymentRequest {
+                handoff_id: id.into(),
+                deployment_id: deployment.into(),
+                why: "x".into(),
+                expected_serving: None,
+            };
+            [
+                code(acts::rollback(c, on(V1)).await),
+                code(acts::retry(c, on(V1)).await),
+                code(acts::cancel(c, on(V1)).await),
+                code(
+                    acts::restart(
+                        c,
+                        AutoRestartRequest {
+                            handoff_id: id.into(),
+                            group: Some("web".into()),
+                            engine: None,
+                            why: "x".into(),
+                            expected_serving: None,
+                        },
+                    )
+                    .await,
+                ),
+                code(
+                    acts::set(
+                        c,
+                        AutoSetRequest {
+                            handoff_id: id.into(),
+                            name: "POOL_SIZE".into(),
+                            value: "11".into(),
+                            why: "x".into(),
+                            expected_serving: None,
+                        },
+                    )
+                    .await,
+                ),
+            ]
+        };
+        let nobodys = ["NOT_YOUR_HANDOFF"; 5].map(str::to_owned);
+        assert_eq!(as_agent("s-other", all(&whole)).await, nobodys);
+        // No mark: an `fp` step, a script, and a screen, which has its own buttons.
+        for name in ["fp", "box:4242", SCREEN] {
+            assert_eq!(as_caller(name, all(&whole)).await, nobodys, "{name}");
+        }
+        assert_eq!(all(&whole).await, nobodys);
+        for who in [chat.as_str(), "s-other"] {
+            let short = as_agent(who, all(&short)).await;
+            assert_eq!(short, ["INVALID_REQUEST"; 5].map(str::to_owned), "{who}");
+        }
+        assert!(s.writes().is_empty(), "{:?}", s.writes());
+        // Its own.
+        let own = as_agent(&chat, all(&whole)).await;
+        assert!(!own.iter().any(|c| c == "NOT_YOUR_HANDOFF"), "{own:?}");
+        assert!(own[3] == "ok" && own[4] == "ok", "{own:?}");
+    }
 }
 
 #[tokio::test]
