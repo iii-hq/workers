@@ -607,8 +607,8 @@ the vendor says `no` or the build declares and leaves it out, `unknown`
 otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
-answer for every route the provider might use. Today the router's content blocks carry text and inline
-images only, so no build can declare more. `provider-openai`,
+answer for every route the provider might use. Today only text and inline
+images can be declared for chat. `provider-openai`,
 `provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
 replaces an image with a marker) declare their mappings; `provider-xai`
 declares images on Chat Completions only, since its Responses body reuses the
@@ -616,6 +616,20 @@ Chat Completions image part, which nothing shows `/v1/responses` accepts.
 Other providers list nothing yet. A new kind or transport needs the router
 upgraded before a provider declares it: an older router reads a value it
 does not know as nothing known.
+
+### Content blocks
+
+The chat schema also defines `audio`, `video` and `document` blocks with a
+`mime` type and base64 `data`. A document can include a `name`. It represents
+inline bytes of input kind `file`. The existing `file` block still refers to
+an upload by ID and carries no bytes.
+
+No chat provider maps these inline blocks yet. `router::chat`,
+`router::complete` and `router::count_tokens` reject the whole request
+before dispatch and report the block's path. Direct calls to provider
+streams and token counters also reject them. The check follows content
+inside `function_result` blocks and leaves function arguments alone.
+More than four nested results cause a refusal even for text alone.
 
 ### Speech providers
 
