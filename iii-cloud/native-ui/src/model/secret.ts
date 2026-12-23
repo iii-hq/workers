@@ -28,19 +28,26 @@ export const WORDS = {
     'AGE-SECRET-KEY-1 AIza AKIA ASIA GOCSPX- dckr_pat_ dop_v1_ gho_ ghp_ ghr_ ghs_ ghu_ github_pat_ glpat- hf_ npm_ pypi- rk_live_ shpat_ sk- sk_live_ sk_test_ tskey- whsec_ xapp- xoxb- xoxp-',
   /** What only a person's screen looks for: the worker hides these by other lists of its own. */
   MORE: 'bearer hmac nonce pem signature',
+  /** The last word of a place, or of what something is told by: its value looks made by a machine, and opens nothing. */
+  PLACES: 'bucket host hostname id ids image queue region table',
+  /** What the key of opens nothing: `partition_key`. */
+  OPEN: 'cache foreign idempotency partition primary routing sort',
 } as const
 const set = (of: string): ReadonlySet<string> => new Set(of.split(' '))
 const [LAST, SECRET, KEYS] = [set(WORDS.LAST), set(WORDS.SECRET), set(WORDS.KEYS)]
 const [PERHAPS, COMMON] = [set(`${WORDS.PERHAPS} ${WORDS.MORE}`), set(WORDS.COMMON)]
+const [PLACES, OPEN] = [set(WORDS.PLACES), set(WORDS.OPEN)]
 const ENDS = WORDS.ENDS.split(' ')
 
-/** `dbPassword`, `DB_PASSWORD` and `db.password` are two words. */
+/** `dbPassword`, `DB_PASSWORD` and `db.password2` are the same two words; the key of a cache is none. */
 const wordsOf = (name: string): string[] =>
   name
     .replace(/([^\p{Lu}])(\p{Lu})/gu, '$1 $2')
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
+    .map((w) => w.replace(/(\D)\d+$/, '$1'))
+    .filter((w, i, all) => !/^keys?$/.test(w) || !OPEN.has(all[i - 1]))
 
 /** A key of what lets somebody in: `apiKey`, `signing_keys`, and `signingkey`, all in small letters. */
 const isKey = (w: string, i: number, all: readonly string[]): boolean =>
@@ -74,14 +81,21 @@ export function says(name: string): 'secret' | 'perhaps' | 'nothing' {
   return all.some(may) ? 'perhaps' : 'nothing'
 }
 
+/** A place, or an id: not a session's, which lets somebody in, nor one of a secret. */
+const isPlace = (all: readonly string[]): boolean => {
+  const [before, last] = [all[all.length - 2] ?? '', lastOf(all)]
+  return PLACES.has(last) && !(/^ids?$/.test(last) && (has(SECRET, before) || /^(keys?|sessions?)$/.test(before)))
+}
+
 const KNOWN = new RegExp(`(^|[^A-Za-z0-9])(${WORDS.KINDS.split(' ').join('|')})(?=[\\w-]*\\d)[\\w-]{8,}`)
-/** An address that lets somebody in, a private key, a signed token, iii cloud's own keys, and where a webhook of others listens. */
+/** An address that lets somebody in, a private key, a signed token, iii cloud's own keys, a bot's, and where a webhook of others listens. */
 const LOOKS = [
   /:\/\/[^\s@]*:[^\s@]+@/,
   /-----BEGIN /,
   /\beyJ[\w-]{8,}/,
   /\biiia?_[\w]{20,}/,
   /^(bearer|basic|token) +\S{6}/i,
+  /(^|[^\w:.])\d{5,}:(?=[\w-]*\d)[\w-]{16,}/,
   /:\/\/(hooks\.|\S*hooks?\/[^/\s]+\/[^/\s]+)/i,
 ]
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -112,8 +126,10 @@ export function isHidden(name: string, value: JsonValue): boolean {
   if (typeof value !== 'string') return false
   const v = value.trim()
   if (SWITCH.test(v) || POINTER.test(v)) return false
-  if (KNOWN.test(v) || LOOKS.some((x) => x.test(v)) || isLong(v) || holdsOne(v)) return true
+  if (KNOWN.test(v) || LOOKS.some((x) => x.test(v)) || holdsOne(v)) return true
   const told = says(name)
+  if (told === 'nothing' && isPlace(wordsOf(name))) return false
+  if (isLong(v)) return true
   if (/^\d+$/.test(v) && isCount(wordsOf(name))) return false
   if (told === 'secret') return true
   if (isCommon(v)) return false
