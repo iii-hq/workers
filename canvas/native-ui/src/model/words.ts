@@ -186,7 +186,7 @@ const CODES: Record<string, string> = {
   broken_canvas: 'Its file can’t be read. Ask an agent to repair it',
   busy: 'The engine is busy. Try again in a moment',
   changed_meanwhile: 'Somebody changed it a moment ago. Look at it again, then try once more',
-  connection_lost: 'The connection was lost. Look here again before you try once more',
+  connection_lost: 'The connection was lost. Try again',
   disk: 'The engine can’t write to its disk. Make room there, then try again',
   dropped: 'Its pictures were thrown away to save room. Newer rounds can still come back',
   forbidden: 'This isn’t allowed here. See what the canvas worker may do, then try again',

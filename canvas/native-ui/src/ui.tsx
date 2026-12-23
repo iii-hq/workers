@@ -128,7 +128,8 @@ export const Slow = () => (
 export const Notices = (props: { stale: string; disk?: boolean; retry: () => void }) => {
   const said = () =>
     props.stale
-      ? `This may be out of date. ${props.stale}`
+      ? // The button beside it says that.
+        `This may be out of date. ${props.stale.replace(/\. Try again$/, '')}`
       : props.disk
         ? 'The engine can’t write to its disk. You can look at everything, but notes can’t be kept until there is room on it.'
         : ''

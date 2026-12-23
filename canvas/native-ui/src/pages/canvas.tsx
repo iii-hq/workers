@@ -82,7 +82,13 @@ function Gone(props: { desk: Desk }) {
           actions={<Button onPress={() => iii.nav.popToRoot()}>All canvases</Button>}
         />
         <Show when={lines().length}>
-          <Column gap={12} padding={[8, 16, 24, 16]} testTag="unsaid">
+          <Column
+            gap={12}
+            padding={[8, 16, 24, 16]}
+            testTag="unsaid"
+            width={isWide() ? 560 : undefined}
+            alignSelf={isWide() ? 'center' : 'stretch'}
+          >
             <Each each={lines().map((words, i) => ({ words, i }))} key={(line) => `${line.i}`} atOnce={20}>
               {(line) => (
                 <Card padding={14}>

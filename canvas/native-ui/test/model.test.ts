@@ -131,6 +131,24 @@ describe('the table', () => {
     expect(boards.length).toBeLessThanOrEqual(1000)
     expect(labels.length).toBeLessThanOrEqual(200)
   })
+  it('leaves out the oldest ones when there is no room for all, and none that is seen whole', () => {
+    const w = world()
+    w.canvases = Array.from({ length: 1000 }, (_, i) => ({
+      ...w.canvases[0],
+      id: `c${i}`,
+      project: `p${i % 40}`,
+      updated: at(i < 40 ? 1 : 40 + i, 9),
+    }))
+    const all = [0, 200, 400, 600, 800].flatMap(
+      (from) => readListing(answer(w, 'canvas::list', { limit: 200, cursor: String(from) }, NOW)).canvases,
+    )
+    const { places } = tableOf(groupsOf(all, 'project', { clock: null, now: NOW, hues: new Map() }), box, given)
+    const out = all.map((c, i) => ({ i, on: places.has(c.id) }))
+    expect(out.filter((c) => c.i < 40 && !c.on)).toEqual([])
+    const [last, first] = [out.findLast((c) => c.on)?.i ?? 0, out.find((c) => !c.on)?.i ?? 0]
+    expect(first).toBeGreaterThan(40)
+    expect(last).toBeLessThan(first)
+  })
   it('has every name whole, however far it is seen', () => {
     for (const by of ['project', 'tag', 'when'] as const)
       for (const size of [

@@ -282,32 +282,25 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
               ? stuckText(round(), agent() as Agent, clock(), now())
               : 'This canvas has no agent. Give it to one, and it reads them.'
           }
-          action={
-            <Row gap={8} wrap>
-              <Button
-                testTag="tell-again"
-                small
-                onPress={() =>
-                  void (agent()
-                    ? again()
-                      ? tellAgain(desk.id, round().round, agentName(agent()))
-                      : openChat(agent()?.session as string)
-                    : iii.nav.push('agent', { id: desk.id }))
-                }
-              >
-                {agent() ? (again() ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
-              </Button>
-              <Button
-                testTag="hand"
-                small
-                visible={!!agent()}
-                onPress={() => void iii.nav.push('agent', { id: desk.id })}
-              >
-                Hand it to another chat
-              </Button>
-            </Row>
-          }
         />
+        <Row gap={8} wrap padding={[2, 0, 8, 0]}>
+          <Button
+            testTag="tell-again"
+            small
+            onPress={() =>
+              void (agent()
+                ? again()
+                  ? tellAgain(desk.id, round().round, agentName(agent()))
+                  : openChat(agent()?.session as string)
+                : iii.nav.push('agent', { id: desk.id }))
+            }
+          >
+            {agent() ? (again() ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
+          </Button>
+          <Button testTag="hand" small visible={!!agent()} onPress={() => void iii.nav.push('agent', { id: desk.id })}>
+            Hand it to another chat
+          </Button>
+        </Row>
       </Show>
       <NoteLines notes={props.open.notes}>
         {(note) => (

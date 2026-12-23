@@ -374,7 +374,7 @@ describe('what is said of it', () => {
       w.broken = { 'canvas::list': { code: 'timeout', message: 'no answer' } }
       await changed(host, 'checkout', 'canvas')
       await host.tick(500)
-      expect(said()).toContain('This may be out of date. No answer came in time. Try again')
+      expect(said()).toContain('This may be out of date. No answer came in time | Try again')
       w.broken = {}
       await host.press('refresh')
       await host.settle()

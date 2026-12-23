@@ -205,17 +205,42 @@ export interface TableGiven {
   picked: { id: string; files: ReadonlyMap<string, readonly BoardFile[]> } | null
 }
 
+/** The ones a Canvas has room for: first the ones seen whole, then of the older ones the last that changed. */
+function drawn(plan: Plan): { place: Place; laid: Alone }[] {
+  const all: { place: Place; laid: Alone }[] = []
+  let count = 0
+  const take = (places: readonly Place[], most: number, layOf: (c: Canvas) => Alone) => {
+    for (const place of places) {
+      const laid = layOf(place.canvas)
+      if (count + laid.boards.length > most) continue
+      count += laid.boards.length
+      all.push({ place, laid })
+    }
+  }
+  const older = plan.places.filter((p) => !p.scale)
+  take(
+    plan.places.filter((p) => p.scale > 0),
+    MOST_WHOLE,
+    aloneOf,
+  )
+  take(
+    older.sort((a, b) => b.canvas.updatedAt - a.canvas.updatedAt),
+    MOST_BOARDS,
+    (canvas) => pileOf(canvas, plan.blocks),
+  )
+  return all
+}
+
 /** What a Canvas draws of it. */
 export function tableOf(plan: Plan | null, given: TableGiven): Table {
   if (!plan) return { boards: [], labels: [], places: new Map(), whole: { x: 0, y: 0, w: 1, h: 1 } }
   const boards: Board[] = []
   const names: CanvasLabel[] = []
   const places = new Map<string, Rect>()
-  for (const { canvas, scale, x, y } of plan.places) {
+  for (const { place, laid } of drawn(plan)) {
+    const { canvas, scale, x, y } = place
     const whole = scale > 0
-    const laid = whole ? aloneOf(canvas) : pileOf(canvas, plan.blocks)
     const size = scale || 1
-    if (boards.length + laid.boards.length > (whole ? MOST_WHOLE : MOST_BOARDS)) continue
     const rect = { x, y, w: laid.w * size, h: laid.h * size }
     places.set(canvas.id, rect)
     const of = boardsOf(canvas)
