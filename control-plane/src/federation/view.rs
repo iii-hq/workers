@@ -300,7 +300,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             }
         }
         let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
-        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, now)?;
+        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, &ctx.started, now)?;
         Ok((activities, items, names, usage, history_seq, active, attention_count, summaries, months))
     })?;
     let projects: Vec<Value> = chosen

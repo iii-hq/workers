@@ -49,6 +49,18 @@ macro_rules! marks {
 /// The marks of the activity `?1`.
 pub const MARKS: &str = marks!("?1");
 
+/// 1 when an ended row of `activities` left its work undone, as its source says: the ticket its agent
+/// gave back, and the agent itself, which only knows that its turn ended.
+macro_rules! unfinished {
+    () => {
+        "CASE WHEN observed_state IN ('stopped','completed') AND (COALESCE(reason, '') = 'unfinished'
+           OR (SELECT u.reason = 'unfinished' AND u.observed_state = 'stopped'
+               FROM activities u WHERE u.id = activities.parent_id)) THEN 1 END"
+    };
+}
+
+pub const UNFINISHED: &str = unfinished!();
+
 /// The columns [`summary_row`] reads.
 pub const SUMMARY_COLUMNS: &str = concat!(
     "id, kind, label, name, provider, project_id, parent_id, root_id, owner_type,
@@ -79,7 +91,8 @@ pub const SUMMARY_COLUMNS: &str = concat!(
                  AND s.external_id = activities.session_id)) END,
     CASE WHEN health = 'degraded' THEN (",
     marks!("activities.id"),
-    " LIMIT 1) END"
+    " LIMIT 1) END, ",
+    unfinished!()
 );
 
 /// The ports an activity targets that an activity it uses listens on.
@@ -153,6 +166,8 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         did_not: row
             .get::<_, Option<String>>(35)?
             .and_then(|text| serde_json::from_str(&text).ok()),
+        unfinished: row.get::<_, Option<i64>>(36)?.map(|_| true),
+        line: None,
     })
 }
 

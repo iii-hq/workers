@@ -230,10 +230,13 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         "Lists what runs, or ran, on this machine.",
         |ctx, mut req: ListActivitiesRequest| {
             req.filter.scope = read_scope(ctx);
-            let (activities, cursor) = ctx
+            let (mut activities, cursor) = ctx
                 .store
                 .list_activities(&req.filter, req.order, req.cursor.as_deref(), req.limit)
                 .map_err(db)?;
+            for activity in &mut activities {
+                activity.line = ctx.started.said(&activity.id, activity.finished_at);
+            }
             Ok(ListActivitiesResponse {
                 activities,
                 cursor,

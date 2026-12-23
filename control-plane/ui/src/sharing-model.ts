@@ -264,7 +264,7 @@ export function leavesRows(view: { machine: Record<string, unknown>; projects: r
       note: 'With the id, the times, the CPU and the memory of each one, and where it was started from.',
     },
     { term: 'Needs you', lines: [items === 0 ? 'Nothing' : `${items} ${items === 1 ? 'item' : 'items'}`], note: `The kind of each one, and the function an approval is for. What it would do, and on what, which may be a command or a path: ${ENCRYPTED}.` },
-    { term: 'Names of the work', lines: [], note: `What each one is called, the step that failed and which work made which commit: ${ENCRYPTED}.` },
+    { term: 'Names of the work', lines: [], note: `What each one is called, the last sentence of an agent that ended, the step that failed and which work made which commit: ${ENCRYPTED}.` },
     { term: 'Messages', lines: [], note: `Who, text, context and brief: ${ENCRYPTED}.` },
     { term: 'Conversations', lines: f.chat ? [] : ['Off'], note: f.chat ? 'The ones you open in iii cloud, with what an approval or a question asks: encrypted, only for that browser.' : undefined },
     { term: 'History', lines: [f.history_sync ? 'On' : 'Off'], note: f.history_sync ? 'The states and the commands of the shared work, since you turned it on.' : undefined },

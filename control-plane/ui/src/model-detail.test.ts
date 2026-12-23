@@ -157,9 +157,9 @@ describe('refusals and progress', () => {
 
 describe('terminal agent texts (D-7)', () => {
   it('says it finished without a dangling "ago"', () => {
-    expect(finishedHeadline('4m')).toBe('It finished 4m ago')
-    expect(finishedHeadline('')).toBe('It finished')
-    expect(finishedHeadline('just now')).toBe('It finished just now')
+    expect(finishedHeadline('4m')).toBe('It ended 4m ago')
+    expect(finishedHeadline('')).toBe('It ended')
+    expect(finishedHeadline('just now')).toBe('It ended just now')
   })
 
   it('points a terminal agent at its pane, not at Chat', () => {
@@ -172,6 +172,8 @@ describe('terminal agent texts (D-7)', () => {
 describe('an ended terminal agent reads like any ended activity (D-27)', () => {
   it('says Finished, not Idle', () => {
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'completed', health: 'ok', attention_count: 0, reason: null })).toBe('Finished')
+    // The turn of its agent ended, and its ticket says the work was left undone (D-145).
+    expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'completed', health: 'ok', attention_count: 0, reason: null, unfinished: true })).toBe('Unfinished')
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'failed', health: 'ok', attention_count: 0, reason: null })).toBe('Failed')
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'running', health: 'ok', attention_count: 0, reason: 'idle' })).toBe('Idle')
   })

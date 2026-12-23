@@ -6,7 +6,8 @@
 //! - Published are the tickets in To do (`pending`, reason `to_do`) and those
 //!   that were ever in a running or in-review column (`activity.columns`); the
 //!   column they are in now gives the state. A ticket moved back to Backlog is
-//!   `stopped` (`moved_back`); to To do, `pending` again. Same activity throughout.
+//!   `stopped` (`moved_back`, or `unfinished` when its agent ended with the work
+//!   undone); to To do, `pending` again. Same activity throughout.
 //! - `started_from` is the origin of whoever created the ticket (`console`
 //!   for a person on the board).
 //! - The `name` is `<KEY> · <title>`, local only. Nothing else the ticket's
@@ -113,6 +114,13 @@ pub fn work_state(
         Some(ColumnState::InReview) => (ObservedState::Waiting, Some(IN_REVIEW)),
         Some(ColumnState::Completed) => (ObservedState::Completed, None),
         Some(ColumnState::Canceled) => (ObservedState::Stopped, Some(CANCELED)),
+        None if ticket
+            .labels
+            .iter()
+            .any(|label| label == dispatch::UNFINISHED) =>
+        {
+            (ObservedState::Stopped, Some(dispatch::UNFINISHED))
+        }
         None => (ObservedState::Stopped, Some(MOVED_BACK)),
     })
 }

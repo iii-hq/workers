@@ -342,7 +342,10 @@ when it ended, and what its tree spent. The list is a table (`started_work`), so
 `work::opened {activity_id}` takes a row off. `activities::result {activity_id}` gives the whole answer (Markdown,
 up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
 measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
-line of an answer that ended stays in memory. `activities::list` takes `filter.started_from_ref`: the runs of a
+line of an answer that ended stays in memory. An agent that ended has its last sentence in `line` in
+`activities::list` (the 100 that ended last, in memory only), and `unfinished: true`, in the list and in
+`activities::get`, is on what its source says was left undone: a ticket given back with that reason, and the agents
+that had it. `activities::list` takes `filter.started_from_ref`: the runs of a
 schedule are the activities whose origin is its activity id. A schedule a chat made says which one in `chat`
 (`{activity_id, session_id, name}`), in the list and in `activities::get`: the name is the chat's now, and
 `activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too, and
@@ -403,7 +406,8 @@ audit (`commands::list`: `browser.block`, `browser.allow`).
 **The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
 names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in
 auth mode under `iii-fleet-names-v1`): what each activity in the view is called, with its parents and roots and
-what changed in the last 48 hours, who wrote a message, the step that failed, the kind of risk, and what an
+what changed in the last 48 hours, how what ended did (`ends[id]`: `line`, the last sentence of its agent, and
+`unfinished: true` when its source says the work was left undone), who wrote a message, the step that failed, the kind of risk, and what an
 approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
 line may carry a command or a path; what anybody wrote and the whole arguments of a call are never in it. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty

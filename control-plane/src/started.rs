@@ -1,7 +1,9 @@
 //! What the person just started, and the answer of a work that ended (company
 //! view, stage 5.4): `work::started`, `work::opened`, `activities::result`.
 //! The list is a table, so a reload of the page keeps it; what the agent said
-//! is read from its provider when asked and never kept on disk.
+//! is read from its provider when asked and never kept on disk. So is the last
+//! sentence of each agent that ended ([`run`]), which its row and its sealed
+//! name say.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,14 +14,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::authority::{self, Scope};
 use crate::commands::{self, Info};
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
+use crate::ingest::{CHANGED, Emit};
 use crate::messages::{cut, cut_words};
 use crate::store::Store;
+use crate::types::ActivityEvent;
 
 /// The most rows `work::started` answers.
 const LISTED: u32 = 20;
@@ -32,10 +37,106 @@ const TEXT_MAX: usize = 60 * 1024;
 const TRANSCRIPT_TIMEOUT_MS: u64 = 5_000;
 const TERMINAL: [&str; 3] = ["stopped", "completed", "failed"];
 
-/// The first line of each answer that ended, by activity: `(cp_rev, line)`.
-/// It is read again when the activity changes.
+/// The most agents that ended whose last sentence is kept, the newest.
+const ENDED: u32 = 100;
+
+/// What the agents said, by activity, in memory only.
 #[derive(Default)]
-pub struct State(Mutex<HashMap<String, (i64, Option<String>)>>);
+pub struct State {
+    /// The first line of each answer on the list: `(cp_rev, line)`. It is read
+    /// again when the activity changes.
+    lines: Mutex<HashMap<String, (i64, Option<String>)>>,
+    /// The last sentence of each agent that ended: `(finished_at, sentence)`.
+    said: Mutex<HashMap<String, (i64, Option<String>)>>,
+    ended: Notify,
+}
+
+impl State {
+    /// An agent ended, or a provider came: [`run`] looks.
+    pub fn kick(&self) {
+        self.ended.notify_one();
+    }
+
+    /// The last sentence of an agent that ended at `finished_at`, once it was read.
+    pub fn said(&self, activity_id: &str, finished_at: Option<i64>) -> Option<String> {
+        let said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, line) = said.get(activity_id)?;
+        line.clone().filter(|_| finished_at == Some(*at))
+    }
+}
+
+/// Reads the last sentence of each agent that ended, once, and tells the screens.
+pub async fn run(ctx: Arc<Ctx>) {
+    loop {
+        ctx.started.ended.notified().await;
+        if let Err(error) = read_ended(&ctx).await {
+            tracing::warn!(%error, "could not read which agents ended");
+        }
+    }
+}
+
+async fn read_ended(ctx: &Ctx) -> Result<(), crate::store::StoreError> {
+    let ended = ctx.store.with_conn(ended)?;
+    let mut news = None;
+    for (event, at) in &ended {
+        let known = {
+            let said = ctx.started.said.lock().unwrap_or_else(|e| e.into_inner());
+            said.get(&event.activity_id)
+                .is_some_and(|(was, _)| was == at)
+        };
+        if known {
+            continue;
+        }
+        // One that did not answer is asked again the next time.
+        let Ok(message) = last_words(ctx, &event.activity_id).await else {
+            continue;
+        };
+        let line = message.and_then(|m| last_sentence(&m.text));
+        if line.is_some() {
+            news = Some(event);
+        }
+        let mut said = ctx.started.said.lock().unwrap_or_else(|e| e.into_inner());
+        said.insert(event.activity_id.clone(), (*at, line));
+    }
+    {
+        let mut said = ctx.started.said.lock().unwrap_or_else(|e| e.into_inner());
+        said.retain(|id, _| ended.iter().any(|(event, _)| event.activity_id == *id));
+    }
+    // One is enough: who listens reads the whole list again.
+    if let Some(event) = news {
+        ctx.send(vec![Emit {
+            function: CHANGED,
+            payload: json!(event),
+        }])
+        .await;
+    }
+    Ok(())
+}
+
+/// The agents that ended, newest first, each with when.
+fn ended(conn: &Connection) -> rusqlite::Result<Vec<(ActivityEvent, i64)>> {
+    conn.prepare_cached(
+        "SELECT id, COALESCE(cp_rev, 0), kind, project_id, observed_state, COALESCE(health, ''), finished_at
+         FROM activities
+         WHERE kind = 'agent.session' AND observed_state IN ('stopped','completed','failed')
+           AND finished_at IS NOT NULL AND COALESCE(reason, '') <> 'deleted'
+         ORDER BY finished_at DESC, id LIMIT ?1",
+    )?
+    .query_map([ENDED], |r| {
+        Ok((
+            ActivityEvent {
+                activity_id: r.get(0)?,
+                cp_rev: r.get(1)?,
+                kind: r.get(2)?,
+                project_id: r.get(3)?,
+                observed_state: r.get(4)?,
+                health: r.get(5)?,
+            },
+            r.get(6)?,
+        ))
+    })?
+    .collect()
+}
 
 /// One work on the "Just started" list.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -191,7 +292,7 @@ pub async fn started(ctx: &Arc<Ctx>, scope: Option<Scope>) -> Result<StartedResp
         .with_conn(|c| rows(c, scope.as_ref()))
         .map_err(db)?;
     let known = |id: &str, rev: i64| {
-        let lines = ctx.started.0.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = ctx.started.lines.lock().unwrap_or_else(|e| e.into_inner());
         lines.get(id).filter(|(at, _)| *at == rev).cloned()
     };
     let mut asked = JoinSet::new();
@@ -217,14 +318,14 @@ pub async fn started(ctx: &Arc<Ctx>, scope: Option<Scope>) -> Result<StartedResp
             }
         });
         if ended {
-            let mut lines = ctx.started.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lines = ctx.started.lines.lock().unwrap_or_else(|e| e.into_inner());
             lines.insert(row.activity_id.clone(), (*rev, row.line.clone()));
         }
     }
     // What left the list is not read again. A reader that sees only part of
     // it says nothing of the rest.
     if scope.is_none() {
-        let mut lines = ctx.started.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lines = ctx.started.lines.lock().unwrap_or_else(|e| e.into_inner());
         lines.retain(|id, _| listed.iter().any(|(row, _)| row.activity_id == *id));
     }
     Ok(StartedResponse {

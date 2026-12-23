@@ -39,7 +39,8 @@ export function managementChip(activity: Pick<ActivityDetail, 'management'> & { 
 const ENDED_STATES = ['completed', 'stopped', 'failed']
 
 /** The word of the detail's mast: live words for what lives, the same ended words for what ended. */
-export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'health' | 'did_not' | 'attention_count'> & { reason?: string | null }): string {
+export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'health' | 'did_not' | 'unfinished' | 'attention_count'> & { reason?: string | null }): string {
+  if (activity.unfinished) return 'Unfinished'
   const live = !ENDED_STATES.includes(activity.observed_state)
   if (live && activity.did_not) return didNotWord(activity.did_not.action)
   if (live && isTerminalAgent(activity.kind)) return terminalStatus(activity, activity.attention_count > 0).word
@@ -281,9 +282,9 @@ export function detailMood(activity: Pick<ActivityDetail, 'kind' | 'management' 
   return 'live'
 }
 
-/** "It finished 4m ago" needs the age from the caller; without one it just says it finished. */
+/** "It ended 4m ago", however it did: the word above says how. Without the age of the caller it just says it ended. */
 export function finishedHeadline(ago: string): string {
-  return !ago ? 'It finished' : ago === 'just now' ? 'It finished just now' : `It finished ${ago} ago`
+  return !ago ? 'It ended' : ago === 'just now' ? 'It ended just now' : `It ended ${ago} ago`
 }
 
 /** Where a message to this agent can be followed: its chat, or for a terminal agent its pane. */

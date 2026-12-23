@@ -2106,7 +2106,8 @@ impl Rig {
             set["rev"].as_i64().unwrap(),
             set["parts"].as_array().unwrap(),
         );
-        let mut maps = json!({ "names": {}, "items": {}, "places": {}, "made": {}, "fixes": {} });
+        let mut maps =
+            json!({ "names": {}, "items": {}, "ends": {}, "places": {}, "made": {}, "fixes": {} });
         for (i, part) in parts.iter().enumerate() {
             let opened = open_auth(
                 &browser.secret,
@@ -2285,6 +2286,111 @@ async fn only_the_person_here_allows_a_blocked_browser_again_and_its_key_works_a
         assert_eq!(command["target"]["id"], b.id);
         assert_eq!(command["status"], "completed");
     }
+}
+
+/// D-145: a ticket's agent ended its turn and the ticket was given back undone. The session only
+/// knows that it ended; the ticket says the rest, and the agent's last sentence goes with the names.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_ended_says_its_agents_last_sentence_and_that_it_was_left_undone() {
+    let Some(w) = rig().await else { return };
+    w.share(json!({})).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+    let mut ticket = ActivityRecord::new("default", PROVIDER, "ticket", "t1", "KAN-1 · Load");
+    ticket.label = "Ticket".into();
+    ticket.context.project_id = Some("p1".into());
+    let mut agent = session("s1", Some("p1"));
+    agent.parent_id = Some(ticket.id.clone());
+    let mut done = session("s2", Some("p1"));
+    let (ticket_id, agent_id, done_id) = (ticket.id.clone(), agent.id.clone(), done.id.clone());
+    w.put(ticket.clone()).await;
+    w.put(agent.clone()).await;
+    w.put(done.clone()).await;
+
+    let said = sentinel("said");
+    w.transcript.lock().unwrap().push(TranscriptMessage {
+        id: "e1".into(),
+        role: "agent".into(),
+        text: format!("You chose **today**. {said}"),
+        calls: vec![],
+        failed: vec![],
+        at: 7,
+    });
+    let now = iii_activity::now_ms();
+    for ended in [&mut agent, &mut done] {
+        ended.observed_state = ObservedState::Completed;
+        ended.finished_at = Some(now);
+        w.put(ended.clone()).await;
+    }
+    ticket.observed_state = ObservedState::Stopped;
+    ticket.reason = Some("unfinished".into());
+    ticket.finished_at = Some(now);
+    w.put(ticket.clone()).await;
+
+    // The Console's list.
+    let listed = until(10, || async {
+        let list = call(
+            &w.person,
+            "control-plane::activities::list",
+            json!({ "filter": { "state": "terminal" } }),
+        )
+        .await
+        .unwrap();
+        let of = |id: &str| {
+            let all = list["activities"].as_array().unwrap();
+            let one = all.iter().find(|a| a["id"] == id)?;
+            Some(json!([one["line"], one["unfinished"]]))
+        };
+        let all = json!([of(&ticket_id)?, of(&agent_id)?, of(&done_id)?]);
+        (all == json!([[null, true], [said, true], [said, null]])).then_some(())
+    });
+    listed.await.expect("the list says how each ended");
+    let one = call(
+        &w.person,
+        "control-plane::activities::get",
+        json!({ "activity_id": agent_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one["activity"]["unfinished"], true);
+
+    // iii cloud's browsers: sealed, and nowhere in the clear.
+    let view = until(10, || async {
+        let view = w.names(json!([])).await;
+        let ends = w.open_set(&a, &view)?["ends"].clone();
+        let wanted = json!({
+            ticket_id.clone(): { "unfinished": true },
+            agent_id.clone(): { "line": said, "unfinished": true },
+            done_id.clone(): { "line": said },
+        });
+        (ends == wanted).then_some(view)
+    })
+    .await
+    .expect("the set says how each ended");
+    let clear = view.to_string();
+    assert!(!clear.contains(&said) && !clear.contains("unfinished"));
+    // What an agent said is never kept on disk.
+    for file in std::fs::read_dir(w.root.path()).unwrap() {
+        let path = file.unwrap().path();
+        if let Ok(bytes) = std::fs::read(&path) {
+            let kept = bytes.windows(said.len()).any(|b| b == said.as_bytes());
+            assert!(!kept, "{}", path.display());
+        }
+    }
+
+    // It starts again: the ticket is work once more, and says nothing of how it ended.
+    ticket.observed_state = ObservedState::Running;
+    ticket.reason = None;
+    ticket.finished_at = None;
+    w.put(ticket).await;
+    until(10, || async {
+        let view = w.names(json!([])).await;
+        let ends = w.open_set(&a, &view)?["ends"].clone();
+        (ends == json!({ agent_id.clone(): { "line": said }, done_id.clone(): { "line": said } }))
+            .then_some(())
+    })
+    .await
+    .expect("nothing is undone any more");
 }
 
 #[tokio::test(flavor = "multi_thread")]

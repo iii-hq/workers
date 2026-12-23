@@ -124,6 +124,18 @@ fn each_column_gives_its_state() {
         f.state(&id),
         Some((ObservedState::Stopped, Some("moved_back")))
     );
+    // Its agent ended with the ticket in progress: the dispatcher parked it with the label (D-145).
+    let label = |f: &mut Fixture, on: bool| {
+        let labels = &mut f.board.tickets.get_mut(&id).unwrap().labels;
+        labels.retain(|label| label != "unfinished");
+        labels.extend(on.then(|| "unfinished".to_owned()));
+    };
+    label(&mut f, true);
+    assert_eq!(
+        f.state(&id),
+        Some((ObservedState::Stopped, Some("unfinished")))
+    );
+    label(&mut f, false);
     // The same ticket, so the same activity, when it moves again.
     f.move_to(&id, "in_progress");
     assert_eq!(f.state(&id), Some((ObservedState::Running, None)));

@@ -194,6 +194,9 @@ impl Ctx {
         {
             self.federation.kick();
         }
+        if emits.iter().any(|e| e.function == crate::ingest::FINISHED) {
+            self.started.kick();
+        }
         for emit in &emits {
             if emit.function == crate::ingest::ATTENTION
                 && let Some(item) = emit.payload["item_id"].as_str()

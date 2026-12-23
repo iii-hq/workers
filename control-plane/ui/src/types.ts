@@ -58,6 +58,10 @@ export interface ActivitySummary {
    * ends. `degraded` without it: it stopped answering.
    */
   did_not?: { action: string; since: number; item_id: string } | null
+  /** Its source says it ended with the work undone. */
+  unfinished?: boolean
+  /** The last sentence of an agent that ended. */
+  line?: string | null
 }
 
 export interface ListResponse {
