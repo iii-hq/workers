@@ -36,6 +36,7 @@ pub mod place;
 pub mod power;
 pub mod preview;
 pub mod problems;
+pub mod production;
 pub mod project;
 pub mod promote;
 pub mod propose;

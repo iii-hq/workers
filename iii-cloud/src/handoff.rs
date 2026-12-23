@@ -558,7 +558,7 @@ async fn make(
     }
     let reach = crate::power::asked(&request)?;
     let caller = crate::power::Caller::asking(ctx).await;
-    // Power over production is given on a screen, and nowhere else. First of all: nothing is stopped or made for it.
+    // Power over production is asked for on a screen. First of all: nothing is stopped or made for a call that is not.
     if reach == Some(crate::power::Reach::Production) {
         *production = Some(crate::screen::on_a_screen(ctx, &caller).await?);
     }
@@ -1907,6 +1907,8 @@ fn emit(ctx: &Ctx, agent: &AgentState) {
         summary,
         agent,
     );
+    // It may have been stopped or done, and one that could act on production no longer can.
+    crate::production::tell(ctx);
 }
 
 /// `iii-cloud::handoff::stop`: stop the session's running turn with the
