@@ -6,17 +6,18 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{By, Kind, Note, Round, Scene, Status, compare};
 use super::names::Rel;
+use super::watched::Talk;
 use super::{Canvas, MAX_JSON, What};
 use crate::error::{Res, codes, not_found, refuse};
 
 const MINUTE: i64 = 60_000;
-/// A round nobody started ends this long after the last write.
+/// A round nobody started ends this long after the last write, when nobody can
+/// tell whether who draws it is still at it.
 const QUIET: i64 = 10 * MINUTE;
 /// And this long, when notes wait for it to end.
 const QUIET_WITH_NOTES: i64 = MINUTE;
-/// When a person should be told that no answer came.
-const UNREAD: i64 = 2 * MINUTE;
-const STILL: i64 = 15 * MINUTE;
+/// An agent whose turn ended may have written this long ago at least.
+const BREATH: i64 = 5_000;
 
 /// How far a screen of a round is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -118,17 +119,8 @@ impl Round {
             .collect()
     }
 
-    /// Whether the person has waited long enough to be told so.
-    pub fn is_stuck(&self, now: i64) -> bool {
-        match self.status {
-            Status::Sent => now - self.created_at > UNREAD,
-            Status::Drawing => now - self.last_sign() > STILL,
-            _ => false,
-        }
-    }
-
     /// The last moment something came from who draws it.
-    fn last_sign(&self) -> i64 {
+    pub(super) fn last_sign(&self) -> i64 {
         [self.wrote_at, self.read_at, self.started_at]
             .into_iter()
             .flatten()
@@ -247,8 +239,9 @@ impl Canvas<'_> {
             Some(n) => n,
             None => self.begin(was, None),
         };
-        let now = self.now;
+        let (now, hand) = (self.now, self.hand.clone());
         if let Ok(round) = self.round_mut(n) {
+            round.session = hand.or(round.session.take());
             round.drawn.retain(|drawn| !boards.contains(drawn));
             round.drawn.extend(boards.iter().cloned());
             round.wrote_at = Some(now);
@@ -259,6 +252,7 @@ impl Canvas<'_> {
     pub(super) fn begin(&mut self, was: Scene, by: Option<By>) -> u32 {
         let now = self.now;
         let by = by.or_else(|| self.drawer());
+        let session = self.drawer_session();
         if let Some(n) = self.waiting().map(|round| round.n)
             && let Ok(round) = self.round_mut(n)
         {
@@ -266,6 +260,7 @@ impl Canvas<'_> {
             round.started_at = Some(now);
             round.before = Some(was);
             round.by = by;
+            round.session = session;
             self.changed(What::Round);
             return n;
         }
@@ -276,12 +271,32 @@ impl Canvas<'_> {
             started_at: Some(now),
             before: Some(was),
             by,
+            session,
             ..Round::default()
         })
     }
 
-    /// Ends a round nobody announced, once nobody writes any more.
+    /// Ends a round nobody announced, because the turn it was drawn in ended.
+    /// Whether it did.
+    pub fn end_unannounced(&mut self, n: u32) -> Res<bool> {
+        let over = self.drawing().is_some_and(|round| {
+            round.n == n
+                && round.kind == Kind::Conversation
+                && self.now - round.last_sign() >= BREATH
+        });
+        if over {
+            self.close_round(None)?;
+            self.tell_what_waits()?;
+        }
+        Ok(over)
+    }
+
+    /// Ends a round nobody announced, once nobody writes any more. Only when
+    /// nobody can tell whether the turn it is drawn in ended.
     pub(super) fn settle(&mut self) -> Res<()> {
+        if self.heard.drawer != Talk::Unknown {
+            return Ok(());
+        }
         let quiet = match self.waiting() {
             Some(_) => QUIET_WITH_NOTES,
             None => QUIET,
@@ -291,7 +306,7 @@ impl Canvas<'_> {
         });
         if over {
             self.close_round(None)?;
-            self.tell_what_waits();
+            self.tell_what_waits()?;
         }
         Ok(())
     }
@@ -324,6 +339,7 @@ impl Canvas<'_> {
             started_at: Some(now),
             before: Some(before),
             by,
+            session: self.drawer_session(),
             ..Round::default()
         }))
     }
@@ -345,7 +361,9 @@ impl Canvas<'_> {
         }
     }
 
-    pub fn finish_round(&mut self, summary: Option<String>) -> Res<Finish> {
+    /// Ends the round. Notes that waited for that are told of once the turn
+    /// ends: the agent learns of them now, and may read them in this one.
+    pub fn finish(&mut self, summary: Option<String>) -> Res<Finish> {
         let Some(round) = self.drawing() else {
             return Err(match self.waiting() {
                 Some(_) => refuse(
@@ -394,190 +412,38 @@ impl Canvas<'_> {
         });
         let round = round.clone();
         self.file.open_rounds.retain(|open| *open != n);
+        if let Some(next) = self.waiting().map(|next| next.n) {
+            self.round_mut(next)?.free_at = Some(now);
+        }
         self.changed(What::Round);
         Ok(round)
     }
 
-    /// Who hears the notes, as who wrote something.
-    pub(super) fn drawer(&self) -> Option<By> {
-        self.file.agent.as_ref().map(|agent| By {
+    /// Who draws now, as who wrote something: the one that hears the notes,
+    /// unless it is known to be another.
+    fn drawer(&self) -> Option<By> {
+        let agent = self.file.agent.as_ref();
+        let known = agent.filter(|agent| {
+            let hand = self.hand.as_ref();
+            hand.is_none_or(|hand| *hand == agent.session_id)
+        });
+        (agent.is_some() || self.hand.is_some()).then(|| By {
             who: super::model::Who::Agent,
-            name: agent.title.clone(),
+            name: known.and_then(|agent| agent.title.clone()),
         })
+    }
+
+    fn drawer_session(&self) -> Option<String> {
+        let agent = || {
+            self.file
+                .agent
+                .as_ref()
+                .map(|agent| agent.session_id.clone())
+        };
+        self.hand.clone().or_else(agent)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::model::ChangeKind;
-    use super::super::testing::*;
-    use super::*;
-
-    fn note(box_: &Box_, board: &str, words: &str) -> String {
-        let note = Note {
-            board: Some(board.into()),
-            words: words.into(),
-            ..Note::default()
-        };
-        box_.with(|canvas| canvas.add_note(note)).unwrap().id
-    }
-
-    #[test]
-    fn drawing_opens_a_round_that_ends_by_itself() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.store.pass(9 * MINUTE);
-        box_.draw("cart", "<p>2");
-        box_.store.pass(9 * MINUTE);
-        box_.draw("pay", "<p>1");
-        let wrote = box_.store.now();
-        box_.store.pass(10 * MINUTE);
-        let round = box_.round(1);
-        assert_eq!(
-            (round.status, round.title().as_str()),
-            (Status::Done, "First drawing")
-        );
-        assert_eq!(round.changed.len(), 2);
-        assert!(
-            round.done_at.unwrap() - wrote < MINUTE,
-            "it ended with the last write"
-        );
-        box_.draw("cart", "<p>3");
-        assert_eq!(box_.round(2).title(), "In the conversation");
-    }
-
-    #[test]
-    fn finish_says_what_changed() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.draw("old", "<p>1");
-        box_.finish();
-        box_.with(|canvas| canvas.start_round("A tip step", None, None))
-            .unwrap();
-        box_.draw("cart", "<p>2");
-        box_.draw("cart", "<p>1");
-        box_.draw("tip", "<p>1");
-        box_.with(|canvas| canvas.remove_boards(&["old".into()]))
-            .unwrap();
-        let changed = box_.finish();
-        let told: Vec<_> = changed.iter().map(|c| (c.board.as_str(), c.what)).collect();
-        // The cart was drawn again and is as it was.
-        assert_eq!(told, [("tip", ChangeKind::New), ("old", ChangeKind::Gone)]);
-        let round = box_.round(2);
-        assert_eq!(round.title(), "A tip step");
-        assert_eq!(round.before.unwrap().boards.len(), 2);
-    }
-
-    #[test]
-    fn a_round_that_was_announced_waits_to_be_ended() {
-        let box_ = canvas();
-        box_.with(|canvas| canvas.start_round("A tip step", None, None))
-            .unwrap();
-        let again = box_.with(|canvas| canvas.start_round("Another", None, None));
-        assert_eq!(again.unwrap_err().code, codes::ROUND_OPEN);
-        assert!(!box_.round(1).is_stuck(box_.store.now()));
-        box_.store.pass(60 * MINUTE);
-        let round = box_.round(1);
-        assert_eq!(round.status, Status::Drawing);
-        assert!(round.is_stuck(box_.store.now()));
-        assert!(box_.with(|canvas| canvas.finish_round(None)).is_ok());
-        let none = box_.with(|canvas| canvas.finish_round(None));
-        assert_eq!(none.unwrap_err().code, codes::NOT_FOUND);
-    }
-
-    #[test]
-    fn notes_wait_for_who_draws_and_not_for_long() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        note(&box_, "cart", "Bigger");
-        let sent = box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        assert_eq!(sent, (2, 1));
-        assert_eq!(box_.round(1).status, Status::Drawing, "it was just writing");
-        let start = box_.with(|canvas| canvas.start_round("More", None, None));
-        assert_eq!(start.unwrap_err().code, codes::NOTES_WAIT);
-        // More notes before anybody read the first join them.
-        note(&box_, "cart", "Bolder");
-        assert_eq!(box_.with(|canvas| canvas.send_notes(None)).unwrap(), (2, 2));
-        box_.store.pass(MINUTE);
-        assert_eq!(box_.round(1).status, Status::Done);
-        // Whoever draws now draws for the notes.
-        box_.draw("cart", "<p>2");
-        let round = box_.round(2);
-        assert_eq!((round.status, round.drawn.len()), (Status::Drawing, 1));
-        assert!(!box_.round(2).is_stuck(box_.store.now()));
-    }
-
-    #[test]
-    fn a_note_without_an_answer_holds_the_end_once() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.finish();
-        let (first, second) = (note(&box_, "cart", "Bigger"), note(&box_, "cart", "Why?"));
-        box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        box_.with(|canvas| canvas.answer(&first, "Done", false))
-            .unwrap();
-        let end = || box_.with(|canvas| canvas.finish_round(None)).unwrap();
-        let Finish::Unanswered(2, open) = end() else {
-            panic!("it closed");
-        };
-        assert_eq!(open[0].id, second);
-        assert!(matches!(end(), Finish::Closed(_)));
-        assert_eq!(box_.round(2).unanswered().len(), 1);
-    }
-
-    #[test]
-    fn the_person_sees_how_far_it_is() {
-        let steps = |round: &Round| -> Vec<StepState> {
-            round.steps().into_iter().map(|(_, state)| state).collect()
-        };
-        use StepState::*;
-        let box_ = canvas();
-        box_.with(|canvas| canvas.plan(vec![outline("a"), outline("b"), outline("c")]))
-            .unwrap();
-        assert_eq!(steps(&box_.round(1)), [Drawing, Waiting, Waiting]);
-        box_.draw("b", "<p>1");
-        assert_eq!(steps(&box_.round(1)), [Drawing, Done, Waiting]);
-        box_.draw("a", "<p>1");
-        assert_eq!(steps(&box_.round(1)), [Done, Done, Drawing]);
-        box_.finish();
-        let first = note(&box_, "b", "Bigger");
-        note(&box_, "a", "Smaller");
-        box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        assert_eq!(steps(&box_.round(2)), [Waiting, Waiting]);
-        box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        assert_eq!(steps(&box_.round(2)), [Drawing, Waiting]);
-        box_.with(|canvas| canvas.answer(&first, "Done", false))
-            .unwrap();
-        assert_eq!(steps(&box_.round(2)), [Done, Drawing]);
-    }
-
-    #[test]
-    fn a_crash_between_the_two_files_loses_no_round() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.finish();
-        note(&box_, "cart", "Bigger");
-        let before = std::fs::read(box_.path("canvas.json")).unwrap();
-        box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        // The round is on disk and what points at it isn't.
-        std::fs::write(box_.path("canvas.json"), before).unwrap();
-        let box_ = box_.again();
-        let round = box_
-            .with(|canvas| Ok(canvas.waiting().cloned()))
-            .unwrap()
-            .unwrap();
-        assert_eq!((round.n, round.notes.len()), (2, 1));
-        assert!(
-            box_.with(|canvas| Ok(canvas.file.notes.is_empty()))
-                .unwrap(),
-            "sent once"
-        );
-        // And one that can't be read holds nobody.
-        std::fs::write(box_.path("rounds/002.json"), "{").unwrap();
-        std::fs::write(box_.path("rounds/9.json"), "{}").unwrap();
-        assert!(box_.with(|canvas| Ok(canvas.waiting().is_none())).unwrap());
-        assert_eq!(box_.draw("cart", "<p>2").id, "cart");
-        assert_eq!(box_.round(3).status, Status::Drawing);
-    }
-}
+#[path = "rounds_tests.rs"]
+mod tests;

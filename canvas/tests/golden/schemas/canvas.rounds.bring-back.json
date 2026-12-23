@@ -242,6 +242,13 @@
           },
           "title": {
             "type": "string"
+          },
+          "why_stuck": {
+            "description": "Why, in a sentence for the person.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

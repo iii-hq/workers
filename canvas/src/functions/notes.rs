@@ -202,7 +202,7 @@ async fn send(worker: Arc<Worker>, ask: SendRequest) -> Res<SendResponse> {
 pub struct AnswerRequest {
     pub canvas_id: String,
     pub answers: Vec<Answer>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

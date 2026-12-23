@@ -1,7 +1,7 @@
 //! What people say about the screens, and what the agent answers.
 
 use super::model::{By, Kind, Note, Round, Said, Status};
-use super::rounds::Finish;
+use super::watched::Talk;
 use super::{Canvas, Event, What};
 use crate::error::{Res, bad, codes, not_found, refuse};
 
@@ -11,6 +11,8 @@ const MOST_NOTES: usize = 500;
 const MOST_WORDS: usize = 4_000;
 /// How far back a note is looked for.
 const BACK: usize = 20;
+/// An agent just told of notes reads all there are when it comes to them.
+const JUST_TOLD: i64 = 20_000;
 
 fn words(text: &str, what: &str) -> Res<String> {
     let text: String = text
@@ -137,6 +139,8 @@ impl Canvas<'_> {
                 round.notes.extend(notes);
                 // The wait for an answer begins again.
                 round.created_at = now;
+                // And so does looking after it.
+                round.reminded_at = None;
                 n
             }
             None => self.add_round(Round {
@@ -147,30 +151,92 @@ impl Canvas<'_> {
                 ..Round::default()
             }),
         };
-        let count = self.round(n)?.notes.len();
         self.changed(What::Notes);
         self.settle()?;
+        let round = self.round(n)?;
+        let (count, told_at) = (round.notes.len(), round.told_at);
+        // One batch never costs two turns: an agent on its way to the first
+        // notes reads these with them.
+        let on_its_way = told_at.is_some_and(|at| now - at < JUST_TOLD)
+            || (told_at.is_some() && self.heard.agent == Talk::Busy);
         // Who draws a round isn't interrupted: it hears when that one ends.
-        if again.is_some() || self.drawing().is_none() {
-            self.tell_of_notes(n, count);
+        if again.is_some() || (self.drawing().is_none() && !on_its_way) {
+            self.tell_of_notes(n)?;
         }
         Ok((n, count))
     }
 
     /// Says that notes wait.
-    fn tell_of_notes(&mut self, round: u32, count: usize) {
+    fn tell_of_notes(&mut self, n: u32) -> Res<()> {
+        let now = self.now;
+        let round = self.round_mut(n)?;
+        round.told_at = Some(now);
+        round.reminded_at = None;
+        round.tells += 1;
+        let count = round.notes.len();
         self.events.push(Event::Notes {
             canvas_id: self.id.clone(),
             title: self.file.title.clone(),
-            round,
+            round: n,
             count,
         });
+        Ok(())
+    }
+
+    /// Tells of notes that waited for a turn to end, if no agent read them in
+    /// it. Whether it did.
+    pub fn tell_held(&mut self, n: u32) -> Res<bool> {
+        let held = self
+            .unread()
+            .is_some_and(|round| round.n == n && round.told_at.is_none());
+        if held {
+            self.tell_of_notes(n)?;
+        }
+        Ok(held)
+    }
+
+    /// What to say to an agent that was told of notes and read nothing. The
+    /// key is the same however often it is asked for.
+    pub fn reminder(&self, n: u32) -> Option<Reminder> {
+        let round = self.unread().filter(|round| {
+            round.n == n && round.told_at.is_some() && round.reminded_at.is_none()
+        })?;
+        let again = match round.tells {
+            0 | 1 => String::new(),
+            tells => format!("-{tells}"),
+        };
+        Some(Reminder {
+            session_id: self.file.agent.as_ref()?.session_id.clone(),
+            text: notes_wait(&self.id, &self.file.title, n, round.notes.len()),
+            key: format!("canvas-{}-{n}{again}", self.id),
+        })
+    }
+
+    pub fn reminded(&mut self, n: u32) -> Res<()> {
+        if self.unread().is_some_and(|round| round.n == n) {
+            let now = self.now;
+            self.round_mut(n)?.reminded_at = Some(now);
+        }
+        Ok(())
+    }
+
+    /// The agent was told of what waits in another way.
+    pub fn told_already(&mut self) -> Res<()> {
+        let now = self.now;
+        if let Some(n) = self.unread().map(|round| round.n) {
+            let round = self.round_mut(n)?;
+            round.told_at = Some(now);
+            round.reminded_at = None;
+            round.tells += 1;
+        }
+        Ok(())
     }
 
     /// The notes of a round. Reading the ones that wait begins their round.
     pub fn read_notes(&mut self, n: Option<u32>, by: Option<By>) -> Res<Round> {
         let waits = self.waiting().map(|round| round.n);
-        let n = match n.or(waits) {
+        let new = self.unread().map(|round| round.n);
+        let n = match n.or(new) {
             Some(n) => n,
             None => {
                 let open = self.drawing().filter(|round| !round.notes.is_empty());
@@ -183,6 +249,8 @@ impl Canvas<'_> {
             self.end_quiet_round()?;
             let was = self.scene();
             self.begin(was, by);
+        }
+        if new == Some(n) {
             let now = self.now;
             self.round_mut(n)?.read_at = Some(now);
         }
@@ -220,230 +288,35 @@ impl Canvas<'_> {
         Ok((n, note))
     }
 
-    /// Ends the round, and tells of the notes that waited for that.
-    pub fn finish(&mut self, summary: Option<String>) -> Res<Finish> {
-        let ended = self.finish_round(summary)?;
-        if matches!(ended, Finish::Closed(_)) {
-            self.tell_what_waits();
+    pub(super) fn tell_what_waits(&mut self) -> Res<()> {
+        match self.waiting().map(|round| round.n) {
+            Some(n) => self.tell_of_notes(n),
+            None => Ok(()),
         }
-        Ok(ended)
     }
+}
 
-    pub(super) fn tell_what_waits(&mut self) {
-        if let Some((n, count)) = self.waiting().map(|round| (round.n, round.notes.len())) {
-            self.tell_of_notes(n, count);
-        }
-    }
+/// How an agent is told, in a line.
+pub fn notes_wait(canvas_id: &str, title: &str, round: u32, count: usize) -> String {
+    let notes = match count {
+        1 => "1 note waits".to_string(),
+        count => format!("{count} notes wait"),
+    };
+    format!(
+        "{notes} for you on the canvas \"{title}\". Read them with canvas::notes::read \
+         {{\"canvas_id\":\"{canvas_id}\",\"round\":{round}}}."
+    )
+}
+
+/// What a conversation is told when it missed that notes came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub session_id: String,
+    pub text: String,
+    /// Said twice with the same one, it is heard once.
+    pub key: String,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::testing::*;
-    use super::*;
-
-    fn note(board: &str, words: &str) -> Note {
-        Note {
-            board: Some(board.into()),
-            x: Some(0.5),
-            y: Some(0.25),
-            words: words.into(),
-            ..Note::default()
-        }
-    }
-
-    #[test]
-    fn a_note_waits_can_be_changed_and_is_sent_once() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.finish();
-        let first = box_
-            .with(|canvas| canvas.add_note(note("cart", " Bigger \n")))
-            .unwrap();
-        assert_eq!(first.words, "Bigger");
-        let second = box_
-            .with(|canvas| canvas.add_note(note("cart", "No")))
-            .unwrap();
-        let at = Some((Some(1.0), Some(0.0)));
-        let moved = box_
-            .with(|canvas| canvas.edit_note(&first.id, Some("Much bigger".into()), at))
-            .unwrap();
-        assert_eq!((moved.words.as_str(), moved.x), ("Much bigger", Some(1.0)));
-        box_.with(|canvas| canvas.remove_note(&second.id)).unwrap();
-        box_.heard();
-        assert_eq!(box_.with(|canvas| canvas.send_notes(None)).unwrap(), (2, 1));
-        assert!(box_.heard().contains(&Event::Notes {
-            canvas_id: box_.id.clone(),
-            title: "Checkout in one page".into(),
-            round: 2,
-            count: 1,
-        }));
-        let late = box_.with(|canvas| canvas.edit_note(&first.id, None, None));
-        assert!(late.unwrap_err().message.contains("sent already"));
-        let nothing = box_.with(|canvas| canvas.send_notes(None));
-        assert_eq!(nothing.unwrap_err().code, codes::BAD_REQUEST);
-        // It can be told again while nobody read it.
-        assert_eq!(
-            box_.with(|canvas| canvas.send_notes(Some(2))).unwrap(),
-            (2, 1)
-        );
-        box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        assert!(box_.with(|canvas| canvas.send_notes(Some(2))).is_err());
-        assert_eq!(box_.round(2).notes, [moved]);
-    }
-
-    #[test]
-    fn what_isnt_a_note_is_refused() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        let place = |x, y| Note {
-            x,
-            y,
-            ..note("cart", "x")
-        };
-        for (note, code) in [
-            (note("nowhere", "x"), codes::NOT_FOUND),
-            (note("cart", " \n\u{0} "), codes::BAD_REQUEST),
-            (note("cart", &"x".repeat(MOST_WORDS + 1)), codes::TOO_BIG),
-            (place(Some(1.5), Some(0.0)), codes::BAD_REQUEST),
-            (place(Some(f64::NAN), Some(0.0)), codes::BAD_REQUEST),
-            (place(Some(0.5), None), codes::BAD_REQUEST),
-            (
-                Note {
-                    board: None,
-                    ..note("cart", "x")
-                },
-                codes::BAD_REQUEST,
-            ),
-            (
-                Note {
-                    reply_to: Some("nobody".into()),
-                    ..note("cart", "x")
-                },
-                codes::NOT_FOUND,
-            ),
-        ] {
-            let words = note.words.len();
-            let refused = box_.with(|canvas| canvas.add_note(note)).unwrap_err();
-            assert_eq!(refused.code, code, "{words} {refused}");
-        }
-        let whole = Note {
-            board: None,
-            x: None,
-            y: None,
-            ..note("", "Calmer")
-        };
-        assert!(
-            box_.with(|canvas| canvas.add_note(whole)).is_ok(),
-            "about all of it"
-        );
-    }
-
-    #[test]
-    fn a_question_is_answered_by_another_note() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.finish();
-        let first = box_
-            .with(|canvas| canvas.add_note(note("cart", "Add a tip")))
-            .unwrap();
-        box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        let early = box_.with(|canvas| canvas.answer(&first.id, "Done", false));
-        assert_eq!(early.unwrap_err().code, codes::NOTES_WAIT);
-        box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        let reply = Note {
-            words: "10 %".into(),
-            reply_to: Some(first.id.clone()),
-            ..Note::default()
-        };
-        assert!(
-            box_.with(|canvas| canvas.add_note(reply.clone())).is_err(),
-            "nothing was asked"
-        );
-        let (n, asked) = box_
-            .with(|canvas| canvas.answer(&first.id, "How much?", true))
-            .unwrap();
-        assert_eq!((n, asked.question.unwrap().text.as_str()), (2, "How much?"));
-        let reply = box_.with(|canvas| canvas.add_note(reply)).unwrap();
-        assert_eq!((reply.board.as_deref(), reply.x), (Some("cart"), Some(0.5)));
-        box_.with(|canvas| canvas.answer(&first.id, "Added", false))
-            .unwrap();
-        assert_eq!(box_.round(2).notes[0].question, None);
-    }
-
-    #[test]
-    fn notes_sent_while_it_draws_are_told_when_it_ends() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        box_.finish();
-        let send = |words: &str| {
-            box_.with(|canvas| canvas.add_note(note("cart", words)))
-                .unwrap();
-            box_.with(|canvas| canvas.send_notes(None)).unwrap()
-        };
-        send("Bigger");
-        let first = box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        assert_eq!(first.status, Status::Drawing);
-        box_.heard();
-        assert_eq!(send("Bolder"), (3, 1));
-        let told = |event: &Event| {
-            matches!(
-                event,
-                Event::Notes {
-                    round: 3,
-                    count: 1,
-                    ..
-                }
-            )
-        };
-        assert!(!box_.heard().iter().any(told), "it isn't interrupted");
-        let next = box_
-            .with(|canvas| canvas.read_notes(None, None))
-            .unwrap_err();
-        assert_eq!(next.code, codes::ROUND_OPEN, "first the one it has");
-        let same = box_
-            .with(|canvas| canvas.read_notes(Some(2), None))
-            .unwrap();
-        assert_eq!(same.notes, first.notes);
-        box_.heard();
-        let id = first.notes[0].id.clone();
-        box_.with(|canvas| canvas.answer(&id, "Done", false))
-            .unwrap();
-        box_.with(|canvas| canvas.finish(None)).unwrap();
-        assert_eq!(box_.heard().iter().filter(|event| told(event)).count(), 1);
-        assert_eq!(
-            box_.with(|canvas| canvas.read_notes(None, None)).unwrap().n,
-            3
-        );
-        let again = box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-        assert_eq!(again.n, 3, "read once more, it is the same");
-    }
-
-    /// What is drawn in a conversation has no end that anybody says.
-    #[test]
-    fn notes_dont_wait_for_an_end_nobody_says() {
-        let box_ = canvas();
-        box_.draw("cart", "<p>1");
-        let send = || {
-            box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
-                .unwrap();
-            box_.with(|canvas| canvas.send_notes(None)).unwrap();
-        };
-        let told = || {
-            let heard = box_.heard();
-            let notes = heard
-                .iter()
-                .filter(|event| matches!(event, Event::Notes { .. }));
-            notes.count()
-        };
-        send();
-        assert_eq!(told(), 0, "it may be drawing");
-        box_.store.pass(59_000);
-        box_.store.settle_all().unwrap();
-        assert_eq!(told(), 0);
-        box_.store.pass(2_000);
-        box_.store.settle_all().unwrap();
-        assert_eq!(told(), 1);
-        box_.store.settle_all().unwrap();
-        assert_eq!(told(), 0, "once");
-    }
-}
+#[path = "notes_tests.rs"]
+mod tests;

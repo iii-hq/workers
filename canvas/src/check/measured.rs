@@ -37,13 +37,13 @@ pub struct Measured {
 }
 
 /// What is asked of the page: an expression, whose value comes back.
-pub fn script(w: u32, h: u32, points: &[(f64, f64)]) -> String {
+pub fn script(w: u32, h: u32, grow: bool, points: &[(f64, f64)]) -> String {
     let press = if w >= COMPUTER { POINTER } else { FINGER };
     let points: Vec<[f64; 2]> = points
         .iter()
         .map(|(x, y)| [x * f64::from(w), y * f64::from(h)])
         .collect();
-    let ask = json!({ "w": w, "h": h, "press": press, "points": points });
+    let ask = json!({ "w": w, "h": h, "press": press, "grow": grow, "points": points });
     format!("({MEASURE})({ask})")
 }
 
@@ -125,10 +125,10 @@ mod tests {
 
     #[test]
     fn a_computer_has_a_pointer_and_the_rest_a_finger() {
-        assert!(script(1_440, 900, &[]).ends_with(r#""w":1440})"#));
-        assert!(script(1_440, 900, &[]).contains(r#""press":32"#));
-        assert!(script(884, 1_104, &[]).contains(r#""press":44"#));
-        assert!(script(390, 844, &[(0.5, 1.0)]).contains(r#""points":[[195.0,844.0]]"#));
+        assert!(script(1_440, 900, false, &[]).ends_with(r#""w":1440})"#));
+        assert!(script(1_440, 900, false, &[]).contains(r#""press":32"#));
+        assert!(script(884, 1_104, false, &[]).contains(r#""press":44"#));
+        assert!(script(390, 844, false, &[(0.5, 1.0)]).contains(r#""points":[[195.0,844.0]]"#));
     }
 
     #[test]

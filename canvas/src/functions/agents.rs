@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::Book;
 use super::canvases::{AgentView, Reach};
-use crate::agent::To;
-use crate::error::{Res, bad, codes, refuse};
+use crate::agent::{New, To};
+use crate::error::{Res, bad};
 use crate::worker::Worker;
 
 /// Conversations in an answer.
@@ -151,19 +151,20 @@ pub struct HandTo {
 }
 
 impl HandTo {
-    fn read(self) -> Res<To> {
+    pub(super) fn read(self) -> Res<To> {
         match (self.session_id, self.harness) {
             (Some(id), None)
                 if self.account.is_none() && self.model.is_none() && self.folder.is_none() =>
             {
                 Ok(To::Session(id))
             }
-            (None, Some(harness)) => Ok(To::New {
+            (None, Some(harness)) => Ok(To::New(New {
                 harness,
                 account: self.account,
                 model: self.model,
-                folder: self.folder,
-            }),
+                folder: self.folder.unwrap_or_default(),
+                ..New::default()
+            })),
             (Some(_), None) => Err(bad(
                 "an open conversation has its account, model and folder: give only `session_id`",
             )),
@@ -182,15 +183,6 @@ pub struct HandResponse {
     pub stopped: Option<u32>,
 }
 
-async fn hand(worker: Arc<Worker>, ask: HandRequest) -> Res<HandResponse> {
-    let _to = ask.to.read()?;
-    worker.on(&ask.canvas_id, |_| Ok(())).await?;
-    Err(refuse(
-        codes::OFFLINE,
-        "this version of the canvas worker can't give a canvas to another agent yet",
-    ))
-}
-
 pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::agents",
@@ -203,6 +195,6 @@ pub fn write_down(book: &mut impl Book) {
         "Give a canvas to another agent",
         "Gives the canvas to another conversation, or to a new one: from then on it hears the notes and draws, and the one \
          before doesn't. It is told what the canvas is for, what was asked and agreed, and what waits. A person does this.",
-        hand,
+        super::handing::hand,
     );
 }

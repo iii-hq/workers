@@ -11,7 +11,7 @@ use super::list::{News, news};
 use super::view::{self, BoardView, NoteView, RoundHead, SectionView, notes, round_head};
 use crate::caller::Caller;
 use crate::error::{Res, bad};
-use crate::folder::model::{Scene, Status};
+use crate::folder::model::{Agent, Scene, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
 use crate::worker::Worker;
@@ -63,12 +63,16 @@ pub fn head(canvas: &Canvas) -> Head {
         created_at: file.created_at,
         updated_at: file.updated_at,
         folder: canvas.dir.root().display().to_string(),
-        agent: file.agent.as_ref().map(|agent| AgentView {
-            session_id: agent.session_id.clone(),
-            harness: agent.harness.clone(),
-            harness_name: agent.harness_name.clone(),
-            title: agent.title.clone(),
-        }),
+        agent: file.agent.as_ref().map(agent_view),
+    }
+}
+
+pub fn agent_view(agent: &Agent) -> AgentView {
+    AgentView {
+        session_id: agent.session_id.clone(),
+        harness: agent.harness.clone(),
+        harness_name: agent.harness_name.clone(),
+        title: agent.title.clone(),
     }
 }
 
@@ -105,8 +109,8 @@ pub struct CreateRequest {
     /// The screens to come, in order, as in canvas::plan.
     #[serde(default)]
     pub boards: Vec<BoardPlan>,
-    /// Your conversation, only if you run outside iii: Claude Code finds it in
-    /// `III_SESSION_ID`. The person's notes reach it.
+    /// Your conversation, only if you run outside iii: what `printenv
+    /// III_SESSION_ID` prints, written out. The person's notes reach it.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -271,12 +275,12 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
     let no_pictures = no_pictures(&worker);
     let mut answer = worker
         .on(&ask.canvas_id, move |canvas| {
-            let now = canvas.now;
+            let watch = canvas.watch();
             let numbers = canvas.round_numbers()?;
             let mut rounds = Vec::new();
             for n in numbers.iter().rev().take(STRIP) {
                 if let Ok(round) = canvas.round(*n) {
-                    rounds.push(round_head(round, now));
+                    rounds.push(round_head(round, watch));
                 }
             }
             let (boards, scene) = match ask.round {
@@ -297,7 +301,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
                     _ => canvas.waiting(),
                 }?;
                 Some(OpenRound {
-                    round: round_head(round, now),
+                    round: round_head(round, watch),
                     notes: notes(canvas, &round.notes, Some(round)),
                 })
             };
@@ -466,7 +470,7 @@ pub struct AgreeRequest {
     /// Lines to add at the end: "Prices always with R$".
     #[serde(default)]
     pub add: Vec<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

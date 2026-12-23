@@ -26,7 +26,7 @@ pub struct StartRequest {
     /// Two or three words for it: "A tip step". Missing: the beginning of `about`.
     #[serde(default)]
     pub title: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -65,7 +65,7 @@ pub struct FinishRequest {
     /// One or two plain sentences for the person: what is different now.
     #[serde(default)]
     pub summary: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -206,7 +206,7 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
     let zone = viewer(ask.viewer_timezone.as_deref())?;
     let limit = ask.limit.unwrap_or(30).clamp(1, 100);
     let look = move |canvas: &mut Canvas| {
-        let now = canvas.now;
+        let watch = canvas.watch();
         let mut numbers = canvas.round_numbers()?;
         numbers.retain(|n| ask.before.is_none_or(|before| *n < before));
         let more = numbers.len() > limit;
@@ -214,7 +214,7 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
         for n in numbers.into_iter().rev().take(limit) {
             // One that can't be read doesn't hide the others.
             if let Ok(round) = canvas.round(n) {
-                rounds.push(round_head(round, now));
+                rounds.push(round_head(round, watch));
             }
         }
         let clock = zone.map(|zone| {
@@ -325,7 +325,7 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
         let times = items.iter().map(|note| note.at).chain([round.created_at]);
         Ok(RoundResponse {
             clock: zone.map(|zone| Clock::over(zone, times)),
-            head: round_head(&round, canvas.now),
+            head: round_head(&round, canvas.watch()),
             items,
             boards,
             dropped: round.status.is_over() && versions().any(|version| !canvas.is_kept(version)),
@@ -362,7 +362,7 @@ async fn bring_back(worker: Arc<Worker>, ask: BringBackRequest) -> Res<BringBack
         let only = ask.boards.filter(|boards| !boards.is_empty());
         let round = canvas.bring_back(ask.round, only, Some(caller.by()))?;
         Ok(BringBackResponse {
-            round: round_head(&round, canvas.now),
+            round: round_head(&round, canvas.watch()),
         })
     };
     worker.on(&ask.canvas_id, back).await

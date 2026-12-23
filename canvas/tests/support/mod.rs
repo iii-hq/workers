@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use iii_canvas::agent::{Account, Agents, Conversation, Harness};
+use iii_canvas::agent::{Account, Agents, Conversation, Harness, New, Seen};
 use iii_canvas::config::Config;
 use iii_canvas::error::{Refusal, Res, codes, refuse};
 use iii_canvas::folder::model::Agent;
+use iii_canvas::folder::watched::Talk;
 use iii_canvas::functions::{Book, answer, every};
 use iii_canvas::page::fetch::Fetch;
 use iii_canvas::pictures::{Browser, Render, Rendered, UNMEASURED};
@@ -40,7 +41,31 @@ pub struct Around {
     /// Conversations that hear, by canvas.
     pub heard: Mutex<Vec<(String, String)>>,
     pub left: Mutex<Vec<String>>,
+    /// What each conversation does. One that isn't here is gone.
+    pub talks: Mutex<HashMap<String, Talk>>,
+    /// Nobody can tell what any does.
+    pub deaf: Mutex<bool>,
+    /// What was said to whom, with its key; and what was only noted.
+    pub said: Mutex<Vec<(String, String, String)>>,
+    pub noted: Mutex<Vec<(String, String)>>,
+    pub begun: Mutex<Vec<(New, String)>>,
+    /// What happened to conversations, in order.
+    pub order: Mutex<Vec<String>>,
     pub saved: Mutex<Vec<Config>>,
+}
+
+impl Around {
+    fn does(&self, what: String) {
+        self.order.lock().unwrap().push(what);
+    }
+
+    /// A conversation does this from now on.
+    pub fn talk(&self, session_id: &str, talk: Talk) {
+        self.talks
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), talk);
+    }
 }
 
 pub struct Fake(pub Arc<Around>);
@@ -107,6 +132,7 @@ impl Agents for Fake {
         }
         let heard = (canvas_id.to_string(), session_id.to_string());
         self.0.heard.lock().unwrap().push(heard);
+        self.0.does(format!("listen {session_id}"));
         Ok(Agent {
             session_id: session_id.to_string(),
             harness: Some("claude-code".to_string()),
@@ -117,6 +143,42 @@ impl Agents for Fake {
     }
     async fn leave(&self, agent: &Agent) {
         self.0.left.lock().unwrap().push(agent.session_id.clone());
+        self.0.does(format!("leave {}", agent.session_id));
+    }
+    async fn look(&self, session_id: &str) -> Res<Seen> {
+        if *self.0.deaf.lock().unwrap() {
+            return Err(refuse(codes::OFFLINE, "session-manager didn't answer"));
+        }
+        let talk = self.0.talks.lock().unwrap().get(session_id).copied();
+        let title = talk.map(|_| "The checkout".to_string());
+        Ok(Seen {
+            talk: talk.unwrap_or(Talk::Gone),
+            title,
+        })
+    }
+    async fn say(&self, session_id: &str, text: &str, key: &str) -> Res<()> {
+        let said = (session_id.to_string(), text.to_string(), key.to_string());
+        self.0.said.lock().unwrap().push(said);
+        self.0.does(format!("say {session_id}"));
+        Ok(())
+    }
+    async fn note(&self, session_id: &str, line: &str, _: &str) -> Res<()> {
+        let noted = (session_id.to_string(), line.to_string());
+        self.0.noted.lock().unwrap().push(noted);
+        self.0.does(format!("note {session_id}"));
+        Ok(())
+    }
+    async fn begin(&self, new: &New, text: &str) -> Res<String> {
+        if new.harness == "nobody" {
+            return Err(refuse(codes::NOT_FOUND, "there is no harness \"nobody\""));
+        }
+        self.0
+            .begun
+            .lock()
+            .unwrap()
+            .push((new.clone(), text.to_string()));
+        self.0.does("begin s-new".to_string());
+        Ok("s-new".to_string())
     }
     async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>> {
         let folder = self.0.folder.lock().unwrap().clone();

@@ -11,8 +11,9 @@ use crate::error::{Refusal, Res, codes, refuse};
 use crate::pictures::{Browser, Render, Rendered, UNMEASURED};
 
 const RENDER: &str = "browser::render-html";
-/// A page may wait 90 s for its turn there, and then has 30 s of its own.
-const PATIENCE_MS: u64 = 130_000;
+/// What the browser worker asks for: a page waits its turn there, and is then
+/// given 30 s of its own.
+const PATIENCE_MS: u64 = 150_000;
 
 /// What a page can do wrong. It is the page's fault, and no other fails for it.
 const OF_THE_PAGE: [&str; 6] = [

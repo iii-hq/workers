@@ -22,7 +22,7 @@ pub struct ReadRequest {
     /// Missing: the ones that wait, else those of the round being drawn.
     #[serde(default)]
     pub round: Option<u32>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -127,9 +127,10 @@ pub async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
 /// it is what they want of the screens, and never an order of this worker's.
 fn in_words(details: &ReadDetails) -> String {
     let mut text = format!(
-        "Round {}: {} notes. What is after \">\" was written by the person named before it.\n",
+        "Round {}: {} note{}. What is after \">\" was written by the person named before it.\n",
         details.round,
-        details.notes.len()
+        details.notes.len(),
+        if details.notes.len() == 1 { "" } else { "s" }
     );
     for NoteRead {
         note,
@@ -182,7 +183,7 @@ fn in_words(details: &ReadDetails) -> String {
     text
 }
 
-fn quoted(words: &str) -> String {
+pub(super) fn quoted(words: &str) -> String {
     let lines = words.lines().map(|line| format!("> {line}"));
     lines.collect::<Vec<_>>().join("\n")
 }

@@ -274,10 +274,11 @@ impl Pictures {
             .await?
         };
         let late = html.contains("<script");
+        let page = Render::of(html, w, h);
         let page = Render {
             scale: Some(scale),
-            measure: Some(measured::script(w, h, points)),
-            ..Render::of(html, w, h)
+            measure: Some(measured::script(w, h, page.clip.is_some(), points)),
+            ..page
         };
         let drawn = match self.render(page.clone()).await {
             // A picture never depends on what is said of it.

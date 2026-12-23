@@ -175,6 +175,20 @@ const CASES: &[Case] = &[
         said: &["low_contrast: \"Faint\"", "low_contrast: \"Faded\""],
     },
     Case {
+        name: "a bar hides what a scroll would show, and a sheet hides the page on purpose",
+        size: PHONE,
+        html: "<style>p{height:60px;margin:0}i{position:fixed;left:0;right:0;bottom:0;background:#fff;font-style:normal}</style>
+            <div style='height:740px'>Tide</div><p>Tell Leo</p><p>Ring twice</p><i style='height:120px'>Hear it ring</i>",
+        said: &["unsure: \"Tell Leo\" and 1 more, under a bar that stays"],
+    },
+    Case {
+        name: "a sheet over the page",
+        size: PHONE,
+        html: "<style>i{position:fixed;left:0;right:0;bottom:0;background:#fff;font-style:normal}</style>
+            <div style='height:740px'>Tide</div><p>Tell Leo</p><i style='height:500px'>Which harbour?</i>",
+        said: &[],
+    },
+    Case {
         name: "over a picture nobody can say, over a gradient sometimes",
         size: PHONE,
         html: "<style>div{height:60px;color:#fff}</style>

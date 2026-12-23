@@ -1,0 +1,141 @@
+---
+name: canvas-craft
+description: >-
+  How to draw screens worth looking at on a canvas: what leads, real content,
+  type, colour, space, the states that hurt, the same screen on phone, foldable
+  and computer, and what to look for in the picture before showing it.
+type: how-to
+---
+
+# Drawing well
+
+## One idea, before any HTML
+
+Write three lines for yourself. **Who** is there and what they want in the next
+ten seconds. **What leads**: the one thing on this screen they came for. **The
+idea**: something from the world of this product that gives it its shape. A
+bakery's orders are a rack of tickets; a sleep log is a night with its hours; an
+invoice is a sheet of paper. Take one such thing and carry it through the
+layout, the type and the way numbers are written, on every screen. It is not an
+ornament: if you can take it out and nothing changes, it wasn't the idea.
+
+What shows that nobody chose anything: a purple gradient, three equal cards in
+a row, every group in a rounded box with a shadow, an icon beside each title,
+emoji as icons, a big centred welcome over what the person came for.
+
+## What leads
+
+- One thing is clearly the largest or the heaviest. If two compete, one of them
+  belongs lower, smaller or on another screen.
+- Order by what the person needs first, not by how the data is stored.
+- One main button per screen, with the verb of what happens: "Pay R$ 84,90",
+  not "Continue". On a phone it is where the thumb is.
+- Take away before you add. A line of help is often a label that wasn't clear.
+
+## Words and numbers
+
+- Real, plausible content, in the language of the product: names of different
+  lengths, prices that aren't round, dates that make sense today. Never lorem,
+  "Item 1" or "John Doe".
+- Make it agree: the total is the sum, the order of screen two is the one of
+  screen three, "4 items" shows four. If numbers come from one rule (a price, a
+  tide, a week), work them out once and use them everywhere.
+- What a number needs to be read is beside it: its unit, its day, since when.
+- Short words, sentences without a full stop in buttons, no exclamation marks.
+
+## Type, space, colour
+
+- One family, two at most, each with its job. Five sizes: 12, 14, 17, 22 and
+  one large for what leads (32 to 56). Two weights. Nothing under 12, and a
+  field's text is 16 or more on a phone. Numbers in a column line up:
+  `font-variant-numeric: tabular-nums`.
+- Space says what belongs together: less inside a group than between groups
+  (8 and 24, say). Everything from one step of 4. Few edges: what starts at the
+  left starts at the same left.
+- A ground, an ink, a quieter ink, a line, and one accent with one job (what
+  can be pressed, or what is new, not both). Good, warning and bad only where
+  they mean it, with a word beside them. Text at 4.5:1 with its ground, grey
+  text too.
+- A hairline or a gap divides better than a box.
+- Icons: drawn inline as SVG, one stroke, one size. A word beside the ones that
+  aren't obvious.
+
+## The screens that hurt
+
+The happy one is a third of the work. For each main screen ask which of these a
+person will meet, and draw those as boards of their own, in a section such as
+"When it goes wrong":
+
+| State | What it owes the person |
+|---|---|
+| Empty, first time | What will be here, and the one thing to do now |
+| A lot, or long | 200 rows, a name of 60 letters, a sum of nine digits |
+| Wrong | What happened in their words, what is safe, what to do next |
+| Slow | The shape of what comes, and what already works meanwhile |
+| Offline, or no permission | What can still be done here |
+| Done | That it worked, and where it went |
+
+## Phone, foldable and computer, one set
+
+The same page at three sizes is three boards: `inbox-phone` 390 by 844,
+`inbox-fold` 884 by 1104, `inbox-computer` 1440 by 900. Give each screen a
+section of its own ("Inbox") and list the three in this order: they sit in one
+row and are compared at a glance. Leave the places to the canvas. If you do
+choose them (`canvas::board::place`), leave 120 between two boards and 300 over
+a row: the names keep their size on the glass, and on a phone they need it.
+
+- What a thing is stays: same words, same order of importance, same colours,
+  and **the same parts**. Something the phone doesn't have is something nobody
+  needed, or it is behind a name the phone shows. What changes is what stands
+  **beside** what.
+- **Phone**: one thing at a time. The list, then the detail. Things to press
+  are 44 or more, the main one at the bottom.
+- **Foldable**: two halves with the crease in the middle, at 442. List on the
+  left, detail on the right; no text, button or picture's face across the
+  crease. Still a finger: 44.
+- **Computer**: a mouse, so 32 is enough and rows can be closer. The room goes
+  to what people go back and forth to, never to longer lines: text stops at
+  about 70 letters. No phone in the middle of an empty page.
+- More room belongs to what leads: it grows, or shows more of itself (three
+  days in place of one night). A gap that came with the size is not a decision.
+- Draw the phone first; it decides what matters. Then the computer, which
+  decides what goes beside. The foldable follows from both.
+
+## The page itself
+
+- Whole and still: `<!doctype html>`, `<meta charset>`, a viewport of
+  `width=device-width`, `body { margin: 0 }`.
+- **The board shows one frame, and nobody scrolls a picture.** What is below
+  it, or under a bar that stays, isn't seen. If all of it matters, make the
+  board as tall as the page (`h`). If it is a list that goes on, cut a row in
+  half at the bottom, so that it is plain that there is more.
+- Put the colours, sizes and shared parts in one stylesheet: send it once as an
+  asset (`assets/ui.css`) with the first board and link it from all of them. A
+  note about the colour is then one change. What belongs to one screen stays in
+  its page.
+- Screens that lead to each other are linked by file name, `<a
+  href="payment.html">`, so the person can walk through them while playing. A
+  link to a screen you haven't drawn is `href="#"`.
+- A little script for what must be felt (a tab, a counter, a sheet that opens)
+  is welcome. What matters must be there without a click: the picture shows the
+  page as it opens.
+- For another state, a board of its own, not a switch hidden in the page.
+
+## Look, as somebody else
+
+After `canvas::look`, before you read what it measured:
+
+1. Look away and back. What did you see first? Is it what leads?
+2. Say what the screen is for from the picture alone. If you need the title of
+   the board, it isn't there yet.
+3. Go along the edges: left edges that almost line up, a word alone on a last
+   line, text that touches a border, a mark on top of another, a gap that is
+   larger for no reason.
+4. Read every word aloud. Cut the ones nobody would miss.
+5. Put it beside its neighbours: same bar, same button, same date format, and
+   nothing that one size has and another lost.
+6. Would you know this product with the logo covered? If any product could wear
+   this screen, go back to the idea.
+
+Then fix what was measured. `check` finds what is cut, too small, too pale or
+leads nowhere; it can't tell that a screen is dull. That part is yours.
