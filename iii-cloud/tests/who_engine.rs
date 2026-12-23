@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use iii_cloud::config::Config;
 use iii_cloud::ctx::{Ctx, IiiPlatform};
-use iii_cloud::functions::register_all;
 use iii_cloud::power::{Caller, Reach, persons_call};
 use iii_cloud::store::Store;
 use iii_sdk::{Error, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use support::live::*;
 use support::real_engine::{RealEngine, call};
+use support::screens::{press, register, screen, screen_in};
 use tokio::sync::RwLock;
 
 /// Killed by its handle when the test ends.
@@ -78,12 +78,6 @@ async fn marked(
 
 type Seen = Arc<Mutex<Vec<(Caller, String)>>>;
 
-/// The worker of these tests, on the fake iii cloud: what it asks about a connection is asked of this engine.
-fn register(iii: &Arc<IIIClient>, s: &Setup) {
-    *s.h.fake.engine.lock().unwrap() = Some(iii.clone());
-    register_all(iii, &s.h.ctx);
-}
-
 /// `test::who`, in the worker itself: who the call it serves is from, and what `persons_call` says of it.
 async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::TempDir) {
     who_at(engine, iii, "test::who").await
@@ -135,34 +129,6 @@ async fn next(seen: &Seen) -> (Caller, String) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("nobody called test::who");
-}
-
-/// A connection with a screen's name that hosts what that screen registers for itself.
-async fn screen(engine: &RealEngine, name: &str) -> Arc<IIIClient> {
-    screen_in(engine, None, name).await
-}
-
-async fn screen_in(engine: &RealEngine, namespace: Option<&str>, name: &str) -> Arc<IIIClient> {
-    let iii = engine.client_in(namespace, name).await;
-    for id in handlers(name) {
-        iii.register_function(
-            id.clone(),
-            RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(Value::Null) }),
-        );
-        engine.function(&iii, &id).await;
-    }
-    iii
-}
-
-/// Production, as a screen gives it: what the first call was answered with goes back in the second.
-async fn press(screen: &IIIClient, id: &str) -> Result<Value, Error> {
-    const REACH: &str = "iii-cloud::handoff::reach";
-    let ask = json!({"handoff_id": id, "reach": "production"});
-    let first = call(screen, REACH, ask.clone()).await?;
-    let mut again = ask;
-    again["confirm"] = first["confirm"].clone();
-    assert!(again["confirm"].is_string(), "{first}");
-    call(screen, REACH, again).await
 }
 
 type Held = Arc<Mutex<HashMap<String, iii_sdk::runtime::FunctionRef>>>;

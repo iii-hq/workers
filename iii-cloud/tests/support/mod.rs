@@ -5,6 +5,7 @@
 pub mod live;
 pub mod real_engine;
 pub mod repo;
+pub mod screens;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
