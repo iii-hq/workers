@@ -1,0 +1,237 @@
+namespace state_blood
+
+priv fn cjson(text: str) -> std.json.Value fails { canon.BadJson } { canon.parse(std.bytes.of_str(text))? }
+
+priv fn cfg(text: str) -> config.Config fails { canon.BadJson, config.BadConfig } {
+    config.from_json(cjson(text)?)?
+}
+
+priv fn refused(text: str) -> str fails { canon.BadJson } {
+    let v = cjson(text)?
+    try {
+        let _ = config.from_json(v)?
+        "accepted"
+    } catch {
+        config.BadConfig { why } => why.clone(),
+    }
+}
+
+priv fn kv_of(text: str) -> config.Kv fails { canon.BadJson, config.BadConfig } {
+    config.kv(cfg(text)?, .None, "/w", .None)?
+}
+
+priv fn kv_error(text: str) -> str fails { canon.BadJson, config.BadConfig } {
+    let c = cfg(text)?
+    try {
+        let _ = config.kv(c, .None, "/w", .None)?
+        "accepted"
+    } catch {
+        config.BadConfig { why } => why.clone(),
+    }
+}
+
+priv fn resolved(path: str) -> str {
+    config.resolve_path(path, .Some("/workspace/project"), .Some("/worker/source"), .Some("/home/user"))
+}
+
+test "default_config_enables_events_and_uses_kv" {
+    let c = config.defaults()
+    assert c.events_enabled == .Some(true)
+    assert config.adapter_name(c) == "kv"
+    assert c.max_value_bytes is .None
+    assert c.save_interval_ms is .None
+    assert c.adapter is .None
+}
+
+test "deny_unknown_fields_rejects_typos" {
+    assert refused("{\"events_enabledd\":true}")? == "invalid state configuration: unknown field 'events_enabledd'"
+    assert refused("{\"adapter\":{\"name\":\"kv\",\"confg\":{}}}")? == "invalid state configuration: unknown field 'adapter.confg'"
+}
+
+test "an_entry_with_the_earlier_knob_name_migrates_to_events_enabled" {
+    let (stored, changed) = config.migrate(cjson("{\"triggers_enabled\":false,\"max_value_bytes\":\"$${LIMIT:64}\"}")?)
+    assert changed
+    assert stored == cjson("{\"events_enabled\":false,\"max_value_bytes\":\"$${LIMIT:64}\"}")?
+    assert cfg("{\"events_enabled\":false}")?.events_enabled == .Some(false)
+}
+
+test "an_entry_naming_both_knobs_keeps_events_enabled" {
+    let (stored, changed) = config.migrate(cjson("{\"triggers_enabled\":true,\"events_enabled\":false}")?)
+    assert changed
+    assert stored == cjson("{\"events_enabled\":false}")?
+}
+
+test "a_current_entry_is_left_alone" {
+    for current in ["{\"events_enabled\":true}", "{}", "null", "[1]"] {
+        let (stored, changed) = config.migrate(cjson(current)?)
+        assert !changed
+        assert stored == cjson(current)?
+    }
+}
+
+test "the_schema_accepts_only_the_current_knob_name" {
+    let properties = cjson(config.SCHEMA)?.get("properties")?
+    assert properties.get_view("events_enabled") is .Some(_)
+    assert properties.get_view("triggers_enabled") is .None
+    assert refused("{\"triggers_enabled\":true}")? != "accepted"
+}
+
+test "normalized_zeroes_out_invalid_knobs" {
+    let c = cfg("{\"max_value_bytes\":0,\"save_interval_ms\":1}")?
+    assert c.max_value_bytes is .None
+    assert c.save_interval_ms is .None
+    assert cfg("{\"save_interval_ms\":100}")?.save_interval_ms == .Some(100)
+    assert cfg("{\"save_interval_ms\":3600000}")?.save_interval_ms == .Some(3600000)
+    assert cfg("{\"save_interval_ms\":3600001}")?.save_interval_ms is .None
+}
+
+test "adapter_config_folds_top_level_save_interval" {
+    let c = cfg("{\"adapter\":{\"name\":\"kv\",\"config\":{\"store_method\":\"file_based\"}},\"save_interval_ms\":750}")?
+    assert config.adapter_config(c) == .Some(cjson("{\"save_interval_ms\":750,\"store_method\":\"file_based\"}")?)
+}
+
+test "adapter_config_injects_save_interval_without_inner_block" {
+    let c = cfg("{\"adapter\":{\"name\":\"kv\"},\"save_interval_ms\":900}")?
+    assert config.adapter_config(c) == .Some(cjson("{\"save_interval_ms\":900}")?)
+}
+
+test "schema_is_closed_oneof_over_kv_and_redis" {
+    let schema = cjson(config.SCHEMA)?
+    let properties = schema.get("properties")?
+    let branches = properties.get("adapter")?.get("oneOf")?
+    assert branches.len() == 2
+    let names: Vec<str> = []
+    for i in 0..branches.len() {
+        names.push(branches.at(i)?.get("properties")?.get("name")?.get("enum")?.at(0)?.as_str() ?? "")
+    }
+    assert names == ["kv", "redis"]
+    assert properties.get("max_value_bytes")?.get("minimum")? == cjson("1.0")?
+    assert properties.get("save_interval_ms")?.get("minimum")? == cjson("100.0")?
+    assert schema.get("additionalProperties")?.as_bool() == .Some(false)
+}
+
+test "json_roundtrip" {
+    let text = "{\"adapter\":{\"config\":{\"redis_url\":\"redis://x:6379\"},\"name\":\"redis\"}}"
+    let back = config.from_json(config.to_json(cfg(text)?))?
+    assert config.adapter_name(back) == "redis"
+    assert config.to_json(back) == cjson(text)?
+}
+
+test "to_json skips unset fields and writes set ones" {
+    assert config.to_json(config.defaults()) == cjson("{\"events_enabled\":true}")?
+    assert config.to_json(cfg("{}")?) == cjson("{}")?
+    let full = "{\"adapter\":{\"name\":\"kv\"},\"events_enabled\":false,\"max_value_bytes\":64,\"save_interval_ms\":750}"
+    assert config.to_json(cfg(full)?) == cjson(full)?
+    assert config.to_json(cfg("{\"adapter\":{\"name\":\"kv\",\"config\":null},\"events_enabled\":null}")?) == cjson("{\"adapter\":{\"name\":\"kv\"}}")?
+}
+
+test "wrong types are refused" {
+    for text in [
+        "null",
+        "[]",
+        "{\"events_enabled\":\"yes\"}",
+        "{\"max_value_bytes\":-1}",
+        "{\"max_value_bytes\":64.0}",
+        "{\"save_interval_ms\":\"750\"}",
+        "{\"adapter\":\"kv\"}",
+        "{\"adapter\":{}}",
+        "{\"adapter\":{\"name\":1}}",
+    ] {
+        assert refused(text)?.starts_with("invalid state configuration: ")
+    }
+}
+
+test "seed reads yaml and migrates it" {
+    let c = config.seed("triggers_enabled: false\nmax_value_bytes: 64\nadapter:\n  name: kv\n  config:\n    store_method: in_memory\n    file_path: './d'\n")?
+    assert config.to_json(c) == cjson("{\"adapter\":{\"config\":{\"file_path\":\"./d\",\"store_method\":\"in_memory\"},\"name\":\"kv\"},\"events_enabled\":false,\"max_value_bytes\":64}")?
+}
+
+test "seed resolves yaml scalars as serde_yaml does" {
+    let c = config.seed("adapter:\n  name: kv\n  config: [~, True, 0x1F, -3, 1.5, .inf, 007, '5', !!str 6, yes, &a x, *a, {1: 2}]\n")?
+    assert config.to_json(c) == cjson("{\"adapter\":{\"config\":[null,true,31,-3,1.5,null,\"007\",\"5\",\"6\",\"yes\",\"x\",\"x\",{\"1\":2}],\"name\":\"kv\"}}")?
+}
+
+test "seed refuses what is not one configuration" {
+    for text in [
+        "",
+        "[1",
+        "events_enabledd: true\n",
+        "a: 1\n---\nb: 2\n",
+        "adapter: {name: kv, config: &a [*a]}\n",
+        "adapter: {name: kv, config: *nothing}\n",
+        "adapter: {name: kv, config: {[1]: 2}}\n",
+    ] {
+        let why = try {
+            let _ = config.seed(text)?
+            "accepted"
+        } catch {
+            config.BadConfig { why } => why.clone(),
+        }
+        assert why.starts_with("invalid state configuration: ")
+    }
+}
+
+test "kv defaults to a file store in data/state" {
+    let k = kv_of("{}")?
+    assert !k.in_memory && k.dir == "/w/data/state" && k.save_ms == 5000
+    let k = config.kv(cfg("{}")?, .Some("/compose"), "/w", .None)?
+    assert k.dir == "/compose/data/state"
+}
+
+test "kv reads the adapter settings" {
+    let k = kv_of("{\"adapter\":{\"name\":\"kv\",\"config\":{\"store_method\":\"in_memory\",\"file_path\":\"/d\",\"save_interval_ms\":750}}}")?
+    assert k.in_memory && k.dir == "/d" && k.save_ms == 750
+    assert kv_of("{\"adapter\":{\"name\":\"kv\",\"config\":{\"store_method\":\"other\"}}}")?.in_memory
+    assert kv_of("{\"adapter\":{\"name\":\"kv\",\"config\":{\"save_interval_ms\":0}}}")?.save_ms == 5000
+    assert kv_of("{\"adapter\":{\"name\":\"kv\",\"config\":{\"save_interval_ms\":1}}}")?.save_ms == 100
+}
+
+test "kv takes the top level save_interval_ms over the adapter's" {
+    let k = kv_of("{\"adapter\":{\"name\":\"kv\",\"config\":{\"save_interval_ms\":750}},\"save_interval_ms\":900}")?
+    assert k.save_ms == 900
+}
+
+test "kv refuses the redis adapter" {
+    assert kv_error("{\"adapter\":{\"name\":\"redis\"}}")? == "the redis adapter is not available in this build; use kv"
+}
+
+test "kv refuses an unknown adapter" {
+    assert kv_error("{\"adapter\":{\"name\":\"x\"}}")? == "unknown state adapter 'x' (expected 'kv' or 'redis')"
+}
+
+test "relative_path_uses_compose_directory_when_available" {
+    assert resolved("data/session-manager") == "/workspace/project/data/session-manager"
+}
+
+test "relative_path_removes_current_directory_components" {
+    assert resolved("./data/session-manager") == "/workspace/project/data/session-manager"
+}
+
+test "default_path_stays_portable" {
+    assert config.default_path("data/session-manager") == "data/session-manager"
+}
+
+test "default_path_removes_current_directory_components" {
+    assert config.default_path("./data/session-manager") == "data/session-manager"
+}
+
+test "relative_path_uses_current_directory_outside_compose" {
+    let got = config.resolve_path("data/session-manager", .None, .Some("/worker/source"), .Some("/home/user"))
+    assert got == "/worker/source/data/session-manager"
+    assert config.resolve_path("d", .Some(""), .Some("/w/"), .None) == "/w/d"
+}
+
+test "absolute_path_is_unchanged" {
+    assert resolved("/var/lib/iii/sessions") == "/var/lib/iii/sessions"
+}
+
+test "explicit_home_path_uses_home_directory" {
+    assert resolved("~/.iii/sessions") == "/home/user/.iii/sessions"
+    assert resolved("~") == "/home/user"
+    assert resolved("~x") == "/workspace/project/~x"
+    assert config.resolve_path("~/a", .None, .Some("/w"), .Some("")) == "/w/~/a"
+}
+
+test "missing_bases_leave_relative_path_unchanged" {
+    assert config.resolve_path("data/sessions", .None, .None, .None) == "data/sessions"
+}

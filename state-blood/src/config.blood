@@ -1,0 +1,299 @@
+/// The settings of the state worker, as the Rust worker keeps them in the configuration worker.
+namespace state_blood.config
+
+pub struct BadConfig { pub why: str }
+
+/// `adapter` is {name, config?}; an unset field stays out of the JSON.
+pub struct Config {
+    pub adapter: Option<std.json.Value>,
+    pub events_enabled: Option<bool>,
+    pub max_value_bytes: Option<u64>,
+    pub save_interval_ms: Option<u64>,
+}
+
+/// What the kv store is built from.
+pub struct Kv { pub in_memory: bool, pub dir: str, pub save_ms: u64 }
+
+/// The text of the schema the Rust worker registers.
+pub const SCHEMA: str = r##"{"$schema":"http://json-schema.org/draft-07/schema#","additionalProperties":false,"definitions":{"KvAdapterConfig":{"additionalProperties":false,"description":"Configuration for the built-in `kv` storage adapter.","properties":{"file_path":{"description":"Directory for file-based storage. Only used when `store_method` is `file_based`. Defaults to `data/state`, resolved against `III_COMPOSE_DIR` when available.","type":["string","null"]},"save_interval_ms":{"description":"Persistence flush cadence in milliseconds for file-based storage; in-memory stores ignore it. Defaults to 5000. The top-level `save_interval_ms` overrides this at construction time.","format":"uint64","maximum":3600000.0,"minimum":100.0,"type":["integer","null"]},"store_method":{"anyOf":[{"$ref":"#/definitions/KvStoreMethod"},{"type":"null"}],"description":"Storage backend. `file_based` (the default) persists data under `file_path`; `in_memory` keeps it only for the process lifetime."}},"type":"object"},"KvStoreMethod":{"description":"Storage backend for the `kv` adapter: `file_based` (the default; persisted under `file_path`, flushed on the `save_interval_ms` cadence and on shutdown) or `in_memory` (volatile, process-lifetime storage, lost on shutdown — not for production). Variants are intentionally doc-free so schemars emits the flat string `enum` consumed by validation and the worker's explicit adapter picker.","enum":["in_memory","file_based"],"type":"string"},"RedisAdapterConfig":{"additionalProperties":false,"description":"Configuration for the built-in `redis` storage adapter.","properties":{"redis_url":{"description":"Redis connection URL. Defaults to `redis://localhost:6379`.","type":["string","null"]}},"type":"object"}},"properties":{"adapter":{"description":"Storage adapter selection: `kv` (default; in-process, file_based or in_memory) or `redis`. Restart-tier: changing it at runtime is logged and takes effect at the next worker start.","oneOf":[{"additionalProperties":false,"properties":{"config":{"$ref":"#/definitions/KvAdapterConfig"},"name":{"enum":["kv"],"type":"string"}},"required":["name"],"title":"kv","type":"object"},{"additionalProperties":false,"properties":{"config":{"$ref":"#/definitions/RedisAdapterConfig"},"name":{"enum":["redis"],"type":"string"}},"required":["name"],"title":"redis","type":"object"}]},"events_enabled":{"description":"Emit `state::on-changed` after every committed change. Applied live. Defaults to `true`.","type":["boolean","null"]},"max_value_bytes":{"description":"Reject `state::set` writes whose JSON-serialized value exceeds this many bytes (VALUE_TOO_LARGE). Applied live. Unset means no limit. (Incremental `state::update` is not size-guarded — builtin parity.)","format":"uint","minimum":1.0,"type":["integer","null"]},"save_interval_ms":{"description":"Persistence flush cadence (ms) for the file-backed `kv` adapter. Applied live by respawning the adapter's save loop. Defaults to 5000.","format":"uint64","maximum":3600000.0,"minimum":100.0,"type":["integer","null"]}},"title":"StateConfig","type":"object"}"##
+
+priv const DEFAULT_SAVE_MS: u64 = 5000
+priv const MIN_SAVE_MS: u64 = 100
+priv const MAX_SAVE_MS: u64 = 3600000
+/// The most values one seed may expand to: aliases can repeat a value without limit.
+priv const MAX_SEED_VALUES: u64 = 10000
+priv const MAX_SEED_DEPTH: u64 = 128
+
+pub fn defaults() -> Config {
+    Config { adapter: .None, events_enabled: .Some(true), max_value_bytes: .None, save_interval_ms: .None }
+}
+
+/// Refuses unknown fields. A number out of range counts as unset.
+pub fn from_json(v: std.json.Value) -> Config fails { BadConfig } {
+    let .Object { keys, values } = v else { fail bad("expected an object") }
+    let c = Config { adapter: .None, events_enabled: .None, max_value_bytes: .None, save_interval_ms: .None }
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let x: std.json.Value = values[i].clone()
+        match key {
+            "adapter" => if !x.is_null() { c.adapter = .Some(adapter(x)?) },
+            "events_enabled" => if !x.is_null() {
+                let .Some(b) = x.as_bool() else { fail bad("events_enabled must be a boolean") }
+                c.events_enabled = .Some(b)
+            },
+            "max_value_bytes" => c.max_value_bytes = unsigned(x, "max_value_bytes")?,
+            "save_interval_ms" => c.save_interval_ms = unsigned(x, "save_interval_ms")?,
+            _ => fail bad("unknown field '$key'"),
+        }
+    }
+    if c.max_value_bytes == .Some(0) { c.max_value_bytes = .None }
+    if c.save_interval_ms is .Some(n) && (n < MIN_SAVE_MS || n > MAX_SAVE_MS) { c.save_interval_ms = .None }
+    c
+}
+
+pub fn to_json(c: Config) -> std.json.Value {
+    // Keys in order: the normalized form.
+    let out = empty_object()
+    if c.adapter is .Some(a) { out.push("adapter", a.clone()) }
+    if c.events_enabled is .Some(b) { out.push("events_enabled", std.json.Value.Bool { value: b }) }
+    if c.max_value_bytes is .Some(n) { out.push("max_value_bytes", std.json.Value.from_u64(n)) }
+    if c.save_interval_ms is .Some(n) { out.push("save_interval_ms", std.json.Value.from_u64(n)) }
+    out.finish()
+}
+
+/// Renames the earlier releases' triggers_enabled to events_enabled, which wins when both are set.
+/// The flag says whether the value changed.
+pub fn migrate(move v: std.json.Value) -> (std.json.Value, bool) {
+    if v.get_view("triggers_enabled") is .None { return (move v, false) }
+    match move v {
+        .Object { keys, values } => {
+            let current = false
+            for i in 0..keys.len() { if keys[i] == "events_enabled" { current = true } }
+            let members: Vec<(str, std.json.Value)> = []
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                let x = std.mem.replace(mut values[i], std.json.Value.Null)
+                if key != "triggers_enabled" {
+                    members.push((move key, move x))
+                } else if !current {
+                    members.push(("events_enabled", move x))
+                }
+            }
+            members.sort_by { a, b => a.0.cmp(b.0) }
+            let out = empty_object()
+            for m in move members {
+                let (key, x) = move m
+                out.push(key, x)
+            }
+            (out.finish(), true)
+        },
+        other => (move other, false),
+    }
+}
+
+/// The --config file: YAML, migrated like a stored entry.
+pub fn seed(yaml_text: str) -> Config fails { BadConfig } {
+    let doc: yaml.Doc = try { yaml.parse(yaml_text)? } catch {
+        e => fail bad(e.msg.clone()),
+    }
+    let value: std.json.Value = std.json.Value.Null
+    if doc.root_id() is .Some(root) {
+        let left = MAX_SEED_VALUES
+        value = from_yaml(doc, root, 0, mut left)?
+    }
+    let normal: std.json.Value = try { state_blood.canon.normalize(move value)? } catch {
+        state_blood.canon.BadJson { why } => fail bad(why.clone()),
+    }
+    let (migrated, _) = migrate(move normal)
+    from_json(migrated)?
+}
+
+pub fn adapter_name(c: Config) -> str {
+    if c.adapter is .Some(a) && a.get_view("name") is .Some(n) {
+        return n.as_str() ?? "kv"
+    }
+    "kv"
+}
+
+/// The adapter's config with the top level save_interval_ms folded in.
+pub fn adapter_config(c: Config) -> Option<std.json.Value> {
+    let blob: Option<std.json.Value> = .None
+    if c.adapter is .Some(a) && a.get_view("config") is .Some(x) { blob = .Some(x.to_owned()) }
+    let .Some(interval) = c.save_interval_ms else { return blob }
+    let base: std.json.Value = blob ?? empty_object().finish()
+    match move base {
+        .Object { keys, values } => {
+            let out = empty_object()
+            let pending = true
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                if pending && key.cmp("save_interval_ms") != .Less {
+                    out.push("save_interval_ms", std.json.Value.from_u64(interval))
+                    pending = false
+                }
+                if key != "save_interval_ms" { out.push(key, std.mem.replace(mut values[i], std.json.Value.Null)) }
+            }
+            if pending { out.push("save_interval_ms", std.json.Value.from_u64(interval)) }
+            .Some(out.finish())
+        },
+        other => .Some(move other),
+    }
+}
+
+/// An unknown store_method means in_memory, as in the Rust store.
+pub fn kv(c: Config, compose_dir: Option<str>, cwd: str, home: Option<str>) -> Kv fails { BadConfig } {
+    let name = adapter_name(c)
+    if name == "redis" { fail BadConfig { why: "the redis adapter is not available in this build; use kv" } }
+    if name != "kv" { fail BadConfig { why: "unknown state adapter '$name' (expected 'kv' or 'redis')" } }
+    let blob: std.json.Value = adapter_config(c) ?? std.json.Value.Null
+    let method = text_of(blob, "store_method") ?? "file_based"
+    let path = text_of(blob, "file_path") ?? default_path("data/state")
+    let save_ms = DEFAULT_SAVE_MS
+    if blob.get_view("save_interval_ms") is .Some(x) && x.as_u64() is .Some(n) && n > 0 {
+        save_ms = if n < MIN_SAVE_MS { MIN_SAVE_MS } else { n }
+    }
+    Kv { in_memory: method != "file_based", dir: resolve_path(path, compose_dir, .Some(cwd.clone()), home), save_ms }
+}
+
+/// A relative default that stays portable in the stored configuration.
+pub fn default_path(relative: str) -> str { clean(relative) }
+
+/// Absolute paths stay; ~ and ~/ start at home; the rest starts at III_COMPOSE_DIR, else at cwd.
+pub fn resolve_path(configured: str, compose_dir: Option<str>, cwd: Option<str>, home: Option<str>) -> str {
+    if configured.starts_with("/") { return configured.clone() }
+    if configured == "~" || configured.starts_with("~/") {
+        if non_empty(home) is .Some(h) {
+            let rest = std.bytes.of_str(configured)
+            let at: u64 = 1
+            while at < rest.len() && rest[at] == '/' { at += 1 }
+            let tail: Vec<u8> = []
+            for i in at..rest.len() { tail.push(rest[i]) }
+            return join(h, tail.into_str() ?? "")
+        }
+    }
+    let relative = clean(configured)
+    let root: Option<str> = .None
+    if non_empty(compose_dir) is .Some(d) { root = .Some(d.clone()) } else if cwd is .Some(d) { root = .Some(d.clone()) }
+    match root {
+        .Some(r) => join(r, relative),
+        .None => relative,
+    }
+}
+
+priv fn non_empty(s: Option<str>) -> Option<str> {
+    match s {
+        .Some(t) => if t.len() == 0 { .None } else { .Some(t.clone()) },
+        .None => .None,
+    }
+}
+
+priv fn join(root: str, rest: str) -> str {
+    if rest.len() == 0 { return root.clone() }
+    if root.ends_with("/") { "$root$rest" } else { "$root/$rest" }
+}
+
+/// Drops "." parts, repeated slashes and a trailing slash.
+priv fn clean(path: str) -> str {
+    let out: str = ""
+    if path.starts_with("/") { out.push("/") }
+    for part in path.split("/") {
+        if part.len() == 0 || part == "." { continue }
+        if out.len() > 0 && !out.ends_with("/") { out.push("/") }
+        out.push(part)
+    }
+    out
+}
+
+priv fn bad(why: str) -> BadConfig { BadConfig { why: "invalid state configuration: $why" } }
+
+priv fn empty_object() -> std.json.ObjectBuilder {
+    std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+priv fn text_of(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { return x.as_str() }
+    .None
+}
+
+priv fn unsigned(v: std.json.Value, field: str) -> Option<u64> fails { BadConfig } {
+    if v.is_null() { return .None }
+    let .Some(n) = v.as_u64() else { fail bad("$field must be a non-negative integer") }
+    .Some(n)
+}
+
+priv fn adapter(v: std.json.Value) -> std.json.Value fails { BadConfig } {
+    let .Object { keys, values } = v else { fail bad("adapter must be an object") }
+    let out = empty_object()
+    let named = false
+    // The input is normalized, so its key order holds.
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let x: std.json.Value = values[i].clone()
+        match key {
+            "name" => {
+                if !x.is_str() { fail bad("adapter.name must be a string") }
+                named = true
+                out.push("name", x)
+            },
+            "config" => if !x.is_null() { out.push("config", x) },
+            _ => fail bad("unknown field 'adapter.$key'"),
+        }
+    }
+    if !named { fail bad("missing field 'adapter.name'") }
+    out.finish()
+}
+
+/// Reads a YAML node as serde_yaml reads it into a JSON value.
+priv fn from_yaml(doc: yaml.Doc, at: yaml.NodeId, depth: u64, mut left: u64) -> std.json.Value fails { BadConfig } {
+    if left == 0 || depth >= MAX_SEED_DEPTH { fail bad("the YAML is too large or too deep") }
+    left -= 1
+    let .Some(id) = doc.resolve(at) else { fail bad("unknown YAML alias") }
+    match doc.kind(id) {
+        .Seq => {
+            let items = std.buf.new<std.json.Value>()
+            let child = doc.first_child(id)
+            while child is .Some(c) {
+                items.push(from_yaml(doc, c, depth + 1, mut left)?)
+                child = doc.next_child(id, c)
+            }
+            std.json.Value.List { items: move items }
+        },
+        .Map => {
+            let out = empty_object()
+            let child = doc.first_child(id)
+            while child is .Some(k) {
+                let .Some(v) = doc.next_child(id, k) else { fail bad("a YAML key has no value") }
+                let .Some(key_id) = doc.resolve(k) else { fail bad("unknown YAML alias") }
+                let .Some(key) = doc.as_str(key_id) else { fail bad("a YAML key must be a scalar") }
+                out.push(key, from_yaml(doc, v, depth + 1, mut left)?)
+                child = doc.next_child(id, v)
+            }
+            out.finish()
+        },
+        _ => scalar(doc, id)?,
+    }
+}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> std.json.Value fails { BadConfig } {
+    if doc.is_null(id) { return std.json.Value.Null }
+    if doc.as_bool(id) is .Some(b) { return std.json.Value.Bool { value: b } }
+    let .Some(text) = doc.as_str(id) else { fail bad("the YAML is not UTF-8") }
+    // serde_yaml keeps digits with a leading zero, such as 007, as text.
+    if !leading_zero(text) {
+        if doc.as_u64(id) is .Some(n) { return std.json.Value.from_u64(n) }
+        if doc.as_i64(id) is .Some(n) { return std.json.Value.from_i64(n) }
+        // JSON has no infinity and no NaN: they read as null.
+        if doc.as_f64(id) is .Some(x) { return state_blood.canon.of_f64(x) ?? std.json.Value.Null }
+    }
+    std.json.Value.Str { value: move text }
+}
+
+priv fn leading_zero(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let at: u64 = if b.len() > 0 && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
+    if b.len() < at + 2 || b[at] != '0' { return false }
+    for i in at..b.len() {
+        if b[i] < '0' || b[i] > '9' { return false }
+    }
+    true
+}
