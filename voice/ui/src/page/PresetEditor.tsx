@@ -163,7 +163,7 @@ export function PresetEditor({
             />
           )}
         </Fact>
-        <Fact label="Voices" hint="Tried from the top." stack>
+        <Fact label="Voices" hint="Tried from the top. For Voice chat, use provider::model for each voice the worker may try." stack>
           <div className="voice-chain-editor">
             <datalist id={`${formId}-models`}>
               {modelSuggestions.map((option) => (
