@@ -1,7 +1,7 @@
 /** What the app calls things: a canvas, what is new on it, a round, a note. */
 
 import type { Block, PinState, Tone } from '@iii-dev/native-ui'
-import type { Agent, Canvas, News, Note, NoteState, OpenRound, Rect, Round } from './api'
+import type { Agent, Canvas, Drawing, News, Note, NoteState, OpenRound, Rect, Round } from './api'
 import { type Clock, whenText } from './time'
 
 const grouped = (n: number): string => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ',')
@@ -82,6 +82,12 @@ export function roundWithTitle(agent: Agent | null, { round, notes }: OpenRound)
   if (!agent) return `${count(notes.length, 'note')} sent`
   if (round.status === 'drawing') return `${agentName(agent)} is drawing`
   return notes.length === 1 ? `Your note is with ${agentName(agent)}` : `Your notes are with ${agentName(agent)}`
+}
+
+/** While its first screens are drawn: `Drawing, 1 of 4`. */
+export function bornLine({ boards }: Drawing): string {
+  if (!boards.length) return 'Planning its screens'
+  return `Drawing, ${grouped(boards.filter((b) => b.state === 'ready').length)} of ${grouped(boards.length)}`
 }
 
 /** A computer's screen takes the room of two phones. */

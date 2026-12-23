@@ -103,12 +103,12 @@ async function saveAll(head: Head): Promise<void> {
   }
 }
 
-/** What can be done with a whole canvas. `gone` runs once it is deleted. */
+/** What can be done with a whole canvas. `watch`: it can be seen drawn again. `gone` runs once it is deleted. */
 export async function canvasMenu(
   head: Head,
   boards: number,
   anchor: NodeRef | null,
-  { inside = false, gone = () => {} }: { inside?: boolean; gone?: () => void } = {},
+  { inside = false, watch, gone = () => {} }: { inside?: boolean; watch?: () => void; gone?: () => void } = {},
 ): Promise<void> {
   const items: [label: string, icon: string, act: () => unknown, destructive?: boolean][] = [
     ...(inside
@@ -116,6 +116,7 @@ export async function canvasMenu(
       : ([['Open', 'arrow-right', () => open(head.id)]] as const).map(
           (i) => [...i] as [string, string, () => unknown],
         )),
+    ...(watch ? [['Watch it again', 'rotate-ccw', watch] as [string, string, () => unknown]] : []),
     ['Rename', 'pencil', () => rename(head)],
     ['Move to a project', 'folder', () => move(head)],
     ['Tags', 'tag', () => retag(head)],

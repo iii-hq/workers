@@ -17,6 +17,7 @@ import {
   iii,
   type JsonObject,
   on,
+  onCleanup,
 } from '@iii-dev/native-ui'
 import { copy, open, type Spot, seen } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
@@ -35,6 +36,9 @@ export type Desk = ReturnType<typeof useDesk>
 /** A note about a whole screen has its pin at the screen's top end. */
 const CORNER = { x: 0.92, y: 0.04 }
 const WRITING = 'writing'
+/** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
+const STEP = 1_100
+const WATCH = 14_000
 
 export function useDesk(id: string, params: JsonObject) {
   const { drawing, error, gone, reload } = useDrawing(id)
@@ -84,6 +88,41 @@ export function useDesk(id: string, params: JsonObject) {
   const next = (): number => last() + 1
   const roundOf = (n: number | null): Round | undefined => drawing()?.rounds.find((r) => r.round === n)
 
+  // ── Being born ────────────────────────────────────────────────────────────
+
+  const firstRound = () => (drawing()?.rounds.length === 1 && !drawing()?.moreRounds ? drawing()?.rounds[0] : undefined)
+  /** Nothing of it is done yet: its screens come one by one, and there is only them to look at. */
+  const born = createMemo(() => !!drawing()?.drawing && firstRound()?.status === 'drawing')
+  const quiet = () => born() && !aiming() && !writing() && !drafts().length
+  /** Its screens in the order they were drawn. */
+  const inOrder = createMemo((): readonly string[] => {
+    const said = (firstRound()?.steps ?? []).map((s) => s.board).filter((of) => board(of))
+    return [...said, ...boards().flatMap((b) => (said.includes(b.id) ? [] : [b.id]))]
+  })
+  /** The first drawing seen again: two steps for each screen, its lines and then its picture. */
+  const [turn, setTurn] = createSignal<number | null>(null)
+  const canWatch = () => firstRound()?.status === 'done' && boards().length > 0 && past() === null
+  const watch = () => {
+    stopNoting()
+    setPlaying(null)
+    select(null)
+    all()
+    setTurn(0)
+  }
+  createEffect(() => {
+    const now = turn()
+    if (now === null) return
+    const steps = boards().length * 2
+    const timer = setTimeout(() => setTurn(now < steps ? now + 1 : null), Math.min(STEP, WATCH / steps))
+    onCleanup(() => clearTimeout(timer))
+  })
+  const again = (b: Board, now: number): Board => {
+    const at = now - inOrder().indexOf(b.id) * 2
+    if (at >= 2) return b
+    const { files: _, ...bare } = b
+    return { ...bare, state: at === 1 ? 'drawing' : 'planned', playable: false }
+  }
+
   // ── What the surface shows ────────────────────────────────────────────────
 
   const changed = createMemo(() => new Map((round.value()?.boards ?? []).map((c) => [c.board, c] as const)))
@@ -104,6 +143,8 @@ export function useDesk(id: string, params: JsonObject) {
       ]
     }
     const words = lit()
+    const now = turn()
+    if (now !== null) return boards().map((b) => again(onSurface(b), now))
     return boards().map((b) => {
       const shown = onSurface(b)
       if (words && !words.has(b.id)) return { ...shown, state: 'planned' as const }
@@ -124,7 +165,7 @@ export function useDesk(id: string, params: JsonObject) {
   )
   const current = (): Note | undefined => (stage() === 'done' ? notes()[at()] : undefined)
   const pins = createMemo((): CanvasPin[] => {
-    if (stage() === 'past' || held() || lit()) return []
+    if (stage() === 'past' || held() || lit() || turn() !== null) return []
     const now = writing()
     const all = stage() === 'draft' ? drafts() : [...notes(), ...drafts()]
     const on = all.flatMap((note): CanvasPin[] =>
@@ -160,8 +201,9 @@ export function useDesk(id: string, params: JsonObject) {
   })
   /** The agent at work, on the screen it draws. */
   const cursor = createMemo((): CanvasCursor | null => {
-    if (stage() !== 'sent' || !drawing()?.drawing) return null
-    const on = boards().find((b) => b.state === 'drawing')
+    const now = turn()
+    if (now === null && (stage() !== 'sent' || !drawing()?.drawing)) return null
+    const on = now === null ? boards().find((b) => b.state === 'drawing') : board(inOrder()[(now - 1) / 2] ?? null)
     return on ? { board: on.id, label: agentName(drawing()?.head.agent ?? null).slice(0, 40) } : null
   })
   const live = createMemo((): CanvasPlaying | null => {
@@ -203,6 +245,8 @@ export function useDesk(id: string, params: JsonObject) {
     }
     // What is new is gone to as soon as it is known.
     if (now.news || !now.boards.length) return
+    // Nothing to read yet: all of what is to come.
+    if (born()) return all()
     const said = boardsOf([...now.drafts, ...(now.drawing?.notes ?? []), ...(now.waiting?.notes ?? [])])
     setView(
       firstLook(
@@ -217,6 +261,15 @@ export function useDesk(id: string, params: JsonObject) {
     on(drawing, (now, was) => {
       if (now && !was) begin(now)
     }),
+  )
+  // More screens are planned while it is born: all of them are seen.
+  createEffect(
+    on(
+      () => (born() ? boards().length : 0),
+      (now, was) => {
+        if (was && now > was) all()
+      },
+    ),
   )
   // A round is done: to the screens it changed, unless the person is in the middle of something.
   createEffect(
@@ -409,6 +462,11 @@ export function useDesk(id: string, params: JsonObject) {
     sendAll,
     busy,
     looksGood,
+    born,
+    quiet,
+    canWatch,
+    watching: () => turn() !== null,
+    watch,
     playing,
     play,
     playWhole,

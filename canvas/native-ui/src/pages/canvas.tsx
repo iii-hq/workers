@@ -26,7 +26,7 @@ import {
 import { canvasMenu, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
 import type { Drawing } from '../model/api'
-import { agentLine, agentName, screens } from '../model/words'
+import { agentLine, agentName, bornLine, screens } from '../model/words'
 import { PhonePanel, SidePanel } from '../panel'
 import { RoundStrip } from '../strip'
 import { DeskSurface } from '../surface'
@@ -78,13 +78,18 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
   const { desk } = props
   const head = () => props.drawing.head
   const under = () => {
+    if (desk.born()) return bornLine(props.drawing)
     const n = desk.past() ?? desk.last()
     return isWide()
       ? [head().project, ...head().tags].filter(Boolean).join(' · ') || screens(desk.boards().length)
       : [head().project, screens(desk.boards().length), n ? `round ${n}` : ''].filter(Boolean).join(' · ')
   }
   const more = () =>
-    void canvasMenu(head(), desk.boards().length, null, { inside: true, gone: () => iii.nav.popToRoot() })
+    void canvasMenu(head(), desk.boards().length, null, {
+      inside: true,
+      watch: !isRoomy() && desk.canWatch() ? desk.watch : undefined,
+      gone: () => iii.nav.popToRoot(),
+    })
   const act = (what: string) => {
     if (what === 'note') void (desk.aiming() ? desk.stopNoting() : desk.startNote())
     else if (what === 'play' && desk.selected()) desk.play(desk.selected() as string)
@@ -123,6 +128,7 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
             </Text>
             <TextField
               testTag="find"
+              visible={!desk.born()}
               width={isRoomy() ? 280 : 132}
               value={desk.text()}
               placeholder={isRoomy() ? 'Find in the screens' : 'Find'}
@@ -132,6 +138,22 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
               clearable
               onChange={desk.setText}
               onSubmit={desk.findNext}
+            />
+            <Button
+              testTag="watch"
+              icon="rotate-ccw"
+              visible={isRoomy() && desk.canWatch()}
+              enabled={!desk.watching()}
+              onPress={desk.watch}
+            >
+              Watch it again
+            </Button>
+            <IconButton
+              testTag="agent"
+              icon="bot"
+              label={`${agentName(head().agent)}, ${agentLine(head().agent, true)}`}
+              visible={desk.quiet()}
+              onPress={() => void iii.nav.push('agent', { id: desk.id })}
             />
             <Button
               testTag="play"
@@ -266,12 +288,16 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
             />
           </Box>
         </Show>
-        <RoundStrip desk={desk} />
+        <Show when={!desk.quiet()}>
+          <RoundStrip desk={desk} />
+        </Show>
       </Column>
-      <Divider vertical />
-      <Column width={isRoomy() ? SIDE.roomy : SIDE.tight}>
-        <SidePanel desk={desk} agent={<AgentRow inset={6} canvas={props.drawing.head} line={hears()} />} />
-      </Column>
+      <Show when={!desk.quiet()}>
+        <Divider vertical />
+        <Column width={isRoomy() ? SIDE.roomy : SIDE.tight}>
+          <SidePanel desk={desk} agent={<AgentRow inset={6} canvas={props.drawing.head} line={hears()} />} />
+        </Column>
+      </Show>
     </Row>
   )
 }

@@ -249,10 +249,44 @@ const noted = (state: string, answered = 3): Note[] =>
     return i < answered && state !== 'draft' ? { ...rest, answer, state: 'done' } : { ...rest, state }
   })
 
-/** `draft`: two notes are written. `sent`: three are being drawn. `waiting`: nobody read them yet. `done`: they are answered, and not seen. */
-export type Stage = 'calm' | 'draft' | 'waiting' | 'sent' | 'done'
+/** `born`: the first round draws the second of four. `drawn`: it is done, and not seen. `draft`: two notes are written. `sent`: three are being drawn. `waiting`: nobody read them yet. `done`: they are answered, and not seen. */
+export type Stage = 'born' | 'drawn' | 'calm' | 'draft' | 'waiting' | 'sent' | 'done'
+
+/** The canvas on its first day. */
+function young(stage: 'born' | 'drawn'): Canvas {
+  const states = ['done', 'drawing', 'waiting', 'waiting']
+  const later: Partial<Board>[] = [{}, { img: null, state: 'drawing' }, { img: null }, { img: null }]
+  const first = asked(
+    1,
+    'First drawing',
+    'Draw the checkout in one page, from the cart to the thank you.',
+    NOW,
+    [],
+    FIRST,
+  )
+  return {
+    ...checkout('calm'),
+    created: NOW,
+    updated: NOW,
+    scene: stage === 'born' ? FIRST.map((b, i) => ({ ...b, ...later[i] })) : FIRST,
+    rounds: [
+      stage === 'born'
+        ? {
+            ...first,
+            status: 'drawing',
+            done_at: undefined,
+            after: null,
+            steps: FIRST.map((b, i) => ({ board: b.id, state: states[i] })),
+          }
+        : first,
+    ],
+    seen: 0,
+    agreed: [],
+  }
+}
 
 export function checkout(stage: Stage = 'draft'): Canvas {
+  if (stage === 'born' || stage === 'drawn') return young(stage)
   const rounds = [
     asked(
       1,

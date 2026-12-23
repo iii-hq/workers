@@ -42,25 +42,42 @@ const wayLine = (open: OpenRound): string => {
 const doneLine = (round: Round): string =>
   round.doneAt ? `${round.title}, ${momentText(clock(), round.doneAt, now()).replace('Today, ', 'done ')}` : round.title
 
-/** Pressed, the surface shows the screens as they were; let go, as they are. */
+/** Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing: that one is seen again. */
 function HoldButton(props: { desk: Desk; round: Round; weight?: number }) {
   const { desk } = props
-  /** Which round it was before the notes; the very first has nothing before it. */
+  /** Which round it was before the notes. */
   const word = () => {
     if (!desk.held()) return 'Hold to see it before'
     const before = desk.roundOf(props.round.round - 1)
     return before ? `As after ${before.title}` : 'As it was before'
   }
+  const side = () => (props.weight ? undefined : 'stretch')
   return (
-    <Button
-      testTag="hold"
-      weight={props.weight ?? 0}
-      alignSelf={props.weight ? undefined : 'stretch'}
-      enabled={desk.round.value() !== null}
-      onHold={(phase) => desk.hold(phase === 'start' || phase === 'back')}
+    <Show
+      when={!desk.canWatch()}
+      fallback={
+        <Button
+          testTag="watch-here"
+          icon="rotate-ccw"
+          weight={props.weight ?? 0}
+          alignSelf={side()}
+          enabled={!desk.watching()}
+          onPress={desk.watch}
+        >
+          Watch it again
+        </Button>
+      }
     >
-      {word()}
-    </Button>
+      <Button
+        testTag="hold"
+        weight={props.weight ?? 0}
+        alignSelf={side()}
+        enabled={desk.round.value() !== null}
+        onHold={(phase) => desk.hold(phase === 'start' || phase === 'back')}
+      >
+        {word()}
+      </Button>
+    </Show>
   )
 }
 
@@ -257,7 +274,7 @@ function DonePanel(props: { desk: Desk }) {
               testTag="compare"
               icon="columns-2"
               alignSelf="stretch"
-              visible={r().changes > 0}
+              visible={r().changes > 0 && !desk.canWatch()}
               onPress={() => desk.openRound(r().round, desk.current()?.board ?? undefined)}
             >
               Side by side
