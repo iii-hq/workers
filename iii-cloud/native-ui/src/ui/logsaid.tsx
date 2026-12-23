@@ -531,7 +531,7 @@ export function NothingSaid(props: { place: LogPlace }) {
 }
 
 /** Everything that is new, or that went wrong, for an agent. */
-export function HandAll(props: { place: LogPlace; weight?: number; short?: boolean }) {
+export function HandAll(props: { place: LogPlace; fill?: boolean; short?: boolean }) {
   const p = () => props.place
   const all = createMemo(() => worst(p().shown()))
   return (
@@ -548,7 +548,7 @@ export function HandAll(props: { place: LogPlace; weight?: number; short?: boole
         problem={() => problemFrom(p(), all())}
         gets={() => getsFrom(p(), all())}
         kind="primary"
-        weight={props.weight}
+        fill={props.fill}
       />
     </Show>
   )

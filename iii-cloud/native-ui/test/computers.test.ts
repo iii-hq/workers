@@ -169,7 +169,7 @@ describe('a new computer', () => {
     await host.press('size:large')
     expect(read(host, 'size-said')).toEqual(['8 GiB, and up to 4 CPUs.'])
     await host.slide('disk', 60)
-    await host.select('access', 1)
+    await host.press('access:1')
     expect(host.prop('make', 'text')).toBe('Make ana-box')
     await host.press('make')
     await host.tick(300)

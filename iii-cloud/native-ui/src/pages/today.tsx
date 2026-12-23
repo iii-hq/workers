@@ -6,7 +6,6 @@ import {
   Card,
   Column,
   createMemo,
-  createSignal,
   Divider,
   type Hue,
   iii,
@@ -30,6 +29,7 @@ import { activityAsk, groupsAsk, usageAsk, useCanWrite, useRead, useReads, type 
 import { LooseCards, WereLoose } from '../ui/agent'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
+import { useKept } from '../ui/kept'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
 import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
@@ -52,9 +52,9 @@ export function Today(props: {
   waiting: (projectId: string) => Crossing | null
 }) {
   const w = () => props.world
-  const [order, setOrder] = createSignal(0)
-  const [hours, setHours] = createSignal<number>(6)
-  const [at, setAt] = createSignal<number | null>(null)
+  const [order, setOrder] = useKept('today order', 0)
+  const [hours, setHours] = useKept<number>('today hours', 6)
+  const [at, setAt] = useKept<number | null>('today at', null)
   const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
   const head = createMemo(() => headline(needs(), w().projects(), w().state))
   const needOf = (e: Env) => needs().find((n) => n.env.id === e.id) ?? null
@@ -371,7 +371,7 @@ function Changes(props: { world: World; span: Accessor<{ from: number; to: numbe
       .sort((a, b) => b.at - a.at),
   )
   const people = createMemo(() => [...new Set(acts().map((a) => a.who))].slice(0, 8))
-  const [picked, setPicked] = createSignal<string | null>(null)
+  const [picked, setPicked] = useKept<string | null>('today picked', null)
   const shown = () => acts().find((a) => a.id === picked()) ?? acts()[0]
   const where = (a: Act) => props.world.env(a.environmentId)
   return (

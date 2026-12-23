@@ -4,26 +4,13 @@
  * leaves this screen's memory when it is sent, and is in no message.
  */
 
-import {
-  Button,
-  Column,
-  createMemo,
-  createSignal,
-  For,
-  Icon,
-  iii,
-  type JSX,
-  onCleanup,
-  Row,
-  Show,
-  Text,
-  TextField,
-} from '@iii-dev/native-ui'
+import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text, TextField } from '@iii-dev/native-ui'
 import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
 import { FN, planAsk, useRead, type World } from '../store'
+import { useKept } from './kept'
 import { HoldButton, Small } from './parts'
 import { openDeploy } from './version'
 
@@ -36,8 +23,7 @@ export function Value(props: {
   /** What else can be done, beside the button. */
   beside?: JSX.Element
 }) {
-  const [typed, setTyped] = createSignal('')
-  onCleanup(() => setTyped(''))
+  const [typed, setTyped] = useKept(`value ${props.deployment.id} ${props.name}`, '')
   const sending = () => isBusy(giveKey(props.deployment, props.name))
   const give = () => {
     const value = typed()

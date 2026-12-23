@@ -110,7 +110,7 @@ describe('the sentences', () => {
     const of = inside()
     await open({ of })
     await choose('access')
-    await host.select('pick', 1)
+    await host.press('pick:1')
     await host.press('save')
     await host.tick(400)
     expect(sent()[0][2]).toEqual({ settings: { web: { serve: 'container', port: 3000, access: 'team' } } })

@@ -47,7 +47,6 @@ function WindowPick(props: { place: LogPlace }) {
       <Segmented
         testTag="hours"
         compact
-        width={128}
         options={HOURS.map((h) => `${h} h`)}
         selected={HOURS.indexOf((w() as { hours: 3 | 24 }).hours)}
         onSelect={(i: number) => props.place.setWindow({ hours: HOURS[i] ?? 3 })}
@@ -98,7 +97,6 @@ export function Head(props: {
         <Segmented
           testTag="view"
           compact
-          width={104 * props.views.length}
           options={props.views.map((v) => v.name)}
           selected={props.views.findIndex((v) => v.id === p().view())}
           onSelect={(i: number) => props.onView(props.views[i]?.id ?? 'lines')}

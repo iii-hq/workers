@@ -49,7 +49,7 @@ import {
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
-import { Each, Heading, huesOf, low, room, Silence, Small } from '../ui/parts'
+import { Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
@@ -209,12 +209,14 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
     </Each>
   )
   const Actions = (at: { e: Event; env: Env; tall?: boolean }) => (
-    <Row gap={8}>
-      <Button testTag="closer" kind="outline" weight={1} onPress={() => openEnv(at.env, at.e.at)}>
-        Look closer
-      </Button>
-      <BackButton env={at.env} deployments={known(at.env.id).deployments} weight={1} />
-    </Row>
+    <Deeds>
+      <Deed>
+        <Button testTag="closer" kind="outline" weight={share()} onPress={() => openEnv(at.env, at.e.at)}>
+          Look closer
+        </Button>
+      </Deed>
+      <BackButton env={at.env} deployments={known(at.env.id).deployments} fill />
+    </Deeds>
   )
   const trouble = createMemo(() => {
     const e = head().trouble

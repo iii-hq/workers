@@ -29,7 +29,7 @@ import { LineView, lineOf } from '../ui/logline'
 import { KEYS, Moves, SIDE, type Stream, StreamColumn, useStream } from '../ui/loglines'
 import { keepTold, type LogPlace, toldBefore, useLogPlace, type View, worst } from '../ui/logplace'
 import { Asleep, HandAll, SaidColumn, SaidDesk, SentenceSteps, SentenceView } from '../ui/logsaid'
-import { low, room } from '../ui/parts'
+import { Deed, Deeds, low, room, share } from '../ui/parts'
 
 export function LogsPage(props: { params: JsonObject }) {
   const [id, setId] = createSignal(String(props.params.id ?? ''))
@@ -164,27 +164,32 @@ function Log(props: {
       }
     />
   )
+  const given = () => p.world.canHand() && worst(p.shown()).length > 0
   /** What a person does about what it says; on a phone the words are looked for among the lines. */
   const SaidFoot = () => (
-    <Row gap={8} align="center" padding={inside() ? 0 : phone() ? [12, 16] : [8, 16]} testTag="said-foot">
+    <Deeds padding={inside() ? 0 : phone() ? [12, 16] : [8, 16]} testTag="said-foot">
       <Show when={!phone() || p.typing()}>
-        <SearchField place={p} />
+        <Deed line>
+          <SearchField place={p} />
+        </Deed>
       </Show>
       <Show when={phone()}>
-        <Button
-          testTag="every-line"
-          kind="outline"
-          icon="chevrons-up-down"
-          weight={p.world.canHand() && worst(p.shown()).length ? undefined : 1}
-          onPress={() => go('lines')}
-        >
-          Every line
-        </Button>
+        <Deed own={given()}>
+          <Button
+            testTag="every-line"
+            kind="outline"
+            icon="chevrons-up-down"
+            weight={given() ? undefined : share()}
+            onPress={() => go('lines')}
+          >
+            Every line
+          </Button>
+        </Deed>
       </Show>
       <Show when={p.world.canHand()}>
-        <HandAll place={p} weight={phone() ? 1 : undefined} short={phone()} />
+        <HandAll place={p} fill={phone()} short={phone()} />
       </Show>
-    </Row>
+    </Deeds>
   )
   /** What it says in short. */
   const Said = () => (

@@ -42,11 +42,6 @@ const TABS = [
   { id: 'settings', name: 'Settings', page: 'settings' },
 ] as const
 export type Tab = (typeof TABS)[number]['id']
-const WIDE = 92
-/** Where every one of them has to stand beside the project's name. */
-const NARROW = 78
-/** As many as stand side by side on a phone; past them they scroll. */
-const SIDE_BY_SIDE = 4
 
 export function EnvFrame(props: {
   world: World
@@ -82,15 +77,9 @@ export function EnvFrame(props: {
   }
   /** The bar has room for the tabs: a phone on its side too, where nothing else stands still. */
   const wide = () => iii.env.windowClass === 'wide'
-  const Tabs = (tabs: { width?: number }) => (
-    <Segmented
-      testTag="tabs"
-      compact={wide()}
-      width={tabs.width}
-      options={TABS.map((t) => t.name)}
-      selected={at()}
-      onSelect={pick}
-    />
+  /** As wide as its longest word needs, in the text its person reads: a fixed width cuts "Machines" to another word. */
+  const Tabs = () => (
+    <Segmented testTag="tabs" compact={wide()} options={TABS.map((t) => t.name)} selected={at()} onSelect={pick} />
   )
   return (
     <Page
@@ -101,7 +90,7 @@ export function EnvFrame(props: {
       actions={
         <>
           <Show when={at() >= 0 && wide() && env()}>
-            <Tabs width={(room() === 'desk' || TABS.length <= SIDE_BY_SIDE ? WIDE : NARROW) * TABS.length} />
+            <Tabs />
           </Show>
           {props.actions}
           <Show when={at() < 0 && !props.alone && env()}>
@@ -128,22 +117,13 @@ export function EnvFrame(props: {
         <Column>
           <Silence world={props.world} />
           <Show when={at() >= 0 && !wide() && env()}>
-            <Show
-              when={TABS.length > SIDE_BY_SIDE}
-              fallback={
-                <Column padding={[4, 16, 8, 16]}>
-                  <Tabs width={-1} />
-                </Column>
-              }
-            >
-              {/* It rests at one end or the other, and opens at the one where the tab chosen is in sight. */}
-              <Scroll testTag="tabs-scroll" axis="horizontal" snap="start" at={2 * at() >= TABS.length ? 1 : 0}>
-                <Row padding={[4, 16, 8, 16]}>
-                  <Tabs width={WIDE * TABS.length} />
-                </Row>
-                <Spacer size={0} />
-              </Scroll>
-            </Show>
+            {/* It rests at one end or the other, and opens at the one where the tab chosen is in sight. */}
+            <Scroll testTag="tabs-scroll" axis="horizontal" snap="start" at={2 * at() >= TABS.length ? 1 : 0}>
+              <Row padding={[4, 16, 8, 16]}>
+                <Tabs />
+              </Row>
+              <Spacer size={0} />
+            </Scroll>
           </Show>
           {props.top}
         </Column>

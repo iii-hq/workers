@@ -4,19 +4,7 @@
  * goes is production most of the time, so each of them is held there.
  */
 
-import {
-  Button,
-  Column,
-  createMemo,
-  createSignal,
-  iii,
-  type JSX,
-  onCleanup,
-  Row,
-  Show,
-  Text,
-  TextField,
-} from '@iii-dev/native-ui'
+import { Button, Column, createMemo, iii, type JSX, Row, Show, Text, TextField } from '@iii-dev/native-ui'
 import { isBusy } from '../actions'
 import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
 import type { Env } from '../model/api'
@@ -24,6 +12,7 @@ import type { Values } from '../model/values'
 import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
 import { HoldOr } from './give'
+import { useKept } from './kept'
 
 export function Lack(props: {
   name: string
@@ -38,9 +27,8 @@ export function Lack(props: {
   /** What stands before its name. */
   children?: JSX.Element
 }) {
-  const [typing, setTyping] = createSignal(false)
-  const [typed, setTyped] = createSignal('')
-  onCleanup(() => setTyped(''))
+  const [typing, setTyping] = useKept(`typing ${props.to.id} ${props.name}`, false)
+  const [typed, setTyped] = useKept(`typed ${props.to.id} ${props.name}`, '')
   const readable = () => props.world.can(FN.values)
   const there = useRead<Values>(() => (readable() ? valuesAsk(props.to) : null))
   const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))

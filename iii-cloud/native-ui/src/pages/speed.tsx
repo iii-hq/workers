@@ -16,7 +16,6 @@ import {
   Meter,
   Row,
   Scroll,
-  Segmented,
   Show,
   Spacer,
   Spinner,
@@ -31,7 +30,7 @@ import { DAY, many, why } from '../model/words'
 import { trafficAsk, useRead, useWorld, type World, weekAsk } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { DayAxis, DayMarks, RequestsChart, usePlaceOf } from '../ui/moment'
-import { Footed, Heading, How, room, Small } from '../ui/parts'
+import { Choice, Footed, Heading, How, room, Small } from '../ui/parts'
 
 export function SpeedPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -162,9 +161,10 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
           </>
         )}
       </Show>
-      <Segmented
+      <Choice
         testTag="than"
         compact
+        light
         options={[before() ? `Against #${before()?.number}` : 'The version before', 'Against the day before']}
         selected={than() === 'version' ? 0 : 1}
         onSelect={(i) => setThan(i ? 'day' : 'version')}

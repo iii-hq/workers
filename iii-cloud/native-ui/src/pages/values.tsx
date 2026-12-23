@@ -400,7 +400,6 @@ function Beside(props: {
           <Segmented
             testTag="scope"
             compact
-            width={scopes().length > 2 ? 330 : 240}
             options={scopes().map((s) =>
               s === 'project' ? env().project : s === 'every' ? 'Every project' : 'All production',
             )}

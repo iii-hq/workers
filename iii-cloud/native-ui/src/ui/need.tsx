@@ -29,7 +29,7 @@ import { useCanWrite, type World } from '../store'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
-import { EnvTag, HoldButton, Small } from './parts'
+import { Deed, EnvTag, HoldButton, Small, share } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
 import { openDeploy } from './version'
@@ -57,25 +57,35 @@ export function BackButton(props: {
   env: Env
   deployments: readonly Deployment[] | null | undefined
   small?: boolean
-  weight?: number
+  /** One of the `Deeds`: takes its share of their line. */
+  fill?: boolean
 }) {
   const can = useCanWrite()
   const back = createMemo(() => (can() ? wayBack(props.deployments ?? []) : null))
   return (
     <Show when={back()}>
-      {(b) => (
-        <HoldButton
-          testTag={`back:${props.env.id}`}
-          production={props.env.production}
-          icon="undo-2"
-          small={props.small}
-          weight={props.weight}
-          loading={isBusy(backKey(props.env))}
-          onHeld={() => void goBack(props.env, b())}
-        >
-          {`Back to #${b().target.number}`}
-        </HoldButton>
-      )}
+      {(b) => {
+        const Back = () => (
+          <HoldButton
+            testTag={`back:${props.env.id}`}
+            production={props.env.production}
+            icon="undo-2"
+            small={props.small}
+            weight={props.fill ? share() : undefined}
+            loading={isBusy(backKey(props.env))}
+            onHeld={() => void goBack(props.env, b())}
+          >
+            {`Back to #${b().target.number}`}
+          </HoldButton>
+        )
+        return props.fill ? (
+          <Deed>
+            <Back />
+          </Deed>
+        ) : (
+          <Back />
+        )
+      }}
     </Show>
   )
 }
@@ -233,7 +243,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
 }
 
 const DONE = (d: Deployment): number => d.stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length
-const share = (d: Deployment): number => DONE(d) / Math.max(1, d.stages.length)
+const farOf = (d: Deployment): number => DONE(d) / Math.max(1, d.stages.length)
 
 /** A version on its way: how far it came, and for how long. */
 export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue }) {
@@ -241,7 +251,7 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
   return (
     <Card testTag={`going:${d().id}`} gap={10} onPress={() => openDeploy(props.env, d().id)}>
       <Row gap={12} align="center">
-        <Release state="coming" done={share(d())} size="large" />
+        <Release state="coming" done={farOf(d())} size="large" />
         <Column weight={1} gap={2}>
           <Text role="strong" maxLines={2}>
             {`#${d().number} is going live on ${props.env.project}${props.env.production ? '' : ` ${props.env.name}`}`}

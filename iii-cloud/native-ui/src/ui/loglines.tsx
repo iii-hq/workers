@@ -344,7 +344,7 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
   })
   return (
     <Column gap={2}>
-      <Box width={-1} height={TALL + 38}>
+      <Box width={-1}>
         <For each={live()}>
           {(d) => (
             <AtMoment at={d.finishedAt} span={s().bars().span}>

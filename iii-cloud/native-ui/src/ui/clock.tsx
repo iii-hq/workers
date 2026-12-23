@@ -201,7 +201,8 @@ export function Marks(props: {
   small?: boolean
 }) {
   return (
-    <Box width={-1} height={props.small ? 32 : 46} testTag="marks">
+    // As tall as what is in it: the number and the "i" are text, and grow with their person's.
+    <Box width={-1} testTag="marks">
       <For each={props.versions}>
         {(d) => (
           <AtMoment at={d.finishedAt ?? props.span.to} span={props.span}>

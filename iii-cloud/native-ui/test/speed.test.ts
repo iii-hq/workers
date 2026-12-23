@@ -83,7 +83,7 @@ describe('the page', () => {
     await open()
     const weeks = () => paths(host).length
     const before = weeks()
-    await host.select('than', 1)
+    await host.press('than:1')
     await host.tick(300)
     expect(weeks()).toBe(before + 1)
     expect(read(host, 'against')).toEqual(['Nothing was timed then'])

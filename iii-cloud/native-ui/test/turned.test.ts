@@ -1,9 +1,10 @@
 /** A phone on its side, and every other size a page is turned into while somebody uses it. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, DESK, FOLD, PHONE, TURNED, tagged, turned, worker } from './fake'
+import { giveBegin } from './begin'
+import { app, DESK, FOLD, PHONE, read, TURNED, tagged, turned, worker } from './fake'
 import { giveInside, inside } from './inside'
-import { world } from './world'
+import { type Json, status, world } from './world'
 
 let host: TestHost
 afterEach(() => host.dispose())
@@ -46,6 +47,91 @@ describe('what a person began', () => {
     expect(host.prop('word-page', 'title')).toBe('The branch it follows')
     await host.emit('settings-panes', 'dismiss')
     expect(there('editor:branch')).toBe(false)
+  })
+})
+
+describe('what a person chose', () => {
+  it('is the same moment and the same hours in every room', async () => {
+    await open('env', {}, DESK)
+    await host.select('hours', 1)
+    await host.tick(200)
+    const [hours] = host.prop('hours', 'options') as string[]
+    expect(hours).toBe('3 h')
+    const chosen = () => (host.prop('hours', 'options') as string[])[Number(host.prop('hours', 'selected'))]
+    expect(chosen()).toBe('6 h')
+    await turned(host, chosen)
+    // Six hours are no choice of a phone's: they are one there while they are chosen.
+    await host.env(PHONE)
+    expect(host.prop('hours', 'options')).toEqual(['3 h', '6 h', '24 h'])
+    await host.select('hours', 2)
+    expect(host.prop('hours', 'options')).toEqual(['3 h', '24 h'])
+  })
+  it('is the sheet a page was turned under, with what it had begun', async () => {
+    host = await app(worker(world(), { without: new Set(['iii-cloud::clone']) }), { env: PHONE })
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(400)
+    await host.press('hand')
+    await turned(host, () => there('hand-sheet'))
+  })
+  it('is a value typed in a card of Home, and is nowhere once it is sent', async () => {
+    const VALUE = 'made-up-77'
+    host = await app(worker(world()), { env: PHONE })
+    await host.mount('root')
+    await host.tick(200)
+    const field = 'value:CHAT_WEBHOOK_SECRET'
+    await host.type(field, VALUE)
+    for (const room of [TURNED, FOLD, DESK, PHONE]) {
+      await host.env(room)
+      await host.tick(200)
+    }
+    expect(host.prop(field, 'value')).toBe(VALUE)
+    await host.press('give:CHAT_WEBHOOK_SECRET')
+    await host.tick(200)
+    expect(JSON.stringify(host.tree())).not.toContain(VALUE)
+  })
+  it('is a new project as it was put together', async () => {
+    host = await app(giveBegin(worker(world())), { env: PHONE })
+    await host.mount('new')
+    await host.tick(300)
+    await host.select('sentence', 'env')
+    await host.press('name:other')
+    await host.type('name', 'preview-7')
+    await turned(host, () => [host.prop('name', 'value'), there('env-name')])
+  })
+  it('is the code of a sign-in that was copied, with the wait for it', async () => {
+    const device = {
+      user_code: 'ABCD-1234',
+      verification_uri: 'https://cloud.example/device',
+      expires_at: '2026-12-18T18:27:00Z',
+    }
+    const waits = status({ connection: { ...(status().connection as Json), status: 'waiting', teams: [], device } })
+    host = await app(worker(world(), { status: waits }), { env: PHONE })
+    await host.mount('root')
+    await host.tick(200)
+    await host.press('open-browser')
+    await host.tick(50)
+    expect(read(host, 'code')[0]).toBe('Waiting for you there')
+    await turned(host, () => [read(host, 'code')[0], read(host, 'user-code').join('')])
+  })
+})
+
+describe('what a person can do', () => {
+  const words = () => read(host, 'steps')
+  it('keeps all its words on an upright phone, whatever the size of its text', async () => {
+    await open('env', {}, PHONE)
+    // As wide as its words, and the next line where there is no room: a share of the line would cut them.
+    expect(words()).toContain('Back to #56')
+    expect(host.prop('back:cour-prod', 'weight')).toBeUndefined()
+    await host.env(TURNED)
+    expect(host.prop('back:cour-prod', 'weight')).toBe(1)
+  })
+  it('chooses among rows where a phone has no room for long words side by side', async () => {
+    await open('settings', { id: 'shop-prod' }, PHONE)
+    await host.emit('sentence:0', 'select', ['trigger'])
+    const rows = tagged(host, 'pick:').length
+    expect(rows).toBeGreaterThan(1)
+    await host.env(DESK)
+    expect(host.prop('pick', 'options')).toHaveLength(rows)
   })
 })
 

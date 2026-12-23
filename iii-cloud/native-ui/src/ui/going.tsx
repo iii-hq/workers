@@ -26,7 +26,7 @@ import { and, doing, titleOf } from '../model/words'
 import { groupsAsk, now, useCanWrite, useRead } from '../store'
 import { along } from './along'
 import { Boxes } from './ink'
-import { HoldButton, room, Small } from './parts'
+import { Deed, HoldButton, room, Small, share } from './parts'
 import type { History } from './version'
 
 const BLOCK = { w: 36, h: 40 }
@@ -281,26 +281,28 @@ export function CancelButton(props: { env: Env; d: Deployment; small?: boolean }
   const can = useCanWrite()
   return (
     <Show when={can()}>
-      <Show
-        when={canCancel(props.d)}
-        fallback={
-          <Small align="center" weight={1} maxLines={2} testTag="too-late">
-            Its address is moving over: it can’t be stopped any more
-          </Small>
-        }
-      >
-        <HoldButton
-          testTag={`cancel:${props.d.id}`}
-          production={props.env.production}
-          kind="outline"
-          weight={1}
-          small={props.small}
-          loading={isBusy(cancelKey(props.d))}
-          onHeld={() => void cancel(props.env, props.d)}
+      <Deed>
+        <Show
+          when={canCancel(props.d)}
+          fallback={
+            <Small align="center" weight={share()} maxLines={2} testTag="too-late">
+              Its address is moving over: it can’t be stopped any more
+            </Small>
+          }
         >
-          Hold to cancel
-        </HoldButton>
-      </Show>
+          <HoldButton
+            testTag={`cancel:${props.d.id}`}
+            production={props.env.production}
+            kind="outline"
+            weight={share()}
+            small={props.small}
+            loading={isBusy(cancelKey(props.d))}
+            onHeld={() => void cancel(props.env, props.d)}
+          >
+            Hold to cancel
+          </HoldButton>
+        </Show>
+      </Deed>
     </Show>
   )
 }

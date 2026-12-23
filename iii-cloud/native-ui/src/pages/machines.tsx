@@ -13,7 +13,6 @@ import {
   type JsonObject,
   Row,
   Scroll,
-  Segmented,
   Show,
   Spinner,
   untrack,
@@ -27,7 +26,7 @@ import { EnvFrame } from '../ui/envframe'
 import { Bare, Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
-import { EnvTag, low, room, Small } from '../ui/parts'
+import { Choice, Deed, Deeds, EnvTag, low, room, Small, share } from '../ui/parts'
 import { RoomView, talkAsk, WorkerView } from '../ui/room'
 
 const HOURS = 6
@@ -170,23 +169,25 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
     <Show
       when={worker()}
       fallback={
-        <Row gap={8} padding={low() ? 0 : [10, 16]} testTag="foot" visible={running()}>
+        <Deeds padding={low() ? 0 : [10, 16]} testTag="foot" visible={running()}>
           <Show when={house.first()}>
             {(m) => (
-              <Button
-                testTag="sizes"
-                kind="outline"
-                weight={1}
-                onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
-              >
-                {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
-              </Button>
+              <Deed>
+                <Button
+                  testTag="sizes"
+                  kind="outline"
+                  weight={share()}
+                  onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
+                >
+                  {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
+                </Button>
+              </Deed>
             )}
           </Show>
           <Show when={place.state() === 'failing'}>
-            <BackButton env={props.env()} deployments={place.deployments().value} weight={1} />
+            <BackButton env={props.env()} deployments={place.deployments().value} fill />
           </Show>
-        </Row>
+        </Deeds>
       }
     >
       <Column padding={low() ? 0 : [12, 16]}>
@@ -258,9 +259,10 @@ function One(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; grou
           <EnvTag env={props.env()} />
         </Row>
         <Show when={titles().length > 1}>
-          <Segmented
+          <Choice
             testTag="groups"
             compact
+            light
             options={titles()}
             selected={house.groups().findIndex((g) => g.name === m()?.name)}
             onSelect={(i) => setGroup(house.groups()[i]?.name ?? '')}

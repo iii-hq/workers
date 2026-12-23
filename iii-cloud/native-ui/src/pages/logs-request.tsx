@@ -28,7 +28,7 @@ import { Gate } from '../ui/gate'
 import { HandButton } from '../ui/hand'
 import { huesIn } from '../ui/logplace'
 import { Near, Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
-import { How, huesOf, room, Silence } from '../ui/parts'
+import { Deed, Deeds, How, huesOf, room, Silence, share } from '../ui/parts'
 
 export function RequestPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -47,8 +47,8 @@ export function RequestPage(props: { params: JsonObject }) {
   const hueOf = (who: string): Hue => huesIn(groups().value ?? [])(who)
   const r = () => traced().value?.request
   const first = () => r()?.steps[0].line.at ?? at
-  /** A phone's two buttons share its width; elsewhere they are as wide as their words. */
-  const share = () => (room() === 'phone' ? 1 : undefined)
+  /** Away from a phone the two are as wide as their words. */
+  const phone = () => room() === 'phone'
   const wide = () => room() === 'desk'
   const Story = () => (
     <Scroll weight={1} padding={wide() ? [20, 24] : 16} gap={12}>
@@ -122,17 +122,19 @@ export function RequestPage(props: { params: JsonObject }) {
             </Row>
           </Show>
           <Divider />
-          <Row gap={8} padding={[12, 16]}>
-            <Button
-              testTag="around-it"
-              kind="outline"
-              weight={share()}
-              onPress={() =>
-                void iii.nav.push('logs', { id, from: first() - 2 * SECOND, to: first() + 5 * MINUTE, view: 'lines' })
-              }
-            >
-              Around it
-            </Button>
+          <Deeds padding={[12, 16]}>
+            <Deed own={!phone()}>
+              <Button
+                testTag="around-it"
+                kind="outline"
+                weight={phone() ? share() : undefined}
+                onPress={() =>
+                  void iii.nav.push('logs', { id, from: first() - 2 * SECOND, to: first() + 5 * MINUTE, view: 'lines' })
+                }
+              >
+                Around it
+              </Button>
+            </Deed>
             <Show when={r() && env()}>
               {(e: Accessor<Env>) => (
                 <HandButton
@@ -151,11 +153,11 @@ export function RequestPage(props: { params: JsonObject }) {
                   }}
                   gets={() => ['its lines', 'how long each step took']}
                   kind="primary"
-                  weight={share()}
+                  fill={phone()}
                 />
               )}
             </Show>
-          </Row>
+          </Deeds>
         </Column>
       </Gate>
     </Page>

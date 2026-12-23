@@ -17,7 +17,6 @@ import {
   Page,
   Row,
   Scroll,
-  Segmented,
   Show,
   Slider,
   Spinner,
@@ -52,7 +51,7 @@ import { DAY, MINUTE, OWNER_ASKED, SECOND, why } from '../model/words'
 import { type Ask, again, cloud, now, sure, useCanWrite, useRead, useWorld } from '../store'
 import { roomOf, Tower } from '../ui/computer'
 import { Gate } from '../ui/gate'
-import { Each, Heading, HoldButton, room, Silence, Small } from '../ui/parts'
+import { Choice, Each, Heading, HoldButton, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
 
 const computersAsk = (t: Team): Ask<Computers> => ({
@@ -461,7 +460,7 @@ function Making(props: { team: Team; onDone: () => void }) {
                 </Column>
                 <Column gap={10}>
                   <Heading title="WHO GOES IN" />
-                  <Segmented
+                  <Choice
                     testTag="access"
                     options={['Only me', 'The whole team']}
                     selected={shared() ? 1 : 0}

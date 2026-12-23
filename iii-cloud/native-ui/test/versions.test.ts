@@ -140,7 +140,7 @@ describe('its values', () => {
 describe('by environment', () => {
   it('puts every project’s production together', async () => {
     await open()
-    await host.select('by', 1)
+    await host.press('by:1')
     expect(tagged(host, 'name:')).toEqual(['production', 'staging', 'dev'])
     const production = read(host, 'name:production')
     expect(production).toEqual(expect.arrayContaining(['shop', 'Split the address form', '#214', '#212']))

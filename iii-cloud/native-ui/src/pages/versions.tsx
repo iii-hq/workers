@@ -15,7 +15,6 @@ import {
   Page,
   Row,
   Scroll,
-  Segmented,
   Show,
   Spinner,
   StatusDot,
@@ -30,8 +29,9 @@ import { aheadOf, inOrder, isGoing, type Place, placeOf, type Ready, skipped } f
 import { and, many, titleOf, why } from '../model/words'
 import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
 import { Gate } from '../ui/gate'
+import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
-import { Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
+import { Choice, Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -76,7 +76,7 @@ export function VersionsPage(props: { params: JsonObject }) {
 }
 
 export function Versions(props: { world: World; only?: string | null }) {
-  const [by, setBy] = createSignal(0)
+  const [by, setBy] = useKept('versions by', 0)
   const hue = createMemo(() => huesOf(props.world.projects()))
   const projects = createMemo(() => {
     const only = props.world.projects().filter((p) => p.id === props.only)
@@ -104,9 +104,10 @@ export function Versions(props: { world: World; only?: string | null }) {
       <Column gap={24} padding={room() === 'phone' ? [12, 16, 32, 16] : [24, 28, 32, 28]}>
         <Show when={!props.only}>
           <Row>
-            <Segmented
+            <Choice
               testTag="by"
               compact
+              light
               options={['By project', 'By environment']}
               selected={by()}
               onSelect={(i: number) => setBy(i)}

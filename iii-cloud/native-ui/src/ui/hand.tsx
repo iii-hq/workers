@@ -6,7 +6,8 @@ import { DEPLOYS, isOpen, type Reach } from '../model/agents'
 import type { Env } from '../model/api'
 import { and } from '../model/words'
 import type { World } from '../store'
-import { HoldButton, Small } from './parts'
+import { useKept } from './kept'
+import { HoldButton, Small, share } from './parts'
 
 export const openAgent = (id: string): void => void iii.nav.push('agent', { id })
 
@@ -182,14 +183,17 @@ export function HandButton(props: {
   kind?: 'outline' | 'primary'
   small?: boolean
   weight?: number
+  /** One of the `Deeds`: takes its share of their line. */
+  fill?: boolean
   /** What is handed over, where a page has more than one thing to hand. */
   label?: string
   testTag?: string
 }) {
-  const [open, setOpen] = createSignal(false)
-  const [going, setGoing] = createSignal<Reach | null>(null)
-  const [came, setCame] = createSignal<Passed | null>(null)
-  const [refused, setRefused] = createSignal<NotPassed | null>(null)
+  const name = `${props.testTag ?? 'hand'} ${props.env.id}`
+  const [open, setOpen] = useKept(`${name} open`, false)
+  const [going, setGoing] = useKept<Reach | null>(`${name} going`, null)
+  const [came, setCame] = useKept<Passed | null>(`${name} came`, null)
+  const [refused, setRefused] = useKept<NotPassed | null>(`${name} refused`, null)
   const busy = () => isBusy(handKey(props.env))
   const failed = () => props.problem().failed === true
   /** One at work there already: a question goes to it, a fix takes its place. */
@@ -229,12 +233,12 @@ export function HandButton(props: {
   return (
     <Show when={props.world.canHand()}>
       {/* The sheet takes no place beside the button, and no gap. */}
-      <Row weight={props.weight}>
+      <Row weight={props.fill ? share() : props.weight}>
         <Button
           testTag={props.testTag ?? 'hand'}
           kind={props.kind ?? 'outline'}
           small={props.small}
-          weight={props.weight}
+          weight={props.fill ? share() : props.weight}
           loading={busy() && !open()}
           onPress={() => setOpen(true)}
         >

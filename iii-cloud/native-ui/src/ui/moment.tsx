@@ -77,7 +77,7 @@ import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, How, room, Small, StateMark, TONE } from './parts'
+import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -695,18 +695,20 @@ export function Steps(props: { place: Place; small?: boolean }) {
         : null
   return (
     <Column gap={6} testTag="steps">
-      <Row gap={8} align="center">
+      <Deeds>
         <Show when={news(env())}>
           {(d) => (
-            <Button
-              testTag="see-version"
-              kind="outline"
-              small={props.small}
-              weight={1}
-              onPress={() => openDeploy(env(), d().id)}
-            >
-              {d().status === 'failed' ? `See why #${d().number} failed` : `See #${d().number} go live`}
-            </Button>
+            <Deed>
+              <Button
+                testTag="see-version"
+                kind="outline"
+                small={props.small}
+                weight={share()}
+                onPress={() => openDeploy(env(), d().id)}
+              >
+                {d().status === 'failed' ? `See why #${d().number} failed` : `See #${d().number} go live`}
+              </Button>
+            </Deed>
           )}
         </Show>
         <Show when={env().current}>
@@ -716,41 +718,43 @@ export function Steps(props: { place: Place; small?: boolean }) {
             problem={() => problemOf(p())}
             gets={() => getsOf(p())}
             small={props.small}
-            weight={1}
+            fill
           />
         </Show>
         <Show when={env().status === 'active'}>
-          <BackButton env={env()} deployments={p().deployments().value} small={props.small} weight={1} />
+          <BackButton env={env()} deployments={p().deployments().value} small={props.small} fill />
         </Show>
         <Show when={canStart()}>
-          <Show
-            when={env().production}
-            fallback={
-              <Button
+          <Deed>
+            <Show
+              when={env().production}
+              fallback={
+                <Button
+                  testTag="start"
+                  kind="primary"
+                  weight={share()}
+                  small={props.small}
+                  loading={isBusy(startKey(env()))}
+                  onPress={() => void start(env())}
+                >
+                  Start it
+                </Button>
+              }
+            >
+              <HoldButton
+                production
                 testTag="start"
-                kind="primary"
-                weight={1}
+                weight={share()}
                 small={props.small}
                 loading={isBusy(startKey(env()))}
-                onPress={() => void start(env())}
+                onHeld={() => void start(env())}
               >
                 Start it
-              </Button>
-            }
-          >
-            <HoldButton
-              production
-              testTag="start"
-              weight={1}
-              small={props.small}
-              loading={isBusy(startKey(env()))}
-              onHeld={() => void start(env())}
-            >
-              Start it
-            </HoldButton>
-          </Show>
+              </HoldButton>
+            </Show>
+          </Deed>
         </Show>
-      </Row>
+      </Deeds>
       <Show when={line()}>
         {(l) => (
           <Small align="center" maxLines={2} testTag="back-line">
