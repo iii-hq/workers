@@ -43,6 +43,7 @@ url = "2"
 lol_html = "2"
 html-escape = "0.2"
 percent-encoding = "2"
+serde_path_to_error = "0.1"
 # How wide and tall a picture is, from its first bytes.
 imagesize = "0.14"
 # Google's fonts, the only thing this worker fetches.

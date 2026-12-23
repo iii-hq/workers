@@ -1,0 +1,94 @@
+{
+  "description": "A screen's page by lines, 400 at a time, exactly as it is.",
+  "function_id": "canvas::board::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "board": {
+        "type": "string"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "from": {
+        "default": null,
+        "description": "The first line: 1.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "lines": {
+        "default": null,
+        "description": "How many: 400 at most.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "board",
+      "canvas_id"
+    ],
+    "title": "ReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "board": {
+        "type": "string"
+      },
+      "cut": {
+        "description": "A line was too long, and this is only its beginning.",
+        "type": "boolean"
+      },
+      "from": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "more": {
+        "description": "There are lines after `to`.",
+        "type": "boolean"
+      },
+      "text": {
+        "description": "The page as it is, with no line numbers in it.",
+        "type": "string"
+      },
+      "to": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "total": {
+        "description": "Lines in the whole page.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "version": {
+        "description": "For `version` of canvas::board::edit.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "board",
+      "cut",
+      "from",
+      "more",
+      "text",
+      "to",
+      "total",
+      "version"
+    ],
+    "title": "ReadResponse",
+    "type": "object"
+  }
+}

@@ -32,6 +32,18 @@ impl Canvas<'_> {
         }
     }
 
+    /// The version a short name means.
+    pub fn full_version(&self, id: &str) -> Res<String> {
+        match objects::find(&self.dir, id)? {
+            Some(id) => Ok(id),
+            None => Err(dropped()),
+        }
+    }
+
+    pub fn bytes(&self, sha: &str) -> Res<Vec<u8>> {
+        objects::get(&self.dir, sha)?.ok_or_else(dropped)
+    }
+
     pub fn version(&self, id: &str) -> Res<Version> {
         let bytes = objects::get(&self.dir, id)?.ok_or_else(dropped)?;
         Version::read(&bytes).ok_or_else(dropped)

@@ -43,6 +43,8 @@ pub mod codes {
     pub const DISK: &str = "disk";
     /// Another worker this needs isn't here, or failed.
     pub const OFFLINE: &str = "offline";
+    /// Try again soon.
+    pub const BUSY: &str = "busy";
 }
 
 pub fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {

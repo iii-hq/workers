@@ -1,0 +1,66 @@
+{
+  "description": "Sends all the notes of a canvas as one round, and tells its agent. With `round`, tells it once more of a round nobody read.",
+  "function_id": "canvas::notes::send",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "round": {
+        "default": null,
+        "description": "Tells the agent once more of this round, which nobody read.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "SendRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "count": {
+        "description": "Notes in it.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "next": {
+        "description": "The agent is still drawing the round before: this one is next.",
+        "type": "boolean"
+      },
+      "reaches": {
+        "description": "A conversation hears of them.",
+        "type": "boolean"
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "why_not": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "count",
+      "next",
+      "reaches",
+      "round"
+    ],
+    "title": "SendResponse",
+    "type": "object"
+  }
+}

@@ -56,8 +56,11 @@ const INLINE: [&str; 18] = [
     "sup", "u", "wbr", "tspan",
 ];
 
+/// Says what becomes of each address.
+type Ask<'a> = dyn FnMut(Use, &str) -> Turn + 'a;
+
 struct Walk<'a> {
-    turn: RefCell<&'a mut dyn FnMut(Use, &str) -> Turn>,
+    turn: RefCell<&'a mut Ask<'a>>,
     /// Scripts that ran once the page was read: they go to its end.
     later: RefCell<String>,
     style: RefCell<String>,

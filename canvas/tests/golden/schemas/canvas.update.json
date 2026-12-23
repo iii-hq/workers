@@ -1,0 +1,157 @@
+{
+  "description": "Changes a canvas's title, project or tags, or puts it away. `seen_round` says that the person saw everything up to that round.",
+  "function_id": "canvas::update",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "archived": {
+        "default": null,
+        "description": "Puts it away, or back. Nothing of it is deleted.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "project": {
+        "default": null,
+        "description": "\"\" takes it out of its project.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "seen_round": {
+        "default": null,
+        "description": "The person saw everything up to this round.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "tags": {
+        "default": null,
+        "description": "All its tags from now on.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "title": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "UpdateRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AgentView": {
+        "properties": {
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "Head": {
+        "description": "A canvas without its screens.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation that hears its notes. Missing: nobody does."
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "canvas_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder": {
+            "description": "Where its files are on the engine's machine.",
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "created_at",
+          "folder",
+          "title",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "canvas": {
+        "$ref": "#/definitions/Head"
+      }
+    },
+    "required": [
+      "canvas"
+    ],
+    "title": "UpdateResponse",
+    "type": "object"
+  }
+}

@@ -1,0 +1,126 @@
+{
+  "description": "The engine's settings for every canvas; with none given it only reads them. A person decides these.",
+  "function_id": "canvas::settings",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "OtherNotes": {
+        "description": "What a note from somebody else does.",
+        "oneOf": [
+          {
+            "description": "It waits for a yes from the person of this engine.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It goes to the agent at once.",
+            "enum": [
+              "send"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "What is missing stays as it is.",
+    "properties": {
+      "exports_folder": {
+        "default": null,
+        "description": "A full path on the engine's machine. \"\" for none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fetch_google_fonts": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "keep_days": {
+        "default": null,
+        "description": "Days the screens of old rounds can be seen and brought back: 1 to 3650.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "other_notes": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/OtherNotes"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "`ask`: notes from other people wait for a yes. `send`: they go to the agent at once."
+      }
+    },
+    "title": "SettingsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "OtherNotes": {
+        "description": "What a note from somebody else does.",
+        "oneOf": [
+          {
+            "description": "It waits for a yes from the person of this engine.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It goes to the agent at once.",
+            "enum": [
+              "send"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "exports_folder": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fetch_google_fonts": {
+        "type": "boolean"
+      },
+      "folder": {
+        "description": "Where the canvases are on the engine's machine.",
+        "type": "string"
+      },
+      "keep_days": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "other_notes": {
+        "$ref": "#/definitions/OtherNotes"
+      }
+    },
+    "required": [
+      "fetch_google_fonts",
+      "folder",
+      "keep_days",
+      "other_notes"
+    ],
+    "title": "SettingsResponse",
+    "type": "object"
+  }
+}

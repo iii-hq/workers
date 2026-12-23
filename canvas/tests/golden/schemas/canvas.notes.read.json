@@ -1,0 +1,353 @@
+{
+  "description": "The notes the person sent, each with its screen, what is under its point and a picture of the place. Reading them begins their round: draw, answer each one, then canvas::rounds::finish.",
+  "function_id": "canvas::notes::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "round": {
+        "default": null,
+        "description": "Missing: the ones that wait, else those of the round being drawn.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "ReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Block": {
+        "description": "A piece of what a model is given.",
+        "properties": {
+          "data": {
+            "description": "base64.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/BlockKind"
+              }
+            ],
+            "description": "\"text\" or \"image\"."
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "BlockKind": {
+        "enum": [
+          "text",
+          "image"
+        ],
+        "type": "string"
+      },
+      "By": {
+        "description": "Who wrote something.",
+        "properties": {
+          "name": {
+            "description": "The conversation's title, or a person's name when they aren't the one at this engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "$ref": "#/definitions/Who"
+          }
+        },
+        "required": [
+          "who"
+        ],
+        "type": "object"
+      },
+      "NoteRead": {
+        "description": "Something said about a screen.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answers": {
+            "description": "The question this note answers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "board": {
+            "description": "The screen. Missing: it is about the whole canvas.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "board_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "$ref": "#/definitions/By"
+          },
+          "id": {
+            "type": "string"
+          },
+          "n": {
+            "description": "Its number on the canvas: in its round, or among those not sent.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply_to": {
+            "description": "The note whose question it answers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/NoteState"
+          },
+          "under": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Under"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is under the point."
+          },
+          "words": {
+            "type": "string"
+          },
+          "x": {
+            "description": "The place, in fractions of the screen. Missing: all of it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "y": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "id",
+          "n",
+          "state",
+          "words"
+        ],
+        "type": "object"
+      },
+      "NoteState": {
+        "oneOf": [
+          {
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not sent yet.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sent, and its turn hasn't come.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent is on it.",
+            "enum": [
+              "doing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent asked something back, and the person hasn't answered.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its round ended without an answer.",
+            "enum": [
+              "not_answered"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ReadDetails": {
+        "properties": {
+          "agreed": {
+            "description": "What was agreed before (agreed.md).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/definitions/NoteRead"
+            },
+            "type": "array"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agreed",
+          "notes",
+          "round",
+          "title"
+        ],
+        "type": "object"
+      },
+      "SaidView": {
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Under": {
+        "description": "The piece of a screen a note points at.",
+        "properties": {
+          "html": {
+            "description": "Its HTML, the beginning of it.",
+            "type": "string"
+          },
+          "selector": {
+            "description": "A CSS selector that finds it.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The words in it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "html",
+          "selector",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Who": {
+        "enum": [
+          "person",
+          "agent"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "content": {
+        "description": "The notes in words, then a picture of each place they point at.",
+        "items": {
+          "$ref": "#/definitions/Block"
+        },
+        "type": "array"
+      },
+      "details": {
+        "$ref": "#/definitions/ReadDetails"
+      }
+    },
+    "required": [
+      "content",
+      "details"
+    ],
+    "title": "ReadResponse",
+    "type": "object"
+  }
+}

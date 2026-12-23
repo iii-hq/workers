@@ -329,11 +329,14 @@ impl Canvas<'_> {
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         })?;
         if !board.sized {
-            let fits = |side: Option<i32>| side.filter(|side| super::boards::SIDE.contains(side));
-            if let Some(w) = fits(facts.said.width) {
+            if let Some(w) = facts.said.width.filter(|w| super::boards::WIDE.contains(w)) {
                 board.w = w;
             }
-            if let Some(h) = fits(facts.said.height) {
+            if let Some(h) = facts
+                .said
+                .height
+                .filter(|h| super::boards::TALL.contains(h))
+            {
                 board.h = h;
             }
             if board.w <= 0 || board.h <= 0 {

@@ -1,0 +1,376 @@
+//! Rounds: what was asked, what was drawn for it, and going back.
+
+use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::Book;
+use super::view::{self, NoteView, PictureRef, RoundHead, notes, round_head};
+use crate::caller::Caller;
+use crate::error::{Res, codes, refuse};
+use crate::folder::model::{ChangeKind, Note, Round, Scene};
+use crate::folder::rounds::Finish;
+use crate::folder::{Canvas, line};
+use crate::worker::Worker;
+
+// ---- start ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartRequest {
+    pub canvas_id: String,
+    /// What the person asked for, in their words.
+    pub about: String,
+    /// Two or three words for it: "A tip step". Missing: the beginning of `about`.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct StartResponse {
+    pub round: u32,
+    pub title: String,
+}
+
+async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
+    let caller = Caller::now();
+    let session = caller.session(ask.session_id.as_deref())?;
+    let title = ask
+        .title
+        .map(|title| line(&title, 60, "the title"))
+        .transpose()?;
+    let title = title.filter(|title| !title.is_empty());
+    let begin = move |canvas: &mut Canvas| {
+        canvas.may_draw(session.as_deref())?;
+        let round = canvas.start_round(&ask.about, title, None)?;
+        Ok(StartResponse {
+            round,
+            title: canvas.round(round)?.title(),
+        })
+    };
+    worker.on(&ask.canvas_id, begin).await
+}
+
+// ---- finish ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FinishRequest {
+    pub canvas_id: String,
+    /// One or two plain sentences for the person: what is different now.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct FinishResponse {
+    pub round: u32,
+    pub title: String,
+    pub changed: Vec<Changed>,
+    /// Notes that got no answer: the person sees "Not answered".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<NoteBrief>,
+    /// Screens you planned and didn't draw. They stay as outlines: draw them,
+    /// or take them off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_drawn: Vec<String>,
+    /// Notes came while you were drawing: canvas::notes::read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<Next>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Changed {
+    pub board: String,
+    pub title: String,
+    pub what: ChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NoteBrief {
+    pub note: String,
+    pub words: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Next {
+    pub round: u32,
+    pub notes: usize,
+}
+
+fn brief(notes: &[Note]) -> Vec<NoteBrief> {
+    let brief = notes.iter().map(|note| NoteBrief {
+        note: note.id.clone(),
+        words: note.words.chars().take(120).collect(),
+    });
+    brief.collect()
+}
+
+fn changed(round: &Round) -> Vec<Changed> {
+    let empty = Scene::default();
+    let scenes = [&round.after, &round.before].map(|scene| scene.as_ref().unwrap_or(&empty));
+    let title = |id: &str| {
+        let mut shown = scenes.iter().flat_map(|scene| &scene.boards);
+        let found = shown.find(|shown| shown.id == id);
+        found.map_or_else(|| id.to_string(), |shown| shown.title.clone())
+    };
+    let changed = round.changed.iter().map(|change| Changed {
+        board: change.board.clone(),
+        title: title(&change.board),
+        what: change.what,
+    });
+    changed.collect()
+}
+
+async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> {
+    let session = Caller::now().session(ask.session_id.as_deref())?;
+    let summary = ask
+        .summary
+        .map(|summary| line(&summary, 1_000, "the summary"))
+        .transpose()?;
+    let summary = summary.filter(|summary| !summary.is_empty());
+    let end = move |canvas: &mut Canvas| {
+        canvas.may_draw(session.as_deref())?;
+        let round = match canvas.finish(summary)? {
+            Finish::Closed(round) => round,
+            // Said outside: a refusal here would forget that it was said.
+            Finish::Unanswered(n, open) => return Ok(Err((n, brief(&open)))),
+        };
+        let undrawn = round.plan.iter().filter(|id| {
+            let board = canvas.board(id);
+            board.is_ok_and(|board| board.version.is_none())
+        });
+        Ok(Ok(FinishResponse {
+            round: round.n,
+            title: round.title(),
+            changed: changed(&round),
+            unanswered: brief(&round.unanswered()),
+            not_drawn: undrawn.cloned().collect(),
+            next: canvas.waiting().map(|round| Next {
+                round: round.n,
+                notes: round.notes.len(),
+            }),
+        }))
+    };
+    worker.on(&ask.canvas_id, end).await?.map_err(|(n, open)| {
+        let named = open.iter().map(|note| format!("{} (\"{}\")", note.note, note.words));
+        refuse(
+            codes::UNANSWERED,
+            format!(
+                "round {n} has notes without an answer: {}. Answer each with canvas::notes::answer, then finish. \
+                 Asked again now, it ends and they show \"Not answered\"",
+                named.collect::<Vec<_>>().join(", ")
+            ),
+        )
+    })
+}
+
+// ---- list ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoundsRequest {
+    pub canvas_id: String,
+    /// Only the ones before this round.
+    #[serde(default)]
+    pub before: Option<u32>,
+    /// 30, 100 at most.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RoundsResponse {
+    /// The newest first.
+    pub rounds: Vec<RoundHead>,
+    /// There are older ones: ask again with `before`.
+    pub more: bool,
+}
+
+async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
+    let limit = ask.limit.unwrap_or(30).clamp(1, 100);
+    let look = move |canvas: &mut Canvas| {
+        let now = canvas.now;
+        let mut numbers = canvas.round_numbers()?;
+        numbers.retain(|n| ask.before.is_none_or(|before| *n < before));
+        let more = numbers.len() > limit;
+        let mut rounds = Vec::new();
+        for n in numbers.into_iter().rev().take(limit) {
+            // One that can't be read doesn't hide the others.
+            if let Ok(round) = canvas.round(n) {
+                rounds.push(round_head(round, now));
+            }
+        }
+        Ok(RoundsResponse { rounds, more })
+    };
+    worker.on(&ask.canvas_id, look).await
+}
+
+// ---- get ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoundRequest {
+    pub canvas_id: String,
+    pub round: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RoundResponse {
+    #[serde(flatten)]
+    pub head: RoundHead,
+    /// Its notes with their answers.
+    pub items: Vec<NoteView>,
+    /// Each screen it changed, before and after. While it is being drawn, so
+    /// far.
+    pub boards: Vec<BeforeAfter>,
+    /// The bytes of its screens were dropped: it can't be brought back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct BeforeAfter {
+    pub board: String,
+    pub title: String,
+    pub what: ChangeKind,
+    /// Missing: it wasn't there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Side>,
+    /// Missing: it isn't there any more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<Side>,
+}
+
+/// A screen on one side of a round.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Side {
+    pub version: String,
+    pub w: i32,
+    pub h: i32,
+    /// Empty: its bytes were dropped.
+    pub files: Vec<PictureRef>,
+}
+
+fn side(canvas: &Canvas, scene: &Scene, id: &str) -> Option<Side> {
+    let shown = scene.boards.iter().find(|shown| shown.id == id)?;
+    let version = shown.version.as_deref()?;
+    Some(Side {
+        version: view::short(version),
+        w: shown.w,
+        h: shown.h,
+        files: match canvas.is_kept(version) {
+            true => view::pictures(&canvas.id, shown),
+            false => Vec::new(),
+        },
+    })
+}
+
+async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
+    let look = move |canvas: &mut Canvas| {
+        let mut round = canvas.round(ask.round)?.clone();
+        let before = round.before.clone().unwrap_or_default();
+        if !round.status.is_over() && round.before.is_some() {
+            round.changed = crate::folder::model::compare(&before, &canvas.scene());
+        }
+        let after = round.after.clone().unwrap_or_else(|| canvas.scene());
+        let boards = changed(&round).into_iter().map(|change| BeforeAfter {
+            before: side(canvas, &before, &change.board),
+            after: side(canvas, &after, &change.board),
+            board: change.board,
+            title: change.title,
+            what: change.what,
+        });
+        let boards: Vec<BeforeAfter> = boards.collect();
+        let versions = || {
+            after
+                .boards
+                .iter()
+                .filter_map(|shown| shown.version.as_deref())
+        };
+        Ok(RoundResponse {
+            head: round_head(&round, canvas.now),
+            items: notes(canvas, &round.notes, Some(&round)),
+            boards,
+            dropped: round.status.is_over() && versions().any(|version| !canvas.is_kept(version)),
+        })
+    };
+    worker.on(&ask.canvas_id, look).await
+}
+
+// ---- bring back ----
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BringBackRequest {
+    pub canvas_id: String,
+    /// The screens as they were after this round; 0 for before the first one.
+    /// To undo round 5, bring back 4.
+    pub round: u32,
+    /// Only these screens. Missing: the whole canvas.
+    #[serde(default)]
+    pub boards: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct BringBackResponse {
+    /// The new round it made. Nothing after the old one is lost.
+    pub round: RoundHead,
+}
+
+async fn bring_back(worker: Arc<Worker>, ask: BringBackRequest) -> Res<BringBackResponse> {
+    let caller = Caller::now();
+    let session = caller.session(None)?;
+    let back = move |canvas: &mut Canvas| {
+        canvas.may_draw(session.as_deref())?;
+        let only = ask.boards.filter(|boards| !boards.is_empty());
+        let round = canvas.bring_back(ask.round, only, Some(caller.by()))?;
+        Ok(BringBackResponse {
+            round: round_head(&round, canvas.now),
+        })
+    };
+    worker.on(&ask.canvas_id, back).await
+}
+
+pub fn write_down(book: &mut impl Book) {
+    book.function(
+        "canvas::rounds::start",
+        "Begin a round",
+        "Begins a round for something the person asked in the conversation, so that what you change now is kept together, \
+         with what was asked. Not for notes: canvas::notes::read begins theirs.",
+        start,
+    );
+    book.function(
+        "canvas::rounds::finish",
+        "End a round",
+        "Ends the round and says what changed since it began. The person gets the new screens with `summary` over them. \
+         Refused once if a note has no answer.",
+        finish,
+    );
+    book.function(
+        "canvas::rounds::list",
+        "See the rounds of a canvas",
+        "The rounds of a canvas, the newest first: what was asked, what changed, and how far the open one is.",
+        list,
+    );
+    book.function(
+        "canvas::rounds::get",
+        "See what a round changed",
+        "One round: its notes with their answers, and each screen it changed before and after.",
+        get,
+    );
+    book.function(
+        "canvas::rounds::bring-back",
+        "Bring an earlier round back",
+        "Makes a new round whose screens are those of an earlier one, or takes only some screens from it. Nothing that \
+         came after is lost.",
+        bring_back,
+    );
+}

@@ -157,6 +157,11 @@ impl Store {
         self.ahead.fetch_add(milliseconds, Ordering::Relaxed);
     }
 
+    /// Where they all are.
+    pub fn folder(&self) -> &std::path::Path {
+        self.root.root()
+    }
+
     pub fn folder_of(&self, id: &str) -> PathBuf {
         self.root.root().join(id)
     }
@@ -289,7 +294,7 @@ fn no_canvas(id: &str) -> crate::error::Refusal {
 }
 
 /// A place the worker itself names.
-fn rel(path: &str) -> Rel {
+pub(crate) fn rel(path: &str) -> Rel {
     Rel::parse(path).expect("the worker's own names are plain")
 }
 

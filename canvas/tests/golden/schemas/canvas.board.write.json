@@ -1,0 +1,217 @@
+{
+  "description": "Draws a whole screen: a page of HTML that needs nothing from the network, or a picture. Use `assets/<name>` for pictures and Google Fonts for type; other addresses won't load. The person sees it at once. Then look at it with canvas::look. For a small change there is canvas::board::edit.",
+  "function_id": "canvas::board::write",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Asset": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "default": null,
+            "description": "Its bytes in base64, or `path`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "\"mug.png\" is `assets/mug.png`.",
+            "type": "string"
+          },
+          "path": {
+            "default": null,
+            "description": "A picture on the engine's machine, by its full path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "assets": {
+        "description": "Files the page uses, by `assets/<name>`. The other screens can use them too.",
+        "items": {
+          "$ref": "#/definitions/Asset"
+        },
+        "type": "array"
+      },
+      "board": {
+        "description": "The screen's id: a new one, or one to draw again from the start.",
+        "type": "string"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "h": {
+        "default": null,
+        "format": "int32",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "html": {
+        "default": null,
+        "description": "The whole page, one of `html`, `image` and `path`. What it uses is in it, under `assets/`, or a Google font; nothing else is fetched.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "image": {
+        "default": null,
+        "description": "A picture in its place, in base64: PNG, JPEG, WebP or GIF.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "path": {
+        "default": null,
+        "description": "A page or a picture on the engine's machine, by its full path. It is copied.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "section": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "default": null,
+        "description": "The version you read. Refused with `changed_meanwhile` if somebody changed the screen since.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "w": {
+        "default": null,
+        "description": "Points. Missing: what was planned, what the page's viewport says, or a phone.",
+        "format": "int32",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "board",
+      "canvas_id"
+    ],
+    "title": "WriteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "WontLoad": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "why"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "A screen as it was just drawn.",
+    "properties": {
+      "board": {
+        "type": "string"
+      },
+      "changed": {
+        "description": "Places changed, by canvas::board::edit.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "file": {
+        "description": "Where it is on the engine's machine: other tools can edit it too.",
+        "type": "string"
+      },
+      "h": {
+        "format": "int32",
+        "type": "integer"
+      },
+      "round": {
+        "description": "The round it was drawn in.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": "string"
+      },
+      "too_heavy": {
+        "description": "The page has more letters than can be shown, and what weighs the most.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "type": "string"
+      },
+      "w": {
+        "format": "int32",
+        "type": "integer"
+      },
+      "wont_load": {
+        "description": "What the page asks for and won't get.",
+        "items": {
+          "$ref": "#/definitions/WontLoad"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "board",
+      "file",
+      "h",
+      "round",
+      "title",
+      "version",
+      "w",
+      "wont_load"
+    ],
+    "title": "Written",
+    "type": "object"
+  }
+}

@@ -60,6 +60,23 @@ pub fn has(dir: &Dir, sha: &str) -> Res<bool> {
     }
 }
 
+/// The one whose sha256 begins with `start`, at least eight letters of it.
+pub fn find(dir: &Dir, start: &str) -> Res<Option<String>> {
+    let hex = start
+        .bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    if !hex || !(8..=64).contains(&start.len()) {
+        return Ok(None);
+    }
+    let (shelf, rest) = start.split_at(2);
+    let files = dir.files(&format!("objects/{shelf}"))?;
+    let mut found = files.iter().filter(|(name, _)| name.starts_with(rest));
+    Ok(match (found.next(), found.next()) {
+        (Some((name, _)), None) => Some(format!("{shelf}{name}")),
+        _ => None,
+    })
+}
+
 /// Deletes what `kept` doesn't have. How many went.
 pub fn sweep(dir: &Dir, kept: &std::collections::HashSet<String>) -> Res<usize> {
     let mut swept = 0;

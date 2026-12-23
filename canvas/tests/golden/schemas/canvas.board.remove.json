@@ -1,0 +1,58 @@
+{
+  "description": "Takes screens off the canvas. The rounds before still have them, and canvas::rounds::bring-back brings them back.",
+  "function_id": "canvas::board::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "boards": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "boards",
+      "canvas_id"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "round": {
+        "description": "The round it is told in. Missing: only outlines went.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "removed"
+    ],
+    "title": "RemoveResponse",
+    "type": "object"
+  }
+}

@@ -206,13 +206,14 @@ impl Writer<'_> {
             let rule = css::rewrite(&face.rule, &mut |_, address| {
                 let place = fonts::file(address).map(|file| fonts::file_place(&file));
                 let place = place.and_then(|place| Rel::parse(&place));
-                match place.and_then(|place| Some((self.bytes(place.as_str())?, place))) {
-                    Some((bytes, place)) => match self.data(&place, &bytes) {
+                let kept = place.and_then(|place| Some((self.bytes(place.as_str())?, place)));
+                // Without its bytes it is a face for letters this page
+                // doesn't have.
+                if let Some((bytes, place)) = kept {
+                    match self.data(&place, &bytes) {
                         Some(data) => return css::Turn::Address(data),
                         None => _ = self.wont(address, HEAVY),
-                    },
-                    // A face for letters this page doesn't have.
-                    None => {}
+                    }
                 }
                 here = false;
                 css::Turn::Keep

@@ -1,0 +1,63 @@
+{
+  "description": "Keeps what the person decided and every later screen must follow: `add` puts lines at the end, `text` replaces the whole. One plain line for each: \"Prices always with R$\".",
+  "function_id": "canvas::agreed::write",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "add": {
+        "default": [],
+        "description": "Lines to add at the end: \"Prices always with R$\".",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "text": {
+        "default": null,
+        "description": "The whole of it, in place of what is there.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "AgreeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "lines": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "text": {
+        "description": "agreed.md: what the person and the agents settled, a line each.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "lines",
+      "text"
+    ],
+    "title": "AgreedResponse",
+    "type": "object"
+  }
+}

@@ -1,0 +1,178 @@
+//! What looks wrong with a screen. What the page itself tells is found here;
+//! what only shows once it is drawn is measured in the browser.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Res;
+use crate::folder::Canvas;
+use crate::functions::boards::heavy;
+use crate::functions::view::leads_to;
+use crate::page::has_scheme;
+
+/// Findings of one screen in an answer.
+const MOST: usize = 40;
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKind {
+    /// Its file can't be shown at all.
+    Trouble,
+    /// A script failed while the page was drawn.
+    ScriptError,
+    /// An address that gives nothing: only `assets/` and Google Fonts do.
+    WontLoad,
+    /// Too many letters, with its files in it, to be shown.
+    TooHeavy,
+    /// Goes past the frame of the screen.
+    Overflow,
+    /// Words cut off, and not by an ellipsis meant to be there.
+    CutText,
+    /// Letters under 11 points.
+    SmallText,
+    /// Words too close in colour to what is behind them: under 4.5 to 1, or 3
+    /// to 1 for large ones.
+    LowContrast,
+    /// Something to press that is hard to hit: under 44 points on a phone, 32
+    /// on a computer.
+    SmallTarget,
+    /// A link to a screen that isn't here.
+    DeadLink,
+}
+
+/// One thing that looks wrong.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Finding {
+    pub what: FindingKind,
+    /// In plain words: what, where and how much.
+    pub detail: String,
+    /// A CSS selector that finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// Where it is on the screen, in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The report on one screen.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Checked {
+    pub board: String,
+    pub title: String,
+    /// The worst first, 40 at most. Empty: nothing was found.
+    pub findings: Vec<Finding>,
+    /// Findings left out.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+impl Checked {
+    pub fn new(board: String, title: String, mut findings: Vec<Finding>) -> Self {
+        findings.sort_by_key(|finding| finding.what);
+        let more = findings.len().saturating_sub(MOST);
+        findings.truncate(MOST);
+        Self {
+            board,
+            title,
+            findings,
+            more,
+        }
+    }
+}
+
+fn finding(what: FindingKind, detail: String) -> Finding {
+    Finding {
+        what,
+        detail,
+        selector: None,
+        place: None,
+    }
+}
+
+/// What can be told without drawing the page.
+pub fn of_page(canvas: &Canvas, id: &str) -> Res<Vec<Finding>> {
+    let board = canvas.board(id)?;
+    let mut found = Vec::new();
+    if let Some(trouble) = &board.trouble {
+        found.push(finding(FindingKind::Trouble, trouble.clone()));
+    }
+    let Some(version) = board.version.as_deref().filter(|_| !board.is_picture()) else {
+        return Ok(found);
+    };
+    let whole = canvas.whole(&canvas.version(version)?)?;
+    for wont in &whole.wont_load {
+        let detail = format!("{} won't load: {}", wont.address, wont.why);
+        found.push(finding(FindingKind::WontLoad, detail));
+    }
+    if let Some(heavy) = heavy(&whole) {
+        found.push(finding(FindingKind::TooHeavy, heavy));
+    }
+    let mut told: Vec<&str> = Vec::new();
+    let facts = canvas.facts_of(id)?;
+    for href in facts.iter().flat_map(|facts| facts.links()) {
+        // `#top` is in the page, and an address of the web is somewhere else.
+        let elsewhere =
+            href.is_empty() || href.starts_with('#') || has_scheme(href) || href.starts_with("//");
+        if !elsewhere && !told.contains(&href) && leads_to(canvas, href).is_none() {
+            told.push(href);
+            let detail = format!("a link goes to {href}, and no screen here has that name");
+            found.push(finding(FindingKind::DeadLink, detail));
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folder::testing::canvas;
+    use crate::page::kind::tests::png;
+
+    #[test]
+    fn a_page_tells_what_is_wrong_with_it() {
+        let box_ = canvas();
+        box_.draw(
+            "cart",
+            "<a href=pay.html>1</a><a href=pay.html>2</a><a href=cart.html#x>3</a><a href='#'>4</a>\
+             <a href='tel:1'>5</a><img src=https://a.test/x.png><img src=assets/gone.png>",
+        );
+        let found = |id: &str| -> Vec<FindingKind> {
+            let id = id.to_string();
+            let found = box_.with(|canvas| of_page(canvas, &id)).unwrap();
+            found.into_iter().map(|finding| finding.what).collect()
+        };
+        use FindingKind::*;
+        assert_eq!(found("cart"), [WontLoad, WontLoad, DeadLink]);
+        box_.file("assets/big.png", [png(9, 9), vec![0; 1_600_000]].concat());
+        box_.draw("heavy", "<img src=assets/big.png>");
+        assert_eq!(found("heavy"), [TooHeavy]);
+        box_.file("boards/bad.png", "no");
+        assert_eq!(found("bad"), [Trouble]);
+        box_.file("boards/still.png", png(9, 9));
+        assert_eq!(found("still"), []);
+    }
+
+    #[test]
+    fn the_worst_comes_first_and_the_rest_is_counted() {
+        let many = (0..60).map(|n| finding(FindingKind::DeadLink, n.to_string()));
+        let mut many: Vec<_> = many.collect();
+        many.push(finding(FindingKind::ScriptError, "it".into()));
+        let checked = Checked::new("a".into(), "A".into(), many);
+        assert_eq!(checked.findings[0].what, FindingKind::ScriptError);
+        assert_eq!((checked.findings.len(), checked.more), (MOST, 21));
+    }
+}

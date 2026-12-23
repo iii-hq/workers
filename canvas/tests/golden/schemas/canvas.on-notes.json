@@ -1,0 +1,154 @@
+{
+  "description": "One call when a person sends notes on a canvas, and once more when the round before them ends. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: only the canvas worker calls it.",
+  "function_id": "canvas::on-notes",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ReadCall": {
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/ReadPayload"
+          }
+        },
+        "required": [
+          "function_id",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "ReadPayload": {
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "round"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "Notes wait for the agent of a canvas.",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "count": {
+        "description": "How many notes.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "read": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ReadCall"
+          }
+        ],
+        "description": "The call that reads them, ready to make."
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "description": "The canvas's title.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "count",
+      "read",
+      "round",
+      "title"
+    ],
+    "title": "NotesEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ReadCall": {
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/ReadPayload"
+          }
+        },
+        "required": [
+          "function_id",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "ReadPayload": {
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "round"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "Notes wait for the agent of a canvas.",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "count": {
+        "description": "How many notes.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "read": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ReadCall"
+          }
+        ],
+        "description": "The call that reads them, ready to make."
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "description": "The canvas's title.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "count",
+      "read",
+      "round",
+      "title"
+    ],
+    "title": "NotesEvent",
+    "type": "object"
+  }
+}

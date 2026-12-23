@@ -45,6 +45,14 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Ends the rounds nobody writes in any more, whoever looks. What changed
+    /// on disk meanwhile is found too.
+    pub fn settle_all(&self) -> Res<()> {
+        self.each(|_| Ok(())).map(|_| ())
+    }
+}
+
 impl Canvas<'_> {
     /// What a page says. `None` for a picture, or before it is drawn.
     pub fn facts_of(&self, id: &str) -> Res<Option<std::sync::Arc<Facts>>> {

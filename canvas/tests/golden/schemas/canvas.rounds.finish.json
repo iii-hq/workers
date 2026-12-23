@@ -1,0 +1,161 @@
+{
+  "description": "Ends the round and says what changed since it began. The person gets the new screens with `summary` over them. Refused once if a note has no answer.",
+  "function_id": "canvas::rounds::finish",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "summary": {
+        "default": null,
+        "description": "One or two plain sentences for the person: what is different now.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "FinishRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChangeKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "new",
+              "changed",
+              "gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Drawn the same, somewhere else.",
+            "enum": [
+              "moved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Changed": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/definitions/ChangeKind"
+          }
+        },
+        "required": [
+          "board",
+          "title",
+          "what"
+        ],
+        "type": "object"
+      },
+      "Next": {
+        "properties": {
+          "notes": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notes",
+          "round"
+        ],
+        "type": "object"
+      },
+      "NoteBrief": {
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note",
+          "words"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "changed": {
+        "items": {
+          "$ref": "#/definitions/Changed"
+        },
+        "type": "array"
+      },
+      "next": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Next"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Notes came while you were drawing: canvas::notes::read."
+      },
+      "not_drawn": {
+        "description": "Screens you planned and didn't draw. They stay as outlines: draw them, or take them off.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": "string"
+      },
+      "unanswered": {
+        "description": "Notes that got no answer: the person sees \"Not answered\".",
+        "items": {
+          "$ref": "#/definitions/NoteBrief"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "changed",
+      "not_drawn",
+      "round",
+      "title",
+      "unanswered"
+    ],
+    "title": "FinishResponse",
+    "type": "object"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "description": "What the person and the agents settled for this canvas (agreed.md). Read it before you draw.",
+  "function_id": "canvas::agreed::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "AgreedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "lines": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "text": {
+        "description": "agreed.md: what the person and the agents settled, a line each.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "lines",
+      "text"
+    ],
+    "title": "AgreedResponse",
+    "type": "object"
+  }
+}

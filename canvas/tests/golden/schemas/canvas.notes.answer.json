@@ -1,0 +1,80 @@
+{
+  "description": "Tells the person what you did about each note, in one plain line, or asks what you need to know first.",
+  "function_id": "canvas::notes::answer",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Answer": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "question": {
+            "default": null,
+            "description": "In place of `text`: what you need to know first.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "default": null,
+            "description": "What you did about it, in one plain line: \"The total stays in view now\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "answers": {
+        "items": {
+          "$ref": "#/definitions/Answer"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "answers",
+      "canvas_id"
+    ],
+    "title": "AnswerRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "left": {
+        "description": "Notes of the round that still have no answer.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "left"
+    ],
+    "title": "AnswerResponse",
+    "type": "object"
+  }
+}

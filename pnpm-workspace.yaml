@@ -53,6 +53,7 @@ packages:
   - kanban/ui
   - kanban/native-ui
   - system/native-ui
+  - canvas/native-ui
   - onboarding/ui
   - control-plane/ui
   - stories/ui

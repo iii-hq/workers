@@ -34,6 +34,14 @@ pub struct Facts {
     pub letters: BTreeSet<u32>,
 }
 
+impl Facts {
+    /// Where a press on its links goes.
+    pub fn links(&self) -> impl Iterator<Item = &str> {
+        let links = self.uses.iter().filter(|(what, _)| *what == Use::Link);
+        links.map(|(_, address)| address.as_str())
+    }
+}
+
 pub fn letters(text: &str) -> impl Iterator<Item = u32> + '_ {
     text.chars().filter(|c| *c > '\u{7e}').map(u32::from)
 }

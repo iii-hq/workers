@@ -1,0 +1,35 @@
+{
+  "description": "Deletes a canvas with its folder: screens, rounds and notes. Only a person does this; to put one away there is canvas::update with `archived`.",
+  "function_id": "canvas::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "DeleteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "title"
+    ],
+    "title": "DeleteResponse",
+    "type": "object"
+  }
+}

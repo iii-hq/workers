@@ -1,0 +1,248 @@
+{
+  "description": "Writes a note on a screen, at a place of it, or about the whole canvas. It waits with the others until canvas::notes::send. Notes are the person's: an agent writes one only when asked to.",
+  "function_id": "canvas::notes::add",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "board": {
+        "default": null,
+        "description": "The screen it is about. Missing: the whole canvas.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "reply_to": {
+        "default": null,
+        "description": "The note whose question it answers. It takes that note's place.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "words": {
+        "type": "string"
+      },
+      "x": {
+        "default": null,
+        "description": "The place it points at, in fractions of the screen: 0.5 is the middle. Missing both: the whole screen.",
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "y": {
+        "default": null,
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id",
+      "words"
+    ],
+    "title": "AddRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "By": {
+        "description": "Who wrote something.",
+        "properties": {
+          "name": {
+            "description": "The conversation's title, or a person's name when they aren't the one at this engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "$ref": "#/definitions/Who"
+          }
+        },
+        "required": [
+          "who"
+        ],
+        "type": "object"
+      },
+      "NoteState": {
+        "oneOf": [
+          {
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not sent yet.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sent, and its turn hasn't come.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent is on it.",
+            "enum": [
+              "doing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent asked something back, and the person hasn't answered.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its round ended without an answer.",
+            "enum": [
+              "not_answered"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NoteView": {
+        "description": "Something said about a screen.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "board": {
+            "description": "The screen. Missing: it is about the whole canvas.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "board_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "$ref": "#/definitions/By"
+          },
+          "id": {
+            "type": "string"
+          },
+          "n": {
+            "description": "Its number on the canvas: in its round, or among those not sent.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply_to": {
+            "description": "The note whose question it answers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/NoteState"
+          },
+          "words": {
+            "type": "string"
+          },
+          "x": {
+            "description": "The place, in fractions of the screen. Missing: all of it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "y": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "id",
+          "n",
+          "state",
+          "words"
+        ],
+        "type": "object"
+      },
+      "SaidView": {
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Who": {
+        "enum": [
+          "person",
+          "agent"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "note": {
+        "$ref": "#/definitions/NoteView"
+      }
+    },
+    "required": [
+      "note"
+    ],
+    "title": "NoteResponse",
+    "type": "object"
+  }
+}

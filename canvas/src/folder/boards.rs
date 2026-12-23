@@ -14,24 +14,32 @@ use crate::page::kind;
 
 /// A screen nobody gave a size.
 pub const PHONE: (i32, i32) = (390, 844);
-/// What a side of a screen may be.
-pub const SIDE: RangeInclusive<i32> = 40..=20_000;
+/// What a screen may be: as wide as the browser opens a window, and as tall as
+/// a page somebody scrolls.
+pub const WIDE: RangeInclusive<i32> = 40..=3_840;
+pub const TALL: RangeInclusive<i32> = 40..=20_000;
 
 /// The size a picture of a screen had on the device it was taken on: phones
 /// take three or two points for each of theirs, and computers two.
 pub fn natural(width: u32, height: u32) -> (i32, i32) {
     let tall = height > width;
     let points = match width {
-        1_080..=1_320 if tall => 3,
-        640.. if tall => 2,
-        2_048.. => 2,
-        _ => 1,
+        1_080..=1_320 if tall => 3.0,
+        640.. if tall => 2.0,
+        2_048.. => 2.0,
+        _ => 1.0,
     };
-    let side = |pixels: u32| {
-        let side = i32::try_from(pixels.div_ceil(points)).unwrap_or(i32::MAX);
-        side.clamp(*SIDE.start(), *SIDE.end())
+    let (w, h) = (f64::from(width) / points, f64::from(height) / points);
+    // As it is, unless no screen can be that large, or that small.
+    let most = |side: f64, most: &RangeInclusive<i32>| f64::from(*most.end()) / side;
+    let least = |side: f64, least: &RangeInclusive<i32>| f64::from(*least.start()) / side;
+    let fits = 1.0_f64
+        .max(least(w, &WIDE).max(least(h, &TALL)))
+        .min(most(w, &WIDE).min(most(h, &TALL)));
+    let side = |side: f64, may: &RangeInclusive<i32>| {
+        ((side * fits - 0.001).ceil() as i32).clamp(*may.start(), *may.end())
     };
-    (side(width), side(height))
+    (side(w, &WIDE), side(h, &TALL))
 }
 
 /// A whole screen to draw.
@@ -69,15 +77,18 @@ pub fn board_id(id: &str) -> Res<&str> {
     )))
 }
 
-fn side(value: Option<i32>, what: &str) -> Res<Option<i32>> {
-    match value {
-        Some(value) if !SIDE.contains(&value) => Err(bad(format!(
-            "the {what} of a screen goes from {} to {}",
-            SIDE.start(),
-            SIDE.end()
-        ))),
-        value => Ok(value),
+type Size = (Option<i32>, Option<i32>);
+
+fn checked(size: Size) -> Res<Size> {
+    for (side, may, what) in [(size.0, WIDE, "width"), (size.1, TALL, "height")] {
+        if side.is_some_and(|side| !may.contains(&side)) {
+            let (least, most) = may.into_inner();
+            return Err(bad(format!(
+                "the {what} of a screen goes from {least} to {most}"
+            )));
+        }
     }
+    Ok(size)
 }
 
 impl Canvas<'_> {
@@ -160,7 +171,7 @@ impl Canvas<'_> {
         let known = self.index(&id).ok();
         if let Some(over) = &draw.over {
             let now = known.and_then(|index| self.file.boards[index].version.as_ref());
-            if now != Some(over) {
+            if !now.is_some_and(|now| over.len() >= 8 && now.starts_with(over.as_str())) {
                 return Err(self.changed_meanwhile(&id));
             }
         }
@@ -197,7 +208,7 @@ impl Canvas<'_> {
                 "a file under assets/ has at most 8 MB",
             ));
         }
-        let size = (side(draw.size.0, "width")?, side(draw.size.1, "height")?);
+        let size = checked(draw.size)?;
         let title = draw
             .title
             .map(|title| line(&title, 120, "the title"))
@@ -388,7 +399,7 @@ impl Canvas<'_> {
                     id: outline.id.clone(),
                     title: title_of(&outline.id),
                     x: NOWHERE,
-                    w: outline.size.0.unwrap_or(PHONE.0),
+                    w: checked(outline.size)?.0.unwrap_or(PHONE.0),
                     h: outline.size.1.unwrap_or(PHONE.1),
                     ..Board::default()
                 });
@@ -432,10 +443,7 @@ impl Canvas<'_> {
 
     fn shape(&mut self, outline: Outline) -> Res<()> {
         let index = self.index(&outline.id)?;
-        let size = (
-            side(outline.size.0, "width")?,
-            side(outline.size.1, "height")?,
-        );
+        let size = checked(outline.size)?;
         let title = outline
             .title
             .map(|title| line(&title, 120, "the title"))
@@ -510,6 +518,9 @@ mod tests {
         assert_eq!(natural(2_880, 1_800), (1_440, 900));
         assert_eq!(natural(1_440, 900), (1_440, 900));
         assert_eq!(natural(2_048, 2_732), (1_024, 1_366));
+        assert_eq!(natural(9, 9), (40, 40));
+        assert_eq!(natural(7_680, 1_000), (3_840, 500));
+        assert_eq!(natural(9_000, 9_000), (3_840, 3_840));
         assert_eq!(natural(10, 90_000), (40, 20_000));
     }
 

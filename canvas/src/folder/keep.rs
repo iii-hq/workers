@@ -80,7 +80,13 @@ impl Canvas<'_> {
         }
         kept.extend(versions);
         let before = super::now() * 1_000_000 - LEFT;
-        for folder in ["", "boards", "assets", "rounds", "shots"] {
+        for (name, stat) in self.dir.files("exports")? {
+            // Whoever asked for it has fetched it by now.
+            if stat.time < before {
+                self.dir.remove(&super::rel(&format!("exports/{name}")))?;
+            }
+        }
+        for folder in ["", "boards", "assets", "rounds", "shots", "exports"] {
             self.dir.sweep_halves(folder, before)?;
         }
         objects::sweep(&self.dir, &kept)

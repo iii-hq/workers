@@ -1,0 +1,153 @@
+{
+  "description": "Puts the outlines of the screens you are about to draw on the canvas, at their size and in their section, so the person sees what is coming and how far you are. Call it before the first screen of a round.",
+  "function_id": "canvas::plan",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "BoardPlan": {
+        "additionalProperties": false,
+        "description": "A screen to come.",
+        "properties": {
+          "board": {
+            "description": "Its id, and its file's name: \"payment\" is `boards/payment.html`. Small letters, digits and hyphens.",
+            "type": "string"
+          },
+          "h": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "section": {
+            "default": null,
+            "description": "The title of its group: \"When it goes wrong\". Made when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "description": "What a person calls it. Missing: made from the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "w": {
+            "default": null,
+            "description": "Points. Missing: a phone, 390 by 844.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "board"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "description": "The screens you will draw or change now, in the order you will.",
+        "items": {
+          "$ref": "#/definitions/BoardPlan"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "boards",
+      "canvas_id"
+    ],
+    "title": "PlanRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Placed": {
+        "description": "Where a screen stands.",
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "drawn": {
+            "type": "boolean"
+          },
+          "h": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "w": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "board",
+          "drawn",
+          "h",
+          "title",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/Placed"
+        },
+        "type": "array"
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "boards",
+      "round"
+    ],
+    "title": "PlanResponse",
+    "type": "object"
+  }
+}

@@ -1,0 +1,348 @@
+{
+  "description": "The rounds of a canvas, the newest first: what was asked, what changed, and how far the open one is.",
+  "function_id": "canvas::rounds::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "default": null,
+        "description": "Only the ones before this round.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "limit": {
+        "default": null,
+        "description": "30, 100 at most.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "RoundsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Brought": {
+        "description": "What a round brought back.",
+        "properties": {
+          "boards": {
+            "description": "The screens it took. Missing: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "round": {
+            "description": "The round it is as after. 0: before the first one.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "round"
+        ],
+        "type": "object"
+      },
+      "By": {
+        "description": "Who wrote something.",
+        "properties": {
+          "name": {
+            "description": "The conversation's title, or a person's name when they aren't the one at this engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "$ref": "#/definitions/Who"
+          }
+        },
+        "required": [
+          "who"
+        ],
+        "type": "object"
+      },
+      "Change": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/definitions/ChangeKind"
+          }
+        },
+        "required": [
+          "board",
+          "what"
+        ],
+        "type": "object"
+      },
+      "ChangeKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "new",
+              "changed",
+              "gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Drawn the same, somewhere else.",
+            "enum": [
+              "moved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Kind": {
+        "description": "Where a round came from.",
+        "oneOf": [
+          {
+            "description": "Notes sent together.",
+            "enum": [
+              "notes"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked for in words, and begun with `canvas::rounds::start`.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An agent drew without saying that a round began.",
+            "enum": [
+              "conversation"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An earlier round, brought back.",
+            "enum": [
+              "brought"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "RoundHead": {
+        "description": "A round in a line of the strip.",
+        "properties": {
+          "about": {
+            "description": "What was asked in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "brought": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Brought"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/By"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "description": "What it changed, once it is over.",
+            "items": {
+              "$ref": "#/definitions/Change"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "description": "How many it changed: `changed` names 60 at most.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "done_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "notes": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/definitions/Status"
+          },
+          "steps": {
+            "description": "How far the screens it has to draw are, for `Blocks`.",
+            "items": {
+              "$ref": "#/definitions/Step"
+            },
+            "type": "array"
+          },
+          "stuck": {
+            "description": "No answer came for long enough to say so.",
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "What the agent said when it ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "answered",
+          "changes",
+          "created_at",
+          "kind",
+          "notes",
+          "round",
+          "status",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "oneOf": [
+          {
+            "enum": [
+              "drawing",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The notes were sent, and no agent read them yet.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another agent has the canvas now.",
+            "enum": [
+              "stopped"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Step": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/StepState"
+          }
+        },
+        "required": [
+          "board",
+          "state"
+        ],
+        "type": "object"
+      },
+      "StepState": {
+        "description": "How far a screen of a round is.",
+        "oneOf": [
+          {
+            "enum": [
+              "waiting",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The one being drawn now.",
+            "enum": [
+              "drawing"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Who": {
+        "enum": [
+          "person",
+          "agent"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "more": {
+        "description": "There are older ones: ask again with `before`.",
+        "type": "boolean"
+      },
+      "rounds": {
+        "description": "The newest first.",
+        "items": {
+          "$ref": "#/definitions/RoundHead"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "more",
+      "rounds"
+    ],
+    "title": "RoundsResponse",
+    "type": "object"
+  }
+}
