@@ -381,7 +381,8 @@ fn forbidden_unprefixed_step(
     }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
-    // denies them to the agent; the rest of iii-cloud::* stays open.
+    // denies them to the agent; the rest of iii-cloud::* stays open. The list is
+    // `PERSONS` of iii-cloud/src/power.rs, and iii-cloud's tests compare them.
     if matches!(
         function_id,
         "iii-cloud::deploy"
@@ -415,6 +416,10 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::ui-content"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
+            | "iii-cloud::agent::feed"
+            | "iii-cloud::secret::generate"
+            | "iii-cloud::folders"
+            | "iii-cloud::clone"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \

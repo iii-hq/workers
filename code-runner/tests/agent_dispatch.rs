@@ -70,6 +70,8 @@ const FORBIDDEN: &[&str] = &[
     "iii-cloud::promote",
     "iii-cloud::api::write",
     "iii-cloud::values::save",
+    "iii-cloud::secret::provide",
+    "iii-cloud::secret::generate",
     "secrets::resolve",
     "secrets::set",
     "secrets::compare-and-set",

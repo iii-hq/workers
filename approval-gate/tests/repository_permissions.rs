@@ -84,6 +84,9 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::promote",
             "iii-cloud::api::write",
             "iii-cloud::secret::provide",
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            "iii-cloud::folders",
             // How far an agent goes in an environment, and the words it takes for the person's.
             "iii-cloud::handoff",
             "iii-cloud::handoff::reach",

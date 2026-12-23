@@ -127,24 +127,89 @@ impl Caller {
     }
 }
 
-/// The functions that give an agent its work, its words or its power. The permissions deny them to agents; the
-/// worker refuses them too, for a session whose permissions somebody changed.
-pub const PERSONS: [&str; 10] = [
+/// What only the person does, on a screen. Every function of this worker is here or in `AGENTS`: one that is in
+/// neither is refused to agents, and fails `tests/permissions.rs`. The lists of `fp`, `code-runner` and both
+/// `iii-permissions.yaml` files say the same.
+pub const PERSONS: [&str; 35] = [
+    // An agent's work, its words and its power.
     "iii-cloud::handoff",
     "iii-cloud::handoff::reach",
     "iii-cloud::handoff::bind",
     "iii-cloud::handoff::stop",
+    "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
+    // What changes iii cloud.
     "iii-cloud::deploy",
     "iii-cloud::promote",
     "iii-cloud::api::write",
+    "iii-cloud::secret::provide",
+    "iii-cloud::secret::generate",
     "iii-cloud::values::save",
+    "iii-cloud::values::skip",
+    "iii-cloud::problem::skip",
+    "iii-cloud::config::import",
+    "iii-cloud::override::choose",
+    "iii-cloud::project::create",
+    "iii-cloud::project::create_environment",
+    // What changes this machine, or lists its folders.
+    "iii-cloud::folders",
+    "iii-cloud::clone",
+    "iii-cloud::project::forget",
+    "iii-cloud::disconnect",
+    "iii-cloud::check::cancel",
+    // What a screen follows, and what it puts away.
+    "iii-cloud::logs::follow",
+    "iii-cloud::logs::unfollow",
+    "iii-cloud::stream::follow",
+    "iii-cloud::stream::unfollow",
+    "iii-cloud::alerts::dismiss",
+    "iii-cloud::state::reset::dismiss",
+    // The worker's own events and hooks.
+    "iii-cloud::on-change",
+    "iii-cloud::on-log",
+    "iii-cloud::on-stream",
+    "iii-cloud::on-config-change",
+    "iii-cloud::ui-content",
 ];
 
-/// Refuses a call of one of `PERSONS` that an agent makes.
+/// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
+pub const AGENTS: [&str; 29] = [
+    "iii-cloud::connect",
+    "iii-cloud::status",
+    "iii-cloud::project::resolve",
+    "iii-cloud::project::use",
+    "iii-cloud::api",
+    "iii-cloud::check",
+    "iii-cloud::check::get",
+    "iii-cloud::check::read",
+    "iii-cloud::secret",
+    "iii-cloud::values",
+    "iii-cloud::propose",
+    "iii-cloud::watch",
+    "iii-cloud::logs::said",
+    "iii-cloud::logs::lines",
+    "iii-cloud::version::changes",
+    "iii-cloud::version::file",
+    "iii-cloud::alerts",
+    "iii-cloud::site::preview",
+    "iii-cloud::handoffs",
+    "iii-cloud::handoff::brief",
+    "iii-cloud::handoff::progress",
+    "iii-cloud::handoff::worktree",
+    // As far as the person let its hand-off go.
+    "iii-cloud::auto::deploy",
+    "iii-cloud::auto::fill",
+    "iii-cloud::auto::rollback",
+    "iii-cloud::auto::retry",
+    "iii-cloud::auto::cancel",
+    "iii-cloud::auto::restart",
+    "iii-cloud::auto::set",
+];
+
+/// Refuses an agent's call of what is not in `AGENTS`: the permissions do it first, and somebody may have changed them.
 pub fn persons_call(id: &str, caller: &Caller) -> Res<()> {
-    if PERSONS.contains(&id) && matches!(caller, Caller::Agent(_)) {
+    if !AGENTS.contains(&id) && matches!(caller, Caller::Agent(_)) {
         return Err(CloudError::new(
             "PERSON_ONLY",
             format!("Only the person calls {id}: ask them to do it on the screen."),

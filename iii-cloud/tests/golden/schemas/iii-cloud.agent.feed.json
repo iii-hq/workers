@@ -1,5 +1,5 @@
 {
-  "description": "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.",
+  "description": "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent. Agents never call it.",
   "function_id": "iii-cloud::agent::feed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
