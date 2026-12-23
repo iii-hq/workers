@@ -8,6 +8,9 @@ export const grouped = (n: number): string => String(Math.round(n)).replace(/\B(
 
 /** `3 screens`, `1 screen`. */
 export const count = (n: number, one: string, many = `${one}s`): string => `${grouped(n)} ${n === 1 ? one : many}`
+/** What sends them, on a button: no more letters than have room there when the person's are the largest. */
+export const sendWords = (notes: number): string =>
+  notes < 10 ? `Send ${count(notes, 'note')}` : `Send all ${grouped(notes)}`
 export const screens = (n: number): string => count(n, 'screen')
 export const canvases = (n: number): string => count(n, 'canvas', 'canvases')
 

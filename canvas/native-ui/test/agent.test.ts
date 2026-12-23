@@ -144,7 +144,7 @@ describe('giving it to somebody else', () => {
     await host.tick(300)
     await host.press('hand')
     await host.settle()
-    expect(text('send-it')).toBe('Send it the 2 notes')
+    expect(text('send-it')).toBe('Send 2 notes')
     await host.press('send-it')
     await host.settle()
     expect(theOne(w).drafts).toHaveLength(0)

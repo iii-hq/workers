@@ -55,7 +55,10 @@ async function once(fn: string, payload: JsonObject, of: string, patience?: Pati
   if (went.answer) asked.delete(what)
   return { ...went, found: () => asked.delete(what) }
 }
-/** From a whole number: the VM writes the last digit of a fraction wrong now and then. */
+/**
+ * From a whole number: of a fraction the VM writes now and then a `:` for its last digit, and the worker takes no such
+ * key. That comes by chance alone, about once in thousands: no test can be sure to fail without this.
+ */
 const letters = () => Math.floor(Math.random() * 36 ** 8).toString(36)
 const newKey = (): string => `${Date.now().toString(36)}-${letters()}${letters()}`.slice(0, 64)
 

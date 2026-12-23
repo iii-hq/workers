@@ -33,7 +33,7 @@ import type { Size } from '../model/look'
 import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
-import { isRoomy, isWide, Notices, ROW, Shot, Waiting } from '../ui'
+import { isRoomy, isWide, Notices, ROW, roomyIcon, Shot, Waiting } from '../ui'
 import { APART, nameIn, notesOf, replyOn, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
@@ -219,9 +219,10 @@ export function RoundPage(props: { params: JsonObject }) {
                             kind="primary"
                             weight={1}
                             visible={b().after !== null}
+                            a11yLabel={`Note on ${nameOf(b())}`}
                             onPress={() => noteOn(b())}
                           >
-                            Note on it
+                            Note
                           </Button>
                         </Row>
                       </Column>
@@ -259,7 +260,7 @@ export function RoundPage(props: { params: JsonObject }) {
                       <Row gap={10} padding={[16, 20, 20, 20]}>
                         <Button
                           testTag="turn"
-                          icon="rotate-ccw"
+                          icon={roomyIcon('rotate-ccw')}
                           weight={1}
                           visible={canTurn(b())}
                           enabled={canNow()}
@@ -273,9 +274,10 @@ export function RoundPage(props: { params: JsonObject }) {
                           kind="primary"
                           weight={1}
                           visible={b().after !== null}
+                          a11yLabel={`Note on ${nameOf(b())}`}
                           onPress={() => noteOn(b())}
                         >
-                          Note on it
+                          Note
                         </Button>
                       </Row>
                     </Column>

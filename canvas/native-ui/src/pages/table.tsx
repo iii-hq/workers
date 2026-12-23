@@ -175,7 +175,7 @@ export function TablePage(props: { listing: Listing }) {
           />
           <TextField
             testTag="find"
-            width={300}
+            width={(iii.env.width || 1200) < 1200 ? 200 : 300}
             value={text()}
             placeholder="Words on any screen"
             leadingIcon="search"

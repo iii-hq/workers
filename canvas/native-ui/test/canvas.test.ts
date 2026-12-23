@@ -298,7 +298,7 @@ describe('writing a note', () => {
     await host.settle()
     // Still pointing: the next one is a tap away.
     expect(has('aiming')).toBe(true)
-    expect(text('send')).toBe('Send 3 notes')
+    expect(text('send')).toBe('Send 3')
   })
   it('can be about all of it', async () => {
     await at('draft')
@@ -337,7 +337,7 @@ describe('writing a note', () => {
     await host.settle()
     expect(theOne(w).drafts).toHaveLength(3)
     expect(has('writing')).toBe(false)
-    expect(text('send')).toBe('Send 3 notes')
+    expect(text('send')).toBe('Send 3')
   })
   it('is on the device while it is written: it is there when the canvas is opened again', async () => {
     const w = await at('draft')
@@ -550,7 +550,7 @@ describe('what came of it', () => {
     expect(board('addr')?.files?.[0].key).toContain('co-addr1-')
     expect(board('cart')?.files?.[0].key).toContain('co-cart-')
     expect(pins()).toEqual([])
-    expect(text('hold')).toBe('As after Bigger screens')
+    expect(text('hold')).toBe('Round 3')
     await host.hold('hold', 'release')
     expect(board('addr')?.files?.[0].key).toContain('co-addr-')
   })

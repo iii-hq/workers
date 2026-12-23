@@ -20,7 +20,7 @@ import { Switch as Choose } from 'solid-js'
 import type { OpenCanvas } from './drawing'
 import type { BoardView } from './model/api'
 import { playable } from './model/play'
-import { count, roundWithTitle } from './model/words'
+import { count, roundWithTitle, sendWords } from './model/words'
 import { Drafts, NoteLine, NoteLines, Waits } from './notes'
 import { answer, useNotebook } from './pen'
 import { Each } from './ui'
@@ -72,12 +72,13 @@ export function Tabletop(props: Given) {
     if (open && !book.drafts().length) return roundWithTitle(drawing()?.head.agent ?? null, open)
     return book.drafts().length ? 'Notes for the next round' : 'Say what should change'
   }
+  /** One under the other, or side by side: then in few letters, and without icons beside the keyboard of a fold. */
   const Actions = (given: { wide: boolean }) => (
     <>
       <Button
         testTag="stop"
-        icon="x"
-        weight={given.wide ? 0 : 1}
+        icon={given.wide || !beside() ? 'x' : undefined}
+        weight={given.wide || book.drafts().length ? 0 : 1}
         alignSelf={given.wide ? 'stretch' : undefined}
         onPress={() => props.onStop()}
       >
@@ -86,7 +87,7 @@ export function Tabletop(props: Given) {
       <Button
         testTag="send"
         kind="primary"
-        icon="arrow-up"
+        icon={given.wide || !beside() ? 'arrow-up' : undefined}
         weight={given.wide ? 0 : 1}
         alignSelf={given.wide ? 'stretch' : undefined}
         a11yLabel={`Send ${count(book.drafts().length, 'note')}`}
@@ -95,7 +96,7 @@ export function Tabletop(props: Given) {
         loading={book.busy() && !book.writing()}
         onPress={() => void book.sendAll()}
       >
-        {given.wide ? `Send ${count(book.drafts().length, 'note')}` : `Send ${book.drafts().length}`}
+        {given.wide ? sendWords(book.drafts().length) : `Send ${book.drafts().length}`}
       </Button>
     </>
   )

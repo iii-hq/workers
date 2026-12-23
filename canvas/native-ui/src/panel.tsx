@@ -21,9 +21,10 @@ import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
-import { aboutOf, count, roundTitle, roundWithTitle } from './model/words'
+import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
 import { Drafts, NoteLine, NoteLines, UnderWay, Waits, WriteNote } from './notes'
 import { clock, now, toast } from './store'
+import { roomyIcon } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
@@ -46,16 +47,16 @@ const HOLD = 'Hold to see it before'
 
 /**
  * Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing:
- * that one is seen again. Beside another button its words are short: with large letters a long one would be cut.
+ * that one is seen again. Its words are short, as large letters need; a tap and a screen reader say that it is held.
  */
 function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
   const { desk } = props
-  /** Which round it was before the notes. */
+  /** While it is held, which round one sees. */
   const word = () => {
     if (props.beside) return 'Before'
-    if (!desk.held()) return HOLD
+    if (!desk.held()) return 'See it before'
     const before = desk.roundOf(props.round.round - 1)
-    return before ? `As after ${before.title}` : 'As it was before'
+    return before ? `Round ${before.round}` : 'As it was'
   }
   const side = () => (props.beside ? undefined : 'stretch')
   return (
@@ -64,20 +65,20 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
       fallback={
         <Button
           testTag="watch-here"
-          icon="rotate-ccw"
+          icon={props.beside ? undefined : roomyIcon('rotate-ccw')}
           a11yLabel="Watch it again"
           alignSelf={side()}
           enabled={!desk.watching()}
           onPress={desk.watch}
         >
-          {props.beside ? 'Again' : 'Watch it again'}
+          {props.beside ? 'Again' : 'Watch again'}
         </Button>
       }
     >
       <Button
         testTag="hold"
         alignSelf={side()}
-        a11yLabel={props.beside ? HOLD : undefined}
+        a11yLabel={HOLD}
         enabled={desk.round.value() !== null}
         onPress={() => toast('Hold it to see the screens as they were', 'info')}
         onHold={(phase) => desk.hold(phase === 'start' || phase === 'back')}
@@ -187,7 +188,7 @@ function AddNote(props: { desk: Desk }) {
           fallback={
             <Button
               testTag="add-note"
-              icon="plus"
+              icon={roomyIcon('plus')}
               alignSelf="stretch"
               enabled={desk.boards().length > 0}
               onPress={desk.startNote}
@@ -209,8 +210,14 @@ function Aim(props: { desk: Desk }) {
     <Column gap={10} testTag="aiming">
       <Text role="strong">Click the spot that should change</Text>
       <Row gap={8}>
-        <Button testTag="whole" small weight={1} onPress={() => desk.write({ board: null, x: null, y: null })}>
-          About all of it
+        <Button
+          testTag="whole"
+          small
+          weight={1}
+          a11yLabel="About all of it"
+          onPress={() => desk.write({ board: null, x: null, y: null })}
+        >
+          All of it
         </Button>
         <Button testTag="stop" small onPress={desk.stopNoting}>
           Stop
@@ -236,6 +243,7 @@ function NextNotes(props: { desk: Desk }) {
   )
 }
 
+/** `wide` has a line of its own; beside another button it says only how many. */
 function SendButton(props: { desk: Desk; wide?: boolean }) {
   const { desk } = props
   const n = () => desk.drafts().length
@@ -243,14 +251,15 @@ function SendButton(props: { desk: Desk; wide?: boolean }) {
     <Button
       testTag="send"
       kind="primary"
-      icon="arrow-up"
+      icon={props.wide ? roomyIcon('arrow-up') : 'arrow-up'}
       alignSelf={props.wide ? 'stretch' : undefined}
+      a11yLabel={`Send ${count(n(), 'note')}`}
       visible={n() > 0 && desk.stage() !== 'past'}
       enabled={iii.env.online}
       loading={desk.busy() && !desk.writing()}
       onPress={() => void desk.sendAll()}
     >
-      {`Send ${count(n(), 'note')}`}
+      {props.wide ? sendWords(n()) : `Send ${n()}`}
     </Button>
   )
 }
@@ -287,7 +296,7 @@ function DonePanel(props: { desk: Desk }) {
             <HoldButton desk={desk} round={r()} />
             <Button
               testTag="compare"
-              icon="columns-2"
+              icon={roomyIcon('columns-2')}
               alignSelf="stretch"
               visible={r().changes > 0 && !desk.canWatch()}
               onPress={() => desk.openRound(r().round, desk.current()?.board ?? undefined)}
@@ -299,9 +308,10 @@ function DonePanel(props: { desk: Desk }) {
               kind="ghost"
               visible={earlier() > 0}
               alignSelf="stretch"
+              a11yLabel={`See the ${count(earlier(), 'round')} before it`}
               onPress={desk.openRounds}
             >
-              {`See the ${count(earlier(), 'round')} before it`}
+              Earlier rounds
             </Button>
           </Column>
           <NextNotes desk={desk} />
@@ -337,15 +347,21 @@ function PastPanel(props: { desk: Desk }) {
         </Button>
         <Button
           testTag="bring-back"
-          icon="rotate-ccw"
+          icon={roomyIcon('rotate-ccw')}
           alignSelf="stretch"
           enabled={desk.pastReady() && !desk.underWay()}
           onPress={() => undo(desk, n())}
         >
           Bring it back
         </Button>
-        <Button testTag="what-changed" icon="columns-2" alignSelf="stretch" onPress={() => desk.openRound(n())}>
-          What it changed
+        <Button
+          testTag="what-changed"
+          icon={roomyIcon('columns-2')}
+          alignSelf="stretch"
+          a11yLabel="What it changed"
+          onPress={() => desk.openRound(n())}
+        >
+          Its changes
         </Button>
       </Column>
       <Show when={desk.underWay()}>
@@ -414,8 +430,8 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
                   <UnderWay desk={desk} open={open()} />
                 </Scroll>
                 <Row gap={10}>
-                  <Button testTag="add-note" icon="plus" weight={1} onPress={desk.startNote}>
-                    Add a note
+                  <Button testTag="add-note" icon="plus" weight={1} a11yLabel="Add a note" onPress={desk.startNote}>
+                    {desk.drafts().length ? 'Note' : 'Add a note'}
                   </Button>
                   <SendButton desk={desk} />
                 </Row>
@@ -461,7 +477,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
               : ''}
         </Text>
       </Row>
-      <Row justify="spaceBetween" padding={[2, 8]}>
+      <Row justify="spaceBetween" padding={[2, 24]}>
         <Act testTag="play" icon="circle-play" text="Play" onPress={play} />
         <Act testTag="note" icon="message-square-plus" text="Note" onPress={desk.startNote} />
         <Act
@@ -501,7 +517,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
 
 function Act(props: { testTag: string; icon: string; text: string; onPress: () => void }) {
   return (
-    <Column align="center" width={76}>
+    <Column align="center">
       <IconButton
         testTag={props.testTag}
         icon={props.icon}

@@ -39,7 +39,7 @@ import {
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
 import { clock, now } from './store'
-import { Each, FLUSH } from './ui'
+import { Each, FLUSH, isTight } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
 export const Asks = (props: { note: Note; onPress?: () => void; onReply?: () => void }) => (
@@ -215,6 +215,20 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
     const on = desk.board(spot()?.board ?? null)
     return on ? on.name : 'The whole canvas'
   }
+  const Save = (place: { weight?: number; alignSelf?: 'stretch' }) => (
+    <Button
+      testTag="add"
+      kind="primary"
+      weight={place.weight}
+      alignSelf={place.alignSelf}
+      keys="mod+enter"
+      enabled={!!desk.words().trim() && iii.env.online}
+      loading={desk.busy()}
+      onPress={() => void desk.save()}
+    >
+      {desk.writing()?.note ? 'Save' : 'Add'}
+    </Button>
+  )
   return (
     <Column gap={10} testTag="writing">
       <Show when={!props.compact || asked()}>
@@ -240,22 +254,24 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
           </For>
         </Show>
       </Scroll>
-      <Row gap={10}>
-        <Button testTag="cancel" width={128} onPress={desk.cancel}>
-          Cancel
-        </Button>
-        <Button
-          testTag="add"
-          kind="primary"
-          weight={1}
-          keys="mod+enter"
-          enabled={!!desk.words().trim() && iii.env.online}
-          loading={desk.busy()}
-          onPress={() => void desk.save()}
-        >
-          {desk.writing()?.note ? 'Save' : 'Add'}
-        </Button>
-      </Row>
+      <Show
+        when={isTight() && !props.compact}
+        fallback={
+          <Row gap={10}>
+            <Button testTag="cancel" width={132} onPress={desk.cancel}>
+              Cancel
+            </Button>
+            <Save weight={1} />
+          </Row>
+        }
+      >
+        <Column gap={8}>
+          <Save alignSelf="stretch" />
+          <Button testTag="cancel" alignSelf="stretch" onPress={desk.cancel}>
+            Cancel
+          </Button>
+        </Column>
+      </Show>
     </Column>
   )
 }
@@ -298,8 +314,14 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
           >
             {agent() ? (again() ? 'Tell it again' : 'Open the chat') : 'Choose an agent'}
           </Button>
-          <Button testTag="hand" small visible={!!agent()} onPress={() => void iii.nav.push('agent', { id: desk.id })}>
-            Hand it to another chat
+          <Button
+            testTag="hand"
+            small
+            visible={!!agent()}
+            a11yLabel="Hand it to another chat"
+            onPress={() => void iii.nav.push('agent', { id: desk.id })}
+          >
+            Hand it over
           </Button>
         </Row>
       </Show>

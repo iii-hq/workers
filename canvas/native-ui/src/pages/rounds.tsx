@@ -357,7 +357,8 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
       const side = b.after ?? b.before
       return side?.files.length ? [{ id: b.board, title: b.title, x: 0, y: 0, ...side }] : []
     })
-    return strip(some.slice(0, 6), 89, 208, 6)
+    // The button is beside them on the narrowest phone too; with large letters it goes under them.
+    return strip(some.slice(0, 6), 89, Math.min(208, (iii.env.width || 390) - 170), 6)
   })
   const words = () => {
     const notes = view.value()?.notes ?? []
@@ -378,13 +379,13 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
         <Text tone="secondary" maxLines={3} visible={words() !== ''}>
           {words()}
         </Text>
-        <Row gap={6} align="end">
-          <For each={pictures()}>{(picture) => <Shot picture={picture} radius={6} />}</For>
-          <Column weight={1}>
-            <Text role="small" tone="muted" visible={!pictures().length}>
-              {view.value()?.dropped ? 'Its pictures were thrown away' : roundLine(props.round)}
-            </Text>
-          </Column>
+        <Row gap={6} align="end" justify="spaceBetween" wrap>
+          <Row gap={6} align="end" visible={pictures().length > 0}>
+            <For each={pictures()}>{(picture) => <Shot picture={picture} radius={6} />}</For>
+          </Row>
+          <Text role="small" tone="muted" visible={!pictures().length}>
+            {view.value()?.dropped ? 'Its pictures were thrown away' : roundLine(props.round)}
+          </Text>
           <Button
             testTag={`bring-${n}`}
             icon="rotate-ccw"
