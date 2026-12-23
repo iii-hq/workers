@@ -1,0 +1,147 @@
+//! What is kept, and for how long. What a round said is kept always; how it
+//! looked, for as long as the settings say.
+
+use std::collections::HashSet;
+
+use super::model::Round;
+use super::{Canvas, Store, objects};
+use crate::error::Res;
+use crate::page::version::{Files, Version};
+use crate::page::whole::{Whole, whole};
+
+/// The rounds that keep how they looked, however old.
+const ALWAYS: usize = 20;
+const DAY: i64 = 24 * 60 * 60 * 1_000;
+/// A file half written for this long was left by a crash.
+const LEFT: i64 = 60 * 60 * 1_000_000_000;
+
+/// The objects of a canvas, whatever is in its folders now.
+struct Kept<'a>(&'a super::dir::Dir);
+
+impl Files for Kept<'_> {
+    fn sha(&mut self, _: &super::names::Rel) -> Res<Option<String>> {
+        Ok(None)
+    }
+    fn bytes(&mut self, sha: &str) -> Res<Option<Vec<u8>>> {
+        objects::get(self.0, sha)
+    }
+}
+
+impl Canvas<'_> {
+    /// A version's page, written whole.
+    pub fn whole(&self, version: &Version) -> Res<Whole> {
+        whole(version, &mut Kept(&self.dir))
+    }
+
+    /// Whether what a version draws with is still here.
+    pub fn is_kept(&self, version: &str) -> bool {
+        objects::has(&self.dir, version).unwrap_or(false)
+    }
+
+    /// Deletes the bytes no kept round needs. How many files went.
+    pub fn sweep(&mut self, days: u32) -> Res<usize> {
+        let numbers = self.round_numbers()?;
+        let last = numbers.len().saturating_sub(ALWAYS);
+        let since = self.now - i64::from(days) * DAY;
+        let mut versions: HashSet<String> = self
+            .file
+            .boards
+            .iter()
+            .filter_map(|board| board.version.clone())
+            .collect();
+        for (at, n) in numbers.into_iter().enumerate() {
+            // One that can't be read may need anything: nothing is deleted.
+            let round = self.round(n)?;
+            let when = |round: &Round| round.done_at.unwrap_or(i64::MAX);
+            if at >= last || when(round) >= since {
+                let scenes = round.before.iter().chain(&round.after);
+                let shown = scenes.flat_map(|scene| &scene.boards);
+                versions.extend(shown.filter_map(|board| board.version.clone()));
+            }
+        }
+        let mut kept: HashSet<String> = self
+            .file
+            .boards
+            .iter()
+            .filter_map(|board| board.seen.as_ref().map(|seen| seen.sha.clone()))
+            .chain(self.file.files.values().map(|seen| seen.sha.clone()))
+            .collect();
+        for id in &versions {
+            if let Ok(version) = self.version(id) {
+                kept.extend(version.shas().map(str::to_string));
+            }
+        }
+        for (name, _) in self.dir.files("shots")? {
+            // `<version>-<width>.png`.
+            let of = name.split(['-', '.']).next().unwrap_or_default();
+            if !versions.contains(of) {
+                self.dir.remove(&super::rel(&format!("shots/{name}")))?;
+            }
+        }
+        kept.extend(versions);
+        let before = super::now() * 1_000_000 - LEFT;
+        for folder in ["", "boards", "assets", "rounds", "shots"] {
+            self.dir.sweep_halves(folder, before)?;
+        }
+        objects::sweep(&self.dir, &kept)
+    }
+}
+
+impl Store {
+    /// Goes through every canvas once a day.
+    pub fn sweep(&self, days: u32) -> Res<usize> {
+        let mut swept = 0;
+        for id in self.ids()? {
+            match self.with(&id, |canvas| canvas.sweep(days)) {
+                Ok(count) => swept += count,
+                Err(refusal) => tracing::warn!(canvas = %id, "{refusal}"),
+            }
+        }
+        Ok(swept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::*;
+    use super::*;
+    use crate::error::codes;
+
+    #[test]
+    fn what_old_rounds_looked_like_goes_and_what_they_said_stays() {
+        let box_ = canvas();
+        for n in 0..30 {
+            box_.draw("cart", &format!("<p>{n}"));
+            box_.finish();
+        }
+        assert_eq!(box_.store.sweep(90).unwrap(), 0, "all of it is recent");
+        box_.store.pass(91 * DAY);
+        // The page and the version of each, but the one round 11 began with.
+        assert_eq!(box_.store.sweep(90).unwrap(), 2 * 9);
+        let back = |n| box_.with(|canvas| canvas.bring_back(n, None, None));
+        assert_eq!(back(5).unwrap_err().code, codes::DROPPED);
+        assert_eq!(box_.round(5).changed.len(), 1);
+        assert_eq!(back(10).unwrap().n, 31);
+        assert_eq!(box_.with(|canvas| canvas.page("cart")).unwrap(), "<p>9");
+        assert_eq!(
+            box_.store.sweep(90).unwrap(),
+            0,
+            "what is drawn now is kept"
+        );
+    }
+
+    #[test]
+    fn pictures_and_leftovers_of_nothing_go() {
+        let box_ = canvas();
+        let version = box_.draw("cart", "<p>1").version.unwrap();
+        box_.file(&format!("shots/{version}-320.png"), "a");
+        box_.file("shots/0000-320.png", "b");
+        box_.file("rounds/001.json", "{");
+        assert_eq!(box_.store.sweep(0).unwrap(), 0, "a round can't be read");
+        std::fs::remove_file(box_.path("rounds/001.json")).unwrap();
+        box_.store.sweep(0).unwrap();
+        assert!(box_.path(&format!("shots/{version}-320.png")).exists());
+        assert!(!box_.path("shots/0000-320.png").exists());
+        assert_eq!(box_.with(|canvas| canvas.page("cart")).unwrap(), "<p>1");
+    }
+}

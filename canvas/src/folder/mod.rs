@@ -1,0 +1,417 @@
+//! One folder per canvas, readable by a person. Its files are the truth: each
+//! time a canvas is opened, what is on disk is compared with what
+//! `canvas.json` says of it.
+
+pub mod agent;
+pub mod boards;
+pub mod bring;
+pub mod dir;
+pub mod fonts;
+pub mod keep;
+pub mod layout;
+pub mod library;
+pub mod model;
+pub mod names;
+pub mod notes;
+pub mod objects;
+pub mod rounds;
+pub mod sync;
+#[cfg(test)]
+pub(crate) mod testing;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Res, bad, codes, disk, not_found, refuse};
+use crate::page::{Facts, facts};
+use dir::Dir;
+use model::{CanvasFile, Round, Scene};
+use names::{Rel, is_slug, slug};
+
+/// The largest file a canvas keeps: what the iii app shows of a picture.
+pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// `canvas.json` and a round. Far past what three hundred screens take.
+const MAX_JSON: u64 = 16 * 1024 * 1024;
+const CANVAS: &str = "canvas.json";
+/// Pages whose words are kept in memory.
+const MOST_FACTS: usize = 2_000;
+
+/// Something that happened to a canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Changed {
+        canvas_id: String,
+        round: Option<u32>,
+        what: What,
+    },
+    Notes {
+        canvas_id: String,
+        title: String,
+        round: u32,
+        count: usize,
+    },
+}
+
+/// What changed in a canvas.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    /// It was made, renamed, tagged, put away or deleted.
+    Canvas,
+    /// A screen was drawn, changed or taken off.
+    Boards,
+    /// Places, sizes, sections, titles, or screens to come.
+    Places,
+    /// A round began or ended.
+    Round,
+    Notes,
+    Agreed,
+    /// Another conversation draws it.
+    Agent,
+}
+
+type Hear = Box<dyn Fn(Event) + Send + Sync>;
+
+/// Every canvas of this engine.
+pub struct Store {
+    root: Dir,
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    facts: FactsShelf,
+    hear: Hear,
+    /// Added to the clock, by tests that can't wait.
+    ahead: AtomicI64,
+}
+
+/// What pages say, by their sha256: reading one again costs more than keeping
+/// this.
+#[derive(Default)]
+pub struct FactsShelf(Mutex<HashMap<String, Arc<Facts>>>);
+
+impl FactsShelf {
+    pub fn of(&self, sha: &str, html: impl FnOnce() -> Res<String>) -> Res<Arc<Facts>> {
+        if let Some(found) = lock(&self.0).get(sha) {
+            return Ok(found.clone());
+        }
+        let found = Arc::new(facts(&html()?)?);
+        let mut shelf = lock(&self.0);
+        if shelf.len() >= MOST_FACTS {
+            shelf.clear();
+        }
+        shelf.insert(sha.to_string(), found.clone());
+        Ok(found)
+    }
+}
+
+/// A thread that failed while it held one of these left nothing half done:
+/// what matters is on disk.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One canvas while it is open. What is changed in it is written once the work
+/// on it ends.
+pub struct Canvas<'a> {
+    pub id: String,
+    pub dir: Dir,
+    pub file: CanvasFile,
+    pub facts: &'a FactsShelf,
+    /// Milliseconds since 1970.
+    pub now: i64,
+    rounds: BTreeMap<u32, Round>,
+    changed_rounds: BTreeSet<u32>,
+    changed: bool,
+    events: Vec<Event>,
+}
+
+impl Store {
+    pub fn new(root: PathBuf, hear: impl Fn(Event) + Send + Sync + 'static) -> Res<Self> {
+        std::fs::create_dir_all(&root).map_err(disk("the folder of the canvases"))?;
+        // The place itself may be behind a link: the person chose it.
+        let root = root
+            .canonicalize()
+            .map_err(disk("the folder of the canvases"))?;
+        let root = Dir::new(root);
+        root.sweep_folders()?;
+        Ok(Self {
+            root,
+            locks: Mutex::default(),
+            facts: FactsShelf::default(),
+            hear: Box::new(hear),
+            ahead: AtomicI64::new(0),
+        })
+    }
+
+    pub fn now(&self) -> i64 {
+        now() + self.ahead.load(Ordering::Relaxed)
+    }
+
+    /// Moves the clock.
+    pub fn pass(&self, milliseconds: i64) {
+        self.ahead.fetch_add(milliseconds, Ordering::Relaxed);
+    }
+
+    pub fn folder_of(&self, id: &str) -> PathBuf {
+        self.root.root().join(id)
+    }
+
+    /// Runs `work` on a canvas, alone, and writes what it changed. What
+    /// happened is told once it is on disk, and nothing is when it fails.
+    pub fn with<T>(&self, id: &str, work: impl FnOnce(&mut Canvas) -> Res<T>) -> Res<T> {
+        let (value, events) = {
+            let gate = self.gate(id)?;
+            let _alone = lock(&gate);
+            let mut canvas = self.open(id)?;
+            canvas.settle()?;
+            canvas.sync()?;
+            // What was found on disk stays true if `work` is refused.
+            canvas.save()?;
+            let found = std::mem::take(&mut canvas.events);
+            match work(&mut canvas).and_then(|value| canvas.save().map(|()| value)) {
+                Ok(value) => (Ok(value), [found, canvas.events].concat()),
+                Err(refusal) => (Err(refusal), found),
+            }
+        };
+        self.tell(events);
+        value
+    }
+
+    fn tell(&self, events: Vec<Event>) {
+        let mut told: Vec<Event> = Vec::new();
+        for event in events {
+            if !told.contains(&event) {
+                told.push(event.clone());
+                (self.hear)(event);
+            }
+        }
+    }
+
+    fn gate(&self, id: &str) -> Res<Arc<Mutex<()>>> {
+        if !is_slug(id) || self.root.folder(id).is_none() {
+            return Err(no_canvas(id));
+        }
+        Ok(lock(&self.locks).entry(id.to_string()).or_default().clone())
+    }
+
+    fn open(&self, id: &str) -> Res<Canvas<'_>> {
+        let dir = self.root.folder(id).ok_or_else(|| no_canvas(id))?;
+        let (bytes, _) = dir
+            .read(&rel(CANVAS), MAX_JSON)?
+            .ok_or_else(|| no_canvas(id))?;
+        let file: CanvasFile = serde_json::from_slice(&bytes).map_err(|error| {
+            refuse(
+                codes::BROKEN,
+                format!("{id}/{CANVAS} can't be read, and nothing was written over it: {error}"),
+            )
+        })?;
+        let mut canvas = Canvas::new(id.to_string(), dir, file, &self.facts, self.now());
+        canvas.find_rounds()?;
+        Ok(canvas)
+    }
+
+    /// Starts a canvas, with what `work` puts in it.
+    pub fn create<T>(
+        &self,
+        title: &str,
+        work: impl FnOnce(&mut Canvas) -> Res<T>,
+    ) -> Res<(String, T)> {
+        let title = title_from(title)?;
+        let id = loop {
+            let end = uuid::Uuid::new_v4().simple().to_string();
+            let id = format!("{}-{}", slug(&title, "canvas", 48), &end[..4]);
+            if self.root.folder(&id).is_none() {
+                break id;
+            }
+        };
+        let now = self.now();
+        let file = CanvasFile {
+            title,
+            created_at: now,
+            updated_at: now,
+            ..CanvasFile::default()
+        };
+        let dir = Dir::new(self.root.root().join(&id));
+        let mut canvas = Canvas::new(id.clone(), dir, file, &self.facts, now);
+        canvas.changed(What::Canvas);
+        // Nothing is on disk while it can still be refused.
+        let value = work(&mut canvas)?;
+        std::fs::create_dir(canvas.dir.root()).map_err(disk(&id))?;
+        canvas.save()?;
+        let events = canvas.events;
+        self.tell(events);
+        Ok((id, value))
+    }
+
+    /// For good, with every version of it.
+    pub fn delete(&self, id: &str) -> Res<CanvasFile> {
+        let file = {
+            let gate = self.gate(id)?;
+            let _alone = lock(&gate);
+            // One that can't be read can be deleted.
+            let file = self.open(id).map(|canvas| canvas.file).unwrap_or_default();
+            self.root.remove_folder(id)?;
+            lock(&self.locks).remove(id);
+            file
+        };
+        self.tell(vec![Event::Changed {
+            canvas_id: id.to_string(),
+            round: None,
+            what: What::Canvas,
+        }]);
+        Ok(file)
+    }
+
+    /// The folders that hold a canvas, by name.
+    fn ids(&self) -> Res<Vec<String>> {
+        let folders = self.root.folders("")?;
+        Ok(folders
+            .into_iter()
+            .filter(|id| is_slug(id))
+            .filter(|id| {
+                let folder = self.root.folder(id);
+                folder.is_some_and(|dir| matches!(dir.stat(&rel(CANVAS)), Ok(Some(_))))
+            })
+            .collect())
+    }
+}
+
+fn no_canvas(id: &str) -> crate::error::Refusal {
+    let id: String = id.chars().take(80).collect();
+    not_found(format!(
+        "there is no canvas {id:?}. canvas::list has them all"
+    ))
+}
+
+/// A place the worker itself names.
+fn rel(path: &str) -> Rel {
+    Rel::parse(path).expect("the worker's own names are plain")
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+/// One line of words somebody wrote, up to `max` letters.
+pub fn line(words: &str, max: usize, what: &str) -> Res<String> {
+    let words = words
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.chars().count() > max {
+        return Err(refuse(
+            codes::TOO_BIG,
+            format!("{what} has more than {max} letters"),
+        ));
+    }
+    Ok(words)
+}
+
+fn title_from(title: &str) -> Res<String> {
+    let title = line(title, 120, "the title")?;
+    if title.is_empty() {
+        return Err(bad("a canvas needs a title"));
+    }
+    Ok(title)
+}
+
+impl<'a> Canvas<'a> {
+    fn new(id: String, dir: Dir, file: CanvasFile, facts: &'a FactsShelf, now: i64) -> Self {
+        Self {
+            id,
+            dir,
+            file,
+            facts,
+            now,
+            rounds: BTreeMap::new(),
+            changed_rounds: BTreeSet::new(),
+            changed: false,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn scene(&self) -> Scene {
+        Scene::from(&self.file)
+    }
+
+    /// Says that something changed: it is written, and told once it is.
+    pub fn changed(&mut self, what: What) {
+        self.changed = true;
+        self.file.updated_at = self.now;
+        let round = self.drawing().map(|round| round.n);
+        self.events.push(Event::Changed {
+            canvas_id: self.id.clone(),
+            round,
+            what,
+        });
+    }
+
+    /// Something to write that nobody needs to hear of.
+    fn touched(&mut self) {
+        self.changed = true;
+    }
+
+    /// The rounds first: a crash between the two leaves a round that the next
+    /// one who opens the canvas finds by its name.
+    fn save(&mut self) -> Res<()> {
+        self.save_rounds()?;
+        if std::mem::take(&mut self.changed) {
+            self.dir.write(&rel(CANVAS), &json(&self.file))?;
+        }
+        Ok(())
+    }
+
+    fn save_rounds(&mut self) -> Res<()> {
+        for n in std::mem::take(&mut self.changed_rounds) {
+            if let Some(round) = self.rounds.get(&n) {
+                self.dir.write(&rounds::place(n), &json(round))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `agreed.md`: what the person and the agents settled.
+    pub fn agreed(&self) -> Res<String> {
+        let found = self.dir.read(&rel("agreed.md"), MAX_AGREED * 4)?;
+        Ok(found.map_or_else(String::new, |(bytes, _)| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        }))
+    }
+
+    pub fn agree(&mut self, text: &str) -> Res<()> {
+        if text.len() as u64 > MAX_AGREED {
+            return Err(refuse(
+                codes::TOO_BIG,
+                format!("what was agreed is over {MAX_AGREED} bytes"),
+            ));
+        }
+        if text.trim().is_empty() {
+            self.dir.remove(&rel("agreed.md"))?;
+        } else {
+            let text = format!("{}\n", text.trim_end());
+            self.dir.write(&rel("agreed.md"), text.as_bytes())?;
+        }
+        self.changed(What::Agreed);
+        Ok(())
+    }
+}
+
+/// Of `agreed.md`: an agent reads all of it each time.
+const MAX_AGREED: u64 = 20_000;
+
+fn json<T: Serialize>(value: &T) -> Vec<u8> {
+    let mut text = serde_json::to_vec_pretty(value).expect("a canvas is plain JSON");
+    text.push(b'\n');
+    text
+}
