@@ -66,6 +66,11 @@ export interface BuildOptions {
    * every tag ships. An app's tests build their own bundle without it.
    */
   dropTestTags?: boolean
+  /**
+   * Write every component's children in fewer bytes, about 14 for each: the
+   * getter the renderer defines is the one JSX would have. Default false.
+   */
+  shortChildren?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -82,4 +87,4 @@ export declare function checkBundle(
 ): Promise<{ bytes: number; warnings: string[]; ready: ReadyInfo | null }>
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
-export declare function nativeUiPlugin(options?: Pick<BuildOptions, 'dropTestTags'>): Plugin
+export declare function nativeUiPlugin(options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren'>): Plugin

@@ -144,6 +144,89 @@ describe('buildNativeUi', () => {
     })
   })
 
+  describe('shortChildren', () => {
+    const built = async (name: string, options: Partial<BuildOptions> = {}, fixture = 'parents') => {
+      const outfile = join(dir, name)
+      const entry = join(pkg, `test/fixtures/${fixture}.tsx`)
+      const r = await buildNativeUi({ entry, outfile, ns: 'demo', ...options, watch: false })
+      const source = readFileSync(outfile, 'utf8')
+      const host = await createTestHost({ bundle: source, ns: 'demo' })
+      await host.mount('root')
+      return { ...r, host, source }
+    }
+    const getters = (source: string) => source.split('get children(){').length - 1
+    /** Built both ways: what each says under a tag, which is to be the same. */
+    const both = async () => [await built('parents.js'), await built('parents-short.js', { shortChildren: true })]
+    const said = (host: TestHost, tag: string) => JSON.parse(String(host.find(tag).props?.text))
+
+    it('leaves the bundle as it is unless it is asked for', async () => {
+      const usual = await built('parents.js')
+      expect((await built('parents-off.js', { shortChildren: false })).sha256).toBe(usual.sha256)
+      expect(usual.source).not.toContain('"children",{get:')
+    })
+
+    it('writes them in fewer bytes, all that JSX made', async () => {
+      const [usual, short] = await both()
+      expect(getters(usual.source)).toBeGreaterThan(15)
+      // What is left is written by hand, or beside a spread, which Solid gives another shape.
+      expect(getters(short.source)).toBeLessThan(5)
+      expect(short.bytes).toBeLessThan(usual.bytes)
+    })
+
+    it('defines the same getter: enumerable, configurable, without a setter, last', async () => {
+      for (const { host } of await both()) {
+        expect(said(host, 'described')).toEqual({
+          get: 'function',
+          set: 'undefined',
+          enumerable: true,
+          configurable: true,
+          keys: ['a', 'b', 'children'],
+        })
+      }
+    })
+
+    it('reads them when somebody asks, and again each time', async () => {
+      for (const { host } of await both())
+        expect(said(host, 'read')).toEqual({ before: 0, after: 2, twice: ['child', 'child'] })
+    })
+
+    it('is the same to mergeProps, splitProps and a spread, and follows what changes', async () => {
+      for (const { host } of await both()) {
+        const now = (n: number) => {
+          expect(said(host, 'merged')).toEqual({ of: `kept ${n}`, a: 5, b: 2, get: 'function', enumerable: true })
+          expect(said(host, 'split')).toEqual({ mine: ['children'], rest: ['a', 'b'], get: 'function', of: n + 1 })
+          expect(said(host, 'spread')).toEqual({ a: 1, children: n + 2 })
+          expect(host.find('passed').props?.text).toBe(`passed ${n}`)
+          expect(host.find('shown').props?.text).toBe(n ? `shown ${n}` : 'not yet')
+        }
+        now(0)
+        await host.press('more')
+        now(1)
+        await host.press('more')
+        now(2)
+        expect([host.errors, host.exceptions, host.violations]).toEqual([[], [], []])
+      }
+    })
+
+    it('keeps `this` and `arguments`: the ones each getter had', async () => {
+      for (const { host } of await both()) {
+        expect(said(host, 'this')).toEqual(['counter', ['counter'], 2])
+        expect(said(host, 'own')).toBe('7 0')
+        expect(said(host, 'arguments')).toBe(0)
+      }
+    })
+
+    it('draws the same, with or without the other option', async () => {
+      const drawn = (host: TestHost) =>
+        host.findAll({}).map(({ type, props: { testTag: _, ...props } = {} }) => ({ type, ...props }))
+      const [usual, short] = [
+        await built('tags.js', {}, 'tags'),
+        await built('tags-short.js', { dropTestTags: true, shortChildren: true }, 'tags'),
+      ]
+      expect(drawn(short.host)).toEqual(drawn(usual.host))
+    })
+  })
+
   it('rebuilds in watch mode and leaves the last good bundle on a broken change', async () => {
     const entry = write(
       'watched.tsx',

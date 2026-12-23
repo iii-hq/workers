@@ -12,7 +12,8 @@
  *   page within the load budget, and mounts `root` without an error.
  *
  * `dropTestTags: true` leaves the tags of what only shows something out of
- * the bundle, for an app close to its limit.
+ * the bundle, and `shortChildren: true` writes every component's children in
+ * fewer bytes, for an app close to its limit.
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -24,7 +25,7 @@ import { readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { transformAsync } from '@babel/core'
+import { types as t, transformAsync, transformFromAstAsync } from '@babel/core'
 import tsPreset from '@babel/preset-typescript'
 import solidPreset from 'babel-preset-solid'
 import esbuild from 'esbuild'
@@ -95,12 +96,74 @@ function dropTestTagsPlugin() {
   }
 }
 
+const RENDERER = '@iii-dev/native-ui/renderer'
+/** Whether a getter's own body reads what an arrow function would take from around it. */
+function readsItsOwn(getter) {
+  let own = false
+  const found = (path) => {
+    own = true
+    path.stop()
+  }
+  getter.get('body').traverse({
+    ThisExpression: found,
+    Super: found,
+    MetaProperty: found,
+    Identifier: (path) => path.node.name === 'arguments' && found(path),
+    // A function in there has its own.
+    Function: (path) => !path.isArrowFunctionExpression() && path.skip(),
+  })
+  return own
+}
+
+/**
+ * The Babel plugin behind `shortChildren`, run on what Solid's preset made of
+ * the JSX: `createComponent(C, { a, get children() { return x } })` becomes
+ * `createParent(C, { a }, () => x)`, whose renderer.ts defines that getter.
+ * Only where it comes last, as Solid writes it, so that the props keep their
+ * order, and only what JSX made: a call the app wrote by itself stays.
+ */
+function shortChildrenPlugin() {
+  return {
+    name: 'iii-native-ui-short-children',
+    visitor: {
+      Program(program) {
+        // Solid's preset imports each thing it needs by itself.
+        const imported = program.node.body
+          .filter((n) => n.type === 'ImportDeclaration' && n.source.value === RENDERER)
+          .flatMap((n) => n.specifiers)
+        const create = imported.find((s) => s.imported?.name === 'createComponent')?.local.name
+        if (!create) return
+        const parent = program.scope.generateUidIdentifier('$createParent')
+        let used = false
+        program.traverse({
+          CallExpression(path) {
+            const { callee, arguments: args } = path.node
+            if (callee.name !== create || path.scope.getBinding(create)?.scope !== program.scope) return
+            if (args.length !== 2 || args[1].type !== 'ObjectExpression') return
+            const last = path.get('arguments.1.properties').at(-1)
+            if (!last?.isObjectMethod({ kind: 'get', computed: false }) || last.node.key.name !== 'children') return
+            const [only, more] = last.node.body.body
+            if (more || only?.type !== 'ReturnStatement' || !only.argument || readsItsOwn(last)) return
+            last.remove()
+            path.node.callee = t.cloneNode(parent)
+            args.push(t.arrowFunctionExpression([], only.argument))
+            used = true
+          },
+        })
+        if (!used) return
+        const specifier = t.importSpecifier(parent, t.identifier('createParent'))
+        program.unshiftContainer('body', t.importDeclaration([specifier], t.stringLiteral(RENDERER)))
+      },
+    },
+  }
+}
+
 /**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
  * bundle always holds one renderer and one solid-js.
  */
-export function nativeUiPlugin({ dropTestTags = false } = {}) {
+export function nativeUiPlugin({ dropTestTags = false, shortChildren = false } = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
@@ -109,24 +172,26 @@ export function nativeUiPlugin({ dropTestTags = false } = {}) {
       }))
       build.onLoad({ filter: /\.[jt]sx$/ }, async (args) => {
         const source = await readFile(args.path, 'utf8')
-        const out = await transformAsync(source, {
-          filename: args.path,
-          babelrc: false,
-          configFile: false,
-          sourceMaps: false,
+        const plain = { filename: args.path, babelrc: false, configFile: false, sourceMaps: false }
+        let out = await transformAsync(source, {
+          ...plain,
+          ast: shortChildren,
           plugins: dropTestTags ? [dropTestTagsPlugin] : [],
           presets: [
-            [solidPreset, { generate: 'universal', moduleName: '@iii-dev/native-ui/renderer' }],
+            [solidPreset, { generate: 'universal', moduleName: RENDERER }],
             [tsPreset, { isTSX: true, allExtensions: true }],
           ],
         })
+        if (shortChildren && out?.ast) {
+          out = await transformFromAstAsync(out.ast, out.code, { ...plain, plugins: [shortChildrenPlugin] })
+        }
         return { contents: out?.code ?? '', loader: 'js', resolveDir: dirname(args.path) }
       })
     },
   }
 }
 
-function esbuildOptions({ entry, ns, minify, dropTestTags }) {
+function esbuildOptions({ entry, ns, minify, dropTestTags, shortChildren }) {
   return {
     entryPoints: [entry],
     bundle: true,
@@ -141,7 +206,7 @@ function esbuildOptions({ entry, ns, minify, dropTestTags }) {
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',
-    plugins: [nativeUiPlugin({ dropTestTags })],
+    plugins: [nativeUiPlugin({ dropTestTags, shortChildren })],
   }
 }
 
@@ -218,7 +283,8 @@ export function widgetsFileOf(outfile) {
 /**
  * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
  * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
- * the tags of what only shows something. Resolves with
+ * the tags of what only shows something; `shortChildren` writes children in
+ * fewer bytes. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
@@ -234,6 +300,7 @@ export async function buildNativeUi({
   smoke = true,
   failBytes,
   dropTestTags = false,
+  shortChildren = false,
   watch = false,
   log = console,
 }) {
@@ -245,7 +312,7 @@ export async function buildNativeUi({
   }
   failLimit(failBytes)
   const target = resolve(outfile)
-  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags })
+  const options = esbuildOptions({ entry: resolve(entry), ns, minify, dropTestTags, shortChildren })
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
