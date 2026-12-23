@@ -129,6 +129,28 @@ pub struct ActivitySummary {
     /// The chat that made a schedule; absent on one a person or a worker made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ScheduleChat>,
+    /// What a command asked of it and it did not do, while that holds. A `degraded` without it is what its
+    /// provider says: it stopped answering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did_not: Option<DidNot>,
+}
+
+/// A command that was sent and not carried out: until the person dismisses its item, or the activity ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DidNot {
+    /// What was asked: `stop`, `close`, `restart`, `pause`... `settle` when it is not known any more.
+    pub action: String,
+    /// Since when (ms).
+    pub since: i64,
+    /// The item that says it in Needs you.
+    pub item_id: String,
+}
+
+impl DidNot {
+    /// Its two entries of the history have this `detail`.
+    pub fn detail(&self) -> String {
+        format!("did_not_{}", self.action)
+    }
 }
 
 /// The chat a schedule belongs to.

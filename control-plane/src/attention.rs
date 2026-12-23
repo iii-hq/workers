@@ -20,7 +20,7 @@ use crate::ctx::Ctx;
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::StoreError;
 use crate::store::rows;
-use crate::types::{AttentionEvent, AttentionRespondRequest, PreviewRequest};
+use crate::types::{AttentionEvent, AttentionRespondRequest, DidNot, PreviewRequest};
 
 mod fix_ready;
 pub use fix_ready::fixes;
@@ -689,7 +689,7 @@ pub(crate) fn diverged_in(
         "UPDATE activities SET health = 'degraded', cp_rev = ?2, updated_at = ?3 WHERE id = ?1",
         params![activity_id, rev, now],
     )?;
-    let why = Some("did_not_settle");
+    let why = format!("did_not_{what}");
     rows::history(
         conn,
         activity_id,
@@ -697,7 +697,7 @@ pub(crate) fn diverged_in(
         "health",
         None,
         Some("degraded"),
-        why,
+        Some(&why),
     )?;
     let title = match what {
         "stop" | "close" => format!("{name} did not stop"),
@@ -715,22 +715,48 @@ pub(crate) fn diverged_in(
     raise_in(conn, &record)
 }
 
-/// Whether an open item says that `activity_id` did not do what a command
-/// asked. One that says it ended in the failed state (`scan`) is another.
-pub(crate) fn diverges(conn: &Connection, activity_id: &str) -> rusqlite::Result<bool> {
-    let mut statement = conn.prepare_cached(
-        "SELECT id FROM attention WHERE activity_id = ?1 AND kind = 'failure' AND state = 'open'",
-    )?;
-    let ids = statement.query_map([activity_id], |r| r.get::<_, String>(0))?;
-    let prefix = format!("{FAILURE_PREFIX}{activity_id}:");
-    for id in ids {
-        let id = id?;
-        let of = id.strip_prefix(&prefix);
-        if of.is_some_and(|of| !of.starts_with("failed:")) {
-            return Ok(true);
-        }
+/// What `activity_id` did not do of what commands asked, the newest first.
+pub(crate) fn marks(conn: &Connection, activity_id: &str) -> rusqlite::Result<Vec<DidNot>> {
+    let mut statement = conn.prepare_cached(crate::store::MARKS)?;
+    let found = statement
+        .query_map([activity_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(found
+        .iter()
+        .filter_map(|mark| serde_json::from_str(mark).ok())
+        .collect())
+}
+
+/// Says in the history that `mark`, whose item closed, is over, unless another one says the same. Nobody
+/// knows the health it covered: it is unknown until the provider speaks again.
+fn unmark(conn: &Connection, activity_id: &str, mark: &DidNot, rev: i64) -> rusqlite::Result<()> {
+    let left = marks(conn, activity_id)?;
+    if left.iter().any(|m| m.action == mark.action) {
+        return Ok(());
     }
-    Ok(false)
+    let now = now_ms();
+    let to = if left.is_empty() {
+        "unknown"
+    } else {
+        "degraded"
+    };
+    let marked = conn.execute(
+        "UPDATE activities SET health = ?2, cp_rev = ?3, updated_at = ?4 WHERE id = ?1 AND health = 'degraded'",
+        params![activity_id, to, rev, now],
+    )?;
+    // It ended before: that said it.
+    if marked == 0 {
+        return Ok(());
+    }
+    rows::history(
+        conn,
+        activity_id,
+        now,
+        "health",
+        Some("degraded"),
+        Some(to),
+        Some(&mark.detail()),
+    )
 }
 
 /// Closes an open item, in the transaction of what closes it; [`tell`] it after.
@@ -740,6 +766,18 @@ pub(crate) fn close_in(
     by: &impl serde::Serialize,
     state: &str,
 ) -> rusqlite::Result<Option<AttentionEvent>> {
+    let activity: Option<String> = conn
+        .query_row(
+            "SELECT activity_id FROM attention WHERE id = ?1 AND kind = 'failure' AND state = 'open'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mark = match &activity {
+        Some(activity) => marks(conn, activity)?.into_iter().find(|m| m.item_id == id),
+        None => None,
+    };
     let rev = rows::next_rev(conn)?;
     let changed = conn.execute(
         "UPDATE attention SET state = ?2, resolved_at = ?3, resolved_by = ?4, cp_rev = ?5
@@ -748,6 +786,9 @@ pub(crate) fn close_in(
     )?;
     if changed == 0 {
         return Ok(None);
+    }
+    if let (Some(activity), Some(mark)) = (&activity, &mark) {
+        unmark(conn, activity, mark, rev)?;
     }
     let (kind, severity): (String, String) = conn.query_row(
         "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",

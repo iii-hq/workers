@@ -114,11 +114,12 @@ pub fn upsert(
     }
     // The provider does not know that a command was not carried out: what it says
     // of the health takes that back only when it ended, or nobody waits on it.
+    let mut marks = match &stored {
+        Some(stored) if stored.health == "degraded" => crate::attention::marks(conn, &record.id)?,
+        _ => vec![],
+    };
     let marked;
-    let record = if stored.as_ref().is_some_and(|s| s.health == "degraded")
-        && !is_terminal(&enum_str(&record.observed_state))
-        && crate::attention::diverges(conn, &record.id)?
-    {
+    let record = if !marks.is_empty() && !is_terminal(&enum_str(&record.observed_state)) {
         marked = ActivityRecord {
             health: Health::Degraded,
             ..record.clone()
@@ -195,15 +196,24 @@ pub fn upsert(
                 )?;
             }
             if before.health != new_health {
-                rows::history(
-                    conn,
-                    &record.id,
-                    now,
-                    "health",
-                    Some(&before.health),
-                    Some(&new_health),
-                    None,
-                )?;
+                // What it did not do is over with it, each thing once; or the provider says how it is.
+                marks.sort_by(|a, b| a.action.cmp(&b.action));
+                marks.dedup_by(|a, b| a.action == b.action);
+                let over: Vec<Option<String>> = match marks.is_empty() {
+                    true => vec![None],
+                    false => marks.iter().map(|m| Some(m.detail())).collect(),
+                };
+                for detail in &over {
+                    rows::history(
+                        conn,
+                        &record.id,
+                        now,
+                        "health",
+                        Some(&before.health),
+                        Some(&new_health),
+                        detail.as_deref(),
+                    )?;
+                }
                 out.emits.push(Emit {
                     function: HEALTH,
                     payload: json!(HealthEvent {
@@ -1254,6 +1264,104 @@ mod tests {
         let mut ended = job("a");
         ended.observed_state = ObservedState::Stopped;
         assert_eq!(health(5, ended, false), "unknown", "it stopped after all");
+    }
+
+    /// D-122: while it holds, the activity says what it did not do, since when and in which item; the
+    /// history has when it began and when it was over. What its provider says of it is another thing.
+    #[test]
+    fn what_was_not_done_is_told_apart_from_what_stopped_answering() {
+        use crate::attention::{close_in, diverged_in};
+        let store = store_with_provider();
+        let id = job("a").id;
+        let says = |seq: u64, state: ObservedState, health: Health| {
+            let mut record = job("a");
+            (record.observed_state, record.health) = (state, health);
+            apply_event(&store, "default", "shell", &event("i1", 10, seq, record), 1).unwrap();
+        };
+        let did_not = || {
+            let got = crate::queries::get(&store, &id, None).unwrap().unwrap();
+            let one = got["activity"].get("did_not").cloned();
+            let (list, _) = store
+                .list_activities(&Default::default(), Default::default(), None, None)
+                .unwrap();
+            let listed = list.first().and_then(|a| a.did_not.as_ref());
+            assert_eq!(listed.map(|d| json!(d)), one);
+            one
+        };
+        let ask = |command: &str, action: &str| -> String {
+            let raised = store.with_tx(|c| {
+                c.execute(
+                    "INSERT INTO commands (id, action) VALUES (?1, ?2)",
+                    [command, action],
+                )?;
+                diverged_in(c, &id, action, command)
+            });
+            raised.unwrap().unwrap().item_id
+        };
+        let dismiss = |item: &str| {
+            let close = |c: &Connection| close_in(c, item, &json!("person"), "dismissed");
+            assert!(store.with_tx(close).unwrap().is_some());
+        };
+        let history = || {
+            let only = ["health".to_owned()];
+            let page =
+                crate::queries::history(&store, Some(&id), None, Some(&only), None, None, None)
+                    .unwrap();
+            let line = |e: &Value| {
+                let word = |k: &str| e[k].as_str().unwrap_or("-").to_owned();
+                format!("{} {} {}", word("from"), word("to"), word("detail"))
+            };
+            page.entries.iter().rev().map(line).collect::<Vec<_>>()
+        };
+        let words = |all: &[&str]| all.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let running = ObservedState::Running;
+        says(1, running, Health::Healthy);
+        says(2, running, Health::Degraded);
+        assert_eq!(did_not(), None, "it stopped answering");
+        says(3, running, Health::Healthy);
+        let mut wanted = vec!["healthy degraded -", "degraded healthy -"];
+        assert_eq!(history(), wanted);
+
+        // Two stops and a pause that did not happen, dismissed one by one.
+        let first = ask("c1", "stop");
+        let told = did_not().unwrap();
+        assert_eq!(
+            (&told["action"], &told["item_id"]),
+            (&json!("stop"), &json!(first))
+        );
+        assert!(told["since"].as_i64().unwrap() > 0);
+        let (second, pause) = (ask("c2", "stop"), ask("c3", "pause"));
+        says(4, running, Health::Healthy);
+        dismiss(&first);
+        wanted.extend([
+            "- degraded did_not_stop",
+            "- degraded did_not_stop",
+            "- degraded did_not_pause",
+        ]);
+        assert_eq!(history(), wanted, "the other stop still did not happen");
+        dismiss(&pause);
+        wanted.push("degraded degraded did_not_pause");
+        assert_eq!(did_not().unwrap()["item_id"], second);
+        dismiss(&second);
+        wanted.push("degraded unknown did_not_stop");
+        assert_eq!((did_not(), history()), (None, words(&wanted)));
+        says(5, running, Health::Degraded);
+        wanted.push("unknown degraded -");
+        assert_eq!(
+            (did_not(), history()),
+            (None, words(&wanted)),
+            "it stopped answering again"
+        );
+        says(6, running, Health::Healthy);
+        wanted.push("degraded healthy -");
+
+        // It stopped after all: the mark is over with it, and the item says nothing more later.
+        let third = ask("c4", "stop");
+        says(7, ObservedState::Stopped, Health::Unknown);
+        wanted.extend(["- degraded did_not_stop", "degraded unknown did_not_stop"]);
+        assert_eq!((did_not(), history()), (None, words(&wanted)));
+        dismiss(&third);
+        assert_eq!(history(), wanted);
     }
 
     /// What a fix did with no approval is a line of its own: nobody approved it.

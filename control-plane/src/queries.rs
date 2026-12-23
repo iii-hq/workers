@@ -60,11 +60,13 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
         if let Some(object) = row.as_object_mut() {
             object.remove("started_from_ref");
         }
-        // The chat that made a schedule, as the list says it (D-77).
-        if row["kind"] == "schedule" {
-            let summary = summaries(conn, &BTreeSet::from([id.to_owned()]), None)?;
-            if let Some(chat) = summary.into_iter().find_map(|s| s.chat) {
+        // As the list says them: the chat that made a schedule (D-77), and what it did not do (D-122).
+        if let Some(summary) = summaries(conn, &BTreeSet::from([id.to_owned()]), None)?.pop() {
+            if let Some(chat) = summary.chat {
                 row["chat"] = json!(chat);
+            }
+            if let Some(did_not) = summary.did_not {
+                row["did_not"] = json!(did_not);
             }
         }
         row["chat_scope"] = json!(
@@ -218,46 +220,44 @@ pub fn history(
     limit: Option<u32>,
     scope: Option<&Scope>,
 ) -> Result<HistoryResponse> {
-    let limit = limit.unwrap_or(100).clamp(1, 500) as i64;
+    let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
     let before: i64 = cursor.and_then(|c| c.parse().ok()).unwrap_or(i64::MAX);
+    let types = types.map(|types| json!(types).to_string());
+    // By the activity alone, for the index of its history to be used.
+    let one = match activity_id {
+        Some(_) => "h.activity_id = ?2",
+        None => "?2 IS NULL",
+    };
     store.with_conn(|conn| {
-        let mut statement = conn.prepare(
+        // Read until the page is full: what the types or the scope leave out does not count, and what is
+        // older than it is never taken for the end.
+        let mut statement = conn.prepare(&format!(
             "SELECT h.seq, h.activity_id, h.at, h.type, h.from_value, h.to_value, h.detail, a.project_id, a.kind
              FROM history h LEFT JOIN activities a ON a.id = h.activity_id
-             WHERE h.seq < ?1 AND (?2 IS NULL OR h.activity_id = ?2) AND (?3 IS NULL OR a.project_id = ?3)
-             ORDER BY h.seq DESC LIMIT ?4",
-        )?;
-        let mut entries = Vec::new();
-        let mut last = None;
-        let rows = statement.query_map(params![before, activity_id, project_id, limit * 4], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                json!({ "seq": r.get::<_, i64>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
-                        "at": r.get::<_, Option<i64>>(2)?, "type": r.get::<_, Option<String>>(3)?,
-                        "from": r.get::<_, Option<String>>(4)?, "to": r.get::<_, Option<String>>(5)?,
-                        "detail": r.get::<_, Option<String>>(6)? }),
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            ))
-        })?;
-        let mut more = false;
-        for row in rows {
-            let (seq, entry, project, kind) = row?;
-            if entries.len() as i64 >= limit {
-                more = true;
+             WHERE h.seq < ?1 AND {one} AND (?3 IS NULL OR a.project_id = ?3)
+               AND (?4 IS NULL OR h.type IN (SELECT value FROM json_each(?4)))
+             ORDER BY h.seq DESC",
+        ))?;
+        let mut entries: Vec<Value> = Vec::new();
+        let mut cursor = None;
+        let mut rows = statement.query(params![before, activity_id, project_id, types])?;
+        while let Some(r) = rows.next()? {
+            let (project, kind): (Option<String>, Option<String>) = (r.get(7)?, r.get(8)?);
+            if !scope.is_none_or(|s| s.allows(project.as_deref(), kind.as_deref().unwrap_or_default())) {
+                continue;
+            }
+            if entries.len() == limit {
+                cursor = entries.last().map(|e| e["seq"].to_string());
                 break;
             }
-            last = Some(seq);
-            let type_ok = types.is_none_or(|t| entry["type"].as_str().is_some_and(|x| t.iter().any(|y| y == x)));
-            let scope_ok = scope.is_none_or(|s| s.allows(project.as_deref(), kind.as_deref().unwrap_or_default()));
-            if type_ok && scope_ok {
-                entries.push(entry);
-            }
+            entries.push(json!({
+                "seq": r.get::<_, i64>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
+                "at": r.get::<_, Option<i64>>(2)?, "type": r.get::<_, Option<String>>(3)?,
+                "from": r.get::<_, Option<String>>(4)?, "to": r.get::<_, Option<String>>(5)?,
+                "detail": r.get::<_, Option<String>>(6)?,
+            }));
         }
-        Ok(HistoryResponse {
-            entries,
-            cursor: more.then(|| last.map(|l| l.to_string())).flatten(),
-        })
+        Ok(HistoryResponse { entries, cursor })
     })
 }
 
@@ -1037,6 +1037,39 @@ mod tests {
         .unwrap();
         assert_eq!(second.entries.len(), 3);
         assert!(second.cursor.is_none());
+    }
+
+    /// D-122: what a fix did is rare among what its activity went through, and none of it is left out.
+    #[test]
+    fn a_type_of_the_history_is_read_to_the_end() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_tx(|c| {
+                for n in 1..=600 {
+                    let kind = match n {
+                        1 | 300 => "file_changed_by_the_fix",
+                        2 => "sent_by_the_fix",
+                        _ => "state",
+                    };
+                    rows::history(c, "a", n, kind, None, None, None)?;
+                }
+                rows::history(c, "b", 601, "sent_by_the_fix", None, None, None)
+            })
+            .unwrap();
+        let did = [
+            "file_changed_by_the_fix".to_owned(),
+            "sent_by_the_fix".to_owned(),
+        ];
+        let read = |activity: Option<&str>, cursor: Option<&str>, limit: Option<u32>| {
+            let page = history(&store, activity, None, Some(&did), cursor, limit, None).unwrap();
+            let at = page.entries.iter().map(|e| e["at"].as_i64().unwrap());
+            (at.collect::<Vec<_>>(), page.cursor)
+        };
+        assert_eq!(read(Some("a"), None, None), (vec![300, 2, 1], None));
+        assert_eq!(read(None, None, None), (vec![601, 300, 2, 1], None));
+        let (first, cursor) = read(Some("a"), None, Some(2));
+        assert_eq!(first, [300, 2]);
+        assert_eq!(read(Some("a"), cursor.as_deref(), Some(2)), (vec![1], None));
     }
 
     #[test]

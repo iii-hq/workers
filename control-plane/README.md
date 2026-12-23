@@ -115,7 +115,10 @@ activity carries it out.
   process, so the control plane records it: `stopped`, `reason = stopped_through_system`.
 * **Settle.** After dispatch the control plane waits up to `commands.settle_timeout_s` for the state
   asked for. An activity that did not reach it becomes `degraded` and raises a `failure` item; nothing
-  is retried. `accepted` results are completed or failed by that wait.
+  is retried. `accepted` results are completed or failed by that wait. While that holds, `activities::get` and
+  `::list` have `did_not {action, since, item_id}` on it, and its history has two `health` entries with the detail
+  `did_not_<action>`: `from: null` when it began, `from: "degraded"` when it was over, because the person dismissed
+  the item or the activity ended. A `degraded` without them is what the provider says: it stopped answering.
 * **Audit**: `commands` (authority, preview, result per activity) and a `command` entry in each affected
   activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent under its
   press, with no approval, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.

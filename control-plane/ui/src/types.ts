@@ -53,6 +53,11 @@ export interface ActivitySummary {
    * `port`, `name`, `cwd`, `image`, `compose_project`, `ports`. Absent when the list does not carry it.
    */
   attributes?: Record<string, unknown> | null
+  /**
+   * What a command asked of it and it did not do, while that holds: until its item in Needs you is dismissed, or it
+   * ends. `degraded` without it: it stopped answering.
+   */
+  did_not?: { action: string; since: number; item_id: string } | null
 }
 
 export interface ListResponse {
