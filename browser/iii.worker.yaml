@@ -10,11 +10,11 @@ tags: [browser, chromium, automation, web, cdp, scraping, extraction, parsing]
 description: A browser on the iii bus - shared Chromium with persistent, restorable tabs and incognito tabs. Navigate, act, read the page console, pick elements. Also parses HTML natively without a browser (browser::* - css/xpath/regex, element search, markdown).
 
 # Browser compatibility validation budgets for five concurrent Chromium
-# processes inside 4096 of this production envelope. Runtime session caps still
-# apply. The other 4096 are for browser::render-html, which draws in up to two
-# more, each ended at 2048.
+# processes inside this production envelope. Runtime session caps still apply.
+# browser::render-html is not in it: it draws in what is free, and refuses
+# where that is under 768.
 resources:
-  memory: 8192
+  memory: 4096
   cpus: 2
 
 # ui-runtime runs this worker's screen in the iii app (src/native_ui.rs) for an iPhone or iPad, which run no script

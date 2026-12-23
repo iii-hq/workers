@@ -523,14 +523,25 @@ sandbox of its own either, it draws without one, as the tabs do: a page that
 broke Chromium itself would have the worker's access there. Put what the page
 shows inside it.
 
-**One page can't hold the others.** Two are drawn at a time, each in its own
-Chromium; the others wait their turn. A page has `timeout_ms` from its turn on
-(30 s at most, and by default). One that never ends, or takes over 2 GiB (looked
-at on Linux only), is ended with its processes, and the next one is drawn in a
-new Chromium. The same Chromium draws page after page while each leaves nothing
-in it: when a page's process goes on, or the memory it took doesn't come back
-(on Linux), the next one gets a new Chromium. One with nothing to draw closes
-after 30 s. The tabs are not involved.
+**One page can't hold the others for long.** Two are drawn at a time, each in
+its own Chromium; the others wait their turn. A page has `timeout_ms` from its
+turn on (30 s at most, and by default). One that never ends is ended with its
+processes, and the next one is drawn in a new Chromium. The same Chromium draws
+page after page while each leaves nothing in it: when a page's process goes on,
+or the memory it took doesn't come back (on Linux), the next one gets a new
+Chromium. One with nothing to draw closes after 30 s. The tabs are not involved.
+
+**It takes the memory that is free.** That is the container's (its cgroup v2
+limit) or the machine's, whichever has less:
+
+- Two pages are drawn at once only with 4.25 GiB free: 2 GiB for each and
+  256 MiB for the tabs. With less, one at a time, so in a container of 4 GiB a
+  page that never ends holds the next one for its `timeout_ms`.
+- A page is ended when it takes over 2 GiB, or when less than 256 MiB are left.
+- With less than 768 MiB free, none is drawn: the call fails at once.
+
+This is looked at on Linux only. Elsewhere two are drawn at once, with no bound
+but their time.
 
 When the worker stops, the pages being drawn end and the calls that wait get an
 error. When it is killed, its Chromium ends by itself and leaves a folder,
@@ -548,7 +559,8 @@ with a code:
 | `bad_request:` | a number out of its bounds, or a clip outside the page |
 | `too_big:` | the picture, the document, `measure` or its answer is over its bound |
 | `timeout:` | the page wasn't drawn in time |
-| `too_much_memory:` | the page took over 2 GiB |
+| `too_much_memory:` | the page took over 2 GiB, or nearly all that was free |
+| `no_memory:` | less than 768 MiB are free |
 | `crashed:` | Chromium, or the page's process, went |
 | `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |
@@ -968,11 +980,10 @@ The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat
 explicitly instead of approximating it.
 
-The declared production envelope is 8 GiB memory and 2 CPUs. Four of them are
-for the tabs and the scrapling functions: Tier-1 release validation budgets for
-five concurrent browser processes; that is a release test envelope, not
-permission to exceed configured session caps. The other four are for the two
-pages `browser::render-html` draws at a time, each ended at 2 GiB.
+The declared production envelope is 4 GiB memory and 2 CPUs. Tier-1 release
+validation budgets for five concurrent browser processes; that is a release
+test envelope, not permission to exceed configured session caps.
+`browser::render-html` is not in that budget: it draws in what is free.
 
 ## Event functions
 
