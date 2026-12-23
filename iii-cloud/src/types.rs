@@ -545,6 +545,11 @@ pub struct HandoffRequest {
     /// How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks.
     #[serde(default)]
     pub reach: Option<crate::power::Reach>,
+    /// A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes
+    /// `given.known_device` true, when the same device gives production later. The worker keeps a hash of it and answers it to nobody.
+    #[serde(default, skip_serializing)]
+    #[schemars(with = "Option<String>")]
+    pub device: crate::device::Device,
 }
 
 /// `iii-cloud::handoff::reach` input. The person's call.
@@ -557,6 +562,11 @@ pub struct HandoffReachRequest {
     /// With `production`: the `confirm` this screen was just answered with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes
+    /// `given.known_device` true, when the hand-off was started with the same one. The worker keeps a hash of it and answers it to nobody.
+    #[serde(default, skip_serializing)]
+    #[schemars(with = "Option<String>")]
+    pub device: crate::device::Device,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

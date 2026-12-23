@@ -40,6 +40,8 @@ export function allowedFrom(p: InProduction): string {
   const place = p.given.screen
     ? `Allowed from ${PLACE[p.given.screen]}.`
     : 'Nobody knows which screen it was allowed from.'
+  if (p.given.known_device === false) return `${place} The agent was started on another device.`
+  if (p.given.known_device) return place
   return p.given.new_connection ? `${place} That screen connected after the agent started.` : place
 }
 

@@ -251,4 +251,20 @@ async fn a_secret_value_is_not_recorded_in_traces() {
         !traces.contains(named),
         "a named environment's value is in the traces"
     );
+
+    // What a screen keeps on its device: who reads it here could pass for the person's phone.
+    let (seen, _) = all_traces(&probe).await.unwrap();
+    let device = "device-text-of-a-screen-eeeeeeeeeeeeeeeeeeee";
+    call(
+        &probe,
+        "iii-cloud::handoff::reach",
+        json!({"handoff_id": "none", "reach": "production", "device": device}),
+    )
+    .await
+    .unwrap_err();
+    let (_, traces) = traces_when(&probe, |n, _| n > seen).await;
+    assert!(
+        !traces.contains(device),
+        "a screen's device is in the traces"
+    );
 }

@@ -77,6 +77,15 @@ describe('an agent that may act on production', () => {
     expect(text()).toContain('Allowed from the iii app on Android. That screen connected after the agent started.')
   })
 
+  it('says nothing of the connection of the device that started the agent, and names another device', async () => {
+    const from = { ...given.given, screen: 'android' as const, new_connection: true }
+    const h = await mount([{ ...given, given: { ...from, known_device: true } }])
+    expect(text()).toContain("Allowed from the iii app on Android. If that wasn't you, stop it.")
+    push(h, [{ ...given, given: { ...from, known_device: false } }])
+    expect(text()).toContain('Allowed from the iii app on Android. The agent was started on another device.')
+    expect(text()).not.toContain('connected after')
+  })
+
   it('is there for whoever was away, and goes when the person puts it away, each time it was given', async () => {
     const h = await mount([over])
     expect(text()).toContain('An agent could act on production')

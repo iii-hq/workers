@@ -40,14 +40,14 @@ impl Work {
     }
     async fn changes(&self) -> Res<HandoffChanges> {
         let handoff_id = self.id.clone();
-        changes(&self.s.h.ctx, HandoffChangesRequest { handoff_id }).await
+        as_person(changes(&self.s.h.ctx, HandoffChangesRequest { handoff_id })).await
     }
     async fn file(&self, path: &str) -> Res<VersionFileTexts> {
         let request = HandoffFileRequest {
             handoff_id: self.id.clone(),
             path: path.into(),
         };
-        file(&self.s.h.ctx, request).await
+        as_person(file(&self.s.h.ctx, request)).await
     }
 }
 
@@ -153,8 +153,71 @@ async fn a_copy_that_is_gone_or_of_another_says_so() {
     assert_eq!(w.changes().await.unwrap_err().code, "NO_COPY");
     assert_eq!(w.file("orders.js").await.unwrap_err().code, "NO_COPY");
     let handoff_id = "00000000-0000-4000-8000-000000000000".to_string();
-    let e = changes(&w.s.h.ctx, HandoffChangesRequest { handoff_id })
+    let e = as_person(changes(&w.s.h.ctx, HandoffChangesRequest { handoff_id }))
         .await
         .unwrap_err();
     assert_eq!(e.code, "INVALID_REQUEST");
+}
+
+/// An agent reads its own copy and no other, and hears the same of another's and of one that is not there. (An
+/// attacker's test, turned round: this read the other's file.)
+#[tokio::test]
+async fn an_agent_reads_no_copy_but_its_own() {
+    let w = work().await;
+    let other = iii_cloud::types::HandoffRequest {
+        environment_id: Some(STAGING.into()),
+        ..fix()
+    };
+    let other = w.s.start(other).await.id;
+    let ws = PathBuf::from(w.s.handoff(&other).workspace_path);
+    write(&ws, "orders.js", "margin(0.42)\n");
+    let ctx = &w.s.h.ctx;
+    let read = async |id: &str| {
+        let handoff_id = id.to_string();
+        let told = changes(ctx, HandoffChangesRequest { handoff_id }).await;
+        let paths = ["orders.js", ".env"].map(|path| HandoffFileRequest {
+            handoff_id: id.into(),
+            path: path.into(),
+        });
+        let [one, closed] = paths.map(|request| file(ctx, request));
+        [
+            told.map(|c| c.handoff_id),
+            one.await.map(|f| f.path),
+            closed.await.map(|f| f.path),
+        ]
+    };
+    let refused =
+        |all: [Res<String>; 3]| all.map(|r| r.map_err(|e| (e.code, e.message)).unwrap_err());
+    let chat = |id: &str| w.s.handoff(id).live.chat.unwrap();
+    let mine = as_agent(&chat(&w.id), read(&w.id)).await;
+    assert!(mine.iter().all(Result::is_ok), "{mine:?}");
+
+    let none = "00000000-0000-4000-8000-000000000000";
+    let not_there = refused(as_agent(&chat(&w.id), read(none)).await);
+    assert!(not_there.iter().all(|(code, _)| code == "NOT_YOUR_HANDOFF"));
+    for id in [&other, &other[..8], &none[..8]] {
+        let told = refused(as_agent(&chat(&w.id), read(id)).await);
+        assert_eq!(told, not_there, "{id}");
+    }
+    // What says neither which chat it is from, nor that it is a screen.
+    for name in ["queue", "mcp-server", "anas-laptop:4242", "orders"] {
+        let told = refused(as_caller(name, read(&w.id)).await);
+        assert!(
+            told.iter().all(|(code, _)| code == "NOT_YOUR_HANDOFF"),
+            "{name}: {told:?}"
+        );
+    }
+
+    // The person reads both, as long as they are of a team of theirs.
+    for id in [&w.id, &other] {
+        let told = as_person(read(id)).await;
+        assert!(told.iter().all(Result::is_ok), "{told:?}");
+    }
+    ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .for_each(|h| h.team_id = "another".into())
+    });
+    let told = refused(as_person(read(&w.id)).await);
+    assert_eq!(told, refused(as_person(read(none)).await));
 }

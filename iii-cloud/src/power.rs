@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::check::Selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
+use crate::device::Device;
 use crate::error::{CloudError, Res};
 use crate::moment::{Version, version_of};
 use crate::screen::{Behind, Screen, ScreenKind, behind, is_screen, on_a_screen};
@@ -518,6 +519,11 @@ pub struct Given {
     /// was loaded again: something to know, not a fault. Absent: iii did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_connection: Option<bool>,
+    /// It was said on the device the hand-off was started on. False: on another one, or by something that says nothing
+    /// of its device: ask the person whether it was them. Absent: the start said nothing of its own, and
+    /// `new_connection` is all there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_device: Option<bool>,
 }
 
 impl Given {
@@ -531,6 +537,7 @@ impl Given {
                 _ => None,
             },
             new_connection: None,
+            known_device: None,
         }
     }
 }
@@ -570,6 +577,7 @@ fn set(
     reach: Reach,
     caller: &Caller,
     screen: Res<Screen>,
+    device: &Device,
     // The one that was looked at, for production: the power is for the chat it had then.
     looked_at: Option<&Handoff>,
 ) -> Res<(Handoff, bool)> {
@@ -613,11 +621,13 @@ fn set(
         h.live.reach_note = None;
         let since = screen.as_ref().ok().and_then(|s| s.since);
         let new_connection = since.map(|opened| opened > h.asked_at_ms);
+        let known_device = screen.as_ref().ok().and_then(|_| device.started(h));
         let said = Given::now(reach, caller);
         keep(
             &mut h.live.given,
             Given {
                 new_connection,
+                known_device,
                 ..said
             },
         );
@@ -812,6 +822,7 @@ pub async fn reach(ctx: &Arc<Ctx>, request: HandoffReachRequest) -> Res<HandoffR
         request.reach,
         &caller,
         screen,
+        &request.device,
         looked_at.as_ref(),
     )?;
     crate::history::tell(ctx, &h.id);
@@ -970,6 +981,54 @@ pub(crate) fn not_yours() -> CloudError {
         "NOT_YOUR_HANDOFF",
         "This hand-off is another chat's: only the agent the person gave it to can act with it.",
     )
+}
+
+/// Who reads what is one hand-off's: the person, on a screen of theirs (`None`), or an agent, by its chat. A call that
+/// doesn't say who asked may be for any agent, and reads none.
+pub(crate) async fn reader(ctx: &Ctx) -> Res<Option<String>> {
+    let caller = Caller::asking(ctx).await;
+    let person = match &caller {
+        Caller::Agent(Some(session)) => return Ok(Some(session.clone())),
+        // Not something else that took a screen's name.
+        Caller::Screen(_) => persons_call(ctx, crate::functions::HANDOFF_ID, &caller).await,
+        _ => Err(not_yours()),
+    };
+    person.map(|()| None).map_err(|_| {
+        CloudError::new(
+            "NOT_YOUR_HANDOFF",
+            "This call does not say which chat it is from, and it is from no screen of the person's: only the agent of a hand-off and the person read this.",
+        )
+    })
+}
+
+/// The hand-off, for whoever may read its copy of the code: its own agent, and the person when it is of a team of
+/// theirs. An agent hears the same of one that is another's and of one that is not there: no id can be tried.
+pub(crate) async fn readable(ctx: &Ctx, id: &str) -> Res<Handoff> {
+    let agent = reader(ctx).await?;
+    ctx.store
+        .read(|s| {
+            let conn = s.connection.as_ref();
+            let of_theirs = |h: &Handoff| {
+                conn.is_some_and(|c| {
+                    let key = c.api_key.as_ref().map(|k| &k.team_id);
+                    let teams = c.teams.iter().map(|t| &t.id).chain(key);
+                    teams.into_iter().any(|t| *t == h.team_id)
+                })
+            };
+            let h = s.handoffs.iter().find(|h| h.is(id))?;
+            let may = match &agent {
+                Some(session) => h.live.chat.as_ref() == Some(session),
+                None => of_theirs(h),
+            };
+            may.then(|| h.clone())
+        })
+        .ok_or_else(|| match agent {
+            Some(_) => CloudError::new(
+                "NOT_YOUR_HANDOFF",
+                "This is no hand-off of this chat: an agent reads only the copy of its own.",
+            ),
+            None => CloudError::invalid("no such hand-off"),
+        })
 }
 
 /// The hand-off, and its environment as iii cloud has it at this moment.

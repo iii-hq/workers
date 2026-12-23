@@ -1,5 +1,5 @@
 {
-  "description": "The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer.",
+  "description": "The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer. An agent gets the environment of its own hand-off, and no other.",
   "function_id": "iii-cloud::environments::options",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -203,6 +203,8 @@ pub struct Ctx {
     pub told: Mutex<Vec<crate::production::InProduction>>,
     /// What a widget's form was last offered as environments (`options.rs`).
     pub environments: Mutex<crate::options::Kept>,
+    /// How far iii cloud's clock is ahead of this computer's (ms), by its last answer.
+    pub cloud_ahead: std::sync::atomic::AtomicI64,
 }
 
 impl Ctx {
@@ -250,7 +252,14 @@ impl Ctx {
             confirms: Default::default(),
             told: Default::default(),
             environments: Default::default(),
+            cloud_ahead: Default::default(),
         })
+    }
+
+    /// The time it is for iii cloud. This computer's clock may be off, and what iii cloud tells is in its own.
+    pub fn cloud_time(&self) -> chrono::DateTime<chrono::Utc> {
+        let ahead = self.cloud_ahead.load(std::sync::atomic::Ordering::Relaxed);
+        chrono::Utc::now() + chrono::Duration::milliseconds(ahead)
     }
 
     /// The live configuration. A changed `cloud_url` signs out first: the

@@ -41,6 +41,14 @@
           "null"
         ]
       },
+      "device": {
+        "description": "A random text this screen made once and keeps on its device: 32 bytes, as hexadecimal or base64. It only makes `given.known_device` true, when the hand-off was started with the same one. The worker keeps a hash of it and answers it to nobody.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "writeOnly": true
+      },
       "handoff_id": {
         "description": "The hand-off's whole id.",
         "type": "string"
