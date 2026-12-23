@@ -202,6 +202,11 @@ worktree and with GitHub before the first commit. Nothing is committed or sent w
 A second call finds the commit, the branch and the pull request of the first, and goes on from there. `iii-cloud::check
 {push: true}` stays for work without a hand-off.
 
+A fix for production ends in a pull request. When the agent's turn ends without one, the worker tells it once, for that
+commit, what is missing and which call finishes it; only then does the fix count as failed (`no_pull_request`). An agent
+that changed nothing is asked once why. The fix is `ready` as soon as this call opens the pull request. One opened another
+way (`gh` in the chat, GitHub's page) counts too: it is looked for when the turn ends, and every ten seconds after that.
+
 ## Automatic mode
 
 The page's "Do it for me" (on the check stage of an imported environment, once it

@@ -1381,6 +1381,12 @@ pub struct Fix {
     pub cause_found: Option<bool>,
     /// The pull request of the fix branch, once the check passed.
     pub pull: Option<FixPull>,
+    /// The turn that goes opened it: the fix is ready before the agent's last words.
+    #[serde(default)]
+    pub ready_in_turn: bool,
+    /// The commit whose agent was told what its fix still lacks.
+    #[serde(default)]
+    pub told_lacks: Option<String>,
 }
 
 /// The turn that only reads, before anything is changed.

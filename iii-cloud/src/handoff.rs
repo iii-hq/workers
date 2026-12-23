@@ -2379,6 +2379,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     // The agent ended its turn with no active observer, and the person's own check left something of the
     // agent's: it hears it now (the Done branch judges only the hand-off's own checks).
     let mut person_sent = false;
+    let mut found_pull = false;
     if phase == AgentPhase::Done
         && waiting_for.is_none()
         && !confirm_pending
@@ -2594,8 +2595,15 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 current = Some("the local run is going".to_string());
             } else if let Some((line, run)) = waiting {
                 // The first notice of a hand-off is information, outside the cap; later ones count.
-                let sent =
-                    send_continue(ctx, &handoff, &session, &[line], &secrets, Some(&run)).await;
+                let sent = send_continue(
+                    ctx,
+                    &handoff,
+                    &session,
+                    &[line],
+                    &secrets,
+                    Some(Notice::Waiting(&run)),
+                )
+                .await;
                 phase = if sent == Continue::Sent {
                     AgentPhase::Working
                 } else {
@@ -2626,19 +2634,28 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     &theirs,
                     &open_value_names(ctx, &handoff),
                 ));
-            } else if run_scoped && !passed_run_here(ctx, &handoff) {
-                // Done is a ready check and a run here that passed for its commit. Nobody is at
-                // the page of a fix with a target: its agent is told to run it.
-                let run_it = [(
-                    "NOT_RUN_HERE".to_string(),
-                    "This commit was not run on this machine yet: call `iii-cloud::check {run: true}` with your handoff_id.".to_string(),
-                )];
-                let told = handoff.fix.is_some()
-                    && send_continue(ctx, &handoff, &session, &run_it, &secrets, None).await
-                        == Continue::Sent;
-                if told {
+            } else {
+                // Done is a ready check and a run here that passed for its commit.
+                let ran = !run_scoped || passed_run_here(ctx, &handoff);
+                found_pull =
+                    crate::fix::note_pull(ctx, &handoff, &mut local.look_for_pull_at).await;
+                // Nobody is at the page of a fix with a target: its agent is told what it lacks,
+                // once for each commit, before the fix is given up.
+                let lacks = crate::fix::lacks(ctx, &handoff, ran).await;
+                let sent = match &lacks {
+                    Some(l) if !l.told => {
+                        let notice = Some(Notice::Lacks(&l.commit));
+                        let line = std::slice::from_ref(&l.line);
+                        send_continue(ctx, &handoff, &session, line, &secrets, notice).await
+                    }
+                    _ => Continue::Spent,
+                };
+                if sent == Continue::Sent {
                     phase = AgentPhase::Working;
-                } else {
+                } else if sent == Continue::Refused {
+                    phase = AgentPhase::Stalled;
+                    question = Some(STOPPED_TEXT.to_string());
+                } else if !ran && !lacks.is_some_and(|l| l.unchanged) {
                     phase = AgentPhase::WaitingForYou;
                     question = Some(NO_RUN_TEXT.to_string());
                 }
@@ -2697,6 +2714,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     _ => vec![],
                 };
                 h.agent.note = if ended { None } else { note };
+                if let Some(fix) = h
+                    .fix
+                    .as_mut()
+                    .filter(|_| agent.state != AgentPhase::Working)
+                {
+                    fix.ready_in_turn = false;
+                }
             }
         }
     });
@@ -2721,9 +2745,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         agent.unreachable,
         agent.chat_unsupported,
     );
-    let found = agent.state == AgentPhase::Done
-        && crate::fix::note_pull(ctx, &handoff, &mut local.look_for_pull_at).await;
-    if changed || found {
+    if changed || found_pull {
         emit(ctx, &agent);
     }
     Poll::Continue
@@ -3177,6 +3199,15 @@ enum Continue {
     Spent,
 }
 
+/// A message whose first one in a hand-off goes outside the cap; later ones count.
+#[derive(Clone, Copy)]
+enum Notice<'a> {
+    /// The run that waits.
+    Waiting(&'a str),
+    /// The commit of a fix that lacks something, nothing blocking it.
+    Lacks(&'a str),
+}
+
 /// Post the "continue" message in the hand-off's chat, at most `MAX_CONTINUES`
 /// times; only a delivered one is counted.
 async fn send_continue(
@@ -3185,17 +3216,17 @@ async fn send_continue(
     session: &str,
     problems: &[(String, String)],
     secrets: &[String],
-    // The run a waiting notice is for: the first one of a hand-off goes outside the cap, later ones count.
-    waiting_run: Option<&str>,
+    notice: Option<Notice<'_>>,
 ) -> Continue {
-    // Only the first waiting notice of a hand-off is information; a later one
-    // (every fix commit starts a new run that waits again) is a counted continue.
+    // Only the first notice of a kind is free; a later one (every fix commit starts a new run
+    // that waits again) is a counted continue.
     let free = ctx.store.read(|s| {
-        waiting_run.is_some()
-            && s.handoffs
-                .iter()
-                .find(|h| h.id == handoff.id)
-                .is_some_and(|h| h.waited_run.is_none())
+        let h = s.handoffs.iter().find(|h| h.id == handoff.id);
+        h.is_some_and(|h| match notice {
+            Some(Notice::Waiting(_)) => h.waited_run.is_none(),
+            Some(Notice::Lacks(_)) => h.fix.as_ref().is_some_and(|f| f.told_lacks.is_none()),
+            None => false,
+        })
     });
     let n = ctx.store.read(|s| {
         s.handoffs
@@ -3209,14 +3240,22 @@ async fn send_continue(
     let Some(n) = n.filter(|_| !retired(ctx, handoff)) else {
         return Continue::Spent;
     };
+    // A fix with a target has nobody at its page to open the pull request.
+    let until = match handoff.fix.is_some() && handoff.env.as_ref().is_none_or(|e| e.production) {
+        true => {
+            "Keep going until its pull request is open or you need the person: `next_step` of `iii-cloud::handoff::brief` says how."
+        }
+        false => "Keep going until the check is ready or you need the person.",
+    };
     let text = format!(
-        "{} · continue\n{}\nKeep going until the check is ready or you need the person.",
+        "{} · continue\n{}\n{until}",
         handoff.marker,
         problem_lines(problems)
     );
     let text = crate::run::redact(&text, secrets);
-    let key = match waiting_run {
-        Some(run) => format!("{}-waiting-{run}", handoff.id),
+    let key = match notice {
+        Some(Notice::Waiting(run)) => format!("{}-waiting-{run}", handoff.id),
+        Some(Notice::Lacks(commit)) => format!("{}-lacks-{commit}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
     let sent = deliver(
@@ -3233,8 +3272,12 @@ async fn send_continue(
             h.continue_at_ms = Some(now_ms());
             h.continue_refused = !sent;
             if sent {
-                if let Some(run) = waiting_run {
-                    h.waited_run = Some(run.to_string());
+                match (notice, h.fix.as_mut()) {
+                    (Some(Notice::Waiting(run)), _) => h.waited_run = Some(run.to_string()),
+                    (Some(Notice::Lacks(commit)), Some(fix)) => {
+                        fix.told_lacks = Some(commit.to_string());
+                    }
+                    _ => {}
                 }
                 if !free {
                     h.continues += 1;

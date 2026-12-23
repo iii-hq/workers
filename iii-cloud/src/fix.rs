@@ -31,7 +31,7 @@ const STUDY_TURNS: u32 = 2;
 /// person answers them in the chat.
 const ASKS: u32 = 2;
 /// How long until a pull request that was not found is looked for again.
-const PULL_SECONDS: u64 = 60;
+const PULL_SECONDS: u64 = 10;
 
 /// The first is also what a risk is that says none of them.
 const RISKS: [&str; 3] = ["prompt_injection", "asks_for_secrets", "destructive"];
@@ -155,6 +155,8 @@ async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<Hando
         study,
         cause_found: None,
         pull: None,
+        ready_in_turn: false,
+        told_lacks: None,
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -482,6 +484,8 @@ async fn join(
                 study: None,
                 cause_found: None,
                 pull: None,
+                ready_in_turn: false,
+                told_lacks: None,
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1206,12 +1210,12 @@ pub async fn note_pull(ctx: &Ctx, h: &Handoff, next: &mut Option<Instant>) -> bo
         url: p.url,
         commit,
     };
-    has_pull(ctx, &h.id, pull);
+    has_pull(ctx, &h.id, pull, false);
     true
 }
 
 /// The pull request of a fix, once it is known.
-pub(crate) fn has_pull(ctx: &Ctx, handoff_id: &str, pull: FixPull) {
+fn has_pull(ctx: &Ctx, handoff_id: &str, pull: FixPull, in_turn: bool) {
     ctx.store.update(|s| {
         if let Some(fix) = s
             .handoffs
@@ -1220,8 +1224,77 @@ pub(crate) fn has_pull(ctx: &Ctx, handoff_id: &str, pull: FixPull) {
             .and_then(|h| h.fix.as_mut())
         {
             fix.pull = Some(pull);
+            fix.ready_in_turn = in_turn;
         }
     });
+}
+
+/// The agent's own call opened it: whoever watches hears it now, not when the turn ends.
+pub(crate) fn opened_pull(ctx: &Ctx, h: &Handoff, pull: FixPull) {
+    if h.fix.is_none() {
+        return;
+    }
+    has_pull(ctx, &h.id, pull, true);
+    let agent = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|x| x.id == h.id);
+        h.map(|h| h.agent.clone())
+    });
+    if let Some(agent) = agent {
+        crate::handoff::emit(ctx, &agent);
+    }
+}
+
+/// What a fix still lacks when its agent ends the turn and nothing blocks it.
+pub(crate) struct Lacks {
+    pub commit: String,
+    /// `(code, text)`, as the agent is told.
+    pub line: (String, String),
+    /// Nothing is changed: there is nothing to run or to send.
+    pub unchanged: bool,
+    /// It was told so already, of this commit.
+    pub told: bool,
+}
+
+/// `ran`: its commit passed the run here.
+pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
+    let (fix, check) = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|x| x.id == h.id)?;
+        Some((h.fix.clone()?, own_checks(s, h).next().cloned()?))
+    })?;
+    let production = h.env.as_ref().is_none_or(|e| e.production);
+    let unchanged = files_of(Path::new(&h.workspace_path), &check).await == Some(0);
+    let opened = fix.pull.is_some_and(|p| p.commit == check.commit);
+    let (code, what) = if unchanged {
+        ("NOTHING_CHANGED", "Nothing is changed in the worktree.")
+    } else if production && !opened {
+        ("NO_PULL_REQUEST", "This fix has no pull request yet.")
+    } else if check.plan.status == PlanStatus::NotPushed {
+        ("NOT_PUSHED", "This fix is not on GitHub yet.")
+    } else if !ran {
+        (
+            "NOT_RUN_HERE",
+            "This commit was not run on this machine yet.",
+        )
+    } else {
+        return None;
+    };
+    let then = match (unchanged, production) {
+        (true, _) => {
+            "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is."
+        }
+        (false, true) => {
+            "Read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`: that one call sends what is missing, checks and runs the commit here, and opens the pull request."
+        }
+        (false, false) => {
+            "Read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` with its `push` and a commit `message`: that one call sends what is missing, and checks and runs the commit here."
+        }
+    };
+    Some(Lacks {
+        told: fix.told_lacks.as_ref() == Some(&check.commit),
+        commit: check.commit,
+        line: (code.to_owned(), format!("{what} {then}")),
+        unchanged,
+    })
 }
 
 /// Every fix in hand, for `project::status`.
@@ -1260,10 +1333,11 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             });
         }
         let Some(fix) = &h.fix else { continue };
-        let check = ctx.store.read(|s| own_checks(s, &h).next().cloned());
+        let check = ctx.store.read(|s| check_of(s, &h, fix).cloned());
         let (mut state, mut why) = state_of(&h, fix, check.as_ref());
         let mut files = 0;
-        if let Some(c) = check.as_ref().filter(|_| h.agent.state == AgentPhase::Done)
+        let settled = h.agent.state == AgentPhase::Done || state == FixState::Ready;
+        if let Some(c) = check.as_ref().filter(|_| settled)
             && let Some(n) = files_of(Path::new(&h.workspace_path), c).await
         {
             files = n;
@@ -1307,11 +1381,26 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
     out
 }
 
+/// The check a fix goes by: its newest one. While the turn that opened the pull request still goes, a
+/// new check of the same commit does not take its place before it is ready: it is kept first, and
+/// the run that passed is found for it after that.
+fn check_of<'a>(s: &'a crate::store::State, h: &'a Handoff, fix: &Fix) -> Option<&'a Check> {
+    let newest = own_checks(s, h).next()?;
+    let opened = h.agent.state == AgentPhase::Working
+        && fix.ready_in_turn
+        && fix.pull.as_ref().is_some_and(|p| p.commit == newest.commit);
+    own_checks(s, h)
+        .find(|c| opened && c.ready && c.commit == newest.commit)
+        .or(Some(newest))
+}
+
 /// One of the six states a fix is shown in, and a short code when it did not get there.
 fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<&'static str>) {
     use crate::handoff::{CHAT_GONE_TEXT, NO_CHAT_TEXT, NO_RUN_TEXT};
     let agent = &h.agent;
     let study = fix.study.as_ref().filter(|_| studying(h));
+    let opened =
+        check.is_some_and(|c| c.ready && fix.pull.as_ref().is_some_and(|p| p.commit == c.commit));
     match agent.state {
         AgentPhase::Stopped => match agent.note.as_deref() {
             None => (FixState::Stopped, None),
@@ -1323,6 +1412,7 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         _ if study.is_some_and(|s| s.failed) => (FixState::Failed, Some("no_answer")),
         _ if at_risk(h) => (FixState::Asking, None),
         AgentPhase::Starting => (FixState::Starting, None),
+        AgentPhase::Working if opened && fix.ready_in_turn => (FixState::Ready, None),
         AgentPhase::Working | AgentPhase::Waiting => (FixState::Working, None),
         AgentPhase::WaitingForYou if agent.owed() => (FixState::Asking, None),
         AgentPhase::WaitingForYou if agent.question.as_deref() == Some(NO_RUN_TEXT) => {
@@ -1339,13 +1429,10 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         AgentPhase::Done => {
             let production = h.env.as_ref().is_none_or(|e| e.production);
             match check {
-                Some(c) if c.ready => {
-                    let pull = fix.pull.as_ref().is_some_and(|p| p.commit == c.commit);
-                    match production && !pull {
-                        true => (FixState::Failed, Some("no_pull_request")),
-                        false => (FixState::Ready, None),
-                    }
-                }
+                Some(c) if c.ready => match production && !opened {
+                    true => (FixState::Failed, Some("no_pull_request")),
+                    false => (FixState::Ready, None),
+                },
                 _ => (FixState::Failed, Some("not_ready")),
             }
         }

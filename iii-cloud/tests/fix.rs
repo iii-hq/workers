@@ -1156,9 +1156,9 @@ async fn it_is_ready_with_a_change_that_passed_and_its_pull_request() {
     assert_eq!(fix.why.as_deref(), Some("no_pull_request"));
 
     let h = w.h.ctx.store.read(|s| s.handoffs[0].clone());
-    std::fs::write(
-        w.h.dir.path().join("gh"),
-        format!(
+    program(
+        &w.h.dir.path().join("gh"),
+        &format!(
             "#!/bin/sh\ncase \"$*\" in *'pr view'*) echo '{}';; esac\n",
             json!({
                 "number": 7, "url": "https://github.com/ada/hello-iii/pull/7", "title": "Fix",
@@ -1166,10 +1166,10 @@ async fn it_is_ready_with_a_change_that_passed_and_its_pull_request() {
                 "body": "", "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": [],
             })
         ),
-    )
-    .unwrap();
+    );
     let mut again = None;
-    iii_cloud::fix::note_pull(&w.h.ctx, &h, &mut again).await;
+    let found = iii_cloud::fix::note_pull(&w.h.ctx, &h, &mut again).await;
+    assert!(found, "it is there");
     let fix = &w.fixes().await[0];
     assert_eq!((fix.state, fix.files), (FixState::Ready, 1));
     assert_eq!(fix.check_id.as_deref(), Some("passed"));
@@ -1359,6 +1359,19 @@ const PULL: &str = "https://github.com/ada/hello-iii/pull/7";
 /// A compose file nothing blocks, so that the call goes on to run the app.
 const APP: &str = "containers: {}\ncloud:\n  healthcheck:\n    path: /health\n    timeout: 30s\n";
 
+/// Written by another process: this one's parallel tests start programs, and a file one of them still
+/// has open for writing does not run ("text file busy").
+fn program(path: &Path, text: &str) {
+    let mut write = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut write.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    assert!(write.wait().unwrap().success());
+}
+
 /// A `gh` that keeps what it was asked and the pull request it opened.
 fn github(w: &World) {
     let dir = w.h.dir.path().display();
@@ -1371,11 +1384,11 @@ case "$*" in
   "pr create"*)
     echo '[{{"number": 7, "url": "{PULL}", "isCrossRepository": false}}]' > {dir}/open
     echo {PULL} ;;
-  "pr view"*) echo "no pull requests found" >&2; exit 1 ;;
+  "pr view"*) cat {dir}/view 2>/dev/null || {{ echo "no pull requests found" >&2; exit 1; }} ;;
 esac
 "#
     );
-    std::fs::write(w.h.dir.path().join("gh"), script).unwrap();
+    program(&w.h.dir.path().join("gh"), &script);
 }
 
 /// A fix whose agent may change things, in its worktree.
@@ -1475,7 +1488,22 @@ impl World {
     }
 
     /// The last run here passed: a check of the same commit takes it as it is.
-    fn the_run_passed(&self) {
+    async fn the_run_passed(&self) {
+        // On a busy machine the run outlives the call, and its own end would be written over this.
+        let going = |s: &iii_cloud::store::State| {
+            let mut runs = s
+                .check
+                .iter()
+                .chain(s.checks.iter())
+                .filter_map(|c| c.run.as_ref());
+            runs.any(|run| run.status == RunStatus::Running)
+        };
+        for _ in 0..1_500 {
+            if !self.h.ctx.store.read(going) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         self.h.ctx.store.update(|s| {
             for check in s.check.iter_mut().chain(s.checks.iter_mut()) {
                 if let Some(run) = check.run.as_mut() {
@@ -1519,10 +1547,10 @@ async fn one_call_takes_a_fix_to_github_and_a_second_one_adds_nothing() {
     let check = first.check.as_ref().expect("it was checked");
     assert_eq!(check.commit, first.commit);
     let ran = check.run.as_ref().map(|r| r.status);
-    assert_eq!(
-        ran,
-        Some(RunStatus::Failed),
-        "{:?} {:?}",
+    // Failed, or still going when the call answers on a busy machine.
+    assert!(
+        ran.is_some_and(|ran| ran != RunStatus::Passed),
+        "{ran:?} {:?} {:?}",
         check.plan,
         check.problems
     );
@@ -1530,7 +1558,7 @@ async fn one_call_takes_a_fix_to_github_and_a_second_one_adds_nothing() {
     assert!(!w.asked_gh().contains("pr create"));
 
     // The same call, once it passes: the same commit, and its pull request.
-    w.the_run_passed();
+    w.the_run_passed().await;
     let second = w.push(request.clone()).await.unwrap();
     assert_eq!((second.committed.len(), second.sent), (0, false));
     assert_eq!(second.commit, first.commit);
@@ -1575,7 +1603,7 @@ async fn a_new_pull_request_says_the_whole_fix() {
     let mut request = w.request().await;
     request.message = "Add a health path\n\nThe check asks for one.".into();
     w.push(request.clone()).await.unwrap();
-    w.the_run_passed();
+    w.the_run_passed().await;
     let sent = w.push(request).await.unwrap();
     assert!(sent.pull_request.is_some(), "{}", sent.next);
     let gh = w.asked_gh();
@@ -1897,7 +1925,7 @@ async fn an_environment_that_is_not_production_gets_no_pull_request() {
     w.refuses(asks, "INVALID_REQUEST", &["staging is not production"])
         .await;
     w.push(request.clone()).await.unwrap();
-    w.the_run_passed();
+    w.the_run_passed().await;
     let sent = w.push(request).await.unwrap();
     assert!(sent.next.starts_with("Done"), "{}", sent.next);
     assert_eq!(sent.pull_request, None);
@@ -1927,4 +1955,242 @@ async fn a_fix_has_one_way_to_github() {
         error.message.contains("iii-cloud::handoff::push"),
         "{error}"
     );
+}
+
+// --- the way to the pull request ----------------------------------------------------------------
+
+impl World {
+    /// The turn that goes ends, and nothing it says is an answer.
+    fn stops(&self) {
+        self.ends(Value::Null);
+    }
+
+    /// Somebody opened the pull request of this commit, not through the worker.
+    fn opened_by_hand(&self, commit: &str) {
+        let pull = json!({
+            "number": 7, "url": PULL, "title": "Fix", "state": "OPEN", "body": "",
+            "headRefName": self.handoff().branch, "headRefOid": commit, "baseRefName": "main",
+            "createdAt": "2099-01-01T00:00:00Z", "statusCheckRollup": [],
+        });
+        std::fs::write(self.h.dir.path().join("view"), pull.to_string()).unwrap();
+    }
+
+    /// The agent sends its fix with `git`, the way it did before the worker had a call for it.
+    fn sends_by_hand(&self) -> String {
+        self.write("worker-compose.yaml", APP);
+        let ws = self.worktree();
+        git(&ws, &["add", "-A"]);
+        git(&ws, &["commit", "-m", "Fix the release"]);
+        git(&ws, &["push", "origin", "HEAD"]);
+        self.commit()
+    }
+
+    /// `iii-cloud::handoff::push` until its run passes, and what the last call answered.
+    async fn sends_it(&self) -> HandoffPushed {
+        let request = self.request().await;
+        self.push(request.clone()).await.unwrap();
+        self.the_run_passed().await;
+        self.push(request).await.unwrap()
+    }
+
+    /// The chat got this many messages, and no other comes.
+    async fn no_more_than(&self, messages: usize) {
+        tokio::time::sleep(self.h.ctx.secs(30)).await;
+        assert_eq!(self.sent().len(), messages, "{:#?}", self.sent());
+    }
+}
+
+const THE_CALL: &str = "call `iii-cloud::handoff::push` with its `push` and a commit `message`";
+
+/// Whatever is fixed, the brief says the one call that takes it to its pull request, and that call,
+/// made with what the brief says, opens it.
+#[tokio::test]
+async fn every_kind_of_fix_says_each_step_to_its_pull_request() {
+    let live = |w: &World| HandoffRequest {
+        kind: HandoffKind::LiveFix,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    };
+    for what in ["deployment", "plan", "incident", "errors", "commits"] {
+        let w = world(&["boom"]).await;
+        github(&w);
+        let request = match what {
+            "deployment" => w.deploy_fix(FAILED),
+            "plan" => {
+                let error = json!({"stage": "validation", "worker": "api", "code": "MISSING_WORKER_DIRECTORY",
+                    "hint": "The plan has 1 blocking issue.", "action": null});
+                let issue = json!({"code": "MISSING_WORKER_DIRECTORY", "severity": "block",
+                    "kind": "fix_in_repo", "message": "The folder api does not exist."});
+                held(&w, error, json!([issue])).await
+            }
+            "incident" => HandoffRequest {
+                incident_id: Some("inc_1".into()),
+                ..live(&w)
+            },
+            "errors" => HandoffRequest {
+                errors_since: Some("2026-12-22T10:00:00Z".into()),
+                worker: Some("api".into()),
+                ..live(&w)
+            },
+            _ => {
+                std::fs::write(w.repo.checkout.join("feature"), "mine").unwrap();
+                git(&w.repo.checkout, &["add", "."]);
+                git(&w.repo.checkout, &["commit", "-m", "My feature"]);
+                HandoffRequest {
+                    kind: HandoffKind::Ready,
+                    ..live(&w)
+                }
+            }
+        };
+        w.ask(request).await;
+        if what != "commits" {
+            w.ends(no_risk());
+            w.sends(2).await;
+        }
+        let kind = w.handoff().kind;
+        for kind in [kind, HandoffKind::Auto, HandoffKind::PullRequest] {
+            w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
+            let step = w.brief().await.brief.next_step;
+            for said in [
+                "read `iii-cloud::handoff::brief` again",
+                THE_CALL,
+                "opens the pull request once that is ready",
+            ] {
+                assert!(
+                    step.contains(said),
+                    "{what}, {kind:?}: no {said:?} in {step}"
+                );
+            }
+            for other in ["gh pr", "git push", "iii-cloud::propose"] {
+                assert!(!step.contains(other), "{what}, {kind:?}: {other} in {step}");
+            }
+        }
+        w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
+
+        w.write("worker-compose.yaml", APP);
+        let done = w.sends_it().await;
+        let pull = done.pull_request.as_ref().map(|p| p.number);
+        assert_eq!(pull, Some(7), "{what}: {done:?}");
+        let fix = &w.fixes().await[0];
+        assert_eq!(
+            (fix.state, fix.pull_request),
+            (FixState::Ready, Some(7)),
+            "{what}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_ends_with_no_pull_request_gets_one_more_turn() {
+    let w = fixing().await;
+    w.sends_by_hand();
+    w.stops();
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    for said in [
+        "NO_PULL_REQUEST: This fix has no pull request yet.",
+        THE_CALL,
+        "opens the pull request",
+        "Keep going until its pull request is open",
+    ] {
+        assert!(told.contains(said), "no {said:?} in {told}");
+    }
+    assert!(may_change(&w.sent()[2]));
+    let fix = w
+        .until("at work again", |f| f.state == FixState::Working)
+        .await;
+    assert_eq!(fix.why, None);
+
+    // It sends it, and the fix is ready there and then: the turn did not end yet.
+    let done = w.sends_it().await;
+    assert_eq!(done.pull_request.as_ref().unwrap().number, 7);
+    assert_eq!(w.agent.lock().unwrap().status, "running");
+    let fix = &w.fixes().await[0];
+    assert_eq!(
+        (fix.state, fix.pull_request, fix.files),
+        (FixState::Ready, Some(7), 1)
+    );
+    // A check begins as one that is not ready. Of the same commit it changes nothing; of another one,
+    // the agent is at work on what the pull request does not have.
+    let begins = |id: &str, commit: &str| {
+        w.h.ctx.store.update(|s| {
+            let mut check = s.checks[0].clone();
+            (check.id, check.commit) = (id.into(), commit.into());
+            (check.ready, check.run) = (false, None);
+            s.put_check_for(check, false);
+        });
+    };
+    begins("again", &done.commit);
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+    begins("other", "0000000");
+    assert_eq!(w.fixes().await[0].state, FixState::Working);
+    // The turn ends: the same answer, and nothing more to say to the agent.
+    w.stops();
+    w.until("ready", |f| f.state == FixState::Ready).await;
+    w.no_more_than(3).await;
+    assert_eq!(w.fixes().await[0].state, FixState::Ready);
+
+    // What the person asks for next is work again, not "ready".
+    w.agent.lock().unwrap().status = "running".into();
+    w.until("at work", |f| f.state == FixState::Working).await;
+}
+
+#[tokio::test]
+async fn it_is_told_once_and_a_pull_request_opened_in_the_chat_counts_as_well() {
+    let w = fixing().await;
+    let mut request = {
+        w.write("worker-compose.yaml", APP);
+        w.request().await
+    };
+    // It passed here, and the agent asked for no pull request.
+    request.pull_request = false;
+    w.push(request).await.unwrap();
+    w.the_run_passed().await;
+    let commit = w.commit();
+    w.stops();
+    w.sends(3).await;
+    w.stops();
+    let lost = w.until("given up", |f| f.state == FixState::Failed).await;
+    assert_eq!(lost.why.as_deref(), Some("no_pull_request"));
+    w.no_more_than(3).await;
+
+    // Somebody writes in the chat, and its agent opens it with `gh`.
+    w.agent.lock().unwrap().status = "running".into();
+    w.until("at work", |f| f.state == FixState::Working).await;
+    w.opened_by_hand(&commit);
+    w.stops();
+    let fix = w.until("ready", |f| f.state == FixState::Ready).await;
+    assert_eq!(fix.pull_request, Some(7));
+    w.no_more_than(3).await;
+}
+
+/// Between one look for the pull request and the next, the page still says there is none.
+#[tokio::test]
+async fn a_pull_request_that_is_not_there_yet_is_looked_for_again_soon() {
+    let w = fixing().await;
+    w.passes(Some("fixed")).await;
+    let mut again = None;
+    assert!(!iii_cloud::fix::note_pull(&w.h.ctx, &w.handoff(), &mut again).await);
+    let soon = std::time::Instant::now() + w.h.ctx.secs(10);
+    assert!(again.expect("it looks again") <= soon);
+}
+
+#[tokio::test]
+async fn an_agent_that_changed_nothing_is_asked_once_and_is_not_told_to_send_it() {
+    let w = world(&["boom"]).await;
+    github(&w);
+    std::fs::write(w.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+    git(&w.repo.checkout, &["add", "-A"]);
+    git(&w.repo.checkout, &["commit", "-m", "An app"]);
+    git(&w.repo.checkout, &["push", "origin", "main"]);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    w.stops();
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    assert!(told.contains("NOTHING_CHANGED"), "{told}");
+    assert!(!told.contains(THE_CALL), "{told}");
+    w.stops();
+    let lost = w.until("given up", |f| f.state == FixState::Failed).await;
+    assert_eq!(lost.why.as_deref(), Some("nothing_changed"));
+    w.no_more_than(3).await;
 }
