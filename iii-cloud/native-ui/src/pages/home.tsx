@@ -7,6 +7,7 @@ import { goingOf, headline, needsOfAll } from '../model/needs'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
 import type { World } from '../store'
+import { LooseCards } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { GoingCard, NeedCard } from '../ui/need'
@@ -33,6 +34,7 @@ export function Home(props: {
             {head().detail}
           </Text>
         </Column>
+        <LooseCards world={w()} hue={props.hue} />
         <Column gap={12} visible={needs().length + going().length > 0}>
           <Each of={needs()} id={(n) => n.key}>
             {(n) => (
