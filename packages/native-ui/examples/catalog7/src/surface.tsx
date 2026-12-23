@@ -116,6 +116,7 @@ export function CheckoutPage() {
         onError={(message) => setLast(`error ${message}`)}
         onDismiss={() => {
           setLast('dismiss')
+          setMode('browse')
           stop()
         }}
       />

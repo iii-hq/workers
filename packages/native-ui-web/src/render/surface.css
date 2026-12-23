@@ -108,7 +108,7 @@
 }
 
 .nui-root .nui-block[data-state="past"] {
-  color: var(--nui-muted);
+  color: color-mix(in srgb, var(--nui-text) 35%, transparent);
 }
 
 .nui-root .nui-block[data-state="doing"] {
@@ -493,7 +493,7 @@
 }
 
 .nui-root .nui-canvas-map rect {
-  fill: var(--nui-muted);
+  fill: color-mix(in srgb, var(--nui-text) 35%, transparent);
 }
 
 .nui-root .nui-canvas-map rect[data-state="done"] {
@@ -502,7 +502,7 @@
 
 .nui-root .nui-canvas-map rect[data-state="planned"] {
   fill: none;
-  stroke: var(--nui-muted);
+  stroke: color-mix(in srgb, var(--nui-text) 35%, transparent);
 }
 
 .nui-root .nui-canvas-map rect.nui-canvas-seen {

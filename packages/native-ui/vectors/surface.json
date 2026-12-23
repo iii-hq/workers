@@ -1187,6 +1187,44 @@
       }
     },
     {
+      "name": "the wheel of a mouse, a notch down",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, 1],
+        "notches": true
+      },
+      "to": {
+        "x": 300,
+        "y": 256.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
+      "name": "the same, where the system counts lines",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, 3],
+        "lines": true
+      },
+      "to": {
+        "x": 300,
+        "y": 256.666666667,
+        "zoom": 0.6
+      }
+    },
+    {
       "name": "a finger, too far: 48 dp of the boards stay",
       "set": "checkout",
       "box": [412, 780],
@@ -1320,6 +1358,27 @@
       }
     },
     {
+      "name": "Ctrl and the wheel of a mouse, a notch up",
+      "set": "checkout",
+      "box": [1028, 760],
+      "from": {
+        "x": 300,
+        "y": 150,
+        "zoom": 0.6
+      },
+      "move": {
+        "wheel": [0, -1],
+        "zoom": true,
+        "at": [514, 380],
+        "notches": true
+      },
+      "to": {
+        "x": 500.521390134,
+        "y": 298.245385702,
+        "zoom": 0.783363103
+      }
+    },
+    {
       "name": "Ctrl and a wheel that counts lines",
       "set": "checkout",
       "box": [1028, 760],
@@ -1335,9 +1394,9 @@
         "lines": true
       },
       "to": {
-        "x": 489.493995835,
-        "y": 290.092837388,
-        "zoom": 0.77041525
+        "x": 500.521390134,
+        "y": 298.245385702,
+        "zoom": 0.783363103
       }
     },
     {

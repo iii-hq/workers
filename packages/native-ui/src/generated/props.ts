@@ -721,7 +721,7 @@ export interface WaveformProps extends CommonProps {
 export interface BlocksProps extends CommonProps {
   /** Required: what a screen reader says for all of it (3 of 6 screens are drawn). */
   label?: Prop<string>
-  /** [{state?, w?, hue?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the muted ink. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays muted. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. */
+  /** [{state?, w?, hue?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the ink at 35 %, so that what is new stands out. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays as it is. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. */
   items?: Prop<readonly Block[]>
   /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. */
   size?: Prop<BlocksSize>
@@ -1016,7 +1016,7 @@ export interface CanvasProps extends CommonProps {
   pins?: Prop<readonly CanvasPin[]>
   /** A board's id, or an array of ids: the outline (surface.look), and what bar stands by. Several share one outline, as a canvas of a library does. Ids that aren't there are ignored; null, or none there = none. */
   selected?: Prop<string | readonly string[]>
-  /** browse. point: to say where: a crosshair for a pointer, and every tap at once, with no double tap; everything still moves (surface.press). still: a table that doesn't move, for a few boards in a page that scrolls: taps and keys as ever, no drag, wheel, pinch, double tap nor map (surface.moving). */
+  /** browse. point: to say where: a crosshair for a pointer, and every tap at once, with no double tap; everything still moves (surface.press), and Escape is dismiss. still: a table that doesn't move, for a few boards in a page that scrolls: taps and keys as ever, no drag, wheel, pinch, double tap nor map (surface.moving). */
   mode?: Prop<CanvasMode>
   /** Where to go: {all: true}, {boards: [ids]}, {x, y, w, h} in units, each with pad? in dp, or {by: n}, n times larger around the middle (surface.view). Every set is a request, also one with the value it had. null asks for nothing; a new node with none shows all. */
   view?: Prop<CanvasView>

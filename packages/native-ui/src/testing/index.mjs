@@ -2122,7 +2122,9 @@ class TestHost {
   async escape(target) {
     const node = this.find(target)
     if (node.type !== 'Canvas') throw new Error(`escape: node ${node.id} is a ${node.type}`)
-    this._page('escape', node)
+    // In mode point the person stops pointing; else it is the page's that plays.
+    if (node.props?.mode === 'point') this._surface('escape', node)
+    else this._page('escape', node)
     await this.emit(node.id, 'dismiss')
   }
 

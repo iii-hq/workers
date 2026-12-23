@@ -158,6 +158,35 @@ describe('Canvas', () => {
     await soon(() => expect(said().slice(1)).toEqual(['region 50 20 400 600 1']))
   })
 
+  it('moves 64 for a notch of a mouse that counts three lines, and as far as it says for one that says it', async () => {
+    await show(CANVAS)
+    const canvas = r.byTag('canvas')
+    for (const [turn, at] of [
+      [{ deltaY: 3, deltaMode: 1 }, 'region 0 64 400 600 1'],
+      [{ deltaY: -30 }, 'region 0 34 400 600 1'],
+      [{ deltaY: 3, deltaMode: 1, ctrlKey: true, clientX: 0, clientY: 0 }, / 0\.7659\d*$/],
+    ] as const) {
+      act(() => void canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...turn })))
+      await wait(200)
+      await soon(() => expect(said().at(-1)).toMatch(at))
+    }
+  })
+
+  it('stops pointing with Escape', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => {
+      const [mode, setMode] = createSignal('point')
+      return <Page><Canvas testTag="canvas" weight={1} label="Checkout" mode={mode()} boards={[{ id: 'a', x: 0, y: 0, w: 100, h: 200 }]}
+        onDismiss={() => { told('dismiss'); setMode('browse') }} /><Said /></Page> } } })`)
+    const canvas = r.byTag('canvas')
+    await key(canvas, 'Escape')
+    await soon(() => expect(said()).toEqual(['dismiss']))
+    await soon(() => expect(canvas.dataset.mode).toBe('browse'))
+    // It is the page's own again.
+    await key(canvas, 'Escape')
+    await wait(50)
+    expect(said()).toEqual(['dismiss'])
+  })
+
   it('takes the same step each time the script asks for it', async () => {
     await show(CANVAS)
     for (const zoom of [2, 4]) {

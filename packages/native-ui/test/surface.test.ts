@@ -246,24 +246,41 @@ describe('a move', () => {
   it('keeps what is under the finger or the pointer there', () => {
     const middle = ([a, b]: number[][]) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
     for (const { name, from, move, to } of free) {
-      const m = move as { drag?: number[]; wheel?: number[]; at?: number[]; pinch?: number[][]; to?: number[][] }
+      const m = move as Record<string, unknown> as {
+        drag?: number[]
+        wheel?: number[]
+        at?: number[]
+        pinch?: number[][]
+        to?: number[][]
+        notches?: true
+        lines?: true
+      }
+      const dp = m.notches ? 64 : m.lines ? 64 / 3 : 1
       const [before, after] = m.drag
         ? [[0, 0], m.drag]
         : m.pinch
           ? [middle(m.pinch), middle(m.to as number[][])]
           : m.at
             ? [m.at, m.at]
-            : [m.wheel as number[], [0, 0]]
+            : [(m.wheel as number[]).map((d) => d * dp), [0, 0]]
       const [had, has] = [world(from, before), world(to, after)]
       for (const i of [0, 1]) expect(has[i], name).toBeCloseTo(had[i], 5)
     }
   })
 
-  it('enlarges with the wheel up, shrinks with it down, and three lines are 60 dp', () => {
+  it('goes 64 dp for a notch of a mouse, whatever the system counts it in', () => {
+    const { from, to } = named(vectors.moves, 'the wheel of a mouse, a notch down')
+    expect((to.y - from.y) * from.zoom).toBeCloseTo(64, 5)
+    expect(named(vectors.moves, 'the same, where the system counts lines').to).toEqual(to)
+  })
+
+  it('enlarges with the wheel up and shrinks with it down, a notch by 64 dp', () => {
     const at = (name: string) => named(vectors.moves, name).to.zoom / 0.6
     expect(at('Ctrl and the wheel up: larger around the pointer')).toBeCloseTo(Math.exp(0.5), 6)
     expect(at('Ctrl and the wheel down')).toBeCloseTo(Math.exp(-0.4), 6)
-    expect(at('Ctrl and a wheel that counts lines')).toBeCloseTo(Math.exp(0.25), 6)
+    for (const name of ['Ctrl and the wheel of a mouse, a notch up', 'Ctrl and a wheel that counts lines']) {
+      expect(at(name)).toBeCloseTo(Math.exp(64 / 240), 6)
+    }
   })
 })
 

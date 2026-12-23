@@ -403,6 +403,13 @@ describe('a Canvas under the person’s hand', () => {
     await expect(h.escape('canvas')).rejects.toThrow(nothing)
   })
 
+  it('stops pointing with Escape too, with no page that plays', async () => {
+    const h = await surface('root')
+    await step(h, 'point')
+    await h.escape('canvas')
+    expect(log(h)).toBe('dismiss')
+  })
+
   it('leaves what is done on the page to the page, over a later board too, and draws no pin there', async () => {
     const h = await surface('root')
     await step(h, 'play')

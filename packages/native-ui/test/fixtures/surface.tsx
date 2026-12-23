@@ -79,7 +79,8 @@ function Root() {
       case 'stop':
         return setPlaying(null)
       case 'still':
-        return setMode('still')
+      case 'point':
+        return setMode(step)
       case 'no-bar':
         return setBar(false)
     }

@@ -56,7 +56,8 @@ export declare function goTo(
 ): Camera | null
 export declare function drag(camera: Camera, by: Place, world: World, free: Rect): Camera
 export declare function scroll(camera: Camera, by: Place, world: World, free: Rect): Camera
-export declare function wheelZoom(dy: number, inLines?: boolean): number
+export declare function wheelDp(turn: number, counts?: 'notches' | 'lines' | null): number
+export declare function wheelZoom(dy: number): number
 export declare function pinch(
   camera: Camera,
   from: [Place, Place],

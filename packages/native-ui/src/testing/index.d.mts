@@ -340,7 +340,7 @@ export interface TestHost {
    * one. Resolves with its id, or with null when none is that way: nothing is sent then. Throws with nothing selected.
    */
   arrow(target: Target, way: 'left' | 'right' | 'up' | 'down'): Promise<string | null>
-  /** Catalogue 7. Escape while a page plays on a Canvas: `dismiss`. Throws when none does. */
+  /** Catalogue 7. Escape while a page plays on a Canvas, or in mode `point`: `dismiss`. Throws in neither. */
   escape(target: Target): Promise<void>
   /**
    * What becomes of the page of an HtmlView, or of the one that plays on a Canvas (catalogue 7): it is on screen, or it
