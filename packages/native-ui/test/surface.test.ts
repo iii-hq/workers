@@ -385,7 +385,7 @@ describe('the line around what is selected', () => {
       const out = boards.length > 1 ? 7 : 3
       const tops = boards.map((b) => {
         const [left, top, right] = edges(camera, b)
-        return out === 7 && (b.title || b.playable) && right - left >= 40 ? top - 22 : top
+        return out === 7 && (b.title || b.playable) && right - left >= 64 ? top - 22 : top
       })
       const all = boards.map((b) => edges(camera, b))
       const of = (i: number, pick: (...v: number[]) => number) => pick(...all.map((e) => e[i]))

@@ -2304,6 +2304,39 @@
       "at": [3, 13, 100, 98.4]
     },
     {
+      "name": "62 dp wide: still too small",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.16
+      },
+      "at": [9, 25, 151.6, 149.04]
+    },
+    {
+      "name": "66 dp wide: over their titles",
+      "set": "checkout",
+      "selected": ["cart", "addr"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.17
+      },
+      "at": [10, 5, 160.2, 179.48]
+    },
+    {
+      "name": "the narrow one on top has no title, the wide one under it has",
+      "set": "checkout",
+      "selected": ["late", "fold"],
+      "camera": {
+        "x": -100,
+        "y": -200,
+        "zoom": 0.1
+      },
+      "at": [3, 13, 249, 216.2]
+    },
+    {
       "name": "with no titles",
       "set": "library",
       "selected": ["a", "b", "c"],
@@ -2405,6 +2438,32 @@
       },
       "size": [180, 44],
       "plate": [329.5, 594, 180, 44]
+    },
+    {
+      "name": "over one of 62 dp, still too small",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -2500,
+        "y": -3900,
+        "zoom": 0.16
+      },
+      "size": [180, 44],
+      "plate": [341.2, 568, 180, 44]
+    },
+    {
+      "name": "over the title of one of 66 dp",
+      "set": "checkout",
+      "board": "cart",
+      "box": [1028, 760],
+      "camera": {
+        "x": -2500,
+        "y": -3700,
+        "zoom": 0.17
+      },
+      "size": [180, 44],
+      "plate": [368.15, 551, 180, 44]
     },
     {
       "name": "no room at either end: at the bottom, over the board",

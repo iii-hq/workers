@@ -882,6 +882,8 @@ so nothing runs in the script while a finger moves.
   another `x`, `y`, `w` or `h` slides to it, a new one fades in. So to show
   another drawing use another `Canvas` (`<Show keyed>`), or its boards walk
   from one to the other.
+- **`title`** stands over a board, after an arrow when it is `playable`. Neither
+  is drawn while the board is under 64 dp wide.
 - **`state`**: `planned` is a dashed outline; `drawing` lays thin, faint lines
   that move over what the board had, its edge in the ink (a block's `doing` has
   them strong: it is small).

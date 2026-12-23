@@ -30,6 +30,7 @@ import {
   regionOf,
   resized,
   scroll,
+  TITLED,
   toPlay,
   under,
   type World,
@@ -292,7 +293,9 @@ function Surface({ p, parent }: NodeProps): ReactNode {
     if (subscribed(p, 'select')) {
       const title = boards.findLast((b) => {
         const r = drawnRect(camera, b)
-        return titled(b) && r.w >= 40 && meet({ x: at[0], y: at[1], w: 0.01, h: 0.01 }, { ...r, y: r.y - 32, h: 32 })
+        return (
+          titled(b) && r.w >= TITLED && meet({ x: at[0], y: at[1], w: 0.01, h: 0.01 }, { ...r, y: r.y - 32, h: 32 })
+        )
       })
       const label = target.closest('[data-label]')?.getAttribute('data-label')
       if (title || label) return fire(node, 'select', [title?.id ?? (label as string)])
@@ -538,7 +541,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
       ) : null}
       {drawnBoards.map((b) => {
         const r = at.get(b.id) as Rect
-        return titled(b) && r.w >= 40 ? (
+        return titled(b) && r.w >= TITLED ? (
           <span
             key={b.id}
             className="nui-canvas-title nui-t-smallStrong"

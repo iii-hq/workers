@@ -35,6 +35,7 @@ export type Lines = Readonly<Record<string, number>>
 export type Arrow = 'left' | 'right' | 'up' | 'down'
 
 export declare const MAX_ZOOM: number
+export declare const TITLED: number
 export declare const MAX_UNITS: number
 export declare const LINES: Lines
 

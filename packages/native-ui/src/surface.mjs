@@ -27,7 +27,7 @@ const PAD = 24
 const OVER = 6
 const UNDER = 10
 /** Under this a board has no title. */
-const TITLED = 40
+export const TITLED = 64
 /** Between the bar and its board, and the bar and the edges. */
 const BAR = 12
 /** Beside a page with handles. */

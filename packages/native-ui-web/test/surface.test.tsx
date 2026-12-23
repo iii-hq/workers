@@ -267,6 +267,23 @@ describe('Canvas', () => {
     expect(width()).toBeLessThan(120)
   })
 
+  it('draws a title and its arrow over a board of 64 dp, and neither over a narrower one', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Canvas testTag="canvas" weight={1} label="Checkout" selected={['a', 'b']} view={{ x: -50, y: -50, w: 400, h: 600, pad: 0 }} onSelect={(id) => told('select', id)} onPress={(id) => told('press', id)}
+        boards={[{ id: 'a', title: 'Cart', playable: true, x: 0, y: 40, w: 64, h: 200 }, { id: 'b', title: 'Payment', playable: true, x: 200, y: 0, w: 63, h: 200 }]} /><Said /></Page> } })`)
+    const canvas = r.byTag('canvas')
+    await soon(() => expect(canvas.querySelectorAll('.nui-canvas-title')).toHaveLength(1))
+    expect(canvas.querySelector('.nui-canvas-title')?.textContent).toBe('Cart')
+    // Only the title that is drawn counts for the outline, and only it is there to tap.
+    expect(placeOf(canvas.querySelector('.nui-canvas-outline'))).toEqual([43, 43, 277, 254])
+    await tap(canvas, [60, 76])
+    await wait(400)
+    await tap(canvas, [260, 36])
+    await soon(() =>
+      expect(said().map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['select a', 'press ']),
+    )
+  })
+
   it('starts at a board that plays from the first, and leaves a view that came with it', async () => {
     for (const [view, width] of [
       ['', 240],

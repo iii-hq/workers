@@ -950,6 +950,14 @@ const OUTLINES = [
   ['two, over their titles', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.5 }],
   ['two of two rows', 'checkout', ['addr', 'fold'], { x: -100, y: -200, zoom: 0.4 }],
   ['too small for their titles: around the boards', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.1 }],
+  ['62 dp wide: still too small', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.16 }],
+  ['66 dp wide: over their titles', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.17 }],
+  [
+    'the narrow one on top has no title, the wide one under it has',
+    'checkout',
+    ['late', 'fold'],
+    { x: -100, y: -200, zoom: 0.1 },
+  ],
   ['with no titles', 'library', ['a', 'b', 'c'], { x: -20, y: -20, zoom: 1 }],
   ['a title that is lower than the top of the other', 'beside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
   ['a title that goes past the top of the other', 'inside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
@@ -1018,6 +1026,8 @@ const BARS = [
   ],
   ['over one with no title', 'one', 'cart', DESKTOP, { x: -400, y: -400, zoom: 0.8 }, [180, 44]],
   ['over one too small for its title', 'checkout', 'cart', DESKTOP, { x: -4000, y: -6500, zoom: 0.1 }, [180, 44]],
+  ['over one of 62 dp, still too small', 'checkout', 'cart', DESKTOP, { x: -2500, y: -3900, zoom: 0.16 }, [180, 44]],
+  ['over the title of one of 66 dp', 'checkout', 'cart', DESKTOP, { x: -2500, y: -3700, zoom: 0.17 }, [180, 44]],
   [
     'no room at either end: at the bottom, over the board',
     'checkout',
