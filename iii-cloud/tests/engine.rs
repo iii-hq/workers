@@ -714,6 +714,7 @@ async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
         let probe = probe.clone();
         async move { probe.call(request.metadata(mark)).await }
     };
+    let screen = engine.client(support::live::SCREEN).await;
     // The person said `production`, then takes it back. The agent can't have it again, whatever it writes.
     let reach = |to: &str| json!({"handoff_id": id, "reach": to});
     ask("iii-cloud::handoff::reach", reach("prepare"), None)
@@ -730,7 +731,10 @@ async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
         s.handoff(&id).live.reach,
         Some(iii_cloud::power::Reach::Prepare)
     );
-    ask("iii-cloud::handoff::reach", reach("production"), None)
+    // Nor can a call without a mark that isn't from a screen.
+    let e = ask("iii-cloud::handoff::reach", reach("production"), None).await;
+    assert_eq!(remote_code(e.unwrap_err()), "PERSON_ONLY");
+    call(&screen, "iii-cloud::handoff::reach", reach("production"))
         .await
         .unwrap();
     let back = |forged: Option<&str>| {
