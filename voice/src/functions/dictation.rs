@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{AppState, agreed_to};
 use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
+use crate::cleanup::{by_a_step, told_before_it_leaves};
 use crate::engine::Segment;
 use crate::problem::{Problem, Side};
 use crate::rewrite::FEW_WORDS;
@@ -92,13 +93,17 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
     let agreed = Agreed::from(req.agreed);
     let cfg = crate::session::listening_route(cfg, language.as_deref(), &agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
+    let step = by_a_step(&state.steps);
+    let output = req.output_function_id;
     let opened = state
         .sessions
-        .start_with(cfg, req.output_function_id, language, agreed);
-    let (handle, step) = tokio::join!(opened, state.steps.is_step());
-    let handle = handle?;
-    let mut session = handle.lock().await;
-    session.by_a_step = step != Some(false);
+        .start_with(cfg, output, language, agreed, Some(step.clone()));
+    let told = async {
+        told_before_it_leaves(step).await;
+        Ok(())
+    };
+    let (handle, ()) = tokio::try_join!(opened, told)?;
+    let session = handle.lock().await;
     Ok(StartResponse {
         session_id: session.id.clone(),
         model: session.model.clone(),
@@ -223,7 +228,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         if req.agreed.is_some() {
             leave.agreed = req.agreed.into();
         }
-        leave.by_a_step |= state.steps.is_step().await != Some(false);
+        leave.by_a_step.push(by_a_step(&state.steps));
         let started = std::time::Instant::now();
         match crate::cleanup::polish(&state.iii, &cfg, &text, &hints, &leave).await {
             Ok(polished) => {

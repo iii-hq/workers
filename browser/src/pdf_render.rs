@@ -63,10 +63,14 @@ impl RenderProxy {
         Ok(Self(socket))
     }
 
+    pub fn address(&self) -> std::io::Result<String> {
+        Ok(format!("http://{}", self.0.local_addr()?))
+    }
+
     pub fn context_params(&self) -> std::io::Result<cdp_target::CreateBrowserContextParams> {
         Ok(cdp_target::CreateBrowserContextParams::builder()
             .dispose_on_detach(true)
-            .proxy_server(format!("http://{}", self.0.local_addr()?))
+            .proxy_server(self.address()?)
             // Remove Chromium's implicit direct route for loopback hosts.
             .proxy_bypass_list("<-loopback>")
             .build())

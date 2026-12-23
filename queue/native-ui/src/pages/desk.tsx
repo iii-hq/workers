@@ -192,7 +192,7 @@ export function DeskPage() {
       <Show when={overview()} fallback={<Waiting />}>
         <Show when={top()} fallback={<NoneButInsiders />}>
           {(q) => (
-            <Row weight={1}>
+            <Row weight={1} align="stretch">
               <Scroll weight={1} testTag="desk">
                 <Column padding={[8, 16, 0, 16]}>
                   <Stale />

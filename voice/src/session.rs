@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::agreed::{self, Agreed};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
-use crate::cleanup::Leave;
+use crate::cleanup::{ByAStep, Leave};
 use crate::config::{SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
@@ -491,8 +491,8 @@ pub struct Session {
     pub language: Option<String>,
     /// Who the person said yes to.
     agreed: Agreed,
-    /// A step of a pipe opened it, or nobody could tell.
-    pub by_a_step: bool,
+    /// Of the call that opened it.
+    by_a_step: Option<ByAStep>,
     /// The settings it was opened with.
     had: Arc<WorkerConfig>,
     stream: Ears,
@@ -876,18 +876,20 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        self.start_with(cfg, output_function_id, language, Agreed::default())
+        self.start_with(cfg, output_function_id, language, Agreed::default(), None)
             .await
     }
 
     /// The same with the settings in `cfg`, which the session keeps to its
-    /// end: whoever is chosen meanwhile gets nothing of it.
+    /// end: whoever is chosen meanwhile gets nothing of it. `by_a_step` says
+    /// whether a step opens it.
     pub async fn start_with(
         &self,
         cfg: Arc<WorkerConfig>,
         output_function_id: String,
         language: Option<String>,
         agreed: Agreed,
+        by_a_step: Option<ByAStep>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         validate_output_function_id(&output_function_id)?;
         let max_sessions = cfg.max_sessions;
@@ -909,7 +911,9 @@ impl Sessions {
             )
             .await?;
         let (id, model) = {
-            let session = handle.lock().await;
+            let mut session = handle.lock().await;
+            // Before the event: from there on anybody can end it.
+            session.by_a_step = by_a_step;
             (session.id.clone(), session.model.clone())
         };
         {
@@ -1023,7 +1027,7 @@ impl Sessions {
             final_models: Vec::new(),
             language,
             agreed,
-            by_a_step: false,
+            by_a_step: None,
             had,
             stream: match &loaded {
                 Some(loaded) => Ears::Live(loaded.open_stream(), missed),
@@ -1162,7 +1166,7 @@ impl Sessions {
                 session.stood_in.clone(),
                 Leave {
                     agreed: session.agreed.clone(),
-                    by_a_step: session.by_a_step,
+                    by_a_step: session.by_a_step.iter().cloned().collect(),
                 },
                 !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
             )

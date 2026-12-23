@@ -407,11 +407,13 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
         ("voice::doctor", json!({}), "keeps"),
     ];
-    for (function_id, ..) in &calls {
+    // The last one that the worker registers is not among the calls.
+    let last = ["voice::choices::check", "voice::voices::sample"];
+    for function_id in calls.iter().map(|call| call.0).chain(last) {
         engine
             .until(function_id, |engine| {
                 let registered = engine.registered.lock().unwrap();
-                registered.contains_key(*function_id).then_some(())
+                registered.contains_key(function_id).then_some(())
             })
             .await;
     }

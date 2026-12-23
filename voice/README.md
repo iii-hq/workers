@@ -113,8 +113,9 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
   that misses the other half is still a choice.
 - **`voice::voices::list`** lists the voices of a service by name, your own and
   cloned ones first, with a search. `sample.url` plays one for free; without it
-  `voice::voices::sample` says a sentence, and `sample.says` tells that it uses
-  your account.
+  `voice::voices::sample` says a sentence, in the language you name or the
+  voice's own, and answers its sound with the sentence in `text`; `sample.says`
+  tells that it uses your account.
 - **Service failures.** When a service fails, the error
   says what happened and the ways out (`ways_out`: another key, the account, try
   again, choose another). Voice only tries another service when a
