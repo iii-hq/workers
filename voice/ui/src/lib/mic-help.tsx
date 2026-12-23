@@ -121,7 +121,7 @@ export function DictationNotice({ controller }: { controller: DictationControlle
   }, [notice, controller])
   if (!notice) return null
   return (
-    <div className="voice-said-bar" role="status">
+    <div className="voice-said-bar voice-notice-bar" role="status">
       <span className="voice-said-notice">{notice}</span>
       <button type="button" className="voice-turn-action" aria-label="Close" onClick={controller.dismissNotice}><X size={16} /></button>
     </div>
