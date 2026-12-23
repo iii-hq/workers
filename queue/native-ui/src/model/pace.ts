@@ -190,6 +190,9 @@ export function moveOf(q: Queue, now: number): Move {
   return pace.arrive > pace.leave * 1.02 ? 'longer' : 'level'
 }
 
+/** Some wait and nothing moves: the gravest a queue can be. */
+export const stands = (q: Queue, now: number): boolean => moveOf(q, now) === 'stopped'
+
 /** Whether its line is one to know about: it takes a while, grows or stands. */
 export const waits = (q: Queue, now: number): boolean => {
   if (missedText(q)) return true

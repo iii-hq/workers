@@ -26,7 +26,7 @@ import { FEW, isFew, isTrying, settled, trialText, worked, worksText } from '../
 import { MostSaid } from '../many'
 import type { Queue } from '../model/api'
 import { titleText, underText } from '../model/letters'
-import { clearText, lineText, moveText, sentText, unheardText, waits } from '../model/pace'
+import { clearText, lineText, missedText, moveText, sentText, stands, unheardText, waits } from '../model/pace'
 import { grouped } from '../model/time'
 import { LastMinutes, Retrying, RulesRow, useLine, WhenSent } from '../parts'
 import {
@@ -54,8 +54,10 @@ export function queueHeadline(q: Queue): string {
   const dead = deadCount(q)
   if (dead && isFew(q) && !waits(q, now())) return `*${grouped(dead)} gave up.* ${worksText(q) ?? ''}`.trim()
   if (q.waiting === null) return `*${q.name}*`
+  // Why it stands still is what matters then, not how many.
+  if (missedText(q) && stands(q, now())) return lineText(q, now()).replace(/(nobody runs .*) now$/, '*$1* now.')
   const [first, ...rest] = (waits(q, now()) ? lineText(q, now()) : moveText(q, now()).replace(' · ', ', ')).split(
-    /(?<=,)/,
+    /(?<=,) /,
   )
   const clear = clearText(q, clock(), now())
   const when = clear ? ` ${clear[0].toUpperCase()}${clear.slice(1)}`.replace(/(\S+)$/, '*$1*') : ''

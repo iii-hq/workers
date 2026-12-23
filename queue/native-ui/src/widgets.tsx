@@ -355,7 +355,7 @@ function WaitView() {
     if (isHeld(queue)) return 'none is done'
     if (missedText(queue)) return 'nobody runs them'
     return (
-      clearText(queue, clock(), now()) ?? (waitOf(queue) === 0 ? 'next in line' : lineText(queue, now()).split(',')[0])
+      clearText(queue, clock(), now()) ?? (waitOf(queue) === 0 ? 'next in line' : lineText(queue, now()).split(', ')[0])
     )
   }
   return (

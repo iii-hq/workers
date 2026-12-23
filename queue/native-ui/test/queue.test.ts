@@ -1,7 +1,8 @@
 /** One queue, its rules, all of them, and a message sent by hand. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { at, NOW, queues, RULES } from './data'
+import { MINUTE } from '../src/model/time'
+import { at, NOW, queues, RULES, STILL, STOCK } from './data'
 import { app, called, has, idsOf, inside, only, read, type World, world } from './fake'
 
 let host: TestHost
@@ -359,12 +360,88 @@ describe('all of them', () => {
     expect(has(host, 'desk-memory-extraction')).toBe(true)
   })
 
-  it('says beside a queue which function nobody runs', async () => {
+  describe('beside a queue whose function nobody runs', () => {
+    const wide = (width = 1360) => ({ env: { windowClass: 'wide' as const, width, height: 840 } })
+    /** `thumbnails` with four that wait since long, their function missing for `gone` ms, and `dead` that gave up. */
+    const away = (gone: number | null, dead = 0) => {
+      const w = world()
+      const missing = gone === null ? {} : { nobody_runs: ['media::shrink'], nobody_runs_since: NOW - gone }
+      const row = { depth: 4, running: 0, recent: STILL(), dlq_depth: dead, ...missing }
+      Object.assign(w.queues.find((q) => q.name === 'thumbnails') as object, row)
+      if (dead) w.dead.thumbnails = STOCK.slice(0, dead)
+      return w
+    }
+    const badge = (what: 'still' | 'dead', name = 'thumbnails') => {
+      const { visible, text, variant } = host.find(`desk-${name}-${what}`).props ?? {}
+      return visible === false ? null : [text, variant]
+    }
+    const under = () => [host.prop('desk-thumbnails', 'subtitle'), host.prop('desk-thumbnails', 'subtitleTone')]
+    const strong = () =>
+      (host.prop('panel-headline', 'parts') as (string | { text: string })[]).flatMap((p) =>
+        typeof p === 'string' ? [] : p.text,
+      )
+
+    it('says it quietly for a minute, then as loudly as what gave up', async () => {
+      host = await app(away(2_000), wide())
+      await host.press('desk-thumbnails')
+      expect([badge('still'), badge('dead')]).toEqual([null, null])
+      expect(under()).toEqual(['nobody runs media::shrink now', undefined])
+      expect(read(host, 'panel-headline')).toBe('4 wait, and nobody runs media::shrink now.')
+      expect(strong()).toEqual(['4 wait,'])
+
+      await host.tick(MINUTE)
+      await host.settle()
+      expect([badge('still'), badge('dead')]).toEqual([['stands still', 'warn'], null])
+      expect(under()).toEqual(['nobody runs media::shrink now', 'secondary'])
+      expect(read(host, 'panel-headline')).toBe('4 wait, and nobody runs media::shrink now.')
+      expect(strong()).toEqual(['nobody runs media::shrink'])
+      // The others are as they were.
+      expect([badge('still', 'emails'), badge('dead', 'emails')]).toEqual([null, ['41 gave up', 'alert']])
+      expect(read(host, 'desk-search.index')).toContain('nothing gave up')
+    })
+
+    it('has both badges when some gave up too', async () => {
+      host = await app(away(5 * MINUTE, 3), wide())
+      expect([badge('still'), badge('dead')]).toEqual([
+        ['stands still', 'warn'],
+        ['3 gave up', 'alert'],
+      ])
+      expect(under()).toEqual(['nobody runs media::shrink now', 'secondary'])
+    })
+
+    it('says that it stands still with its worker there too', async () => {
+      host = await app(away(null), wide())
+      expect(badge('still')).toEqual(['stands still', 'warn'])
+      expect(under()).toEqual(['nothing gave up', undefined])
+    })
+
+    it.each([640, 711, 754, 800, 940])('%i dp wide says it under the name, the graver first', async (width) => {
+      host = await app(away(2_000), wide(width))
+      expect(under()).toEqual(['nobody runs media::shrink now', undefined])
+      await host.tick(MINUTE)
+      await host.settle()
+      expect([badge('still'), badge('dead')]).toEqual([null, null])
+      expect(under()).toEqual(['stands still: nobody runs media::shrink now', 'warning'])
+      host.dispose()
+      host = await app(away(5 * MINUTE, 3), wide(width))
+      expect([badge('still'), badge('dead')]).toEqual([null, null])
+      expect(under()).toEqual(['stands still, 3 gave up', 'danger'])
+      host.dispose()
+      host = await app(away(null), wide(width))
+      expect(under()).toEqual(['stands still', 'warning'])
+    })
+  })
+
+  it('more than a thousand that wait are one number', async () => {
     const w = world()
-    Object.assign(w.queues.find((q) => q.name === 'thumbnails') as object, { depth: 2, nobody_runs: ['media::shrink'] })
+    Object.assign(w.queues.find((q) => q.name === 'thumbnails') as object, { depth: 1204 })
     host = await app(w, { env: { windowClass: 'wide', width: 1360, height: 840 } })
-    expect(read(host, 'desk-thumbnails')).toContain('thumbnails\nnobody runs media::shrink now')
-    expect(read(host, 'desk-search.index')).toContain('nothing gave up')
+    await host.press('desk-thumbnails')
+    expect(read(host, 'panel-headline')).toMatch(/^1,204 wait/)
+    host.dispose()
+    await open('all', {}, w)
+    expect(host.prop('top-name', 'text')).toBe('thumbnails')
+    expect(read(host, 'top')).toContain('1,204 wait')
   })
 
   it('a burst is cut short and said, and a young worker counts from its first moment', async () => {
@@ -419,12 +496,28 @@ describe('all of them', () => {
   })
 
   // An unfolded phone and an upright tablet are wide windows too: 720 dp, less the rail.
-  it.each([640, 711, 754, 800, 940, 1114, 1360])('%i dp wide leaves room for the names', async (width) => {
-    host = await app(world(), { env: { windowClass: 'wide', width, height: 820 } })
+  it.each(
+    [640, 711, 754, 800, 940, 1000, 1080, 1114, 1180, 1360].flatMap((width) => [
+      { width, still: false },
+      { width, still: true },
+    ]),
+  )('$width dp wide leaves room for the names, one that stands still: $still', async ({ width, still }) => {
+    const w = world()
+    if (still) {
+      const away = {
+        depth: 4,
+        running: 0,
+        recent: STILL(),
+        nobody_runs: ['mailer::send'],
+        nobody_runs_since: NOW - 90_000,
+      }
+      Object.assign(w.queues.find((q) => q.name === 'emails') as object, away)
+    }
+    host = await app(w, { env: { windowClass: 'wide', width, height: 820 } })
     const wide = (target: Parameters<TestHost['prop']>[0]) => Number(host.prop(target, 'width'))
     const shown = (id: string) => host.findAll(id).some((n) => n.props?.visible !== false)
     const cells = ['desk-wait-title', 'desk-line-title', 'desk-rate-title'].filter((id) => shown(id))
-    const badge = shown('desk-emails-dead') ? 92 : 0
+    const badge = (shown('desk-emails-dead') ? 92 : 0) + (shown('desk-emails-still') ? 92 : 0)
     const chart = host.findAll('pace-emails').length ? Number(host.prop('pace-emails', 'width')) + 12 : 0
     const taken = cells.reduce((sum, id) => sum + wide(id) + 12, badge + chart)
     // `payments.captured`, in the row's face, with the stroke and the row's own padding.

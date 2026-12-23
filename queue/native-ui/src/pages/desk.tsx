@@ -26,7 +26,7 @@ import { InsidersLine } from '../insiders'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { dated, kindText, timeOf, titleText, underText } from '../model/letters'
-import { cutText, missedText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
+import { cutText, missedText, paceOf, type Scale, scaleOf, sentText, stands, waitOf, waits } from '../model/pace'
 import { aboutText, clockTime, count, grouped, listText, MINUTE, whenText } from '../model/time'
 import { PaceChart, RulesRow, WhenSent } from '../parts'
 import {
@@ -70,6 +70,12 @@ const GAP = 12
 const NAME = 300
 /** The same without what gave up, which goes under the name. */
 const BARE = 200
+/** One more badge beside the name, with its gap. */
+const BADGE = 92
+/** What the chart gives up, while it can, for why a queue stands still: that is under the name, beside the badge. */
+const WHY = 60
+/** Under this a chart says nothing. */
+const CHART = 160
 
 export function DeskPage() {
   const [picked, setPicked] = createSignal<string | null>(null)
@@ -95,12 +101,15 @@ export function DeskPage() {
   }
   /** The name comes first. Without room, what the panel tells too goes: the pace, then what is in line. */
   const room = () => pageWidth() - panelWidth(PANEL) - CELL.wait - GAP
-  const tight = () => room() - CELL.line - CELL.rate - 2 * GAP < NAME
+  const still = createMemo(() => drawn().filter((q) => stands(q, now())))
+  /** One that stands still, and where some gave up too, has two badges. */
+  const names = () => NAME + (still().some((q) => deadCount(q) > 0) ? BADGE : 0)
+  const tight = () => room() - CELL.line - CELL.rate - 2 * GAP < names()
   const line = () => room() - CELL.line - GAP >= BARE
   /** What is left for the chart once the panel and the cells are drawn. */
   const chart = () => {
-    const width = room() - NAME - CELL.line - CELL.rate - 4 * GAP
-    return width >= 160 ? Math.min(width, 640) : 0
+    const width = room() - names() - CELL.line - CELL.rate - 4 * GAP
+    return width >= CHART ? Math.min(Math.max(width - (still().length ? WHY : 0), CHART), 640) : 0
   }
   const rates = () => !tight() && queues().some((q) => q.recent)
   const measured = () => [...queues(), ...inside()]
@@ -275,6 +284,19 @@ function DeskRow(props: {
   const wait = () => waitOf(q())
   const pace = () => paceOf(q())
   const gaveUp = () => `${grouped(deadCount(q()))} gave up`
+  const dead = () => deadCount(q()) > 0
+  const still = () => stands(q(), now())
+  /** Under the name, with what the badges say where there is no room for them: the graver first. */
+  const under = (): { text?: string; tone?: 'danger' | 'warning' | 'secondary' } => {
+    const missed = missedText(q())
+    if (props.tight) {
+      if (still() && dead()) return { text: `stands still, ${gaveUp()}`, tone: 'danger' }
+      if (still()) return { text: ['stands still', missed].filter(Boolean).join(': '), tone: 'warning' }
+      if (dead()) return { text: gaveUp(), tone: 'danger' }
+    } else if (still() && missed) return { text: missed, tone: 'secondary' }
+    else if (dead()) return {}
+    return { text: missed ?? (deadKnown(q()) ? 'nothing gave up' : `${transportName()} doesn’t say more`) }
+  }
   const rate = (n: number | undefined) => (n === undefined ? '' : n > 0 && n < 1 ? n.toFixed(1) : grouped(n))
   /** What the picked moment had, or what a minute has. */
   const counts = (): [string, string] | null => {
@@ -293,18 +315,15 @@ function DeskRow(props: {
         hue={hueOfQueue(q().name)}
         selected={props.selected}
         title={q().name}
-        subtitle={
-          deadCount(q())
-            ? props.tight
-              ? gaveUp()
-              : undefined
-            : (missedText(q()) ?? (deadKnown(q()) ? 'nothing gave up' : `${transportName()} doesn’t say more`))
-        }
-        subtitleTone={deadCount(q()) ? 'danger' : 'default'}
+        subtitle={under().text}
+        subtitleTone={under().tone}
         onPress={props.onPress}
         trailing={
           <Row gap={12} align="center">
-            <Badge variant="alert" visible={deadCount(q()) > 0 && !props.tight} testTag={`desk-${q().name}-dead`}>
+            <Badge variant="warn" visible={still() && !props.tight} testTag={`desk-${q().name}-still`}>
+              stands still
+            </Badge>
+            <Badge variant="alert" visible={dead() && !props.tight} testTag={`desk-${q().name}-dead`}>
               {gaveUp()}
             </Badge>
             <Text role="large" width={CELL.wait} tone={wait() ? 'default' : 'muted'} maxLines={1}>

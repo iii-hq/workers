@@ -190,7 +190,7 @@ function Top(props: { queue: Queue; longest: boolean; moment: number | null; onM
   const wait = () => bigWait(q())
   const size = () => figureSize(wait().value, BIG)
   const pace = () => paceOf(q())
-  const under = () => [lineText(q(), now()).split(',')[0], clearText(q(), clock(), now())].filter(Boolean).join(' · ')
+  const under = () => [lineText(q(), now()).split(', ')[0], clearText(q(), clock(), now())].filter(Boolean).join(' · ')
   return (
     <Column gap={12} testTag="top">
       <Row gap={12} align="center">
