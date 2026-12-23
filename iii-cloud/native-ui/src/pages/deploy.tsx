@@ -32,7 +32,7 @@ import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
 import { Held } from '../ui/held'
 import { Heading, HoldButton, How, room, StateMark } from '../ui/parts'
-import { ChangeList, type History, logOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
+import { type History, logOf, OpenChanges, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
   const [env, id] = [String(props.params.env ?? ''), String(props.params.id ?? '')]
@@ -132,6 +132,7 @@ const LogButton = (props: { env: Env; d: Deployment }) => (
 
 function Going(props: { history: History; d: Deployment; hue: Hue }) {
   const env = () => props.history.env()
+  const [file, setFile] = createSignal<string | null>(null)
   const words = (most: number) => (
     <Words env={env()} deployment={props.d} moving most={most} title="WHAT IT SAYS" newest />
   )
@@ -152,13 +153,15 @@ function Going(props: { history: History; d: Deployment; hue: Hue }) {
       <Show when={room() !== 'desk'}>{words(6)}</Show>
       <Show when={env().current}>
         {(serving) => (
-          <ChangeList
+          <OpenChanges
             env={env()}
             world={props.history.world}
             title={`WHAT IT CHANGES IN #${serving().number}`}
             from={serving().id}
             to={props.d.id}
             most={room() === 'desk' ? 12 : 6}
+            file={file()}
+            onFile={setFile}
           />
         )}
       </Show>

@@ -17,7 +17,6 @@ import {
   Scroll,
   Segmented,
   Show,
-  Spacer,
   Spinner,
   StatusDot,
   Text,
@@ -335,7 +334,7 @@ function Board(props: {
       </Row>
       <Show when={envs().length} fallback={<Text tone="muted">It has no environment yet</Text>}>
         <Row gap={0} align="end">
-          <Spacer size={wide() ? commit().width : undefined} weight={wide() ? undefined : 1} />
+          <Column {...commit()} />
           <For each={cells()}>
             {(env) => (
               <Column width={cell()} align={wide() ? 'start' : 'center'}>

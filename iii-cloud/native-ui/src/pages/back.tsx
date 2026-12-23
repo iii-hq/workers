@@ -30,7 +30,7 @@ import { DayBars } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { Heading, HoldButton, How, room } from '../ui/parts'
 import { Release } from '../ui/release'
-import { ChangeList, FileChange, type History, Sent, useHistory } from '../ui/version'
+import { type History, OpenChanges, Sent, useHistory } from '../ui/version'
 
 export function BackPage(props: { params: JsonObject }) {
   const env = String(props.params.env ?? '')
@@ -290,10 +290,6 @@ function Differs(props: { history: History; back: Back; file: string | null; onF
   const [from, to] = [props.back.serving.id, props.back.target.id]
   const changes = useRead<Changes>(() => (world().can(FN.changes) ? changesAsk(env(), from, to) : null))
   const undone = () => changes().value?.undone ?? []
-  const readable = () => world().can(FN.file)
-  /** A desk has room for the first one from the start. */
-  const open = () =>
-    readable() ? (props.file ?? (room() === 'desk' ? changes().value?.files.find((f) => !f.secret)?.path : null)) : null
   return (
     <>
       <Show when={undone().length}>
@@ -319,18 +315,16 @@ function Differs(props: { history: History; back: Back; file: string | null; onF
           </Text>
         </Column>
       </Show>
-      <ChangeList
+      <OpenChanges
         env={env()}
         world={world()}
         title="WHAT CHANGES"
         from={from}
         to={to}
         most={8}
-        onFile={readable() ? (path) => props.onFile(props.file === path ? null : path) : undefined}
+        file={props.file}
+        onFile={props.onFile}
       />
-      <Show when={open()} keyed>
-        {(path: string) => <FileChange env={env()} path={path} from={from} to={to} />}
-      </Show>
     </>
   )
 }

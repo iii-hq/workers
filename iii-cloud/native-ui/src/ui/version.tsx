@@ -51,7 +51,7 @@ import {
   weekAsk,
   wordsAsk,
 } from '../store'
-import { Figure, Heading } from './parts'
+import { Figure, Heading, room } from './parts'
 
 // ── What a page of versions reads ───────────────────────────────────────────
 
@@ -229,6 +229,40 @@ export function ChangeList(props: {
         </Show>
       </Column>
     </Show>
+  )
+}
+
+/** The same list, with one of its files open under it: on a desk the first one from the start, elsewhere the one that was tapped. */
+export function OpenChanges(props: {
+  env: Env
+  world: World
+  title: string
+  from: string
+  to: string
+  most: number
+  file: string | null
+  onFile: (path: string | null) => void
+}) {
+  const readable = () => props.world.can(FN.file)
+  const changes = useRead<Changes>(() =>
+    props.world.can(FN.changes) ? changesAsk(props.env, props.from, props.to) : null,
+  )
+  const first = () => (room() === 'desk' ? changes().value?.files.find((f) => !f.secret)?.path : null)
+  return (
+    <>
+      <ChangeList
+        env={props.env}
+        world={props.world}
+        title={props.title}
+        from={props.from}
+        to={props.to}
+        most={props.most}
+        onFile={readable() ? (path) => props.onFile(props.file === path ? null : path) : undefined}
+      />
+      <Show when={readable() ? (props.file ?? first()) : null} keyed>
+        {(path: string) => <FileChange env={props.env} path={path} from={props.from} to={props.to} />}
+      </Show>
+    </>
   )
 }
 
