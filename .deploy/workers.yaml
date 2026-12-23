@@ -186,6 +186,38 @@ workers:
         outputs:
         - dist
     publish: true
+  canvas:
+    source:
+      path: canvas
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: canvas
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: canvas/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   claude-code:
     source:
       path: claude-code
