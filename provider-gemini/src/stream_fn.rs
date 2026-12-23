@@ -16,6 +16,7 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::model::{Model, ThinkingLevel};
@@ -130,6 +131,13 @@ async fn run_stream_call(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
 
     // model_meta is a hint, never source of truth (spec): absent → the
     // catalog is authoritative → id-pattern fallback as a last resort.

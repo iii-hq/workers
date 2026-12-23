@@ -1479,7 +1479,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.7.3"
+version = "1.7.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
