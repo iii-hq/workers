@@ -385,6 +385,122 @@ describe('on a computer', () => {
     await host.env({ width: 1370 } as never)
     expect(views()).toBe(before)
   })
+  describe('with a few canvases', () => {
+    /** The surface came to rest where it was sent, in a free area of so many dp. */
+    const rests = (w: number, h: number) => {
+      const of = host.prop('table', 'view') as { x: number; y: number; w: number; h: number }
+      const zoom = Math.min((w - 48) / of.w, (h - 48) / of.h)
+      return host.region('table', [
+        of.x + of.w / 2 - w / zoom / 2,
+        of.y + of.h / 2 - h / zoom / 2,
+        w / zoom,
+        h / zoom,
+        zoom,
+      ])
+    }
+    const few = () => world({ canvases: acme().slice(0, 4) })
+    const places = () =>
+      (host.prop('table', 'boards') as { id: string; x: number; y: number }[]).map((b) => [b.id, b.x, b.y])
+    it('is laid for the surface there is, and again when that is another one', async () => {
+      await library(few(), { env: { ...DESKTOP, width: 1366, height: 1000 } })
+      await rests(1366, 760)
+      const lying = places()
+      // As it was turned: its place is asked for again.
+      await host.env({ width: 1024, height: 1342 } as never)
+      const before = host.prop('table', 'view')
+      await rests(1024, 1150)
+      await host.tick(300)
+      expect(places()).not.toEqual(lying)
+      expect(host.prop('table', 'view')).not.toEqual(before)
+      const view = host.prop('table', 'view') as { w: number; h: number }
+      expect(view.w / view.h).toBeCloseTo((1024 - 48) / (1150 - 48), 2)
+      // A little less of it, as when a line is told over it, changes nothing.
+      const upright = places()
+      await rests(1024, 1130)
+      expect(places()).toEqual(upright)
+    })
+    it('leaves its words room to be twice as large on a tablet', async () => {
+      const between = async (platform: string) => {
+        await library(few(), { env: { ...DESKTOP, platform, width: 1024, height: 1342 } as never })
+        await rests(1024, 1150)
+        const labels = host.prop('table', 'labels') as { id: string; y: number }[]
+        const zoom = (1024 - 48) / (host.prop('table', 'view') as { w: number }).w
+        const heads = [...new Set(labels.filter((l) => l.id.startsWith('head ')).map((l) => l.y))].sort((a, b) => a - b)
+        const names = labels.filter((l) => !l.id.startsWith('head ') && l.y < heads[1]).map((l) => l.y)
+        return (heads[1] - Math.max(...names)) * zoom
+      }
+      expect(await between('ipados')).toBeGreaterThanOrEqual(10 + 2 * 36 + 2 * 22 + 6)
+      host.dispose()
+      expect(await between('macos')).toBeLessThan(10 + 36 + 22 + 6 + 40)
+    })
+    it('stays where the person moved it when the window is another one, until all of it is seen again', async () => {
+      await library(few(), { env: { ...DESKTOP, width: 1366, height: 1000 } })
+      await rests(1366, 760)
+      const [lying, view] = [places(), host.prop('table', 'view')]
+      await host.region('table', [200, 100, 1366 / 1.2, 760 / 1.2, 1.2])
+      await host.env({ width: 1024, height: 1342 } as never)
+      await host.region('table', [400, 60, 1024 / 1.2, 1150 / 1.2, 1.2])
+      await host.tick(300)
+      expect(places()).toEqual(lying)
+      expect(host.prop('table', 'view')).toEqual(view)
+      await host.shortcut('0')
+      await host.tick(300)
+      expect(places()).not.toEqual(lying)
+      expect(host.prop('table', 'view')).not.toEqual(view)
+    })
+    it('is laid for the window it is in once two taps beside the canvases show all of it', async () => {
+      await library(few(), { env: { ...DESKTOP, width: 1366, height: 1000 } })
+      await rests(1366, 760)
+      const [lying, view] = [places(), host.prop('table', 'view') as { x: number; y: number; w: number; h: number }]
+      await host.region('table', [200, 100, 1024 / 1.2, 1150 / 1.2, 1.2])
+      expect(places()).toEqual(lying)
+      const zoom = (1024 - 48) / view.w
+      const all = (n: number): [number, number, number, number, number] => {
+        const near = zoom * n
+        return [view.x - 40, view.y - 300, 1024 / near, 1150 / near, near]
+      }
+      // Much farther than that is the person's own.
+      await host.region('table', all(0.6))
+      expect(places()).toEqual(lying)
+      await host.region('table', all(0.97))
+      await host.tick(300)
+      expect(places()).not.toEqual(lying)
+    })
+    it('stays at the canvas gone to as well', async () => {
+      await library(few(), { env: { ...DESKTOP, width: 1366, height: 1000 } })
+      await rests(1366, 760)
+      const lying = places()
+      await host.press('table', 'checkout/pay')
+      await host.settle()
+      const view = host.prop('table', 'view') as { boards: string[]; pad: number }
+      expect([view.boards.includes('checkout/pay'), view.pad]).toEqual([true, 72])
+      await host.region('table', [200, 100, 1366 / 2, 760 / 2, 2])
+      await host.env({ width: 1024, height: 1342 } as never)
+      await host.region('table', [400, 60, 1024 / 2, 1150 / 2, 2])
+      await host.tick(300)
+      expect(places()).toEqual(lying)
+      expect(host.prop('table', 'view')).toEqual(view)
+    })
+    it('reads the ones that are seen near, for pictures that are sharp, once for each time they change', async () => {
+      await library(few(), { env: DESKTOP })
+      await host.settle()
+      const read = () => called(host, 'canvas::get').map((p) => p.canvas_id)
+      const first = read()
+      expect(first).toContain('courier')
+      expect(new Set(first).size).toBe(first.length)
+      const boards = host.prop('table', 'boards') as { id: string; files?: unknown[] }[]
+      const mine = boards.filter((b) => b.id.startsWith('courier/') && b.files?.length)
+      expect(mine.map((b) => (b.files?.length ?? 0) > 1)).toEqual(mine.map(() => true))
+      await host.press('table', mine[0].id)
+      await host.settle()
+      expect(read()).toEqual(first)
+    })
+    it('reads none of many', async () => {
+      await library(world(), { env: DESKTOP })
+      await host.settle()
+      expect(called(host, 'canvas::get')).toEqual([])
+    })
+  })
   it('becomes the list when the window is made narrow', async () => {
     await library(world(), { env: DESKTOP })
     await host.env(FOLD)

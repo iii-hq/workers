@@ -6,7 +6,9 @@
 
 import type { Board, BoardFile, CanvasLabel } from '@iii-dev/native-ui'
 import type { Canvas, Rect, SmallBoard } from './api'
+import { wordsWidth } from './letters'
 import { type Group, inColumns, recent, tight } from './library'
+import type { Size } from './look'
 
 export interface Table {
   boards: readonly Board[]
@@ -43,7 +45,7 @@ const MOST_BOARDS = 1000
 const MOST_WHOLE = 700
 const MOST_LABELS = 200
 
-/** The table is never seen closer than this at first. */
+/** A table of many is never seen closer than this at first. */
 const LEAST_WIDTH = 2600
 const WIDTHS = [1360, 2100, 2850, 3500, 4300, 5600, 7200]
 const COLUMNS = [1, 2, 3, 4]
@@ -169,12 +171,164 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
   return { places, heads, older, w: right, h: Math.max(...bottoms) - COLUMN }
 }
 
-/** The way that shows all of it as large as can be in a window of `box`, in dp. */
+// ── A few canvases ──────────────────────────────────────────────────────────
+
+/** So many are laid for the surface they are on, all of them whole, while so they take more of it. */
+export const FEW = 24
+/** In dp: between two canvases, two groups, the words of a line and what is under them, at least, and around words. */
+const NEAR = { gap: 32, groups: 56, clear: 30, least: 6, over: 6, under: 10 }
+/** The lines of a heading, of a name and of what is said under it, and what a heading has beside its words. */
+const LINES = { heading: 22, name: 20, small: 16, beside: 48 }
+/** No name is told more of than this, unless there is room for it; a canvas too narrow for a dozen letters gives it those. */
+const [LONG, DOZEN] = [300, 104]
+/** Smaller than that, in dp, the names say more than the pictures. */
+const LEAST_TALL = 72
+
+/** What has to be between a canvas and the one beside it for its name: at least, and to be whole with letters `times` as large. */
+interface Cell {
+  canvas: Canvas
+  w: number
+  h: number
+  /** With its name. */
+  room: number
+  most: number
+}
+interface Line {
+  groups: { group: Group | null; cells: Cell[]; w: number }[]
+  w: number
+}
+
+/** A canvas `tall` dp tall, or as large as it was drawn, or as wide as the surface. */
+function cellOf(canvas: Canvas, tall: number, across: number, times: number): Cell {
+  const { w, h } = aloneOf(canvas)
+  const scale = Math.min(tall / h, across / w, 1)
+  const name = wordsWidth(canvas.title, 14) * 1.04
+  const wide = w * scale
+  return {
+    canvas,
+    w: wide,
+    h: h * scale,
+    room: Math.min(across, Math.max(wide, DOZEN, Math.min(name, wide < DOZEN ? DOZEN : LONG))),
+    most: name * times,
+  }
+}
+
+/** The lines of it: groups stand side by side while they are whole; one that takes several lines has them alone. */
+function linesOf(groups: readonly Group[], tall: number, across: number, times: number): Line[] {
+  const lines: Line[] = []
+  let open = false
+  for (const group of groups) {
+    const cells = group.canvases.map((canvas) => cellOf(canvas, tall, across, times))
+    const name = Math.min(across, wordsWidth(group.name, 16) * 1.04 + LINES.beside)
+    const w = Math.max(name, cells.reduce((sum, cell) => sum + cell.room, 0) + (cells.length - 1) * NEAR.gap)
+    const last = lines[lines.length - 1]
+    if (open && last.w + NEAR.groups + w <= across) {
+      last.groups.push({ group, cells, w })
+      last.w += NEAR.groups + w
+      continue
+    }
+    open = w <= across
+    if (open) {
+      lines.push({ groups: [{ group, cells, w }], w })
+      continue
+    }
+    let from = 0
+    while (from < cells.length) {
+      let [to, wide] = [from + 1, cells[from].room]
+      while (to < cells.length && wide + NEAR.gap + cells[to].room <= across) wide += NEAR.gap + cells[to++].room
+      const w = Math.max(wide, from ? 0 : name)
+      lines.push({ groups: [{ group: from ? null : group, cells: cells.slice(from, to), w }], w })
+      from = to
+    }
+  }
+  return lines
+}
+
+/** A few canvases on a surface of `box` dp, `tall` dp tall: null when they go past its end. */
+function layFew(groups: readonly Group[], box: Size, tall: number, times: number): Plan | null {
+  const headOf = (n: number) => NEAR.over + LINES.heading * n + AIR
+  const namesOf = (n: number) => NEAR.under + (LINES.name + LINES.small) * n
+  const [head, names] = [headOf(times), namesOf(times)]
+  /** Between the pictures of two lines: some air with the usual letters, and no words on others with the largest. */
+  const between = (isNamed: boolean) =>
+    Math.max(namesOf(1) + NEAR.clear + (isNamed ? headOf(1) : 0), names + (isNamed ? head + NEAR.least : AIR))
+  const lines = linesOf(groups, tall, box.w, times)
+  // In units, a canvas is as tall here as on any other table: it can be come as close to.
+  const unit = TALL / tall
+  const places: Place[] = []
+  const heads: { group: Group; x: number; y: number }[] = []
+  let [y, right] = [0, 0]
+  for (const [i, { groups: beside, w }] of lines.entries()) {
+    y += i ? between(beside[0].group !== null) : head
+    const low = y + Math.max(...beside.flatMap(({ cells }) => cells.map((cell) => cell.h)))
+    // What is left of a line goes to the names that are cut without it.
+    let [x, left] = [0, box.w - w]
+    for (const { group, cells, w: wide } of beside) {
+      if (group) heads.push({ group, x: x * unit, y: (y - AIR) * unit })
+      let used = 0
+      for (const [n, cell] of cells.entries()) {
+        const scale = cell.w / aloneOf(cell.canvas).w
+        places.push({ canvas: cell.canvas, scale: scale * unit, x: (x + used) * unit, y: (low - cell.h) * unit })
+        right = Math.max(right, x + used + cell.room)
+        const more = Math.min(left, Math.max(0, cell.most - cell.room))
+        used += cell.room + more + (n < cells.length - 1 ? NEAR.gap : 0)
+        left -= more
+      }
+      x += Math.max(wide, used) + NEAR.groups
+    }
+    y = low
+  }
+  const h = y + names
+  if (h > box.h) return null
+  const whole = { x: (right - box.w) / 2, y: (h - box.h) / 2, w: box.w, h: box.h }
+  return {
+    places,
+    heads,
+    older: [],
+    w: right * unit,
+    h: h * unit,
+    blocks: 0,
+    whole: { x: whole.x * unit, y: whole.y * unit, w: whole.w * unit, h: whole.h * unit },
+    zoom: 1 / unit,
+    isNear: true,
+  }
+}
+
+/** As near as a few of them can all be on the surface. */
+function nearest(groups: readonly Group[], box: Size, times: number): Plan | null {
+  for (let tall = box.h; tall >= LEAST_TALL; tall *= 0.99) {
+    const plan = layFew(groups, box, tall, times)
+    if (plan) return plan
+  }
+  return null
+}
+
+/** What the canvases that are drawn whole take of the surface at first. */
+const takenBy = ({ places, zoom }: Plan): number =>
+  places.reduce((all, { canvas, scale }) => {
+    const { w, h } = aloneOf(canvas)
+    return all + w * h * (scale * zoom) ** 2
+  }, 0)
+
+/** The way that shows all of it as large as can be in a surface of `box`, in dp. */
 export interface Plan extends Way {
   /** Screens drawn of each older canvas. */
   blocks: number
+  /** What to show of it at first, and how many dp a unit takes then. */
+  whole: Rect
+  zoom: number
+  /** So near that the small pictures of a library may not be sharp. */
+  isNear: boolean
 }
-export function planOf(canvases: readonly Group[], box: { w: number; h: number }, now: number): Plan | null {
+/** `times`: how large the letters may be, which nobody knows before they are drawn. */
+export function planOf(canvases: readonly Group[], box: Size, now: number, times = 1): Plan | null {
+  const many = planOfMany(canvases, box, now)
+  if (!many || canvases.reduce((n, group) => n + group.canvases.length, 0) > FEW) return many
+  const few = nearest(canvases, box, times)
+  return few && takenBy(few) > takenBy(many) ? few : many
+}
+
+function planOfMany(canvases: readonly Group[], box: Size, now: number): Plan | null {
   if (!canvases.length) return null
   const groups = canvases.map((group) => measured(group, now))
   const older = groups.reduce((n, { group, whole }) => n + group.canvases.length - whole.length, 0)
@@ -197,7 +351,15 @@ export function planOf(canvases: readonly Group[], box: { w: number; h: number }
     for (const { canvas, scale, x } of best.places)
       if (scale) w = Math.max(w, x + Math.min(canvas.title.length, NAME.most) * letter)
   }
-  return { ...best, w, blocks: older > 100 ? 1 : 3 }
+  const wide = Math.max(w, LEAST_WIDTH)
+  return {
+    ...best,
+    w,
+    blocks: older > 100 ? 1 : 3,
+    whole: { x: (w - wide) / 2, y: 0, w: wide, h: best.h },
+    zoom: Math.min(box.w / wide, box.h / best.h),
+    isNear: false,
+  }
 }
 
 export interface TableGiven {
@@ -205,8 +367,10 @@ export interface TableGiven {
   line: (c: Canvas) => string
   /** The screens with the words looked for and their pictures, by `boardId`: the others are only their outline. */
   lit: ReadonlyMap<string, readonly BoardFile[]> | null
-  /** The canvas gone to, with its sharper pictures by screen: its name is in the bar. */
-  picked: { id: string; files: ReadonlyMap<string, readonly BoardFile[]> } | null
+  /** The canvas gone to: its name is in the bar. */
+  picked: string | null
+  /** Sharper pictures than a library's, by `boardId`. */
+  sharp: ReadonlyMap<string, readonly BoardFile[]>
 }
 
 /** The ones a Canvas has room for: first the ones seen whole, then of the older ones the last that changed. */
@@ -235,6 +399,22 @@ function drawn(plan: Plan): { place: Place; laid: Alone }[] {
   return all
 }
 
+/** Its sharper pictures, while they are of how it is drawn now. */
+const sharpOf = (board: SmallBoard, sharp: readonly BoardFile[] | undefined): readonly BoardFile[] =>
+  sharp?.some((file) => file.key === board.files[0]?.key) ? sharp : board.files
+
+/** The canvases whose pictures aren't sharp as large as they are seen at first, for a screen with two dots to a dp. */
+export function softIn(plan: Plan | null): Canvas[] {
+  if (!plan?.isNear) return []
+  return plan.places
+    .filter(({ canvas, scale }) =>
+      canvas.boards.some(
+        ({ w, files }) => files.length && w * scale * plan.zoom * 2 > Math.max(...files.map((file) => file.w)),
+      ),
+    )
+    .map((place) => place.canvas)
+}
+
 /** What a Canvas draws of it. */
 export function tableOf(plan: Plan | null, given: TableGiven): Table {
   if (!plan) return { boards: [], labels: [], places: new Map(), whole: { x: 0, y: 0, w: 1, h: 1 } }
@@ -248,7 +428,7 @@ export function tableOf(plan: Plan | null, given: TableGiven): Table {
     const rect = { x, y, w: laid.w * size, h: laid.h * size }
     places.set(canvas.id, rect)
     const of = boardsOf(canvas)
-    const picked = given.picked?.id === canvas.id ? given.picked : null
+    const picked = given.picked === canvas.id
     const line = given.line(canvas)
     laid.boards.forEach((at, i) => {
       const id = boardId(canvas.id, at.id)
@@ -264,7 +444,7 @@ export function tableOf(plan: Plan | null, given: TableGiven): Table {
         ...(dark || !of[i].drawn
           ? { state: 'planned' as const }
           : whole || picked || given.lit
-            ? { files: picked?.files.get(at.id) ?? of[i].files }
+            ? { files: sharpOf(of[i], given.sharp.get(id)) }
             : {}),
       })
     })
@@ -296,11 +476,10 @@ export function tableOf(plan: Plan | null, given: TableGiven): Table {
     place: 'below' as const,
     minZoom: 0.2,
   }))
-  const w = Math.max(plan.w, LEAST_WIDTH)
   return {
     boards,
     labels: [...heads, ...older, ...names].slice(0, MOST_LABELS),
     places,
-    whole: { x: (plan.w - w) / 2, y: 0, w, h: plan.h },
+    whole: plan.whole,
   }
 }

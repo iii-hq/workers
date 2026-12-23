@@ -4,15 +4,15 @@ import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
 import { type Group, goesOn, groupsOf, inColumns, recent, strip, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
-import { boardId, canvasOf, tableOf as drawn, planOf, type TableGiven } from '../src/model/table'
+import { boardId, canvasOf, tableOf as drawn, FEW, planOf, softIn, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
-import { answer, at, checkout, DAY, MINUTE, NOW, repair, SAO_PAULO, type World, world } from './world'
+import { acme, answer, at, checkout, DAY, loans, MINUTE, NOW, repair, SAO_PAULO, type World, world } from './world'
 
 const listing = (w: World = world()) =>
   readListing(answer(w, 'canvas::list', { limit: 200, viewer_timezone: SAO_PAULO }, NOW))
 const line = (c: Canvas) => c.title
 const box = { w: 1500, h: 1000 }
-const given: TableGiven = { line, lit: null, picked: null }
+const given: TableGiven = { line, lit: null, picked: null, sharp: new Map() }
 const tableOf = (groups: readonly Group[], size: typeof box, how: TableGiven) => drawn(planOf(groups, size, NOW), how)
 
 describe('where a canvas is looked at first', () => {
@@ -127,14 +127,19 @@ describe('the table', () => {
     expect(boards.find((b) => b.id === boardId('checkout', 'pay'))).toHaveProperty('files')
   })
   it('gives the canvas gone to its sharp pictures, and lights only the screens found', () => {
-    const files = [{ w: 960, fn: 'canvas::file', payload: {}, key: 'sharp' }]
+    const files = [320, 960].map((w) => ({ w, fn: 'canvas::file', payload: {}, key: `co-pay-${w}` }))
     const [id, lit] = [boardId('checkout', 'pay'), new Map([[boardId('gift', 'gf-1-0-0'), files]])]
     const near = tableOf(groups('project'), box, {
       ...given,
-      picked: { id: 'checkout', files: new Map([['pay', files]]) },
+      picked: 'checkout',
+      sharp: new Map([[id, files]]),
     })
     expect(near.boards.find((b) => b.id === id)?.files).toBe(files)
     expect(near.labels.some((l) => l.id === 'checkout')).toBe(false)
+    // Drawn again since they were read: they are of what it was.
+    const old = new Map([[id, files.map((file) => ({ ...file, key: `before-${file.w}` }))]])
+    const again = tableOf(groups('project'), box, { ...given, picked: 'checkout', sharp: old })
+    expect(again.boards.find((b) => b.id === id)?.files?.map((file) => file.key)).toEqual(['co-pay-320'])
     const found = tableOf(groups('project'), box, { ...given, lit })
     expect(found.boards.filter((b) => b.state !== 'planned')).toHaveLength(1)
   })
@@ -192,6 +197,126 @@ describe('the table', () => {
   })
   it('is empty with no canvas', () => {
     expect(tableOf([], box, given).boards).toEqual([])
+  })
+})
+
+describe('the table of a few canvases', () => {
+  /** What the owner's demo had: three with fourteen screens, one with a few, one with four, one with two. */
+  const six = () => [
+    { ...repair('done', 2), project: 'acme/bikes' },
+    { ...repair('done', 2), id: 'repair-android', title: 'Booking a repair, on Android', project: 'acme/mobile' },
+    { ...repair('done', 2), id: 'repair-web', title: 'Booking a repair, on the web', project: 'acme/mobile' },
+    { ...checkout('calm'), project: 'acme/shop' },
+    { ...loans(), project: undefined },
+    { ...acme()[1], id: 'other', project: undefined },
+  ]
+  const groupsFor = (canvases: World['canvases'], by: 'project' | 'tag' | 'when' = 'project') =>
+    groupsOf(listing(world({ canvases })).canvases, by, { clock: listing().clock, now: NOW, hues: new Map() })
+  /** The free area of a surface, less what a view leaves at its sides: an iPad upright and lying, small and large, and a computer. */
+  const SURFACES = [
+    { w: 976, h: 1090, times: 2 },
+    { w: 1318, h: 750, times: 2 },
+    { w: 1146, h: 560, times: 2 },
+    { w: 1320, h: 660, times: 1 },
+    { w: 1786, h: 840, times: 1 },
+  ]
+  it('is as near as the surface lets it be, upright and lying: the canvases take the most of its width or height', () => {
+    for (const by of ['project', 'tag', 'when'] as const)
+      for (const { times, ...size } of SURFACES) {
+        const plan = planOf(groupsFor(six(), by), size, NOW, times)
+        const { places, boards, whole } = drawn(plan, given)
+        const zoom = Math.min(size.w / whole.w, size.h / whole.h)
+        const all = [...places.values()]
+        const [w, h] = [Math.max(...all.map((p) => p.x + p.w)) * zoom, Math.max(...all.map((p) => p.y + p.h)) * zoom]
+        const name = `${by} ${size.w} × ${size.h}`
+        expect(places.size, name).toBe(6)
+        expect(Math.max(w / size.w, h / size.h), name).toBeGreaterThan(0.85)
+        // Nothing is past the end of it, nor over another.
+        expect(w, name).toBeLessThanOrEqual(size.w + 1)
+        expect(h + 46, name).toBeLessThanOrEqual(size.h + 1)
+        for (const [i, p] of all.entries())
+          for (const q of all.slice(i + 1))
+            expect(p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h, name).toBe(false)
+        const area = boards.reduce((sum, b) => sum + b.w * b.h, 0) * zoom ** 2
+        expect(area / (size.w * size.h), name).toBeGreaterThan(0.17)
+      }
+  })
+  /** So many with one screen of a phone. */
+  const thin = (n: number, title = 'One screen of the order') =>
+    Array.from({ length: n }, (_, i) => {
+      const like = checkout('calm')
+      return { ...like, id: `thin-${i}`, title: `${title}, ${i}`, scene: like.scene.slice(0, 1) }
+    })
+  it('is never larger than its screens were drawn', () => {
+    const [small] = thin(1)
+    small.scene = small.scene.map((b) => ({ ...b, h: 300 }))
+    for (const { times, ...size } of SURFACES) {
+      const { boards, whole } = drawn(planOf(groupsFor([small]), size, NOW, times), given)
+      const zoom = Math.min(size.w / whole.w, size.h / whole.h)
+      expect(boards.map((b) => Math.round(b.h * zoom))).toEqual([300])
+    }
+  })
+  it('has room for every name, and cuts a long one only where the canvas is narrow', () => {
+    const letters = (text: string) => text.length * 6.6
+    for (const canvases of [six(), thin(6)])
+      for (const { times, ...size } of SURFACES) {
+        const plan = planOf(groupsFor(canvases), size, NOW, times)
+        const { labels, places, whole } = drawn(plan, given)
+        const zoom = Math.min(size.w / whole.w, size.h / whole.h)
+        const names = labels.filter((l) => !l.id.startsWith('head '))
+        expect(names).toHaveLength(6)
+        for (const name of names) {
+          const beside = names.filter((l) => l.x > name.x && Math.abs(l.y - name.y) < 1).map((l) => l.x - 12 / zoom)
+          const room = (Math.min(whole.x + whole.w, ...beside) - name.x) * zoom
+          const wide = (places.get(name.id)?.w ?? 0) * zoom
+          const least = wide < 104 ? Math.min(letters(name.text), 104) : letters(name.text)
+          expect(room + 0.01, `${name.id} on ${size.w}`).toBeGreaterThanOrEqual(least)
+        }
+      }
+    // Eight narrow ones on one line: what is left at its end goes to the names that would be cut.
+    const { labels, places, whole } = drawn(planOf(groupsFor(thin(8)), { w: 1320, h: 300 }, NOW), given)
+    const zoom = Math.min(1320 / whole.w, 300 / whole.h)
+    const [a, b] = labels.filter((l) => l.place === 'below').sort((p, q) => p.x - q.x)
+    expect((places.get(a.id)?.w ?? 0) * zoom).toBeLessThan(104)
+    expect((b.x - a.x) * zoom).toBeGreaterThan(letters(a.text) - 12)
+  })
+  it('has no words on other ones, with letters twice as large too', () => {
+    for (const { times, ...size } of SURFACES) {
+      const { labels, places, whole } = drawn(planOf(groupsFor(six()), size, NOW, times), given)
+      const zoom = Math.min(size.w / whole.w, size.h / whole.h)
+      const names = labels.filter((l) => l.place === 'below')
+      const under = names.map((l) => (l.y * zoom + 10 + 36 * times) as number)
+      const over = labels.filter((l) => l.id.startsWith('head ')).map((l) => l.y * zoom - 6 - 22 * times)
+      for (const [i, end] of under.entries()) {
+        const from = names[i].y * zoom
+        for (const top of over) expect(top >= end || top < from, `${size.w} × ${size.h}`).toBe(true)
+        for (const p of places.values()) expect(p.y * zoom >= end || p.y * zoom < from).toBe(true)
+      }
+    }
+  })
+  it('says which of them are so near that the library’s small pictures aren’t sharp', () => {
+    const near = planOf(groupsFor([checkout('calm')]), { w: 1320, h: 660 }, NOW)
+    expect(softIn(near).map((c) => c.id)).toEqual(['checkout'])
+    expect(softIn(planOf(groupsFor(world().canvases), { w: 1320, h: 660 }, NOW))).toEqual([])
+    expect(softIn(planOf(groupsFor(world().canvases), { w: 3600, h: 2000 }, NOW))).toEqual([])
+    expect(softIn(null)).toEqual([])
+  })
+  it('leaves a table of many as it was', () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ ...world().canvases[i % 48], id: `c${i}`, title: `Canvas ${i}` }))
+    const seen = [FEW, FEW + 1, 48, 150].map((n) => {
+      const plan = planOf(groupsFor(many(n)), { w: 1352, h: 650 }, NOW)
+      return plan && [plan.isNear, Math.round(plan.w), Math.round(plan.h), Math.round(plan.zoom * 1000)]
+    })
+    // Where they would be nearer the other way too.
+    const nearer = [FEW, FEW + 1].map((n) => planOf(groupsFor(thin(n)), { w: 1786, h: 840 }, NOW)?.isNear)
+    expect(nearer).toEqual([true, false])
+    expect(seen).toEqual([
+      [false, 4178, 1908, 324],
+      [false, 4178, 1908, 324],
+      [false, 5039, 2072, 268],
+      [false, 7117, 3618, 180],
+    ])
   })
 })
 

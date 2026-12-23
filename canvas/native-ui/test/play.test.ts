@@ -146,6 +146,20 @@ describe('at any width', () => {
     await host.pageSays('page', 'frame', 390, 740, 1)
     expect(text('scale')).toBe('real size')
   })
+  it('still says how much of it is seen when the width it has already is taken again', async () => {
+    await at('calm', 'fold', DESKTOP)
+    await host.pageSays('page', 'frame', 851, 882, 0.839)
+    await host.select('widths', 1)
+    expect([page()?.w, text('scale')]).toEqual([851, 'shown at 84%'])
+    // Another one says it again, and until then nothing is said of it.
+    await host.select('widths', 0)
+    expect(text('scale')).toBe('')
+    await host.pageSays('page', 'frame', 390, 844, 0.73)
+    for (const again of [() => host.select('widths', 0), () => host.shortcut('1')]) {
+      await again()
+      expect([page()?.w, text('scale')]).toEqual([390, 'shown at 73%'])
+    }
+  })
   it('keeps the width a person dragged it to, without beginning again', async () => {
     await at('calm', 'fold', DESKTOP)
     const before = node()

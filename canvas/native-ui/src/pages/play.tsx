@@ -130,7 +130,9 @@ export function PlayPage(props: { params: JsonObject }) {
   const shown = () => size() ?? now()?.drawn ?? STOPS[0]
   /** What was seen of it before says nothing of the new size. */
   const take = (to: Size | null) => {
-    setFrame(null)
+    const [was, next] = [shown(), to ?? now()?.drawn ?? STOPS[0]]
+    // The size it has already changes nothing, and nothing would be said of it again.
+    if (next.w !== was.w || next.h !== was.h) setFrame(null)
     setSize(to)
   }
   const laidOut = () => {

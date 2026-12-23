@@ -35,8 +35,8 @@ import { foundLine, useFind } from '../find'
 import { askIn, grows } from '../fit'
 import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
 import { BYS, type By, groupsOf, thumb } from '../model/library'
-import { ZOOM_ROOM } from '../model/look'
-import { boardId, canvasOf, type Plan, planOf, tableOf } from '../model/table'
+import { type Region, restsAt, type Size, ZOOM_ROOM } from '../model/look'
+import { boardId, canvasOf, FEW, type Plan, planOf, softIn, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, openBlocks, openLine, screens } from '../model/words'
 import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read, useNews } from '../store'
 import { NoPicturesNotice, Notices, pictured, Shot } from '../ui'
@@ -44,6 +44,8 @@ import { Away, libraryLine, NotAll, Unreadable } from './library'
 
 const LAID = 'laid'
 const MANY = 200
+/** What a view leaves free at each side. */
+const PAD = 24
 
 export function TablePage(props: { listing: Listing }) {
   const [by, setBy] = createSignal<By>('project')
@@ -52,21 +54,32 @@ export function TablePage(props: { listing: Listing }) {
   const finding = useFind(text)
   const [picked, setPicked] = createSignal<string | null>(null)
   const [sharp, setSharp] = createSignal<ReadonlyMap<string, BoardView['files']>>(new Map())
+  /** Where the surface came to rest, and how large it is, in dp. */
+  const [region, setRegion] = createSignal<Region | null>(null)
+  const [surface, setSurface] = createSignal<Size | null>(null, { equals: (a, b) => a?.w === b?.w && a?.h === b?.h })
   const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
 
-  /** The pictures of the library are small: the canvas gone to is read whole, to be sharp. */
-  createEffect(
-    on(picked, (id) => {
-      setSharp(new Map())
-      if (!id) return
-      let here = true
-      onCleanup(() => (here = false))
-      read(FN.get, { canvas_id: id }).then(
-        (answer) => here && setSharp(new Map(readDrawing(answer).boards.map((b) => [b.id, b.files]))),
-        () => undefined,
-      )
-    }),
-  )
+  /** The pictures of the library are small: a canvas that is seen near is read whole, once for each time it changes. */
+  let here = true
+  onCleanup(() => {
+    here = false
+  })
+  const asked = new Map<string, number>()
+  const sharpen = async (c: Canvas) => {
+    if (!here || asked.get(c.id) === c.updatedAt) return
+    asked.set(c.id, c.updatedAt)
+    try {
+      const { boards } = readDrawing(await read(FN.get, { canvas_id: c.id }))
+      if (here) setSharp((was) => new Map([...was, ...boards.map((b) => [boardId(c.id, b.id), b.files] as const)]))
+    } catch {
+      // It stays as it is in the library, and is asked for again when it is seen near again.
+      asked.delete(c.id)
+    }
+  }
+  createEffect(() => {
+    const c = canvas(picked() ?? '')
+    if (c) void sharpen(c)
+  })
 
   const groups = createMemo(() =>
     groupsOf(props.listing.canvases, by(), {
@@ -88,27 +101,45 @@ export function TablePage(props: { listing: Listing }) {
     const n = found.canvases.find((f) => f.id === c.id)?.boards.length
     return n ? `${screens(n)} with it` : ''
   }
-  // The window's shape, in steps: a window being resized doesn't lay the table again at each pixel.
-  const shape = createMemo(() => {
-    const high = Math.max(200, Math.round(((iii.env.height || 844) - 196 - ZOOM_ROOM.bottom) / 50) * 50)
-    return `${Math.max(200, Math.round((iii.env.width || 1368) / 100) * 100 - 48)} ${high}`
-  })
-  const box = () => {
-    const [w, h] = shape().split(' ').map(Number)
-    return { w, h }
-  }
   /** Where each is: words looked for and a canvas gone to don't move them. */
   const [plan, setPlan] = createSignal<Plan | null>(null)
+  /** The person moved it, or went to a canvas: then it stays as it is laid until all of it is seen again. */
+  const isMoved = () => {
+    const [at, whole] = [region(), plan()?.whole]
+    if (!at || !whole) return false
+    const pad = PAD / at.zoom
+    const inside = { x: at.x + pad, y: at.y + pad, w: at.w - 2 * pad, h: at.h - 2 * pad, zoom: at.zoom }
+    if (restsAt({ ...whole }, inside, [])) return false
+    // All of it, as the surface itself shows it after two taps beside the canvases.
+    const isFar = Math.min(inside.w / whole.w, inside.h / whole.h) > 1.2
+    return isFar || !restsAt({ all: true }, at, [...untrack(table).places.values()])
+  }
+  // What it is laid for. In steps: a window being resized doesn't lay the table again at each pixel.
+  const box = createMemo((was: Size | null): Size => {
+    if (was && isMoved()) return was
+    const [wide, high] = [iii.env.width || 1368, (iii.env.height || 844) - 196 - ZOOM_ROOM.bottom]
+    // Many are laid once, from the window. A few are as large as the surface there really is lets them be.
+    if (props.listing.canvases.length > FEW) {
+      const [w, h] = [Math.round(wide / 100) * 100 - 2 * PAD, Math.round(high / 50) * 50]
+      return was?.w === w && was.h === h ? was : { w: Math.max(200, w), h: Math.max(200, h) }
+    }
+    const real = surface() ?? { w: wide, h: high + 2 * PAD }
+    const [w, h] = [Math.max(200, real.w - 2 * PAD), Math.max(200, real.h - 2 * PAD)]
+    return was && Math.abs(w / was.w - 1) < 0.04 && Math.abs(h / was.h - 1) < 0.04 ? was : { w, h }
+  }, null)
   // The times under the names come with a plan of their own: they don't draw the table twice.
   const table = createMemo(() =>
     tableOf(plan(), {
       line: (c) => untrack(() => line(c)),
       lit: lit(),
-      picked: picked() ? { id: picked() as string, files: sharp() } : null,
+      picked: picked(),
+      sharp: sharp(),
     }),
   )
   const all = () => {
     setPicked(null)
+    // It may have another surface since: then it is laid for that one.
+    setRegion(null)
     setView({ ...table().whole })
   }
   const goTo = (id: string) => {
@@ -121,13 +152,16 @@ export function TablePage(props: { listing: Listing }) {
   const put = (next: Plan | null) => {
     setPlan(next)
     // Laid another way, the table is seen whole again.
-    const way = `${by()} ${shape()}`
+    const way = `${by()} ${box().w} ${box().h}`
     if (way !== laid) setView({ ...table().whole })
     laid = way
+    void (async () => {
+      for (const c of softIn(next)) await sharpen(c)
+    })()
   }
   createEffect(
-    on([groups, shape], ([mine]) => {
-      const lay = () => planOf(mine, box(), now())
+    on([groups, box], ([mine, size]) => {
+      const lay = () => planOf(mine, size, now(), grows() ? 2 : 1)
       if (props.listing.canvases.length <= MANY) return put(lay())
       // Reading them, working out where they go and drawing them are a step each: together they would be a long one.
       let timer = setTimeout(() => {
@@ -147,6 +181,7 @@ export function TablePage(props: { listing: Listing }) {
       : null
   const change = (to: By) => {
     setPicked(null)
+    setRegion(null)
     setBy(to)
     void keep(LAID, to)
   }
@@ -209,6 +244,10 @@ export function TablePage(props: { listing: Listing }) {
           view={view()}
           map={false}
           inset={ZOOM_ROOM}
+          onRegion={(x, y, w, h, zoom) => {
+            setRegion({ x, y, w, h, zoom })
+            setSurface({ w: w * zoom, h: h * zoom })
+          }}
           onPress={(board) => {
             if (!board) setPicked(null)
             else if (canvasOf(board) === picked()) open(canvasOf(board))
