@@ -17,9 +17,19 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { type Acted, actSays, type Hand, headlineOf, inTurn, isOpen, type Numbered, stageOf } from '../model/agents'
+import {
+  type Acted,
+  actSays,
+  type Hand,
+  headlineOf,
+  inTurn,
+  isOpen,
+  type Numbered,
+  proofOf,
+  stageOf,
+} from '../model/agents'
 import { isCounted, lastHours, startOf } from '../model/day'
-import { grouped, many, why } from '../model/words'
+import { grouped, lasting, many, why } from '../model/words'
 import { allHandoffsAsk, FN, now, useRead, useWorld, type World } from '../store'
 import { Ask, lookOf, reachText, StageMark, Stretch } from '../ui/agent'
 import { DayBars } from '../ui/clock'
@@ -233,7 +243,22 @@ function Day(props: { of: Hand; world: World; hue: Hue }) {
   const v = () => props.of.verify
   const to = () => (!isOpen(props.of) ? (props.of.since ?? 0) : v()?.state === 'verifying' ? (v()?.until ?? 0) : now())
   return (
-    <Show when={bars() && to() > (bars()?.from ?? 0) && bars()}>
+    <Show
+      when={bars() && to() > (bars()?.from ?? 0) && bars()}
+      fallback={
+        // One of another day: its hours aren't among these, so they are said. Elsewhere its row has them.
+        <Show when={room() === 'desk' && !isOpen(props.of)}>
+          <Column gap={2} testTag="was-at-work">
+            <Row gap={4} align="center" wrap>
+              <Small>At work</Small>
+              <Timestamp at={props.of.startedAt} style="dateTime" role="small" />
+              <Small>{`for ${lasting((props.of.since ?? 0) - (props.of.startedAt ?? 0))}`}</Small>
+            </Row>
+            <Small maxLines={2}>{proofOf(props.of, now())}</Small>
+          </Column>
+        </Show>
+      }
+    >
       {(b) => {
         const span = () => ({ from: b().from, to: startOf(b(), b().requests.length) })
         return (

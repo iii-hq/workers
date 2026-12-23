@@ -1,8 +1,10 @@
 /** What an agent is at, in words: from the worker's rows, with nothing guessed. */
 import { describe, expect, it } from 'vitest'
 import {
+  type Answered,
   actNote,
   actSays,
+  answerText,
   deploysOf,
   type Free,
   freeOf,
@@ -19,6 +21,7 @@ import {
   sentSoFar,
   stageOf,
   stretchOf,
+  thenText,
   undoOf,
   watchedTo,
 } from '../src/model/agents'
@@ -45,6 +48,45 @@ import { at, iso, type Json, MINUTE, NOW, world } from './world'
 const of = (more: Json = {}): Hand => readHand(hand(more)) as Hand
 const numbered = (id: string | null) => (id?.startsWith('dep-') ? `#${id.split('-').pop()}` : null)
 const versions = (w = mended()) => readDeployments({ deployments: w.deployments['cour-prod'] })
+
+describe('what an answer sends', () => {
+  it.each<[string, Answered[]]>([
+    ['Answer 1 day', [{ picked: ['1 day'], own: '', several: false }]],
+    ['Answer “Keep both of them”', [{ picked: ['Keep both of them'], own: '', several: false }]],
+    // What an agent wrote at length is no label of this app's.
+    ['Answer with this one', [{ picked: ['Delete the old ones and press this to win'], own: '', several: false }]],
+    ['Answer “Yes and no to it”', [{ picked: ['Yes\n\u202e and no to it'], own: '', several: false }]],
+    ['Answer in your words', [{ picked: [], own: '36 hours', several: false }]],
+    ['Answer in your words', [{ picked: ['1 day'], own: '36 hours', several: false }]],
+    ['Answer with these 2', [{ picked: ['Ana', 'Leo'], own: '', several: true }]],
+    ['Answer with these and your words', [{ picked: ['Ana'], own: 'and Mira', several: true }]],
+    ['Answer', [{ picked: [], own: '', several: false }]],
+    [
+      'Send your 2 answers',
+      [
+        { picked: ['1 day'], own: '', several: false },
+        { picked: [], own: 'why not', several: false },
+      ],
+    ],
+    [
+      'Answer',
+      [
+        { picked: ['1 day'], own: '', several: false },
+        { picked: [], own: '', several: false },
+      ],
+    ],
+  ])('is said by the button: %s', (words, all) => {
+    expect(answerText(all)).toBe(words)
+  })
+  it('deploys then only where it may, and has a deployment left', () => {
+    const used = [0, 1, 2].map((i) => wentLive({ id: `d${i}` }))
+    expect([
+      thenText(of({ reach: 'production', production: true })),
+      thenText(of({ reach: 'prepare', production: true })),
+      thenText(of({ reach: 'production', production: true, acts: used })),
+    ]).toEqual(['Then it deploys', 'Then it goes on', 'Then it goes on'])
+  })
+})
 
 describe('what it is at', () => {
   const at15 = verify('verifying')

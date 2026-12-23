@@ -529,11 +529,37 @@ export function proofOf(h: Hand, now: number): string {
     case 'nothing':
       return 'What it found is in its chat.'
     case 'asks':
+      if (!h.mine) return 'The person it works for answers it.'
       return h.reach === 'production' ? 'Nothing goes to production until you answer.' : 'It goes on once you answer.'
     default:
       return ''
   }
 }
+
+/** What is to be sent for one question: the options picked, or words of the person's own. */
+export interface Answered {
+  picked: readonly string[]
+  own: string
+  /** Words of the person's own go with the options, not in their place. */
+  several: boolean
+}
+/** The button says what it sends: a short option in its own words, a longer one never. */
+export function answerText(all: readonly Answered[]): string {
+  if (all.length > 1) return all.every((a) => a.own || a.picked.length) ? `Send your ${all.length} answers` : 'Answer'
+  const { picked, own, several } = all[0] ?? { picked: [], own: '', several: false }
+  if (own) return several && picked.length ? 'Answer with these and your words' : 'Answer in your words'
+  if (picked.length > 1) return `Answer with these ${picked.length}`
+  const label = oneLine(picked[0] ?? '', LABEL + 1)
+  if (!label) return 'Answer'
+  if (label.length > LABEL) return 'Answer with this one'
+  return label.length > SHORT ? `Answer “${label}”` : `Answer ${label}`
+}
+/** An option of so many letters is a stop of the dial, and is said as it is. */
+export const SHORT = 10
+const LABEL = 24
+/** What comes of the answer, at the button's other end. */
+export const thenText = (h: Hand): string =>
+  h.production && h.reach === 'production' && deploysOf(h) < DEPLOYS ? 'Then it deploys' : 'Then it goes on'
 
 /** What went out already, in a sentence without its dot; null: nothing. What may have gone out is said as that. */
 export function sentSoFar(h: Hand, numbered: Numbered = () => null): string | null {
