@@ -140,6 +140,29 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
     }
 }
 
+/// The queue calls any function in its own name: through it a turn that is asked nothing would reach what is denied to
+/// it, such as a random value over a secret of production.
+#[test]
+fn nothing_is_called_later_for_an_agent_in_root_and_worker_permissions() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../iii-cloud/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "iii-cloud::secret::generate",
+            "engine::queue::enqueue",
+            "iii::durable::publish",
+            "iii::queue::redrive",
+            "iii::queue::redrive_message",
+        ] {
+            for mode in [PermissionMode::Manual, PermissionMode::Full] {
+                let told = permissions.check(id, &json!({}), mode);
+                assert!(matches!(told, Decision::Deny { .. }), "{id}: {told:?}");
+            }
+        }
+    }
+}
+
 /// The rules as written, for a call in `namespace`.
 fn in_ns(permissions: &Permissions, namespace: &str, id: &str) -> Decision {
     permissions.check_in(Some(namespace), id, &json!({}), PermissionMode::Manual)
