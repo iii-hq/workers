@@ -325,8 +325,7 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             }
         })?;
     if !out.ok() {
-        // The person's git may send GitHub's address to one with their token in it.
-        let why = crate::redact::redact_sign_ins(out.why());
+        let why = out.why().to_string();
         tracing::warn!(error = %why, "git clone failed");
         let message = if why.contains("already exists") {
             format!("There is already a folder at {dest_arg}. Use it, or pick another path.")

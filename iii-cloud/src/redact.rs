@@ -32,23 +32,6 @@ fn passwords(text: &str) -> Vec<(usize, usize)> {
     found
 }
 
-/// Hide who signs in, and with what, in every address of `text`: a token may stand alone before the `@`.
-pub fn redact_sign_ins(text: &str) -> String {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find("://") {
-        let start = from + at + 3;
-        let end = text[start..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\''))
-            .map_or(text.len(), |n| start + n);
-        if let Some(a) = text[start..end].rfind('@') {
-            found.push((start, start + a));
-        }
-        from = end;
-    }
-    hide(text, found)
-}
-
 /// `text` with each `%XX` undone, once.
 pub fn unescaped(text: &str) -> String {
     let bytes = text.as_bytes();
