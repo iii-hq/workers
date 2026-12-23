@@ -377,7 +377,7 @@ these calls on it waits for 60 ms. How long that takes depends on the engine:
   with it: 0.2 s when an answer takes 10 ms, 2.3 s when it takes 250 ms.
 - Connections that make their first call at the same moment are looked up sixteen
   at a time. With 300 it takes about 0.7 s, and 2 s for the last. With 600 it takes
-  about 1.4 s, 3 s for the last, and up to 4 of them were refused.
+  about 1.4 s, 3 s for the last, and up to 11 of them were refused.
 - A page can make a call before it has said its name, as often happens when ten or
   so connect together. It is answered once the engine tells that it has: in about
   0.2 s, and nearly always within a second.
