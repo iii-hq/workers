@@ -1,0 +1,253 @@
+//! The fixes that wait for the agent of their environment, in the order they were asked for. The
+//! queue is the environment's and not the agent's: another agent in its place, or a restart, changes
+//! nothing in it. A fix leaves it when it begins, when there is nothing left to fix on its turn, or
+//! when the person takes it back.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::ctx::Ctx;
+use crate::error::{CloudError, Res};
+use crate::fix::{STARTING, asks_the_person, at_work, is_it, start};
+use crate::store::State;
+use crate::types::*;
+
+/// How often a queue looks whether its environment is free.
+const LOOK_SECONDS: u64 = 2;
+/// How long until one that could not start yet is tried again.
+const AGAIN_SECONDS: u64 = 30;
+/// How long what became of one that left is told.
+const TOLD_MS: i64 = 14 * 24 * 3_600_000;
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The fixes that wait in an environment, the next one first.
+pub(crate) fn waiting<'a>(s: &'a State, env: &'a str) -> impl Iterator<Item = &'a QueuedFix> {
+    s.fix_queue
+        .iter()
+        .filter(move |q| q.environment_id == env && q.left_at_ms.is_none())
+}
+
+/// Puts a fix behind the ones that wait. Asked for again, it is the one that is there, in its place.
+pub(crate) fn put(
+    s: &mut State,
+    env: &str,
+    id: &str,
+    request: &HandoffRequest,
+    press: &Leave,
+) -> String {
+    let same = |q: &QueuedFix| q.environment_id == env && is_it(request, &q.request);
+    let there = s
+        .fix_queue
+        .iter_mut()
+        .find(|q| q.left_at_ms.is_none() && same(q));
+    if let Some(there) = there {
+        if crate::leave::again(&mut there.leave, press.clone()) {
+            there.request = request.clone();
+        }
+        return there.id.clone();
+    }
+    // One that left before says nothing any more: this is what the person hears of it.
+    s.fix_queue.retain(|q| !same(q));
+    s.fix_queue.push(QueuedFix {
+        id: id.to_owned(),
+        environment_id: env.to_owned(),
+        request: request.clone(),
+        why: None,
+        leave: press.clone(),
+        left_at_ms: None,
+        chat: None,
+    });
+    id.to_owned()
+}
+
+/// The fix of `id` has its chat: nothing of it waits, nor is told of another time it was asked for.
+pub(crate) fn began(s: &mut State, env: &str, id: &str, request: &HandoffRequest) {
+    s.fix_queue
+        .retain(|q| q.id != id && !(q.environment_id == env && is_it(request, &q.request)));
+}
+
+/// Takes `id` out without starting it. Its first message may have been on its way when the worker
+/// stopped: then its hand-off goes too.
+fn leave(s: &mut State, id: &str, why: Option<String>) {
+    s.handoffs
+        .retain(|h| h.id != id || h.agent.session_id.is_some());
+    let chats = &s.handoffs;
+    if let Some(q) = s.fix_queue.iter_mut().find(|q| q.id == id) {
+        let there = chats.iter().find(|h| h.environment_id == q.environment_id);
+        q.chat = there.and_then(|h| h.agent.session_id.clone());
+        (q.why, q.left_at_ms) = (why, Some(now_ms()));
+    }
+    s.fix_queue
+        .retain(|q| q.left_at_ms.is_none_or(|at| now_ms() - at < TOLD_MS));
+}
+
+/// The person takes a fix out of the queue. False: it does not wait there, it began or was never in it.
+pub(crate) async fn take_back(ctx: &Ctx, id: &str) -> bool {
+    if ctx.store.read(|s| s.fix_queue.iter().all(|q| q.id != id)) {
+        return false;
+    }
+    if ctx.store.read(|s| s.handoffs.iter().any(|h| h.id == id)) {
+        // Its first message may be going out now: what is true after that is what counts.
+        drop(STARTING.lock().await);
+    }
+    let taken = ctx.store.update(|s| {
+        let begun = |h: &Handoff| h.id == id && h.agent.session_id.is_some();
+        let q = s.fix_queue.iter().find(|q| q.id == id)?;
+        if s.handoffs.iter().any(begun) {
+            return None;
+        }
+        let env = q.environment_id.clone();
+        if q.left_at_ms.is_none() {
+            leave(s, id, None);
+        }
+        Some(env)
+    });
+    let Some(env) = taken else { return false };
+    tell(ctx, &env);
+    true
+}
+
+/// Whoever follows the fixes reads them again.
+pub(crate) fn tell(ctx: &Ctx, env: &str) {
+    let agent = ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.environment_id == env);
+        h.map(|h| h.agent.clone())
+    });
+    if let Some(agent) = agent {
+        crate::handoff::emit(ctx, &agent);
+    }
+}
+
+/// A state of an earlier version had one place, in the record of the agent it waited for.
+pub(crate) fn adopt(s: &mut State) {
+    for h in &mut s.handoffs {
+        let Some(mut next) = h.next.take() else {
+            continue;
+        };
+        if s.fix_queue.iter().any(|q| q.id == next.id) {
+            continue;
+        }
+        next.environment_id = h.environment_id.clone();
+        next.left_at_ms = next.why.as_ref().map(|_| now_ms());
+        next.chat = next.why.as_ref().and(h.agent.session_id.clone());
+        s.fix_queue.push(*next);
+    }
+}
+
+/// The environment is free for the first that waits: nobody works there, nor waits for the person.
+fn is_free(s: &State, env: &str) -> bool {
+    let Some(first) = waiting(s, env).next() else {
+        return false;
+    };
+    let agent = s.handoffs.iter().find(|h| h.environment_id == env);
+    // Its own hand-off is a start that a restart of the worker cut: it goes on.
+    agent.is_none_or(|h| h.id == first.id || !at_work(h) && !asks_the_person(h))
+}
+
+/// Refused for now, and not for what the fix is about: it keeps its place and is tried again.
+fn for_now(e: &CloudError) -> bool {
+    let codes = [
+        "AGENT_BUSY",
+        "CHAT_NOT_STARTED",
+        "NEEDS_BROWSER_SIGN_IN",
+        "NO_DEFAULT_MODEL",
+        "NOT_CONNECTED",
+    ];
+    unheard(e) || codes.contains(&e.code.as_str())
+}
+
+/// iii cloud did not say how the environment is: nothing the person can do anything about.
+fn unheard(e: &CloudError) -> bool {
+    e.no_answer() || e.status == Some(429) || e.code == "CLOUD_ERROR" && e.status.is_none()
+}
+
+/// Starts the first that can start; the ones with nothing to fix any more leave, and say why. What
+/// came of each one that was tried. `STARTING` is held, and the environment is free.
+pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<HandoffResponse>)> {
+    let mut tried = vec![];
+    let mut news = false;
+    while let Some(first) = ctx.store.read(|s| waiting(s, env).next().cloned()) {
+        let id = first.id;
+        let answer = start(ctx, first.request, id.clone(), first.leave, true).await;
+        let next = ctx.store.update(|s| match &answer {
+            // Somebody is on the environment again: it still waits.
+            Ok(answer) if answer.waits => false,
+            // The agent that is there has it already.
+            Ok(_) => {
+                s.fix_queue.retain(|q| q.id != id);
+                false
+            }
+            Err(e) if for_now(e) => {
+                let why = (!unheard(e)).then(|| e.code.to_lowercase());
+                if let Some(q) = s.fix_queue.iter_mut().find(|q| q.id == id) {
+                    news |= q.why != why;
+                    q.why = why;
+                }
+                false
+            }
+            Err(e) => {
+                // Taken back meanwhile, it left as the person's.
+                if waiting(s, env).any(|q| q.id == id) {
+                    leave(s, &id, Some(e.code.to_lowercase()));
+                    news = true;
+                }
+                true
+            }
+        });
+        tried.push((id, answer));
+        if !next {
+            break;
+        }
+    }
+    if news {
+        tell(ctx, env);
+    }
+    tried
+}
+
+/// Goes on with the queues a restart of the worker found.
+pub(crate) fn resume(ctx: &Arc<Ctx>) {
+    let waits = |q: &&QueuedFix| q.left_at_ms.is_none();
+    let all: BTreeSet<String> = ctx.store.read(|s| {
+        let queue = s.fix_queue.iter().filter(waits);
+        queue.map(|q| q.environment_id.clone()).collect()
+    });
+    for env in all {
+        follow(ctx, &env);
+    }
+}
+
+/// Starts what waits in an environment, one after the other, for as long as something waits there.
+pub(crate) fn follow(ctx: &Arc<Ctx>, env: &str) {
+    let key = format!("queue:{env}");
+    if !ctx.busy.lock().unwrap().insert(key.clone()) {
+        return;
+    }
+    let (ctx, env) = (ctx.clone(), env.to_owned());
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
+            if ctx.store.read(|s| is_free(s, &env)) {
+                let one = STARTING.lock().await;
+                // Another may have started, or the person taken it back, while this one waited.
+                let tried = match ctx.store.read(|s| is_free(s, &env)) {
+                    true => begin(&ctx, &env).await,
+                    false => vec![],
+                };
+                drop(one);
+                if tried.last().is_some_and(|(_, answer)| answer.is_err()) {
+                    tokio::time::sleep(ctx.secs(AGAIN_SECONDS)).await;
+                }
+            }
+            // Whoever puts one after this finds no key, and follows it.
+            let mut busy = ctx.busy.lock().unwrap();
+            if ctx.store.read(|s| waiting(s, &env).next().is_none()) {
+                busy.remove(&key);
+                return;
+            }
+        }
+    });
+}

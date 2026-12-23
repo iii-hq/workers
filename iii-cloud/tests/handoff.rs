@@ -4123,12 +4123,15 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
     });
     // A fix asked for in iii cloud waits for that answer.
     h.ctx.store.update(|s| {
-        s.handoffs[0].next = Some(Box::new(NextFix {
+        s.fix_queue = vec![QueuedFix {
             id: "the-one-that-waits".into(),
+            environment_id: s.handoffs[0].environment_id.clone(),
             request: ready_req(),
             why: None,
             leave: Leave::default(),
-        }));
+            left_at_ms: None,
+            chat: None,
+        }];
     });
     let before = sent(&h).len();
     let made = create(
@@ -4165,8 +4168,9 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
         .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
     assert_eq!(kinds, vec![HandoffKind::DeployFix]);
     // And the one that waited waits for this one.
-    let next = h.ctx.store.read(|s| s.handoffs[0].next.clone());
-    assert_eq!(next.expect("it waits").id, "the-one-that-waits");
+    let next = h.ctx.store.read(|s| s.fix_queue[0].clone());
+    assert_eq!(next.id, "the-one-that-waits");
+    assert_eq!(next.left_at_ms, None);
 }
 
 #[tokio::test]

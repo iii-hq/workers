@@ -2383,6 +2383,9 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         return Ok(out);
     }
 
+    // What waits must not begin as the agent stops.
+    ctx.store
+        .update(|s| s.fix_queue.retain(|q| !envs.contains(&q.environment_id)));
     // The agent first: it must not write into a worktree being deleted.
     for id in working {
         let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;

@@ -807,12 +807,6 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     }
     // One open hand-off per environment: a new one replaces it.
     ctx.store.update(|s| {
-        // A fix that waited for the one it replaces waits for this one.
-        let mut there = s.handoffs.iter_mut();
-        let old = there.find(|h| h.environment_id == handoff.environment_id);
-        handoff.next = old
-            .and_then(|h| h.next.take())
-            .filter(|next| next.why.is_none());
         s.handoffs
             .retain(|h| h.environment_id != handoff.environment_id);
         s.handoffs.push(handoff.clone());
@@ -1649,11 +1643,7 @@ pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
 /// harness's own `harness::stop`.
 pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffStopResponse> {
     // A fix that still waits for the agent has nothing to stop.
-    if ctx.store.update(|s| {
-        s.handoffs
-            .iter_mut()
-            .any(|h| h.next.take_if(|n| n.id == request.id).is_some())
-    }) {
+    if crate::queue::take_back(ctx, &request.id).await {
         return Ok(HandoffStopResponse {
             id: request.id,
             stopping: false,
@@ -1800,16 +1790,15 @@ pub async fn progress(
     })
 }
 
-/// Follow every open hand-off again after a restart.
+/// Follow every open hand-off again after a restart, and the fixes that wait.
 pub fn resume(ctx: &Arc<Ctx>) {
+    crate::queue::resume(ctx);
     let open: Vec<String> = ctx.store.read(|s| {
         s.handoffs
             .iter()
             // Done is provisional: a hand-off is followed while its chat exists.
             .filter(|h| {
-                h.next.is_some()
-                    || (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h))
-                        && !retired(ctx, h)
+                (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h)) && !retired(ctx, h)
             })
             .map(|h| h.id.clone())
             .collect()
@@ -1828,9 +1817,7 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     tokio::spawn(async move {
         let mut local = Local::default();
         loop {
-            let polled = poll(&ctx, &id, &mut local).await;
-            crate::fix::start_next(&ctx, &id).await;
-            match polled {
+            match poll(&ctx, &id, &mut local).await {
                 Poll::Continue => {}
                 Poll::Finished => break,
             }

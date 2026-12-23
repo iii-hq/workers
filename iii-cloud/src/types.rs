@@ -1364,10 +1364,10 @@ pub struct Handoff {
     /// For one asked with a `target`: its own project and what it fixes.
     #[serde(default)]
     pub fix: Option<Box<Fix>>,
-    /// Another fix of the same environment, asked for while this agent worked: it starts in the
-    /// same chat when the agent ends.
-    #[serde(default)]
-    pub next: Option<Box<NextFix>>,
+    /// Only read, from a state an earlier version wrote, where one fix waited behind each agent: it
+    /// goes into `State::fix_queue`.
+    #[serde(default, skip_serializing)]
+    pub next: Option<Box<QueuedFix>>,
     /// What the fix does with no OK of the person's.
     #[serde(default)]
     pub leave: Leave,
@@ -1522,15 +1522,26 @@ pub struct FixPull {
     pub commit: String,
 }
 
+/// A fix asked for while the agent of its environment was on something else (`queue.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NextFix {
+pub struct QueuedFix {
     /// The id its hand-off will have.
     pub id: String,
+    #[serde(default)]
+    pub environment_id: String,
     pub request: HandoffRequest,
     /// Why it could not start, once it was tried.
     pub why: Option<String>,
     #[serde(default)]
     pub leave: Leave,
+    /// When it left without starting: there was nothing left to fix, or the person took it back. It is
+    /// kept a while to say so.
+    #[serde(default)]
+    pub left_at_ms: Option<i64>,
+    /// The chat its first message goes to, from before it is sent until it is known to have arrived;
+    /// of one that left, the chat it waited in.
+    #[serde(default)]
+    pub chat: Option<String>,
 }
 
 impl Handoff {

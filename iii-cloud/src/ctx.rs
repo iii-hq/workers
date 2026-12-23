@@ -352,7 +352,7 @@ impl Ctx {
                 connection.status,
                 ConnStatus::SignedOut | ConnStatus::Expired
             ) {
-                crate::leave::withdraw(&mut s.handoffs, None);
+                crate::leave::withdraw(s, None);
             }
             let mut changed_check = false;
             let shown = s.check.is_some();

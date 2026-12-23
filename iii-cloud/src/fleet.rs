@@ -401,7 +401,7 @@ fn removed(ctx: &Ctx) {
         s.fleet.history_dirty = false;
         s.fleet.removed = sharing;
         s.fleet.removed_since = since;
-        crate::leave::withdraw(&mut s.handoffs, None);
+        crate::leave::withdraw(s, None);
     });
     if sharing {
         ctx.fleet.set(

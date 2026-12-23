@@ -615,12 +615,12 @@ async fn another_fix_waits_for_the_answer_and_starts_once_after_it() {
         (FixState::Asking, &None, &None)
     );
     assert_eq!(waits.deployment_id.as_deref(), Some(OTHER_FAILED));
-    let asked_at = w.handoff().next.expect("it is kept").leave.at_ms;
+    let asked_at = w.first_waiting().leave.at_ms;
 
     // Pressed again, here: it is the one that waits already, with what this press allows.
     let again = w.press(w.deploy_fix(OTHER_FAILED)).await;
     assert_eq!((&again.id, again.asks, again.waits), (&next.id, true, true));
-    let kept = w.handoff().next.expect("it is kept").leave;
+    let kept = w.first_waiting().leave;
     assert_eq!(
         (kept.from, kept.order, kept.at_ms),
         (AskedFrom::Machine, None, asked_at)
@@ -646,7 +646,7 @@ async fn another_fix_waits_for_the_answer_and_starts_once_after_it() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let all = w.h.ctx.store.read(|s| s.handoffs.clone());
     assert_eq!((all.len(), &all[0].id), (1, &next.id));
-    assert!(all[0].next.is_none() && w.sent().len() == 3, "once");
+    assert!(w.waiting().is_empty() && w.sent().len() == 3, "once");
 }
 
 /// The person never answers: the other fix waits until they take it back, or stop the agent that asks.
@@ -666,9 +666,11 @@ async fn a_fix_that_waits_for_an_answer_never_gets_stuck() {
     // Taken back: the one that asks stays as it is.
     let next = w.ask(w.deploy_fix(OTHER_FAILED)).await;
     stop(&next.id).await.unwrap();
-    assert!(w.handoff().next.is_none() && !w.agent.lock().unwrap().stopped);
-    let ids: Vec<String> = w.fixes().await.into_iter().map(|f| f.handoff_id).collect();
-    assert_eq!(ids, [first.id.as_str()]);
+    assert!(w.waiting().is_empty() && !w.agent.lock().unwrap().stopped);
+    let told = |f: FixStatus| (f.handoff_id, f.state, f.why);
+    let all: Vec<_> = w.fixes().await.into_iter().map(told).collect();
+    let asks = (first.id.clone(), FixState::Asking, None);
+    assert_eq!(all, [asks, (next.id, FixState::Stopped, None)]);
 
     // The agent that asks is stopped: the other starts, in a chat of its own.
     let next = w.ask(w.deploy_fix(OTHER_FAILED)).await;
@@ -677,6 +679,252 @@ async fn a_fix_that_waits_for_an_answer_never_gets_stuck() {
     assert!(third["session_id"].is_null() && !may_change(&third));
     w.until("it began", |f| f.handoff_id == next.id).await;
     assert_eq!(w.handoff().deployment_id.as_deref(), Some(OTHER_FAILED));
+}
+
+/// The errors of a worker that serves, as the page asks for their fix.
+fn errors(w: &World, worker: &str) -> HandoffRequest {
+    HandoffRequest {
+        kind: HandoffKind::LiveFix,
+        worker: Some(worker.into()),
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    }
+}
+
+/// A fix under way, and three that were asked for after it.
+async fn a_queue(w: &World) -> (String, Vec<HandoffRequest>, Vec<String>) {
+    let first = w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    w.until("fixing", |f| f.state == FixState::Working).await;
+    let asked = vec![
+        w.deploy_fix(OTHER_FAILED),
+        errors(w, "api"),
+        errors(w, "web"),
+    ];
+    let mut ids = vec![];
+    for request in &asked {
+        let answer = w.press(request.clone()).await;
+        assert!(answer.waits && !answer.delivered, "{answer:?}");
+        ids.push(answer.id);
+    }
+    (first.id, asked, ids)
+}
+
+fn ids(queue: Vec<QueuedFix>) -> Vec<String> {
+    queue.into_iter().map(|q| q.id).collect()
+}
+
+/// D-121: a third fix took the place of the second, and nobody was told.
+#[tokio::test]
+async fn the_fixes_that_wait_begin_one_after_the_other_in_the_order_they_were_asked_for() {
+    let w = world(&["boom"]).await;
+    let (first, asked, queue) = a_queue(&w).await;
+    assert_eq!(ids(w.waiting()), queue);
+    let presses: Vec<i64> = w.waiting().iter().map(|q| q.leave.at_ms).collect();
+
+    // Asked for again, each is the one that waits, in its place, with the press it had.
+    for (request, id) in asked.iter().zip(&queue).rev() {
+        let again = w.press(request.clone()).await;
+        assert_eq!((&again.id, again.waits), (id, true));
+    }
+    assert_eq!(ids(w.waiting()), queue);
+    let kept: Vec<i64> = w.waiting().iter().map(|q| q.leave.at_ms).collect();
+    assert_eq!(kept, presses);
+    assert_eq!(w.handoff().id, first);
+
+    // One is taken back: the others keep their places.
+    let stop = HandoffStopRequest {
+        id: queue[1].clone(),
+    };
+    iii_cloud::handoff::stop(&w.h.ctx, stop).await.unwrap();
+    assert_eq!(ids(w.waiting()), [queue[0].clone(), queue[2].clone()]);
+    assert!(!w.agent.lock().unwrap().stopped);
+
+    for (n, id, left) in [(3, &queue[0], 1), (4, &queue[2], 0)] {
+        w.agent.lock().unwrap().status = "completed".into();
+        w.is(AgentPhase::Done).await;
+        assert!(!may_change(&w.sends(n).await), "it reads its own log first");
+        assert_eq!((&w.handoff().id, w.waiting().len()), (id, left));
+        // Nobody else begins while this one goes.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(w.sent().len(), n);
+    }
+    let began = w.leave();
+    assert_eq!((began.at_ms, began.from), (presses[2], AskedFrom::Machine));
+    let told = w.fixes().await;
+    let of = |id: &String| told.iter().filter(|f| f.handoff_id == *id).count();
+    assert_eq!([of(&queue[1]), of(&queue[2])], [1, 1]);
+}
+
+/// On its turn there is nothing left to fix: it does not begin, says why, and the next one does.
+#[tokio::test]
+async fn a_fix_with_nothing_left_to_fix_leaves_the_queue_and_says_why() {
+    let w = world(&["boom"]).await;
+    let (_, _, queue) = a_queue(&w).await;
+    // Its deployment went live on a retry while it waited.
+    w.server.reset().await;
+    cloud(&w.server, "degraded", "ada/hello-iii").await;
+    let live = deployment(OTHER_FAILED, 42, "bad2", "ready");
+    let at = format!("/teams/{ACME}/environments/{PROD}/deployments");
+    get(&w.server, &format!("{at}/{OTHER_FAILED}"), live.clone()).await;
+    get(&w.server, &at, json!({ "deployments": [live] })).await;
+    log(&w.server, PROD, &["boom"]).await;
+
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    w.sends(3).await;
+    assert_eq!(
+        (w.handoff().id, ids(w.waiting())),
+        (queue[1].clone(), vec![queue[2].clone()])
+    );
+    let left = w.until("told", |f| f.handoff_id == queue[0]).await;
+    assert_eq!(
+        (left.state, left.why.as_deref(), left.session_id.as_str()),
+        (FixState::Stopped, Some("already_fixed"), "chat-1")
+    );
+
+    // The environment is deleted in iii cloud: the last one has nowhere to go.
+    w.server.reset().await;
+    let none = json!({ "environments": [] });
+    get(
+        &w.server,
+        &format!("/teams/{ACME}/projects/{SHOP}/environments"),
+        none,
+    )
+    .await;
+    cloud(&w.server, "degraded", "ada/hello-iii").await;
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    let left = w
+        .until("told", |f| f.handoff_id == queue[2] && f.why.is_some())
+        .await;
+    assert_eq!(
+        (left.state, left.why.as_deref()),
+        (FixState::Stopped, Some("not_found"))
+    );
+    assert!(w.waiting().is_empty() && w.sent().len() == 3);
+}
+
+/// iii cloud does not answer, or the machine lacks what a fix needs: nothing is lost, nor passes in front.
+#[tokio::test]
+async fn a_fix_that_cannot_begin_yet_keeps_its_place() {
+    let w = world(&["boom"]).await;
+    let (_, _, queue) = a_queue(&w).await;
+    let model = |model: Value| {
+        w.h.fake.on("harness::chat-settings::get", move |_| {
+            Ok(json!({"settings": {"default_model": {"model": model}}}))
+        });
+    };
+    model(Value::Null);
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    let first = w
+        .until("why", |f| f.handoff_id == queue[0] && f.why.is_some())
+        .await;
+    assert_eq!(
+        (first.state, first.why.as_deref()),
+        (FixState::Failed, Some("no_default_model"))
+    );
+    assert_eq!((ids(w.waiting()), w.sent().len()), (queue.clone(), 2));
+    model(json!("anthropic::claude"));
+    w.sends(3).await;
+    assert_eq!(
+        (w.handoff().id, ids(w.waiting())),
+        (queue[0].clone(), queue[1..].to_vec())
+    );
+
+    // One asked for between the end of an agent and the start of the next one goes behind them.
+    model(Value::Null);
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    w.until("why", |f| f.handoff_id == queue[1] && f.why.is_some())
+        .await;
+    model(json!("anthropic::claude"));
+    let last = w.ask(w.deploy_fix(FAILED)).await;
+    assert!(last.waits, "{last:?}");
+    assert_eq!(w.handoff().id, queue[1], "the one whose turn it was");
+    assert_eq!(ids(w.waiting()), [queue[2].clone(), last.id]);
+}
+
+/// The worker starts again: with nothing begun, in the middle of a start, or on what an earlier version
+/// kept, each fix that waited begins once.
+#[tokio::test]
+async fn a_restart_neither_loses_nor_repeats_a_fix_that_waits() {
+    for case in ["it waits", "cut", "sent and cut", "of an earlier version"] {
+        let w = world(&["boom"]).await;
+        let (first, _, queue) = a_queue(&w).await;
+        let file = w.h.ctx.store.dir().join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // The follower of this start ends: what comes next is of the other one.
+        w.h.ctx.store.update(|s| {
+            s.handoffs.clear();
+            s.fix_queue.clear();
+        });
+        let mut before = 2;
+        match case {
+            "cut" | "sent and cut" => {
+                let mut mine = state["handoffs"][0].clone();
+                mine["id"] = json!(queue[0]);
+                mine["marker"] = json!(format!("iii-cloud hand-off {}", &queue[0][..8]));
+                mine["agent"]["session_id"] = Value::Null;
+                mine["agent"]["state"] = json!("starting");
+                state["handoffs"] = json!([mine]);
+                state["fix_queue"][0]["chat"] = json!("chat-1");
+                if case == "sent and cut" {
+                    before = 3;
+                    let mut a = w.agent.lock().unwrap();
+                    a.sent.push(
+                        json!({ "idempotency_key": format!("iii-cloud-handoff-{}", queue[0]) }),
+                    );
+                }
+            }
+            "of an earlier version" => {
+                let mut next = state["fix_queue"][0].clone();
+                let next = next.as_object_mut().unwrap();
+                next.retain(|key, _| ["id", "request", "why", "leave"].contains(&key.as_str()));
+                state["handoffs"][0]["next"] = json!(next);
+                state.as_object_mut().unwrap().remove("fix_queue");
+            }
+            _ => {}
+        }
+        {
+            let mut a = w.agent.lock().unwrap();
+            (a.status, a.unread) = ("completed".into(), true);
+        }
+        std::fs::write(&file, state.to_string()).unwrap();
+        let ctx = w.h.again().await;
+        let ids_now = ids(ctx.store.read(|s| s.fix_queue.clone()));
+        let kept = if case == "of an earlier version" {
+            1
+        } else {
+            3
+        };
+        assert_eq!(ids_now, queue[..kept], "{case}");
+        iii_cloud::handoff::resume(&ctx);
+        if !case.contains("cut") {
+            ctx.store.update(|s| {
+                assert_eq!(s.handoffs[0].id, first);
+                s.handoffs[0].agent.state = AgentPhase::Done;
+            });
+        }
+        let sent = w.sends(before + 1).await;
+        assert_eq!(sent["session_id"], "chat-1", "{case}: the same chat");
+        let key = format!("iii-cloud-handoff-{}", queue[0]);
+        assert_eq!(sent["idempotency_key"], json!(key), "{case}: taken once");
+        for _ in 0..200 {
+            if ctx.store.read(|s| s.fix_queue.len()) == kept - 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (now, rest) = ctx
+            .store
+            .read(|s| (s.handoffs.clone(), ids(s.fix_queue.clone())));
+        assert_eq!((now.len(), &now[0].id), (1, &queue[0]), "{case}");
+        assert_eq!(rest, queue[1..kept], "{case}");
+        assert_eq!(w.sent().len(), before + 1, "{case}");
+    }
 }
 
 /// The message of "Do it for me" was left in its chat and never sent: nobody is on the environment, and
@@ -729,7 +977,7 @@ async fn a_fix_waits_for_the_answer_an_agent_of_the_page_needs() {
 
     // The commits the page's own agent has in hand, asked for in iii cloud: that agent, which asks.
     of_the_page(HandoffKind::Ready);
-    w.h.ctx.store.update(|s| s.handoffs[0].next = None);
+    w.h.ctx.store.update(|s| s.fix_queue.clear());
     let ready = HandoffRequest {
         kind: HandoffKind::Ready,
         target: Some(w.target(PROD)),
@@ -1331,7 +1579,7 @@ async fn one_agent_works_on_an_environment_and_the_next_fix_waits_for_it() {
         .await;
     assert_eq!(waits.state, FixState::Starting);
     assert_eq!(waits.deployment_id.as_deref(), Some(OTHER_FAILED));
-    let asked_at = w.handoff().next.expect("it waits").leave.at_ms;
+    let asked_at = w.first_waiting().leave.at_ms;
 
     // The first ends: the next begins in the same chat, by only reading.
     w.agent.lock().unwrap().status = "completed".into();
@@ -1354,6 +1602,19 @@ async fn one_agent_works_on_an_environment_and_the_next_fix_waits_for_it() {
     let on_it = |s: &mut iii_cloud::store::State| s.handoffs[0].agent.state = AgentPhase::Working;
     w.h.ctx.store.update(on_it);
     assert!(w.ask(w.deploy_fix(FAILED)).await.asks);
+}
+
+/// The agent was done, and the person wrote to it again: that turn is theirs, and nothing stops it.
+#[tokio::test]
+async fn a_turn_the_person_began_a_moment_ago_is_waited_for() {
+    let w = world(&["boom"]).await;
+    let first = w.ask(w.deploy_fix(FAILED)).await;
+    w.is(AgentPhase::Done).await;
+    let next = w.ask(w.deploy_fix(OTHER_FAILED)).await;
+    assert!(next.waits && !w.agent.lock().unwrap().stopped, "{next:?}");
+    assert_eq!((w.handoff().id, w.sent().len()), (first.id, 1));
+    w.agent.lock().unwrap().status = "completed".into();
+    assert_eq!(w.sends(2).await["session_id"], "chat-1");
 }
 
 #[tokio::test]
@@ -1632,6 +1893,17 @@ async fn fixing() -> World {
 }
 
 impl World {
+    /// The fixes that wait for their turn, in order.
+    fn waiting(&self) -> Vec<QueuedFix> {
+        let mut queue = self.h.ctx.store.read(|s| s.fix_queue.clone());
+        queue.retain(|q| q.left_at_ms.is_none());
+        queue
+    }
+
+    fn first_waiting(&self) -> QueuedFix {
+        self.waiting().into_iter().next().expect("it waits")
+    }
+
     fn handoff(&self) -> Handoff {
         self.h.ctx.store.read(|s| s.handoffs[0].clone())
     }
@@ -3304,7 +3576,7 @@ async fn a_fix_of_iii_cloud_asks_from_when_the_person_takes_its_permission_back(
     iii_cloud::leave::check_orders(ctx).await;
     w.order(Some((true, true)));
     assert_eq!(goes().await, (false, false));
-    let next = w.handoff().next.expect("it waits");
+    let next = w.first_waiting();
     assert_eq!((next.leave.from, next.leave.over), (AskedFrom::Cloud, true));
 
     // They press for it here: what iii cloud may do is not of it any more, and what they said is.
@@ -3600,7 +3872,7 @@ async fn the_press_goes_with_its_own_fix() {
         ..Default::default()
     };
     w.press(other).await;
-    let next = w.handoff().next.expect("it waits");
+    let next = w.first_waiting();
     assert_eq!(next.leave.from, AskedFrom::Machine);
     assert!(!w.may_edit().await, "it was another fix they pressed for");
 

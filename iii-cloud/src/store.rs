@@ -77,6 +77,9 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The fixes that wait for the agent of their environment, in the order they were asked for.
+    #[serde(default)]
+    pub fix_queue: Vec<QueuedFix>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
@@ -442,6 +445,7 @@ impl Store {
                 (State::default(), vec!["everything".to_string()])
             }
         };
+        crate::queue::adopt(&mut state);
         let mut store = Self {
             path: path.clone(),
             state: Mutex::new(State::default()),

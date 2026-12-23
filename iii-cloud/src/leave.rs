@@ -19,6 +19,7 @@ use crate::functions::HANDOFF_PUSH_ID;
 use crate::handoff::first_text;
 use crate::leak::holds_secrets;
 use crate::push::{callers, its_copy, own};
+use crate::store::State;
 use crate::types::*;
 
 /// How the engine names the connection of a console's page (`iii-browser-sdk`).
@@ -118,32 +119,26 @@ async fn stands(ctx: &Ctx, order: &CloudOrder) -> Option<bool> {
 /// on, also once it is given back. Called at every change of it, so none passes between two calls.
 pub async fn check_orders(ctx: &Ctx) {
     let mut orders: Vec<CloudOrder> = ctx.store.read(|s| {
-        let waiting = |h: &Handoff| h.next.as_ref().map(|next| next.leave.clone());
-        let leaves = s.handoffs.iter();
+        let waiting = s.fix_queue.iter().map(|next| &next.leave);
+        let leaves = s.handoffs.iter().map(|h| &h.leave).chain(waiting);
         leaves
-            .flat_map(|h| [Some(h.leave.clone()), waiting(h)])
-            .flatten()
             .filter(|leave| !leave.over)
-            .filter_map(|leave| leave.order)
+            .filter_map(|leave| leave.order.clone())
             .collect()
     });
     orders.dedup();
     for order in orders {
         if stands(ctx, &order).await == Some(false) {
-            ctx.store
-                .update(|s| withdraw(&mut s.handoffs, Some(&order)));
+            ctx.store.update(|s| withdraw(s, Some(&order)));
         }
     }
 }
 
 /// Ends what came with `order`, or with any order of iii cloud.
-pub(crate) fn withdraw(handoffs: &mut [Handoff], order: Option<&CloudOrder>) {
-    for h in handoffs {
-        let waiting = h.next.as_mut().map(|next| &mut next.leave);
-        for leave in [Some(&mut h.leave), waiting].into_iter().flatten() {
-            leave.over |=
-                leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
-        }
+pub(crate) fn withdraw(s: &mut State, order: Option<&CloudOrder>) {
+    let waiting = s.fix_queue.iter_mut().map(|next| &mut next.leave);
+    for leave in s.handoffs.iter_mut().map(|h| &mut h.leave).chain(waiting) {
+        leave.over |= leave.order.is_some() && (order.is_none() || leave.order.as_ref() == order);
     }
 }
 
@@ -229,7 +224,7 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
         match stands(ctx, order).await {
             Some(true) => {}
             Some(false) => {
-                ctx.store.update(|s| withdraw(&mut s.handoffs, Some(order)));
+                ctx.store.update(|s| withdraw(s, Some(order)));
                 return None;
             }
             None => return None,
