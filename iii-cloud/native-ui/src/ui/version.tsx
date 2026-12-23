@@ -443,9 +443,21 @@ export function VersionDetail(props: {
               .map((s) => `${s.title}, ${s.status}`)
               .join('. ')}
           />
-          <Show when={longest()?.took}>
-            {(ms) => <Text role="small" tone="muted">{`${longest().title} took ${clock(ms())} of it`}</Text>}
-          </Show>
+          <Row gap={8} align="center">
+            <Text role="small" tone="muted" weight={1} maxLines={2}>
+              {longest()?.took ? `${longest().title} took ${clock(longest().took as number)} of it` : ''}
+            </Text>
+            <Button
+              testTag="see-how"
+              kind="ghost"
+              small
+              trailingIcon="chevron-right"
+              visible={!props.bare && (t().went === 'live' || t().went === 'past')}
+              onPress={() => openDeploy(h().env(), d().id)}
+            >
+              {`How #${d().number} went up`}
+            </Button>
+          </Row>
         </Column>
       </Show>
       <Show when={before()}>

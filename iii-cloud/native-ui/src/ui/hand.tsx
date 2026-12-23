@@ -22,7 +22,9 @@ const waysOf = (env: Env): Way[] => [
     means: env.production ? 'You deploy it' : `It deploys to ${env.name}`,
     wide: 2,
   },
-  ...(env.production ? [{ reach: 'production', label: 'Fix it in production', means: '', wide: 3 } as const] : []),
+  ...(env.production
+    ? [{ reach: 'production', label: 'Hold to fix it in production', means: '', wide: 3 } as const]
+    : []),
 ]
 
 export function HandButton(props: {

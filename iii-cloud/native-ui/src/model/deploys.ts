@@ -122,6 +122,23 @@ export function slotsOf(turns: readonly Turn[], from: number, to: number, slots:
   return out
 }
 
+/** How many slots a number is wide. */
+const NUMBER = 4
+/**
+ * Where the number of the version in slot `i` stands: to the right of its bar, or to the left when another version
+ * stands there, and how far over the foot at least, so that it doesn't lie on the requests. `under`: their heights.
+ */
+export function numberAt(
+  slots: readonly unknown[],
+  i: number,
+  under: readonly number[],
+): { left: boolean; over: number } {
+  const beside = slots.slice(i + 1, i + NUMBER).some((x) => x)
+  const left = i >= NUMBER && (beside || i > slots.length - NUMBER)
+  const lies = left ? under.slice(i - NUMBER + 1, i + 1) : under.slice(i, i + NUMBER)
+  return { left, over: Math.max(0, ...lies) }
+}
+
 // ── One on its way ──────────────────────────────────────────────────────────
 
 export interface Step {
