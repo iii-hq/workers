@@ -194,18 +194,21 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
-  What the person does reaches the functions of `input` in the order it was
-  done: keys and text once everything before them was answered, a press, a
-  long press or a scroll once the keys and the text before it were. So answer
+  From the iii app that draws catalogue 6 on, what the person does reaches the
+  functions of `input` in the order it was done: keys and text once everything
+  before them was answered, a press, a long press or a scroll once the keys
+  and the text before it were. So answer
   as soon as the act is done: a press that is answered when its page has
   loaded holds back what is typed after it. **Answer with an error only when
   the act didn't happen**: an error throws away what already waits behind it,
   or what was typed after a press on a field would land in another one. An
   act that never left does the same: nothing goes out more than 15 s after
   the person did it (`onLongPress` isn't called then either). The app says it
-  once, and what the person does from then on goes as ever. A call that got
-  no answer in 15 s may have happened: it counts as answered, and drops
-  nothing.
+  once, and what the person does from then on goes as ever. The error is one
+  that the function itself answers, its own `timeout` too. A call that got no
+  answer in 15 s, lost its connection once it had left or was ended by the
+  engine may have happened: the app says that once, and it counts as answered
+  and drops nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -755,10 +758,12 @@ What catalogue 6 adds to older pieces:
 conversation's field (the person sends it), `iii.chat.open(session)` one that
 exists. Both resolve false when there is none to open, or when the person left
 the page before the engine answered; `open` also when the engine answers with
-an error, or not within 10 s, and then nothing moves later either. What the
-person had written there and not sent stays: `text` goes after it, a blank
-line between, and the app says so. The Chat comes at once, over a Sheet or a
-menu of the app's own too, and the promise resolves as soon as it is there.
+an error, or not within 10 s, and then nothing moves later either. Asked for
+by a page that isn't on screen (a call answered after the person left), they
+wait until it is; from a widget they go at once. What the person had written
+there and not sent stays: `text` goes after it, a blank line between, and the
+app says so. The Chat comes at once, over a Sheet or a menu of the app's own
+too, and the promise resolves as soon as it is there.
 The Sheet leaves the screen with its page and is there again when the person
 comes back: close it in the script if it shouldn't be. Only a question of the
 app's own (`confirm`, `prompt`, `openUrl`, `saveFile` on a computer, the
@@ -1007,7 +1012,7 @@ the host checks:
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
-| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
+| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
@@ -1110,17 +1115,19 @@ for it:
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
   `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
   and the microphone's question listen once 500 ms have gone by with no press
-  and no key, and are dimmed until then. One asked with the app's own Sheet
-  open comes over the Sheet, which is as it was once it is answered: don't
-  close the Sheet to ask. Nothing to do for it in the script; but don't put
-  one question right after another for the same finger, and give no time
-  limit to an answer.
+  and no key, and are dimmed until then. This begins with the iii app that
+  draws catalogue 6, for a worker's app of any catalogue; one before it takes
+  the tap. One asked with the app's own Sheet open comes over the Sheet, which
+  is as it was once it is answered: don't close the Sheet to ask. Nothing to
+  do for it in the script; but don't put one question right after another for
+  the same finger, and give no time limit to an answer.
 - **A page keeps its place: don't move it yourself.** Left for another tab or
   under a page it pushed, it comes back with every `Scroll`, `List` and
   `DataGrid` where it was, with what the script changed meanwhile. A script
   that goes to the top when `iii.env.visible` turns true, or keeps scroll
   positions of its own, works against it. What the script closed while the
-  page stayed (a detail, a Sheet) opens at its start.
+  page stayed (a detail, a Sheet) opens at its start. It is so from the iii
+  app that draws catalogue 6 on, for a worker's app of any catalogue.
 - **Never write a time of day in the script.** `new Date(at).getHours()`
   is the zone of whatever runs the VM (on the iPhone, not the phone), and
   there is no `Intl`. Send the instant (`Timestamp.at`, `ListRow.time`,
@@ -1318,7 +1325,8 @@ In an app of catalogue 6 the harness throws where a host would send nothing:
 a press of a control that is off (`enabled`, `loading`), hidden (`visible`, its
 own or of what holds it) or held, of an Image without a picture, a shortcut under a Sheet, a hold that ends twice. For what
 was on its way when the control went off there is `host.emit(target,
-'press')`. A held button that goes gets its `cancel` from the SDK, and
+'press')`. A held button that goes gets its `cancel` from the SDK, which takes
+back the touch of its start as any `cancel` does, and
 `host.env({ visible: false })` cancels a hold as leaving the app does. In a
 List's row `host.itemEmit('jobs', 'j1', 'talk', 'hold', ['start'])` throws at
 the same things, a phase a call.
