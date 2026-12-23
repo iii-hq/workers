@@ -44,16 +44,21 @@ export function SpeedPage(props: { params: JsonObject }) {
 }
 
 /** Each of the hundred, as high as it waited: what is slow has a tone of its own. */
+/** As high as the slowest of them all, and a little over: a height nobody reached is only a gap. */
+const topOf = (all: readonly (Speed | null)[]): number =>
+  Math.max(...all.map((s) => (s ? bandAt(s, 100) + 1 : 1))) + 0.4
 function Hundred(props: {
   of: Speed
   hue: Hue
   height: number
+  top: number
   at?: number
   onPick?: (n: number) => void
   tag: string
   label: string
 }) {
   const bands = createMemo(() => Array.from({ length: 100 }, (_, i) => bandAt(props.of, i + 1)))
+  const edges = () => EDGES.slice(-Math.floor(props.top))
   const Bars100 = () => (
     <Chart
       testTag={props.tag}
@@ -62,12 +67,12 @@ function Hundred(props: {
       width={-1}
       height={props.height}
       min={0}
-      max={TOP}
+      max={props.top}
       series={bands().map((b) => b + 1)}
       labels={bands().map((b, i) => `${nth(i + 1)}: ${BANDS[b]}`)}
       hues={[props.hue]}
       tones={bands().map((b) => (!props.onPick ? 'faint' : b > 2 ? 'warning' : b === 2 ? 'dim' : 'default'))}
-      thresholds={props.onPick ? EDGES.map((_, i) => ({ value: EDGES.length - i })) : null}
+      thresholds={props.onPick ? edges().map((_, i, all) => ({ value: all.length - i })) : null}
       selected={props.at === undefined ? null : props.at - 1}
       onSelect={props.onPick && ((i) => props.onPick?.(i + 1))}
     />
@@ -77,10 +82,10 @@ function Hundred(props: {
       <Row gap={6}>
         {/* The chart writes over its bars: what each line is stands beside it, under the line. */}
         <Column width={40} height={props.height}>
-          <Spacer size={(props.height * (TOP - EDGES.length)) / TOP} />
-          <For each={EDGES}>
+          <Spacer size={(props.height * (props.top - edges().length)) / props.top} />
+          <For each={edges()}>
             {(edge) => (
-              <Column height={props.height / TOP}>
+              <Column height={props.height / props.top}>
                 <Text role="codeSmall" tone="muted" maxLines={2}>
                   {edge}
                 </Text>
@@ -96,8 +101,6 @@ function Hundred(props: {
   )
 }
 const EDGES = ['5 s', '1.2 s', '0.3 s', '0.1 s']
-/** A little over the slowest. */
-const TOP = 5.4
 const nth = (n: number): string =>
   `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
 
@@ -127,6 +130,7 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
       : null
   })
   const against = () => other()?.speed ?? null
+  const top = () => topOf([speed(), against()])
   const wide = () => room() !== 'phone'
   const Reading = () => (
     <Column gap={14}>
@@ -201,6 +205,7 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
         {(s) => (
           <Hundred
             tag="hundred"
+            top={top()}
             label="This hour"
             of={s()}
             hue={props.hue()}
@@ -222,7 +227,16 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
                   : 'Reading the week…'}
           </Small>
           <Show when={against()}>
-            {(s) => <Hundred tag="hundred-then" label={other()?.name ?? ''} of={s()} hue={props.hue()} height={56} />}
+            {(s) => (
+              <Hundred
+                tag="hundred-then"
+                label={other()?.name ?? ''}
+                of={s()}
+                hue={props.hue()}
+                height={56}
+                top={top()}
+              />
+            )}
           </Show>
         </Column>
       </Show>

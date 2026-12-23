@@ -23,7 +23,7 @@ import { cancel, cancelKey, isBusy } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
 import { canCancel, clock, doneOf, laidOut, type Step, stepsOf, usualOf } from '../model/deploys'
 import { and, doing, titleOf } from '../model/words'
-import { groupsAsk, now, useRead } from '../store'
+import { groupsAsk, now, useCanWrite, useRead } from '../store'
 import { along } from './along'
 import { Boxes } from './ink'
 import { HoldButton, room, Small } from './parts'
@@ -277,25 +277,30 @@ export function GoingTitle(props: { history: History; d: Deployment }) {
 }
 
 /** Stops it: held, and only while iii cloud still can. */
-export const CancelButton = (props: { env: Env; d: Deployment; small?: boolean }) => (
-  <Show
-    when={canCancel(props.d)}
-    fallback={
-      <Small align="center" weight={1} maxLines={2} testTag="too-late">
-        Its address is moving over: it can’t be stopped any more
-      </Small>
-    }
-  >
-    <HoldButton
-      testTag={`cancel:${props.d.id}`}
-      production={props.env.production}
-      kind="outline"
-      weight={1}
-      small={props.small}
-      loading={isBusy(cancelKey(props.d))}
-      onHeld={() => void cancel(props.env, props.d)}
-    >
-      Hold to cancel
-    </HoldButton>
-  </Show>
-)
+export function CancelButton(props: { env: Env; d: Deployment; small?: boolean }) {
+  const can = useCanWrite()
+  return (
+    <Show when={can()}>
+      <Show
+        when={canCancel(props.d)}
+        fallback={
+          <Small align="center" weight={1} maxLines={2} testTag="too-late">
+            Its address is moving over: it can’t be stopped any more
+          </Small>
+        }
+      >
+        <HoldButton
+          testTag={`cancel:${props.d.id}`}
+          production={props.env.production}
+          kind="outline"
+          weight={1}
+          small={props.small}
+          loading={isBusy(cancelKey(props.d))}
+          onHeld={() => void cancel(props.env, props.d)}
+        >
+          Hold to cancel
+        </HoldButton>
+      </Show>
+    </Show>
+  )
+}

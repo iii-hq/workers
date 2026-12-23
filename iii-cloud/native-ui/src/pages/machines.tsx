@@ -178,9 +178,7 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
                         weight={1}
                         onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
                       >
-                        {house.used(m())?.falls.length
-                          ? `Make ${shortName(m().title, 16)} bigger`
-                          : 'Look at the sizes'}
+                        {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
                       </Button>
                     )}
                   </Show>

@@ -19,6 +19,7 @@ import {
 } from './api'
 import type { LogLine } from './logs-lines'
 import { memoryOf, restartsIn } from './moment'
+import { shortName } from './text'
 import { and, bytes, grouped, HOUR, lasting, MINUTE, many, percent } from './words'
 
 export interface Machine extends Group {
@@ -250,18 +251,28 @@ export function firstOf(
   return [...groups].sort((a, b) => rank(b) - rank(a))[0] ?? null
 }
 
+/** Who is in a group, in few words: its own name says nothing to who didn't make it. */
+export const whoIn = (m: Machine): string =>
+  m.own || !m.workers.length
+    ? m.title
+    : m.workers.length < 3
+      ? and(m.workers.map((w) => shortName(w)))
+      : `${shortName(m.workers[0])} and ${m.workers.length - 1} more`
+const machineOf = (m: Machine): string =>
+  m.workers.length === 1 && !m.own ? `${whoIn(m)}’s machine` : `The machine of ${whoIn(m)}`
+export const ALL_WELL = 'Every room has space'
 /** The biggest line of the page. */
 export function buildingTitle(m: Machine | null, u: Used | null, looping: readonly string[], now: number): string {
   if (!m) return 'No worker in here'
-  if (u?.falls.length && growthOf(u)) return `${m.title} keeps filling up`
+  if (u?.falls.length && growthOf(u)) return `${machineOf(m)} keeps filling up`
   const restarts = m.workers.filter((w) => looping.includes(w))
   if (restarts.length) return `${and(restarts)} ${restarts.length > 1 ? 'keep' : 'keeps'} restarting`
-  if (m.waits) return `${m.title} waits for a machine`
-  if (m.change?.state === 'failed') return `${m.title} didn’t take ${sizeText(m.change.to)}`
+  if (m.waits) return `${whoIn(m)} ${m.workers.length > 1 ? 'wait' : 'waits'} for a machine`
+  if (m.change?.state === 'failed') return `${machineOf(m)} didn’t take ${sizeText(m.change.to)}`
   const full = u && fullIn(u, now)
-  if (full !== null && full !== undefined && full < 6 * HOUR) return `${m.title} is full in ${lasting(full)}`
-  if ((fullness(u, null) ?? 0) >= 0.9) return `${m.title} is nearly full`
-  return 'Every room has space'
+  if (full !== null && full !== undefined && full < 6 * HOUR) return `${machineOf(m)} is full in ${lasting(full)}`
+  if ((fullness(u, null) ?? 0) >= 0.9) return `${machineOf(m)} is nearly full`
+  return ALL_WELL
 }
 
 /** What a group did in these hours, over its chart: `6 restarts in 1 h 2 min`, `At most 52% full`. */

@@ -24,7 +24,7 @@ import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
 import { between, marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
-import type { World } from '../store'
+import { useCanWrite, type World } from '../store'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
@@ -59,7 +59,8 @@ export function BackButton(props: {
   small?: boolean
   weight?: number
 }) {
-  const back = createMemo(() => wayBack(props.deployments ?? []))
+  const can = useCanWrite()
+  const back = createMemo(() => (can() ? wayBack(props.deployments ?? []) : null))
   return (
     <Show when={back()}>
       {(b) => (

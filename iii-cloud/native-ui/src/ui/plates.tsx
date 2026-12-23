@@ -195,7 +195,7 @@ export function Wall(props: {
                 </Row>
               )}
             </Show>
-            <Each of={section().rows} id={(r) => r.name} first={8} step={5}>
+            <Each of={section().rows} id={(r) => r.name} first={3} step={3}>
               {(row) => {
                 const runs = createMemo(() => runsOf(row(), section().slots))
                 const faded = () => !litBy(props.filter, row())

@@ -127,13 +127,15 @@ describe('what the page says first', () => {
   it('is the room that fills', () => {
     const of = (m: Machine) => (m.name === 'live' ? saw : m.name === 'app' ? flat : null)
     expect(firstOf(machines().groups, of, ['tracker'])?.name).toBe('live')
-    expect(buildingTitle(live, saw, ['tracker'], T)).toBe('live keeps filling up')
+    expect(buildingTitle(live, saw, ['tracker'], T)).toBe('tracker’s machine keeps filling up')
     expect(buildingTitle(live, flat, ['tracker'], T)).toBe('tracker keeps restarting')
-    expect(buildingTitle(live, slope, [], T + HOUR)).toBe('live is full in 2 h 6 min')
+    expect(buildingTitle(live, slope, [], T + HOUR)).toBe('tracker’s machine is full in 2 h 6 min')
     expect(buildingTitle(app, flat, [], T)).toBe('Every room has space')
-    expect(buildingTitle(app, used([950, 960]), [], T)).toBe('app is nearly full')
-    expect(buildingTitle({ ...app, change: { state: 'failed', to: '4x' } }, flat, [], T)).toBe('app didn’t take 8 GiB')
-    expect(buildingTitle({ ...app, waits: true }, flat, [], T)).toBe('app waits for a machine')
+    expect(buildingTitle(app, used([950, 960]), [], T)).toBe('The machine of api and notify is nearly full')
+    expect(buildingTitle({ ...app, change: { state: 'failed', to: '4x' } }, flat, [], T)).toBe(
+      'The machine of api and notify didn’t take 8 GiB',
+    )
+    expect(buildingTitle({ ...app, waits: true }, flat, [], T)).toBe('api and notify wait for a machine')
     expect(buildingTitle(null, null, [], T)).toBe('No worker in here')
   })
   it('is how one group did', () => {
