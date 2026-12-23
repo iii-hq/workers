@@ -194,8 +194,10 @@ pub struct SideChatSummarizeRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SideChatSummarizeResponse {
-    /// The summary turn.
-    pub turn_id: String,
+    /// The summary turn. Absent only with `items`, when the person sent
+    /// nothing in the side chat: no model is asked, and `items` is `[]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// With `items`: the reply in the side chat. Absent when it took longer
     /// than a minute; `side_chat_summary_items` in the side chat's metadata
     /// has the rest once it completes.
@@ -1194,13 +1196,17 @@ pub async fn summarize(
     let mut metadata = json!({ SUMMARY_TURN_KEY: true });
     if req.items {
         let entries = session.messages_strict(&req.session_id).await?;
+        let own = summary::own(&entries, chat.meta_str(SIDE_CHAT_FROM));
+        if !own.iter().any(summary::is_from_the_person) {
+            // The model would sum up the conversation before the fork.
+            return Ok(SideChatSummarizeResponse {
+                items: Some(Vec::new()),
+                ..SideChatSummarizeResponse::default()
+            });
+        }
         let summaries = summaries_of(&chat);
         let summaries: Vec<&str> = summaries.iter().map(String::as_str).collect();
-        metadata[summary::SOURCES_KEY] = json!(summary::sources(
-            &entries,
-            chat.meta_str(SIDE_CHAT_FROM),
-            &summaries
-        ));
+        metadata[summary::SOURCES_KEY] = json!(summary::sources(own, &summaries));
     }
     let sent = crate::functions::send::handle(
         deps,
@@ -1227,7 +1233,7 @@ pub async fn summarize(
     let (entry_id, outcome) = reply.unzip();
     let (summary, items) = outcome.map(|o| (o.summary, o.items)).unzip();
     Ok(SideChatSummarizeResponse {
-        turn_id: sent.turn_id,
+        turn_id: Some(sent.turn_id),
         entry_id,
         summary,
         items,

@@ -1673,7 +1673,7 @@ them.
 | `harness::side-chat::open` | `{ session_id, entry_id?, quote?: { message_id, text, agent? } }` | `{ session_id, meta }` |
 | `harness::side-chat::close` | `{ session_id }` | `{ deleted, operation_id? }` |
 | `harness::side-chat::keep` | `{ session_id }` | `{ meta }` |
-| `harness::side-chat::summarize` | `{ session_id, items? }` | `{ turn_id, entry_id?, summary?, items?: [{ text, entry_id? }] }` |
+| `harness::side-chat::summarize` | `{ session_id, items? }` | `{ turn_id?, entry_id?, summary?, items?: [{ text, entry_id? }] }` |
 
 **`open`** names the conversation and the entry to fork at (default: its last
 user or assistant message; a reply still streaming is skipped, so a side chat
@@ -1736,7 +1736,9 @@ minute, and returns it line by line: a `side-chat-summary` notice numbers the
 side chat's own messages (the newest 40), the agent ends each line with the
 number of the message it was said in, and `items` has the line without the
 number and that message's entry id. `entry_id` is the reply's, `summary` the
-lines joined, `items: []` a side chat that concluded nothing. The side chat keeps
+lines joined, `items: []` a side chat that concluded nothing. One in which the
+person sent nothing answers `{ items: [] }` alone: no model is asked, and no turn
+runs, for it would sum up the conversation before the fork. The side chat keeps
 them too, in `side_chat_summary_items: { <reply entry id>: { summary, items } }`,
 written with `side_chat_summaries`; a reply that takes longer than the minute is
 answered with `turn_id` alone and lands there. A turn that fails or is stopped
