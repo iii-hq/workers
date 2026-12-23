@@ -39,6 +39,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::project::forget",
             "iii-cloud::project::create",
             "iii-cloud::project::create_environment",
+            "iii-cloud::environments::options",
             "iii-cloud::api",
             "iii-cloud::api::write",
             "iii-cloud::check",

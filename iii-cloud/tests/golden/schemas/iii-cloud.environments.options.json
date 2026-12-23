@@ -1,0 +1,51 @@
+{
+  "description": "The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer.",
+  "function_id": "iii-cloud::environments::options",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EnvironmentOptionsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EnvironmentOption": {
+        "properties": {
+          "detail": {
+            "description": "Its team.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The project and the environment: `courier production`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The environment's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "options": {
+        "items": {
+          "$ref": "#/definitions/EnvironmentOption"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "title": "EnvironmentOptions",
+    "type": "object"
+  }
+}

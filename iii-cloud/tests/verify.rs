@@ -236,6 +236,10 @@ async fn about(line: impl Into<Option<&'static str>>) -> Back {
 async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
     let b = back().await;
     b.says_more_than_is_read("warn");
+    assert_eq!(b.over().await.state, VerifyState::Held, "asked by itself");
+    let b = back().await;
+    b.says_more_than_is_read("warn");
+    b.s.cloud.lock().unwrap().blind = true;
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
@@ -260,12 +264,101 @@ async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
     assert_eq!(b.over().await.state, VerifyState::Held);
     let b = about("listening").await;
     b.says_more_than_is_read("info");
-    let v = b.over().await;
+    b.s.cloud.lock().unwrap().down.insert("search");
+    let v = b.ends().await;
     assert_eq!(v.state, VerifyState::NotKnown);
-    assert!(v.note.unwrap().starts_with("The log is too long"));
+    assert!(v.note.unwrap().starts_with("iii cloud could not be read"));
     let b = about("listening").await;
     b.says("orders", "listening");
     assert_eq!(b.over().await.state, VerifyState::CameBack);
+}
+
+/// iii cloud keeps an error it doesn't know as an ordinary line, and of those a busy app has more than are read. It is
+/// then looked for by its own words.
+#[tokio::test]
+async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() {
+    const LINE: &str = r#"{"level":50,"msg":"no label for order 57"}"#;
+    let started = async || {
+        let s = setup().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+            c.lines.retain(|l| !l.message.contains("pool"));
+            c.lines.push(Line {
+                at: at(18),
+                worker: "orders",
+                level: "info",
+                message: LINE.into(),
+            });
+        }
+        let mut asked = fix_production();
+        asked.moment.as_mut().unwrap().line.as_mut().unwrap().text = LINE.into();
+        let made = s.start(asked).await;
+        let b = served(s, made.id, made.session_id.unwrap()).await;
+        b.says_more_than_is_read("info");
+        b
+    };
+    // Of the same moment as more lines than a page holds, and the last of them: no page of the log has it.
+    let again = |b: &Back, text: &str| {
+        let mut c = b.s.cloud.lock().unwrap();
+        let at = c.lines.last().unwrap().at;
+        c.lines.push(Line {
+            at,
+            worker: "orders",
+            level: "info",
+            message: text.into(),
+        });
+        text_of(at)
+    };
+    let b = started().await;
+    let said = again(&b, &LINE.replace("57", "91"));
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(v.came_back_at, Some(said));
+    // It stayed away, and only other lines have those words.
+    let b = started().await;
+    again(&b, "printing: no label for order 91, the next one has it");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+    // The search finds nothing, not even where the line is: nothing was looked for.
+    let b = started().await;
+    again(&b, &LINE.replace("57", "91"));
+    b.s.cloud.lock().unwrap().blind = true;
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    let note = v.note.unwrap();
+    assert!(note.contains("can't be looked for by itself"), "{note}");
+    // And one that doesn't answer is asked again, then given up.
+    let b = started().await;
+    again(&b, &LINE.replace("57", "91"));
+    b.s.cloud.lock().unwrap().down.insert("search");
+    assert_eq!(b.ends().await.state, VerifyState::NotKnown);
+    // It is there more often than is read of it: found all the same, or not known.
+    let b = started().await;
+    for _ in 0..4 {
+        again(&b, "printing: no label for order 91, the next one has it");
+    }
+    again(&b, &LINE.replace("57", "91"));
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+}
+
+/// Its own words find the line, and not the one after it that says what caused it.
+#[tokio::test]
+async fn the_same_line_with_a_cause_nobody_read_did_not_hold() {
+    let b = about(None).await;
+    b.says_more_than_is_read("warn");
+    {
+        let mut c = b.s.cloud.lock().unwrap();
+        let at = c.lines.last().unwrap().at;
+        c.lines
+            .extend(failure(at, "no ink", "error").into_iter().take(1));
+    }
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.contains("the same line again"), "{note}");
 }
 
 /// A crash that says no level is an error, though iii cloud keeps it as an ordinary line: it is looked for by itself, so
@@ -320,7 +413,7 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
     let quiet = |b: &Back| {
         let mut cloud = b.s.cloud.lock().unwrap();
         cloud.page = 2;
-        cloud.down.insert("older logs");
+        cloud.down.extend(["older logs", "search"]);
         let now = Utc::now();
         cloud.lines.extend((0..4).map(|n| Line {
             at: now + chrono::Duration::milliseconds(500 + n * 20),
@@ -334,10 +427,7 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
-    assert!(
-        note.starts_with("The log could not be read to the end"),
-        "{note}"
-    );
+    assert!(note.starts_with("iii cloud could not be read"), "{note}");
     let b = back().await;
     quiet(&b);
     let until: chrono::DateTime<Utc> = b.verify().unwrap().until.parse().unwrap();
@@ -345,7 +435,7 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
-    b.s.cloud.lock().unwrap().down.remove("older logs");
+    b.s.cloud.lock().unwrap().down.clear();
     assert_eq!(b.over().await.state, VerifyState::Held);
 }
 

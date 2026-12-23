@@ -174,8 +174,9 @@ pub struct LogSeen {
     pub read: u64,
     /// There was more than was read or told: `unread` says why.
     pub capped: bool,
-    /// Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may
-    /// have been said.
+    /// Every line that iii cloud marks as a warning or an error was read. When not, a `count` of one is at least that
+    /// many, and one that isn't here may have been said. It marks a line by a word at its beginning, so an error may be
+    /// among the ordinary lines: `log.capped` says whether all of those were read.
     #[serde(default)]
     pub problems: bool,
 }
@@ -231,6 +232,9 @@ pub struct Said {
     pub sample: String,
     pub worker: Option<String>,
     pub level: LogLevel,
+    /// An error by its words: iii cloud gave it no level, and keeps it as an ordinary line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raised: bool,
     /// Times it was found.
     pub count: u64,
     pub first: String,
@@ -240,6 +244,11 @@ pub struct Said {
 }
 
 impl Said {
+    /// iii cloud marks it as a warning or an error: it is among those lines when it is said again.
+    pub(crate) fn marked(&self) -> bool {
+        self.level >= LogLevel::Warn && !self.raised
+    }
+
     /// It is the sentence `line`, which the person pointed at: all of it, or without the causes that came after it.
     pub(crate) fn is_line(&self, m: &Moment, line: &str) -> bool {
         (m.worker.is_none() || self.worker == m.worker)
@@ -792,6 +801,7 @@ fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
         sample: clean(&g.sample.text, secrets, 400),
         worker: g.worker.filter(|w| plain_name(w)),
         level: g.level,
+        raised: g.raised,
         count: g.count,
         first: g.first,
         last: g.last,
@@ -1089,6 +1099,7 @@ mod tests {
             sample: "x".repeat(400),
             worker: None,
             level: LogLevel::Error,
+            raised: false,
             count: n as u64,
             first: String::new(),
             last: String::new(),
