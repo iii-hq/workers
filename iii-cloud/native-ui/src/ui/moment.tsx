@@ -643,6 +643,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
             }
           >
             <HoldButton
+              production
               testTag="start"
               weight={1}
               small={props.small}

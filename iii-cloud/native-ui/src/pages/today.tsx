@@ -28,7 +28,7 @@ import { activityAsk, groupsAsk, usageAsk, useRead, useReads, type World } from 
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
-import { Each, EnvName, Heading, HoldButton, toneOf } from '../ui/parts'
+import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { worstFirst } from './day'
 import { briefly } from './home'
@@ -192,6 +192,11 @@ function EnvLine(props: {
         <Row>
           <EnvName env={props.env} hue={props.hue} state={props.state} strong />
         </Row>
+        <Show when={isLong(props.env)}>
+          <Row>
+            <EnvTag env={props.env} />
+          </Row>
+        </Show>
         <Text
           role="small"
           tone={toneOf(props.state)}
@@ -335,6 +340,7 @@ function Calm(props: { env: Env; state: State }) {
           }
         >
           <HoldButton
+            production
             testTag={`start:${props.env.id}`}
             small
             kind="outline"

@@ -136,7 +136,9 @@ describe('a lot of it', () => {
       expect(read(host, 'headline')[0]).toBe('2 need you')
       const days = new Set(paths(host).filter((p) => p.endsWith('/traffic')))
       expect(days.size).toBeLessThanOrEqual(24)
-      expect(days).toContain('/teams/team-acme/environments/cour-prod/traffic')
+      // The one in trouble and the busiest production, whatever their names.
+      for (const id of ['cour-prod', 'shop-prod', 'supp-prod'])
+        expect(days).toContain(`/teams/team-acme/environments/${id}/traffic`)
       if (options !== WIDTHS[2]) host.dispose()
     }
   })

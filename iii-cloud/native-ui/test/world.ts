@@ -289,11 +289,11 @@ export function dayOf(env: string): Quarter[] {
     return { requests, errors: Math.round(requests * (busy.fails?.[i] ?? 0)) }
   })
 }
-const traffic = (day: Quarter[], env: string): Json => ({
+const traffic = (day: Quarter[]): Json => ({
   period: '24h',
   step_seconds: 900,
   since: iso(DAY_FROM),
-  as_of: BUSY[env] ? iso(NOW - 2 * MINUTE) : null,
+  as_of: day.some((q) => q.requests) ? iso(NOW - 2 * MINUTE) : null,
   buckets: day.map((q, i) => ({
     start: iso(DAY_FROM + i * QUARTER),
     requests: q.requests,
@@ -541,7 +541,7 @@ function body(w: World, path: string, query: Json): unknown {
   const down = new Set(spec.env.looping ?? [])
   switch (what) {
     case 'traffic':
-      return traffic(w.days[id] ?? [], w.days[id]?.some((q) => q.requests) ? id : 'none')
+      return traffic(w.days[id] ?? [])
     case 'health':
       return {
         status: spec.env.health ?? 'healthy',

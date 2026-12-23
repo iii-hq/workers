@@ -54,7 +54,7 @@ import {
   type Usage,
   type Vitals,
 } from './model/api'
-import { isCounted, type State, stateOf } from './model/day'
+import { isCounted, type State, stateOf, sum } from './model/day'
 import type { Known } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { aheadOf } from './model/versions'
@@ -416,7 +416,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
   const handoffs = useRead<readonly Agent[]>(() => (signedIn() ? handoffsAsk : null))
 
-  // The troubled first, then production: they are read again every minute, the others every five.
+  // The troubled first, then production, the busiest before the others. The troubled are read again every minute, the others every five.
   const troubled = createMemo(
     () =>
       new Set(
@@ -429,7 +429,8 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
     const wanted = new Set([...more(), ...troubled()])
     const rest = envs()
       .filter((e) => !wanted.has(e.id) && e.status === 'active' && e.current && isCounted(e.bars))
-      .sort((a, b) => Number(b.production) - Number(a.production))
+      .map((e) => ({ id: e.id, production: Number(e.production), busy: sum(e.bars.requests) }))
+      .sort((a, b) => b.production - a.production || b.busy - a.busy)
       .map((e) => e.id)
     return [...wanted, ...rest].slice(0, Math.max(DETAILED, wanted.size)).flatMap((id) => byId().get(id) ?? [])
   })

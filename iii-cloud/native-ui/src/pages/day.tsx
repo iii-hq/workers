@@ -39,7 +39,7 @@ import { deploymentsAsk, useRead, useWorld, type World } from '../store'
 import { Axis, DayBars, MomentLine } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { openEnv } from '../ui/need'
-import { Each, EnvTag, huesOf, Silence, StateMark, toneOf } from '../ui/parts'
+import { Each, EnvTag, huesOf, isLong, Silence, StateMark, toneOf } from '../ui/parts'
 import { briefly } from './home'
 
 /** The environments in the order a person asks about them: the worst first, then the busiest. */
@@ -202,6 +202,29 @@ export function Lane(props: {
     return i === null ? props.bars : slice(props.bars, startOf(props.bars, i), startOf(props.bars, i + 1))
   }
   const failed = () => failedText(told())
+  /** Where it is, its version and what it had: on the line of the name, or under it. */
+  const Rest = () => (
+    <>
+      <EnvTag env={props.env} />
+      <Text role="codeSmall" tone="muted" maxLines={1}>
+        {props.env.current ? `#${props.env.current.number}` : ''}
+      </Text>
+      <Text
+        role="small"
+        tone={failed() ? 'danger' : counted() ? 'muted' : toneOf(props.state)}
+        maxLines={1}
+        weight={1}
+        align="end"
+      >
+        {failed() ??
+          (counted()
+            ? grouped(sum(told().requests))
+            : ['well', 'unread'].includes(props.state)
+              ? 'visits not counted'
+              : props.brief)}
+      </Text>
+    </>
+  )
   return (
     <Column gap={4} testTag={`lane:${props.env.id}`}>
       <Row gap={8} align="center">
@@ -214,25 +237,15 @@ export function Lane(props: {
         >
           {props.env.project}
         </Text>
-        <EnvTag env={props.env} />
-        <Text role="codeSmall" tone="muted" maxLines={1}>
-          {props.env.current ? `#${props.env.current.number}` : ''}
-        </Text>
-        <Text
-          role="small"
-          tone={failed() ? 'danger' : counted() ? 'muted' : toneOf(props.state)}
-          maxLines={1}
-          weight={1}
-          align="end"
-        >
-          {failed() ??
-            (counted()
-              ? grouped(sum(told().requests))
-              : ['well', 'unread'].includes(props.state)
-                ? 'visits not counted'
-                : props.brief)}
-        </Text>
+        <Show when={!isLong(props.env)}>
+          <Rest />
+        </Show>
       </Row>
+      <Show when={isLong(props.env)}>
+        <Row gap={8} align="center">
+          <Rest />
+        </Row>
+      </Show>
       <Show when={counted()}>
         <DayBars
           testTag={`bars:${props.env.id}`}

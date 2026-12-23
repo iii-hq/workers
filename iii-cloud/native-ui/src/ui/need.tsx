@@ -62,6 +62,7 @@ export function BackButton(props: {
       {(b) => (
         <HoldButton
           testTag={`back:${props.env.id}`}
+          production={props.env.production}
           icon="undo-2"
           small={props.small}
           weight={props.weight}

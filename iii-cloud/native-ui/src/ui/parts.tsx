@@ -133,7 +133,10 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'> }) {
   )
 }
 
-/** A project and one of its environments, on one line; a long name gives way. */
+/** Whether both names don't fit one short line: then each has its own, so that neither is cut to nothing. */
+export const isLong = (e: Pick<Env, 'project' | 'name'>): boolean => e.project.length + e.name.length > 22
+
+/** A project and one of its environments; the environment is left to a line of its own when both are long. */
 export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boolean }) {
   return (
     <Row gap={8} align="center" weight={1}>
@@ -141,7 +144,9 @@ export function EnvName(props: { env: Env; hue: Hue; state?: State; strong?: boo
       <Text role={props.strong ? 'strong' : 'body'} maxLines={1}>
         {props.env.project}
       </Text>
-      <EnvTag env={props.env} />
+      <Show when={!isLong(props.env)}>
+        <EnvTag env={props.env} />
+      </Show>
     </Row>
   )
 }
@@ -158,6 +163,8 @@ export const HOLD_MS = 700
 export function HoldButton(props: {
   children: string
   onHeld: () => void
+  /** Whether it changes production: a tap says so. */
+  production: boolean
   kind?: 'primary' | 'destructive' | 'outline' | 'secondary'
   icon?: IconName
   small?: boolean
@@ -183,7 +190,7 @@ export function HoldButton(props: {
       loading={props.loading}
       enabled={(props.enabled ?? true) && !props.loading}
       a11yLabel={`${props.children}. Press and hold.`}
-      onPress={() => toast('Press and hold: this changes production')}
+      onPress={() => toast(props.production ? 'Press and hold: this changes production' : 'Press and hold')}
       onHold={(phase) => {
         if (phase !== 'start') return void (phase === 'back' ? undefined : stop())
         setHolding(true)
@@ -202,7 +209,8 @@ export function HoldButton(props: {
 
 /** What couldn't be read, or is old, over a page that still works. */
 export function Silence(props: { world: World }) {
-  const old = () => props.world.silent()
+  // With nothing read at all the page itself says so.
+  const old = () => (props.world.projects().length ? props.world.silent() : [])
   const offline = () => !iii.env.online
   return (
     <Column visible={offline() || old().length > 0}>

@@ -9,7 +9,7 @@ import { many, needsOf } from '../model/words'
 import type { World } from '../store'
 import { DayBars } from '../ui/clock'
 import { GoingCard, NeedCard, openEnv } from '../ui/need'
-import { Each, Heading, StateMark, toneOf } from '../ui/parts'
+import { Each, Heading, isLong, StateMark, toneOf } from '../ui/parts'
 
 /** An environment in few words, for a line under its name. */
 export function briefly(env: Env, state: State, world: World): string {
@@ -128,11 +128,12 @@ export function EnvRow(props: {
   onPress?: () => void
 }) {
   const state = () => props.world.state(props.env)
+  const cut = () => !!props.named && isLong(props.env)
   return (
     <ListRow
       testTag={`env:${props.env.id}`}
-      title={props.named ? `${props.env.project} ${props.env.name}` : props.env.name}
-      subtitle={briefly(props.env, state(), props.world)}
+      title={!props.named ? props.env.name : cut() ? props.env.project : `${props.env.project} ${props.env.name}`}
+      subtitle={`${cut() ? `${props.env.name} · ` : ''}${briefly(props.env, state(), props.world)}`}
       subtitleTone={toneOf(state())}
       selected={props.selected}
       leading={<StateMark state={state()} />}
