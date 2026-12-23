@@ -69,6 +69,10 @@ const FORBIDDEN: &[&str] = &[
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",
+    // The person's own in iii cloud.
+    "iii-cloud::secret::generate",
+    "iii-cloud::clone",
+    "iii-cloud::folders",
 ];
 
 async fn denied<T: std::fmt::Debug>(

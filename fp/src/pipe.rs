@@ -415,6 +415,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
             | "iii-cloud::secret::generate"
+            | "iii-cloud::folders"
             | "iii-cloud::clone"
     ) {
         return Some(

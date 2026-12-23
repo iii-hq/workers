@@ -61,6 +61,15 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
+        // The person's own in iii cloud: a random value over a secret, a clone, the folders of the
+        // home. The policy denies them to the agent, and a guest's call goes past it. A list of all
+        // that is the person's there takes the place of these three.
+        || [
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            "iii-cloud::folders",
+        ]
+        .contains(&function_id)
         || [
             "harness::state::",
             "harness::handoff::",

@@ -38,6 +38,7 @@ fn an_agent_reads_and_the_rest_is_the_persons() {
             ("iii-cloud::version::file", true),
             ("iii-cloud::secret::generate", false),
             ("iii-cloud::clone", false),
+            ("iii-cloud::folders", false),
             ("iii-cloud::promote", false),
         ] {
             assert!(ids.contains(&id), "{id} is registered");

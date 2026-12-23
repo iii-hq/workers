@@ -46,6 +46,8 @@ rules:
   - '!iii-cloud::project::forget'
   # Cloning a repository into the home folder with the person's git: the person's, on the page.
   - '!iii-cloud::clone'
+  # Lists the folders of the home folder, for the person to pick one.
+  - '!iii-cloud::folders'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
