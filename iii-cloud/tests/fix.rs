@@ -1813,6 +1813,221 @@ async fn a_new_file_named_as_a_secret_does_not_go() {
     .await;
 }
 
+/// A key of Stripe's format, in parts: GitHub refuses a push with one in it, a made-up one too.
+fn stripe_key() -> String {
+    format!("sk_live_{}", "Zq7Kx2Lm9Rb4Tn6Wd8Vh")
+}
+
+impl World {
+    /// `refuses`, for a secret: with where it is, and never with the secret itself.
+    async fn refuses_secret(&self, secret: &str, request: HandoffPushRequest, says: &[&str]) {
+        self.refuses(request.clone(), "PUSH_REFUSED", says).await;
+        let changes = || {
+            git(
+                &self.worktree(),
+                &["status", "--porcelain", "--untracked-files=all"],
+            )
+        };
+        let before = changes();
+        let error = self.push(request).await.unwrap_err();
+        assert!(!format!("{error:?}").contains(secret));
+        assert_eq!(changes(), before);
+    }
+
+    fn commits(&self, message: &str) {
+        git(&self.worktree(), &["add", "--all"]);
+        git(&self.worktree(), &["commit", "-qm", message]);
+    }
+}
+
+#[tokio::test]
+async fn a_secret_in_a_line_the_fix_adds_does_not_go() {
+    let w = fixing().await;
+    // The values of the person's folder: the one of an env file the run never reads, too.
+    let (known, other) = ("correct-horse-9", "9f8e7d6c5b4a39281706f5e4d3c2b1a0");
+    let person = &w.repo.checkout;
+    std::fs::write(
+        person.join(".env"),
+        format!("PORT=3000\nDB_PASSWORD={known}\n"),
+    )
+    .unwrap();
+    std::fs::write(person.join(".env.production"), format!("SIGNER={other}\n")).unwrap();
+
+    w.write(
+        "release.sh",
+        &format!("#!/bin/sh\nexport PORT=3000\nPGPASSWORD='{known}' ./go\n"),
+    );
+    let request = w.request().await;
+    let says = [
+        "in release.sh:3 (the value of DB_PASSWORD).",
+        "from a variable",
+    ];
+    w.refuses_secret(known, request, &says).await;
+    w.write("release.sh", "#!/bin/sh\n./go\n");
+    w.write("src/sign.ts", &format!("const by = \"{other}\";\n"));
+    let request = w.request().await;
+    w.refuses_secret(other, request, &["in src/sign.ts:1 (the value of SIGNER)."])
+        .await;
+    // Nor what a hook of the person's git puts in the commit: it is what goes that is read.
+    w.write("src/sign.ts", "const by = 1;\n");
+    let hook = git(
+        &w.worktree(),
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "hooks/prepare-commit-msg",
+        ],
+    );
+    std::fs::create_dir_all(Path::new(&hook).parent().unwrap()).unwrap();
+    program(
+        Path::new(&hook),
+        &format!("#!/bin/sh\necho 'by {other}' >> \"$1\"\n"),
+    );
+    let request = w.request().await;
+    w.refuses_secret(other, request, &["of `message` (the value of SIGNER)."])
+        .await;
+    std::fs::remove_file(&hook).unwrap();
+    // The vault's own, which has no name here.
+    let vault = "Zq7Kx2Lm9Rb4Tn6Wd8VhZq7Kx2Lm9Rb4";
+    let secrets = &w.h.ctx.known_secrets;
+    secrets
+        .lock()
+        .unwrap()
+        .extend([vault.to_owned(), "3000".to_owned()]);
+    w.write("src/sign.ts", &format!("\nconst by = \"{vault}\";\n"));
+    let request = w.request().await;
+    w.refuses_secret(
+        vault,
+        request,
+        &["src/sign.ts:2 (a secret value of this project)"],
+    )
+    .await;
+
+    // A key nobody told this machine about, in a commit that a later one undoes.
+    let key = stripe_key();
+    let sign = |by: &str| w.write("src/sign.ts", &format!("const by = {by};\n"));
+    sign(&format!("\"{key}\""));
+    w.commits("Sign");
+    let first = git(&w.worktree(), &["rev-parse", "--short=10", "HEAD"]);
+    sign("process.env.STRIPE_KEY");
+    w.commits("Read it from a variable");
+    let redo = format!("git reset --soft {first}^");
+    let place = format!("in src/sign.ts:1 of commit {first} (stripe key).");
+    let request = w.request().await;
+    w.refuses_secret(&key, request, &[&place, &redo]).await;
+    // Done again without it, as the refusal says, it goes.
+    git(
+        &w.worktree(),
+        &["reset", "-q", "--soft", &format!("{first}^")],
+    );
+    let sent = w.push(w.request().await).await.unwrap();
+    assert_eq!(sent.committed, ["release.sh", "src/sign.ts"]);
+    assert!(sent.sent);
+    let there = git(&w.repo.origin, &["log", "-p", "--all"]);
+    for secret in [known, other, vault, &key] {
+        assert!(!there.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn a_secret_in_a_message_does_not_go_nor_into_a_pull_request() {
+    let w = fixing().await;
+    let key = stripe_key();
+    w.write("worker-compose.yaml", APP);
+    let request = w.request().await;
+    let with_key = HandoffPushRequest {
+        message: format!("Point it at the account\n\nIts key is {key}."),
+        ..request.clone()
+    };
+    let says = ["in line 3 of `message` (stripe key)."];
+    w.refuses_secret(&key, with_key, &says).await;
+    // Nor the message of a commit the agent made.
+    w.commits(&format!("Use {key}"));
+    let says = ["in line 1 of the message of commit ", "git reset --soft "];
+    w.refuses_secret(&key, request.clone(), &says).await;
+    // Sent some other way, it is in no pull request's text either.
+    let refspec = format!("HEAD:refs/heads/{}", request.branch);
+    git(&w.worktree(), &["push", "-q", "origin", &refspec]);
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let answer = w.push(request).await.unwrap();
+    let error = answer.error.expect("no pull request was opened");
+    assert_eq!(error.code, "PULL_REQUEST_REFUSED", "{error:?}");
+    assert!(
+        error.message.contains("its text:1 (stripe key)"),
+        "{error:?}"
+    );
+    assert!(!format!("{error:?}").contains(&key));
+    assert_eq!(answer.pull_request, None);
+    assert!(!w.asked_gh().contains("pr create"));
+}
+
+#[tokio::test]
+async fn an_ordinary_project_sends_its_fix() {
+    let w = fixing().await;
+    let person = &w.repo.checkout;
+    let key = stripe_key();
+    let env = "NODE_ENV=production\nDEBUG=true\nPORT=3000\nHOST=localhost\nLOG_LEVEL=info\n\
+        DB_PASSWORD=postgres\nSESSION_SECRET=secret\nAWS_REGION=us-east-1\n\
+        APP_URL=https://app.acme.com\nDATABASE_URL=postgres://postgres:postgres@localhost:5432/app\n\
+        BUCKET=acme-production-uploads-us-east-1-backup2\nAPI_TOKEN=the-token-of-the-example\n\
+        TENANT_ID=9f8e7d6c5b4a39281706f5e4d3c2b1a0\nNEXT_PUBLIC_MAPS_KEY=";
+    // A key the project itself gives to every browser.
+    let public = format!("AIza{}", "SyZq7Kx2Lm9Rb4Tn6Wd8VhZq7Kx2Lm9Rb4T");
+    std::fs::write(person.join(".env"), format!("{env}{public}\n")).unwrap();
+
+    // An example is written to be sent.
+    let example = "WEBHOOK_SECRET=a-secret-they-choose";
+    std::fs::write(person.join(".env.example"), example).unwrap();
+
+    // What GitHub has already: a fixture with a key, and the token the example shows.
+    let start = git(&w.worktree(), &["rev-parse", "HEAD"]);
+    w.write("test/pay.ts", &format!("// a\nconst key = \"{key}\";\n"));
+    w.write("README.md", "Set API_TOKEN=the-token-of-the-example\n");
+    w.commits("Before the fix");
+    git(
+        &w.worktree(),
+        &[
+            "push",
+            "-q",
+            "--no-verify",
+            "origin",
+            "HEAD:refs/heads/main",
+        ],
+    );
+    git(&w.worktree(), &["fetch", "-q", "origin"]);
+    assert_ne!(git(&w.repo.origin, &["rev-parse", "main"]), start);
+
+    // The line beside the key, the key's line itself in another file, and a file moved.
+    w.write(
+        "test/pay.ts",
+        &format!("// b\nconst key = \"{key}\"; // test\n"),
+    );
+    w.write("test/refund.ts", &format!("const key = \"{key}\";\n"));
+    w.write(
+        "docs/setup.md",
+        "WEBHOOK_SECRET=a-secret-they-choose\nAPI_TOKEN=the-token-of-the-example\nGITHUB_PAT=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\
+        AWS: AKIAIOSFODNN7EXAMPLE\npostgres://user:password@host.acme.com:5432/db\n",
+    );
+    w.write("docker-compose.yml", "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres\n  \
+        app:\n    environment:\n      PORT: 3000\n      DEBUG: \"true\"\n      DATABASE_URL: postgres://app:app12345@db:5432/app\n");
+    let integrity = "z7Kx2Lm9Rb4Tn6Wd8VhZq+".repeat(4);
+    w.write("package-lock.json", &format!("{{\"node_modules/a\": {{\"resolved\": \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\", \"integrity\": \"sha512-{integrity}==\"}}}}\n"));
+    w.write("src/session.ts", "const token = crypto.randomBytes(32).toString(\"hex\");\n\
+        const url = `postgres://${user}:${password1}@${host}/app`;\n\
+        const schema = z.object({ password: z.string().min(8), apiKey: z.string() });\n\
+        const secret = process.env.SESSION_SECRET!;\n\
+        headers.set(\"Authorization\", `Bearer ${token}`);\n\
+        const id = \"550e8400-e29b-41d4-a716-446655440000\", at = \"3f2a9c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c\";\n\
+        const tenant = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\", host = \"localhost\", bucket = \"acme-production-uploads-us-east-1-backup2\";\n");
+    w.write("src/map.ts", &format!("load(\"{public}\");\n"));
+    std::fs::write(w.worktree().join("logo.png"), [0u8, 159, 146, 150, 10, 0]).unwrap();
+    let sent = w.push(w.request().await).await.unwrap();
+    assert_eq!(sent.committed.len(), 8, "{:?}", sent.committed);
+    assert!(sent.sent);
+}
+
 #[tokio::test]
 async fn a_fix_that_points_at_the_persons_folder_sends_nothing_from_it() {
     let w = fixing().await;

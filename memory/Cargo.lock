@@ -780,6 +780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-secret-shapes"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "iii-worker-paths"
 version = "0.1.0"
 
@@ -884,6 +891,7 @@ dependencies = [
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
+ "iii-secret-shapes",
  "iii-worker-paths",
  "regex",
  "schemars",

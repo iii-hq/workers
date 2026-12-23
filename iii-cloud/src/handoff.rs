@@ -131,6 +131,41 @@ pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> 
     out
 }
 
+/// `env_pairs`, with what the other env files (`.env.production`, `.env.local`) of the worktree and of
+/// the person's `folder` hold: the values that may not leave this machine in a file.
+pub(crate) fn every_pair_at(
+    ctx: &Ctx,
+    sel: &crate::check::Selected,
+    folder: &Path,
+) -> Vec<(Option<String>, String)> {
+    let mut out = env_pairs(ctx);
+    let mut dirs = env_dirs(sel);
+    dirs.extend([
+        folder.to_path_buf(),
+        folder_of(folder, sel.env.manifest.as_deref()),
+    ]);
+    for entry in dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        // An example is written to be sent.
+        let example = ["example", "sample", "template", "dist"]
+            .iter()
+            .any(|word| name.contains(word));
+        if !name.starts_with(".env") || example {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(entry.path()) {
+            let pairs = crate::local::parse_env(&text).into_iter();
+            out.extend(pairs.map(|(name, value)| (Some(name), value)));
+        }
+    }
+    out
+}
+
 /// Where a selection's `.env` files are: its folder, and the one of its compose file.
 fn env_dirs(sel: &crate::check::Selected) -> Vec<PathBuf> {
     vec![

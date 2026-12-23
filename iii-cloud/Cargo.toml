@@ -21,6 +21,7 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 iii-open-files = { path = "../crates/open-files" }
+iii-secret-shapes = { path = "../crates/secret-shapes" }
 # Must stay on the same schemars major as iii-sdk so the derived schemas line up.
 schemars = { version = "0.8", features = ["chrono"] }
 tokio = { version = "1", features = [

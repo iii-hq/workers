@@ -5,6 +5,9 @@
 //! The person approves the call by its arguments, so what it would do is compared with them first,
 //! and anything else is refused before the first commit. A call that repeats finds its own commit,
 //! branch and pull request, and goes on from there.
+//!
+//! What goes is read for secrets before it is sent (`leak`), as nobody may see it first: a commit with
+//! one is undone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,7 +20,8 @@ use crate::check::{
 };
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::handoff::{authorized, own_worktree, retired};
+use crate::handoff::{authorized, every_pair_at, own_worktree, retired};
+use crate::leak::{self, Leak, Piece, Secrets};
 use crate::tool::{gh, git};
 use crate::types::*;
 
@@ -55,15 +59,27 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let changed = changed(ctx, &copy, &named).await?;
     let going: BTreeSet<String> = changed.iter().cloned().chain(unsent(ws).await?).collect();
     as_named(ctx, ws, &env, &named, &going).await?;
-    no_secret(ws, &changed).await?;
+    no_secret_file(ws, &changed).await?;
 
     // The person may have stopped or paused it while git and iii cloud answered.
     own(ctx, &h.id, &callers)?;
     // They approved this call: with no pull request, it says that they asked for none.
     let none = env.production && !request.pull_request;
     crate::fix::hears(ctx, &h.id, none.then_some(SaidNo::PullRequest));
+    let before = head(ws).await?;
     let committed = commit(ws, &changed, &request.message).await?;
     let commit = head(ws).await?;
+    // The commit itself is read: what it has is what goes, whatever changed while it was made.
+    let secrets = Secrets::of(&every_pair_at(ctx, &copy.sel, &copy.folder));
+    let compared = [env.branch.as_str(), h.branch.as_str()];
+    let now = (commit != before).then_some(commit.as_str());
+    if let Err(refusal) = no_secret_value(ws, &secrets, &compared, now).await {
+        if now.is_some() {
+            // Its files are changes again, as they were.
+            git(ws, &["reset", "--quiet", &before]).await?;
+        }
+        return Err(refusal);
+    }
     let sent = remote.as_deref() != Some(commit.as_str());
     if sent {
         send(ws, &h.branch, &commit, &lease).await?;
@@ -97,7 +113,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let is_ready = ready.is_some();
     if let (Some(check), true) = (ready, request.pull_request) {
         let branches = (h.branch.as_str(), env.branch.as_str());
-        match pull_request(&gh_bin, ws, repository, branches, &check.report).await {
+        match pull_request(&gh_bin, ws, repository, branches, &check.report, &secrets).await {
             Ok((number, url)) => {
                 let pull = FixPull {
                     number,
@@ -427,7 +443,7 @@ async fn as_named(
 }
 
 /// No file that is new to the repository has a name a secret would have, in any commit that goes.
-async fn no_secret(ws: &Path, changed: &[String]) -> Res<()> {
+async fn no_secret_file(ws: &Path, changed: &[String]) -> Res<()> {
     let tracked = git(ws, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]).await?;
     let tracked: BTreeSet<&str> = tracked.split('\0').collect();
     let mut closed: BTreeSet<String> = files_of_the_unsent(ws, &["--diff-filter=A"])
@@ -449,6 +465,40 @@ async fn no_secret(ws: &Path, changed: &[String]) -> Res<()> {
         "by its name, a new file may hold a secret: {}. Take it out of the worktree, and out of your commits when it is in one. If the project needs it, tell the person which file and why: they are the one who sends it.",
         listed(&closed)
     )))
+}
+
+/// No line that the fix adds has a secret in it, in any commit that goes, and no message has one.
+/// `now`: the commit this call made.
+async fn no_secret_value(
+    ws: &Path,
+    secrets: &Secrets,
+    compared: &[&str],
+    now: Option<&str>,
+) -> Res<()> {
+    let going = leak::going(ws, now).await?;
+    let leaks = secrets.leaks(ws, compared, &going).await?;
+    if leaks.is_empty() {
+        return Ok(());
+    }
+    let redo = match leaks.iter().find_map(|leak| leak.commit.as_deref()) {
+        Some(oldest) => format!(
+            " A commit takes it along even when a later one took it out: `git reset --soft {oldest}^` in the worktree makes that commit and the ones after it into changes again, to commit without it."
+        ),
+        None => String::new(),
+    };
+    Err(refused(format!(
+        "a secret would go to GitHub with it, in {}. Read it from a variable instead, whose value the person sets in iii cloud, take it out of there, and call this again.{redo} If one is not a secret, tell the person which and why: they are the one who sends it.",
+        said(&leaks)
+    )))
+}
+
+fn said(leaks: &[Leak]) -> String {
+    listed(
+        &leaks
+            .iter()
+            .map(|leak| leak.says.clone())
+            .collect::<Vec<_>>(),
+    )
 }
 
 // --- commit, send, pull request -------------------------------------------------------------
@@ -517,6 +567,7 @@ async fn pull_request(
     repo: &str,
     (head, base): (&str, &str),
     report: &str,
+    secrets: &Secrets,
 ) -> Res<(u64, String)> {
     let args = [
         "pr",
@@ -540,6 +591,18 @@ async fn pull_request(
         return Ok((pull["number"].as_u64().unwrap_or(0), url.to_owned()));
     }
     let (title, body) = says(ws, base, report).await?;
+    // Of a commit that was sent some other way: its message is on GitHub already.
+    let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
+    let leaks = secrets.leaks(ws, &[], &[text]).await?;
+    if !leaks.is_empty() {
+        return Err(CloudError::new(
+            "PULL_REQUEST_REFUSED",
+            format!(
+                "The pull request was not opened: a secret would go with it, in {}. Its text is the messages of the branch's commits, which are on GitHub already. Tell the person: that value has to be replaced, and they open the pull request.",
+                said(&leaks)
+            ),
+        ));
+    }
     crate::promote::open_pull(gh_bin, ws, repo, head, base, &title, &body).await
 }
 

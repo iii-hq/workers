@@ -197,7 +197,14 @@ worktree and with GitHub before the first commit. Nothing is committed or sent w
   pull request was merged is replaced;
 - a new file has a name a secret would have, by the same rule that keeps such a file from being read without an approval.
   It counts in any commit that would go, a later one that deletes it included. If the project needs the file, commit and
-  push it yourself.
+  push it yourself;
+- a line the fix adds, or a commit's message, has a secret in it. That is a value this machine knows (from the project's
+  `.env` files, or one that went through the worker to iii cloud) that reads as a secret, so `true`, `3000` and
+  `localhost` are none, or a key of a known format: a private key, a token of GitHub, Slack, AWS, Stripe and others, a
+  password in an address. Every commit that would go counts, one that a later commit undoes too. What a branch on GitHub
+  already has does not. The answer says the file, the line and the kind of value, never the value.
+
+A secret can still pass in a form nobody recognizes: a short password only the code has, one split in two or encoded.
 
 A second call finds the commit, the branch and the pull request of the first, and goes on from there. `iii-cloud::check
 {push: true}` stays for work without a hand-off.
