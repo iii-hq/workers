@@ -17,6 +17,7 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{FAST, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{
@@ -82,6 +83,13 @@ async fn run_stream_call(
     auth: CodexAuth,
 ) {
     let model = input.model.clone(); // router id (e.g. codex/gpt-5.5)
+    if let Err(refused) = refuse_local_only(input.local_only) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
     let mut warnings = Vec::new();
 
     // Token + resolve are cached (ScaffoldCache): zero engine round trips on

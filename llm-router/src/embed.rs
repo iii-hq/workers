@@ -110,11 +110,17 @@ async fn try_provider(
     provider: &str,
     model: &Option<String>,
     input: &[String],
+    local_only: bool,
 ) -> Result<Option<RouterEmbedResponse>, Error> {
+    let mut payload = json!({ "model": model, "input": input });
+    if local_only {
+        // The provider checks the endpoint it is about to call.
+        payload["local_only"] = json!(true);
+    }
     let reply = iii
         .call(CallRequest {
             function_id: format!("provider::{provider}::embed"),
-            payload: json!({ "model": model, "input": input }),
+            payload,
             action: None,
             timeout_ms: Some(EMBED_TIMEOUT_MS),
         })
@@ -211,7 +217,7 @@ pub fn make_embed(
                 auto,
                 |provider| {
                     let (iii, model, input) = (iii.clone(), req.model.clone(), req.input.clone());
-                    async move { try_provider(&iii, &provider, &model, &input).await }
+                    async move { try_provider(&iii, &provider, &model, &input, local_only).await }
                 },
                 |provider| {
                     let (config, secrets) = (config.clone(), secrets.clone());
@@ -254,7 +260,7 @@ fn in_auto_order(mut records: Vec<ProviderRecord>) -> Vec<ProviderRecord> {
 }
 
 /// Refuses a named provider a `local_only` call may not reach.
-fn require_local(provider: &str, locality: ProviderLocality) -> Result<(), Error> {
+pub(crate) fn require_local(provider: &str, locality: ProviderLocality) -> Result<(), Error> {
     match locality {
         ProviderLocality::Local => Ok(()),
         ProviderLocality::Remote => Err(Error::Handler(format!(

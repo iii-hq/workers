@@ -185,6 +185,7 @@ mod tests {
                 modality: SpeechModality::Stt,
                 languages: vec!["en".into()],
                 streaming: true,
+                r#trait: None,
             }),
             ..sonnet()
         }

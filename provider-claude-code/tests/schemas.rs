@@ -88,6 +88,7 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::permissions::list",
             "claude-code::permissions::remove",
             "claude-code::permissions::retry-relay",
+            "claude-code::terminal::needs",
             "claude-code::accounts::switch-now",
             "claude-code::accounts::stop-holders",
         ]
