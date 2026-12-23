@@ -149,9 +149,8 @@ async function surface(page: string, options: Partial<TestHostOptions> = {}): Pr
 const log = (h: TestHost) => (h.prop('log', 'text') as string | undefined) ?? ''
 
 describe('the version an app declares', () => {
-  it('names what catalogue 7 added: types, props, events and the app functions', async () => {
+  it('names what catalogue 7 added: types, props and events', async () => {
     const h = await mounted('undeclared7')
-    for (const tag of ['copy', 'share', 'save']) await h.press(tag)
     const warned = h.logs.filter((l) => l.level === 'warn').map((l) => l.message.split(' is catalogue 7')[0])
     expect(warned.sort()).toEqual(
       [
@@ -165,13 +164,37 @@ describe('the version an app declares', () => {
         'HtmlView.cover',
         'HtmlView.onFrame',
         'HtmlView.onEnd',
-        'iii.clipboard.writeFile',
-        'iii.share of a file',
-        'iii.saveFile of a file',
       ]
         .map((name) => `native-ui: ${name}`)
         .sort(),
     )
+  })
+
+  // An iii app of catalogue 6 would take the file for no text at all, or save an empty one.
+  it.each([
+    ['of catalogue 6', 6],
+    ['of catalogue 7, for an app that declares 6', 7],
+  ])('sends no file to a host %s: unsupported at once', async (_, catalog) => {
+    const h = await createTestHost({ bundle: await fixture('undeclared7'), catalog })
+    await h.mount('root')
+    for (const tag of ['copy', 'share', 'save']) await h.press(tag)
+    expect(log(h)).toBe('copy unsupported, share unsupported, save unsupported')
+    expect(h.requests).toEqual([])
+    // And the test host takes none that was sent all the same.
+    const raw = await createTestHost({ bundle: await fixture('undeclared7'), catalog, rawRequests: true })
+    await raw.mount('raw')
+    await raw.press('touch')
+    const file = { fn: 'demo::file' }
+    const sent = [
+      ['clipboardWrite', { file, as: 'image' }],
+      ['share', { file, filename: 'a.png' }],
+      ['saveFile', { file, filename: 'a.png' }],
+      ['clipboardWrite', { text: 'a' }],
+    ] as const
+    for (const [name, args] of sent) {
+      await raw.emitObserved('demo::on-raw', { method: request(name).method, args })
+    }
+    expect(log(raw)).toBe('raw unsupported, raw unsupported, raw unsupported, raw')
   })
 
   it('keeps an app of catalogue 7 off a host of catalogue 6', async () => {
@@ -517,6 +540,9 @@ describe('a file that goes out', () => {
     ['no-file', 'invalid'],
     ['foreign', 'forbidden'],
     ['share-foreign', 'forbidden'],
+    ['share-nothing', 'invalid'],
+    ['share-void', 'invalid'],
+    ['save-nothing', 'invalid'],
   ])('fails as on a device: %s is %s, and nothing goes out', async (tag, code) => {
     const h = await out()
     await h.press(tag)
@@ -534,18 +560,33 @@ describe('a file that goes out', () => {
   })
 
   it('may be drawn first: a minute after the touch, and no more', async () => {
-    for (const [ms, says] of [
-      [60_000, 'later'],
-      [60_001, 'later forbidden'],
-    ] as const) {
-      const drawn = later()
-      const h = await out({ 'demo::draw': () => drawn.promise })
-      await h.press('later')
-      await h.tick(ms)
-      drawn.done(null)
-      await h.settle()
-      expect(log(h)).toBe(says)
+    for (const tag of ['later', 'drawn-share', 'drawn-save']) {
+      for (const [ms, says] of [
+        [60_000, tag],
+        [60_001, `${tag} forbidden`],
+      ] as const) {
+        const drawn = later()
+        const h = await out({ 'demo::draw': () => drawn.promise })
+        await h.press(tag)
+        await h.tick(ms)
+        drawn.done(null)
+        await h.settle()
+        expect(log(h)).toBe(says)
+      }
     }
+  })
+
+  it('needs no touch when the script has it already, and may be empty', async () => {
+    const drawn = later()
+    const h = await out({ 'demo::draw': () => drawn.promise })
+    await h.press('drawn-bytes')
+    await h.tick(100_000)
+    drawn.done(null)
+    await h.settle()
+    for (const tag of ['share-empty', 'save-empty']) await h.press(tag)
+    expect(log(h)).toBe('drawn-bytes, share-empty, save-empty')
+    expect(h.shared).toEqual([{ text: '' }])
+    expect(h.saved).toMatchObject([{ data: 'aGk=' }, { data: '' }])
   })
 
   it('uses no touch up, and finds it after another page and after a recording that began with it', async () => {
@@ -578,11 +619,11 @@ describe('a file that goes out', () => {
     expect(again.clipboardFiles).toEqual([])
   })
 
-  it('goes to no clipboard from a widget, whoever touched it', async () => {
+  it('goes nowhere from a widget, whoever touched it', async () => {
     const h = await createTestHost({ bundle: await fixture('surface'), calls: { 'demo::file': serve } })
     await h.mountWidget('board')
-    await h.press('widget-copy')
-    expect(h.prop('widget-log', 'text')).toBe('widget copy forbidden')
+    for (const tag of ['widget-copy', 'widget-share', 'widget-save']) await h.press(tag)
+    expect(h.prop('widget-log', 'text')).toBe('widget copy forbidden, widget share forbidden, widget save forbidden')
   })
 
   it('needs somebody’s touch on a page, one or the other of text and file, and a kind', async () => {
@@ -593,6 +634,11 @@ describe('a file that goes out', () => {
       return log(h).split(', ').at(-1)
     }
     expect(await ask('clipboardWrite', { file, as: 'image' })).toBe('forbidden')
+    for (const name of ['share', 'saveFile']) {
+      expect(await ask(name, { file, filename: 'a.png' })).toBe('forbidden')
+      expect(await ask(name, { data: 'aGk=', mime: 'image/png', filename: 'a.png' })).toBe('ok')
+      expect(await ask(name, { filename: 'a.png' })).toBe('invalid')
+    }
     // A hold is one while it lasts.
     await h.hold('talk', 'start')
     expect(await ask('clipboardWrite', { file, as: 'image' })).toBe('ok')
@@ -605,6 +651,8 @@ describe('a file that goes out', () => {
     expect(await ask('clipboardWrite', { file: { fn: 'kanban::file' }, as: 'image' })).toBe('forbidden')
     expect(await ask('share', { file, data: 'aGk=', filename: 'a.png' })).toBe('invalid')
     expect(await ask('share', { file })).toBe('invalid')
+    expect(await ask('share', { file, filename: 'a.png' })).toBe('ok')
+    expect(await ask('saveFile', { file, filename: 'a.png' })).toBe('ok')
     expect(await ask('saveFile', { file, data: 'aGk=', filename: 'a.png' })).toBe('invalid')
     expect(await ask('clipboardWrite', { file, as: 'image' })).toBe('ok')
   })

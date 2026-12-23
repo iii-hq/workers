@@ -48,6 +48,13 @@
               "agent"
             ],
             "type": "string"
+          },
+          {
+            "description": "Pictures can be made since now, or an install of what makes them ended.",
+            "enum": [
+              "pictures"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -122,6 +129,13 @@
             "description": "Another conversation draws it.",
             "enum": [
               "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Pictures can be made since now, or an install of what makes them ended.",
+            "enum": [
+              "pictures"
             ],
             "type": "string"
           }

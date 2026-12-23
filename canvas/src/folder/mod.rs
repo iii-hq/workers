@@ -76,6 +76,8 @@ pub enum What {
     Agreed,
     /// Another conversation draws it.
     Agent,
+    /// Pictures can be made since now, or an install of what makes them ended.
+    Pictures,
 }
 
 type Hear = Box<dyn Fn(Event) + Send + Sync>;

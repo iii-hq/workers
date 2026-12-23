@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use super::names::fold;
-use super::{Canvas, Store};
+use super::{Canvas, Event, Store, What};
 use crate::error::{Res, codes};
 use crate::page::Facts;
 
@@ -46,6 +46,17 @@ impl Store {
 }
 
 impl Store {
+    /// Says of every canvas something that isn't on disk.
+    pub fn tell_all(&self, what: What) -> Res<()> {
+        let events = self.ids()?.into_iter().map(|canvas_id| Event::Changed {
+            canvas_id,
+            round: None,
+            what,
+        });
+        self.tell(events.collect());
+        Ok(())
+    }
+
     /// Ends the rounds nobody writes in any more, whoever looks. What changed
     /// on disk meanwhile is found too.
     pub fn settle_all(&self) -> Res<()> {

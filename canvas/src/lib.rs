@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod native_ui;
 pub mod page;
 pub mod pictures;
+pub mod ready;
 pub mod watch;
 pub mod worker;
 pub mod zone;

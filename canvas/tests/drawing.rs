@@ -417,6 +417,8 @@ async fn words_are_found_on_the_screens_of_every_canvas() {
         .await;
     desk.draw(&canvas, "pay", "<p>Pay</p>").await;
     let found = desk.call("canvas::find", json!({ "text": "cafe" })).await;
+    let on = &found["canvases"][0]["boards"][0];
+    assert_eq!((&on["w"], &on["h"]), (&json!(390), &json!(844)), "{on}");
     assert_eq!(found["found"], 1);
     assert_eq!(found["canvases"][0]["boards"][0]["board"], "cart");
     let none = json!({ "text": "cafe", "canvas_id": "other" });

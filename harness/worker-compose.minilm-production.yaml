@@ -70,6 +70,10 @@ containers:
     worker: path://../approval-gate
     start_after: [state, session-manager]
     scripts: { run: cargo run --locked --bin approval-gate }
+  canvas:
+    worker: path://../canvas
+    start_after: [browser]
+    scripts: { run: cargo run --locked --bin canvas }
   code-runner:
     worker: path://../code-runner
     scripts: { run: cargo run --locked --bin code-runner }

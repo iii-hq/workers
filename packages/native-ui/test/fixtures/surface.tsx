@@ -212,6 +212,26 @@ function Out() {
         iii.saveFile({ file: PAGE, filename: 'cart.html', mime: 'text/html' }).then(({ path }) => add(path)),
       )}
       {button('save-gone', () => iii.saveFile({ file: file('gone.png'), filename: 'gone.png' }))}
+      {button('drawn-share', () =>
+        iii
+          .call('demo::draw', {}, { timeoutMs: 120_000 })
+          .then(() => iii.share({ file: PICTURE, filename: 'cart.png' })),
+      )}
+      {button('drawn-save', () =>
+        iii.call('demo::draw', {}, { timeoutMs: 120_000 }).then(() => iii.saveFile({ file: PAGE, filename: 'a.html' })),
+      )}
+      {button('drawn-bytes', () =>
+        iii
+          .call('demo::draw', {}, { timeoutMs: 120_000 })
+          .then(() => iii.saveFile({ data: 'aGk=', mime: 'text/plain', filename: 'hi.txt' })),
+      )}
+      {button('share-nothing', () => iii.share({} as { text: string }))}
+      {button('share-void', () => iii.share(undefined as unknown as { text: string }))}
+      {button('save-nothing', () =>
+        iii.saveFile({ filename: 'cart.png' } as { data: string; mime: string; filename: string }),
+      )}
+      {button('share-empty', () => iii.share({ text: '' }))}
+      {button('save-empty', () => iii.saveFile({ data: '', mime: 'text/plain', filename: 'empty.txt' }))}
       {button('bytes', () => iii.share({ data: 'aGk=', mime: 'text/plain', filename: 'hi.txt' }))}
       <Text testTag="log">{log().join(', ')}</Text>
     </Column>
@@ -296,6 +316,16 @@ const board = defineWidget({
         testTag="widget-copy"
         text="Copy"
         onPress={() => void iii.clipboard.writeFile(PICTURE, 'image').then(...said('widget copy'))}
+      />
+      <Button
+        testTag="widget-share"
+        text="Share"
+        onPress={() => void iii.share({ file: PICTURE, filename: 'cart.png' }).then(...said('widget share'))}
+      />
+      <Button
+        testTag="widget-save"
+        text="Save"
+        onPress={() => void iii.saveFile({ file: PICTURE, filename: 'cart.png' }).then(...said('widget save'))}
       />
       <Text testTag="widget-log">{log().join(', ')}</Text>
     </Widget>

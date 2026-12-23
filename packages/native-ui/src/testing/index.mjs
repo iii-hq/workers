@@ -120,8 +120,8 @@ const PRESSED = {
 }
 /** How long after one it may, and a widget may open the app or its Chat. */
 const TOUCH_MS = 5_000
-/** How long after one a page may put a file on the clipboard: its worker may draw it first (clipboardWrite). */
-const COPY_MS = 60_000
+/** How long after one a page may hand on a file, to the clipboard, another app or a folder: its worker may draw it first. */
+const FILE_MS = 60_000
 
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
@@ -131,6 +131,9 @@ const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
 
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
+
+/** The requests that take a file of the worker from catalogue 7 on. */
+const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
 
 const MODIFIERS = ['mod', 'shift', 'alt']
 const NAMED_KEYS = new Set([
@@ -801,6 +804,10 @@ class TestHost {
     if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
+    // An older host reads no file, and an app that declares less than 7 would meet one: the SDK refuses both before this.
+    if (TAKE_FILES.has(name) && args.file !== undefined && Math.min(this.catalog, this._declared()) < 7) {
+      return this._error(reqId, 'unsupported', `${name} takes a file from catalogue 7 on`)
+    }
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
     if (QUESTIONS.has(name) && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
@@ -906,11 +913,15 @@ class TestHost {
         }))
       case 'share':
         if (args.file !== undefined) return this._handOver(reqId, name, args, this.shared, null)
+        if (args.text === undefined && args.data === undefined) {
+          return this._error(reqId, 'invalid', 'share takes text, data or a file')
+        }
         this.shared.push(args)
         return this._respond(reqId, true, null)
       case 'saveFile': {
         const saved = { path: `Downloads/iii/${args.filename}` }
         if (args.file !== undefined) return this._handOver(reqId, name, args, this.saved, saved)
+        if (args.data === undefined) return this._error(reqId, 'invalid', 'saveFile takes data or a file')
         this.saved.push(args)
         return this._respond(reqId, true, saved)
       }
@@ -971,6 +982,11 @@ class TestHost {
     }
   }
 
+  /** The catalogue the app declares, for a page or for one of its widgets. */
+  _declared() {
+    return Math.max(this.ready?.catalog ?? 1, ...(this.ready?.widgets ?? []).map((w) => w.catalog ?? 0))
+  }
+
   /** A request comes from a widget: one is on screen, and none of the app's pages. It doesn't say which. */
   _fromWidget() {
     return !this.deck.length && this.widgetMounts.size > 0
@@ -988,7 +1004,7 @@ class TestHost {
     }
     if (as !== 'image' && as !== 'text') return this._error(reqId, 'invalid', 'as is "image" or "text"')
     if (!this.deck.length) return this._error(reqId, 'forbidden', "a widget can't put a file on the clipboard")
-    if (!this._lately(this.pageTouch, COPY_MS)) return this._error(reqId, 'forbidden', UNTOUCHED_PAGE)
+    if (!this._lately(this.pageTouch, FILE_MS)) return this._error(reqId, 'forbidden', UNTOUCHED_PAGE)
     this._fetchFor(reqId, 'clipboardWrite', file, as === 'image' ? 'picture' : 'text', ({ bytes, size, mime }) => {
       this.clipboardFiles.push({ file, as, mime, size, bytes })
       if (as === 'text') this.clipboard.push(new TextDecoder().decode(bytes))
@@ -996,11 +1012,12 @@ class TestHost {
     })
   }
 
-  /** `share` and `saveFile` with a file (catalogue 7): in `list` once the host has all of it, with its type and size. */
+  /** `share` and `saveFile` with a file (catalogue 7), for a page somebody touched: in `list` with its type and size, once all of it came. */
   _handOver(reqId, name, args, list, answer) {
     const { file, data, filename } = args
     if (data !== undefined) return this._error(reqId, 'invalid', `${name} takes data or a file, one of them`)
     if (typeof filename !== 'string' || !filename) return this._error(reqId, 'invalid', 'a file needs a filename')
+    if (!this._lately(this.pageTouch, FILE_MS)) return this._error(reqId, 'forbidden', UNTOUCHED_PAGE)
     this._fetchFor(reqId, name, file, undefined, ({ size, mime }) => {
       list.push({ mime, ...args, size })
       return answer

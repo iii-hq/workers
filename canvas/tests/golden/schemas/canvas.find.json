@@ -118,8 +118,19 @@
             },
             "type": "array"
           },
+          "h": {
+            "default": 0,
+            "format": "int32",
+            "type": "integer"
+          },
           "title": {
             "type": "string"
+          },
+          "w": {
+            "default": 0,
+            "description": "Its size, in points.",
+            "format": "int32",
+            "type": "integer"
           }
         },
         "required": [

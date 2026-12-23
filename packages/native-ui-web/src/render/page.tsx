@@ -1,7 +1,7 @@
 /**
  * HtmlView (catalogue 6, and catalogue 7's `page`, `resize`, `fold` and `cover`), and the sealed page that it and a
  * Canvas show. A browser has no web view of its own to seal: the page is a document in a sandboxed frame inside
- * another, whose Content-Security-Policy it inherits, so it opens no connection and goes nowhere.
+ * another, whose Content-Security-Policy it inherits, so it asks nothing of the network and goes nowhere.
  */
 
 import { placePage, resizeTo } from '@iii-dev/native-ui/surface'
@@ -17,7 +17,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { Json } from '../host/catalog'
+import { catalog, type Json } from '../host/catalog'
 import { textOf } from '../host/files'
 import { common, InWidgetContext, ItemContext, useFire, useHost } from './core'
 import { Failure, useBox, useFile, usePicture } from './files'
@@ -37,9 +37,12 @@ const boot = (pass: string) => `<script>(() => {
     Object.defineProperty(window, name, { value: undefined, configurable: false })
   }
   const tell = window.parent.parent.postMessage.bind(window.parent.parent)
+  // An <a>, an <area> of a picture, an SVG's <a>, which may have its address in xlink:href.
+  const address = (n) =>
+    /^(a|area)$/.test(n.localName) ? (n.getAttribute('href') ?? n.getAttributeNS('http://www.w3.org/1999/xlink', 'href')) : null
   addEventListener('click', (e) => {
-    const link = e.composedPath().find((n) => n.localName === 'a' && n.hasAttribute('href'))
-    const href = link?.getAttribute('href')
+    const link = e.composedPath().find((n) => address(n) !== null)
+    const href = link && address(link)
     if (!link || e.defaultPrevented || /^(#|\\s*javascript:)/i.test(href)) return
     e.preventDefault()
     if (e.isTrusted) tell({ pass: '${pass}', link: href }, '*')
@@ -53,7 +56,7 @@ const boot = (pass: string) => `<script>(() => {
 const attribute = (text: string) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
 
 /** The frame around the page: the policy and nothing else. The doctype stays first, or the page is drawn in quirks. */
-function sealed(html: string, theme: string, pass: string): string {
+export function sealed(html: string, theme: string, pass: string): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? ''
   const page = `${doctype}${boot(pass)}${html.slice(doctype.length)}`
   const fill = `position:absolute;inset:0;width:100%;height:100%;border:0;color-scheme:${theme}`
@@ -266,6 +269,7 @@ function Handle({ side, size, scale, at, middle, resize, onSize, onEnd }: Handle
   const key = (e: KeyboardEvent) => {
     const arrow = { ArrowLeft: side === 'left' ? 10 : -10, ArrowRight: side === 'left' ? -10 : 10 }[e.key]
     const widths = stops.map((s) => s.w).sort((a, b) => a - b)
+    const { minPageWidth, maxPageWidth } = catalog.limits
     const to = {
       PageUp: widths.find((w) => w > size.w),
       PageDown: widths.findLast((w) => w < size.w),
@@ -274,7 +278,8 @@ function Handle({ side, size, scale, at, middle, resize, onSize, onEnd }: Handle
     }[e.key]
     if (arrow === undefined && to === undefined) return
     e.preventDefault()
-    const w = to ?? Math.min(resize.max, Math.max(resize.min, size.w + (arrow ?? 0)))
+    const least = Math.max(resize.min, minPageWidth)
+    const w = Math.min(resize.max, maxPageWidth, Math.max(least, to ?? size.w + (arrow ?? 0)))
     // An arrow goes 10 at a time, past a stop's reach too: only its height follows the stops.
     const next = { ...resizeTo({ ...size, w }, 1, 0, resize), w }
     onSize(next)

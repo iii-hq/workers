@@ -1,8 +1,8 @@
 /**
  * A file the worker has goes to the clipboard, to another app or to Downloads
- * without passing through the script: the app fetches it itself. `writeFile`
- * needs a touch of the last minute, long enough to have the picture drawn
- * first, and resolves when it is there: that is when to say "Copied".
+ * without passing through the script: the app fetches it itself. All three
+ * need a touch of the last minute, long enough to have the picture drawn
+ * first, and resolve when it is there: that is when to say "Copied".
  */
 import { Button, Column, createSignal, defineApp, type IiiError, iii, Page, Text } from '@iii-dev/native-ui'
 

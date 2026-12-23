@@ -346,6 +346,11 @@ pub struct FoundIn {
 pub struct FoundOn {
     pub board: String,
     pub title: String,
+    /// Its size, in points.
+    #[serde(default)]
+    pub w: i32,
+    #[serde(default)]
+    pub h: i32,
     /// The words with a few around them.
     pub excerpt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -361,10 +366,13 @@ async fn find(worker: Arc<Worker>, ask: FindRequest) -> Res<FindResponse> {
     let look = move |canvas: &mut Canvas| {
         let boards = canvas.find(&text)?.into_iter().map(|found| {
             let shown = canvas.board(&found.board).map(Shown::from);
+            let (w, h) = shown.as_ref().map_or((0, 0), |shown| (shown.w, shown.h));
             let files = shown.map(|shown| small(&canvas.id, &shown).files);
             FoundOn {
                 board: found.board,
                 title: found.title,
+                w,
+                h,
                 excerpt: found.excerpt,
                 files: files.unwrap_or_default(),
             }

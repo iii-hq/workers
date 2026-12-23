@@ -13,6 +13,7 @@ mod handing;
 pub mod list;
 pub mod looks;
 pub mod notes;
+pub mod pictures;
 mod places;
 pub mod rounds;
 pub mod settings;
@@ -62,6 +63,7 @@ pub fn every(book: &mut impl Book) {
     agents::write_down(book);
     export::write_down(book);
     files::write_down(book);
+    pictures::write_down(book);
     settings::write_down(book);
 }
 

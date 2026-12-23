@@ -14,6 +14,7 @@ use crate::error::{Res, bad};
 use crate::folder::model::{Agent, Scene, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
+use crate::ready::NO_CHROMIUM;
 use crate::worker::Worker;
 use crate::zone::{Clock, viewer};
 
@@ -79,15 +80,15 @@ pub fn agent_view(agent: &Agent) -> AgentView {
 /// Why there are no pictures of the screens now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoPictures {
-    /// `chromium_missing`: `browser::chromium::install` brings it.
+    /// `chromium_missing`: canvas::pictures brings it.
     pub code: String,
     pub why: String,
 }
 
 pub(super) fn no_pictures(worker: &Worker) -> Option<NoPictures> {
     worker.pictures.trouble().map(|refusal| NoPictures {
-        code: match refusal.message.starts_with("chromium_missing") {
-            true => "chromium_missing".to_string(),
+        code: match refusal.message.starts_with(NO_CHROMIUM) {
+            true => NO_CHROMIUM.to_string(),
             false => refusal.code.to_string(),
         },
         why: refusal.message,

@@ -15,3 +15,6 @@ dependencies:
   # It runs this worker's screens (src/native_ui.rs) for an iPhone or iPad,
   # which run no script themselves.
   ui-runtime: "latest"
+# harness and session-manager bring the person's notes to an agent. They aren't
+# dependencies: without them a canvas is drawn, played and noted all the same,
+# and it says that no agent hears.

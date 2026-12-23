@@ -168,6 +168,111 @@
         }
       ]
     },
+    "beside": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 700,
+          "h": 1500
+        },
+        {
+          "id": "note",
+          "x": 800,
+          "y": 600,
+          "w": 300,
+          "h": 400,
+          "title": "A note"
+        }
+      ],
+      "labels": [
+        {
+          "id": "over",
+          "x": 800,
+          "y": 300,
+          "text": "Beside it"
+        },
+        {
+          "id": "under",
+          "x": 800,
+          "y": 1100,
+          "text": "And under it",
+          "detail": "two lines",
+          "place": "below"
+        }
+      ]
+    },
+    "inside": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 700,
+          "h": 1500
+        },
+        {
+          "id": "note",
+          "x": 800,
+          "y": 20,
+          "w": 300,
+          "h": 400,
+          "playable": true
+        }
+      ],
+      "labels": [
+        {
+          "id": "big",
+          "x": 800,
+          "y": 60,
+          "text": "Large words",
+          "role": "display"
+        },
+        {
+          "id": "under",
+          "x": 800,
+          "y": 1480,
+          "text": "Under it",
+          "detail": "two lines",
+          "place": "below"
+        },
+        {
+          "id": "small",
+          "x": 0,
+          "y": 1500,
+          "text": "Small words",
+          "role": "small",
+          "place": "below"
+        }
+      ]
+    },
+    "wide": {
+      "boards": [
+        {
+          "id": "plan",
+          "x": 0,
+          "y": 0,
+          "w": 4000,
+          "h": 600
+        }
+      ],
+      "labels": [
+        {
+          "id": "over",
+          "x": 0,
+          "y": 40,
+          "text": "A little in"
+        },
+        {
+          "id": "under",
+          "x": 0,
+          "y": 600,
+          "text": "Right at the end",
+          "place": "below"
+        }
+      ]
+    },
     "one": {
       "boards": [
         {
@@ -569,6 +674,85 @@
         "x": -32.93877551,
         "y": -278.964285714,
         "zoom": 0.728624535
+      }
+    },
+    {
+      "name": "all, with words in the middle: no room for them at the ends",
+      "set": "beside",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -532.865168539,
+        "y": -50.561797753,
+        "zoom": 0.474666667
+      }
+    },
+    {
+      "name": "all, with words a little in from the ends: room for what they take past them",
+      "set": "inside",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -615.279503106,
+        "y": -84.285714286,
+        "zoom": 0.44109589
+      }
+    },
+    {
+      "name": "the same, with no pad",
+      "set": "inside",
+      "box": [412, 780],
+      "view": {
+        "all": true,
+        "pad": 0
+      },
+      "to": {
+        "x": 0,
+        "y": -260.582524272,
+        "zoom": 0.374545455
+      }
+    },
+    {
+      "name": "the same, in a low box: 48 dp left by the pad and the most a word takes at each end is enough",
+      "set": "inside",
+      "box": [700, 180],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -9804.166666667,
+        "y": -1774.166666667,
+        "zoom": 0.033802817
+      }
+    },
+    {
+      "name": "the same, in a lower one: the pad and the words count as 0",
+      "set": "inside",
+      "box": [700, 179],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -2382.960893855,
+        "y": 0,
+        "zoom": 0.119333333
+      }
+    },
+    {
+      "name": "all of something wide: its words are in the middle with it",
+      "set": "wide",
+      "box": [1028, 760],
+      "view": {
+        "all": true
+      },
+      "to": {
+        "x": -97.959183673,
+        "y": -1226.93877551,
+        "zoom": 0.245
       }
     },
     {

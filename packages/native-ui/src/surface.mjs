@@ -31,7 +31,7 @@ const BAR = 12
 /** Beside a page with handles. */
 const HANDLE = 44
 
-/** The line heights of the app's text roles (enums.textRole) at the default text size. */
+/** The line heights of the app's text roles (enums.textRole) at the default text size, as surface.words says them. */
 export const LINES = Object.freeze({
   body: 20,
   strong: 20,
@@ -109,7 +109,7 @@ export function regionOf(camera, free) {
 }
 
 /** The camera that shows `rect` as large as all of it fits in the free area, less pad on every side and `top` and `bottom` more. */
-function fit(free, rect, { pad = PAD, top = 0, bottom = 0 } = {}) {
+function fit(free, rect, { pad, top = 0, bottom = 0 }) {
   let [sides, over, below] = [pad, pad + top, pad + bottom]
   if (free.w - 2 * sides < LEAST) sides = 0
   if (free.h - over - below < LEAST) over = below = 0
@@ -117,27 +117,63 @@ function fit(free, rect, { pad = PAD, top = 0, bottom = 0 } = {}) {
   return { room, zoom: Math.min(room.w / rect.w, room.h / rect.h) }
 }
 
-/** The most that the words over a board or at a label take over their place, and under it (surface.view, all). */
-function roomForWords({ boards, labels }, lines) {
+/**
+ * What the words take, in dp, over a y of the world and under one: [y, dp].
+ * Of those that take the same, the one furthest out: the others fit when it does.
+ */
+function wordsOf({ boards, labels }, lines) {
   const at = placed(boards).filter(titled)
   const title = OVER + lines.smallStrong
-  const over = [0]
-  const below = [0]
-  if (at.length) over.push(title)
+  const over = new Map()
+  const below = new Map()
+  const takes = (list, dp, y, further) => list.set(dp, list.has(dp) ? further(list.get(dp), y) : y)
+  for (const b of at) takes(over, title, b.y, Math.min)
   for (const l of placedLabels(labels)) {
-    if (l.place === 'below') below.push(UNDER + lines[l.role ?? 'strong'] + (l.detail ? lines.small : 0))
-    else {
+    if (l.place === 'below') {
+      takes(below, UNDER + (lines[l.role] ?? lines.strong) + (l.detail ? lines.small : 0), l.y, Math.max)
+    } else {
       const onTitles = at.some((b) => Math.abs(b.y - l.y) <= 0.5)
-      over.push((onTitles ? title : 0) + OVER + lines[l.role ?? 'heading'])
+      takes(over, (onTitles ? title : 0) + OVER + (lines[l.role] ?? lines.heading), l.y, Math.min)
     }
   }
-  return { top: Math.max(...over), bottom: Math.max(...below) }
+  return { over: [...over], below: [...below] }
+}
+
+/**
+ * The whole box and its words, as large as all of them fit (surface.view, all): the zoom, and the room that is left
+ * for the box itself at the zoom it goes in at. A word asks for room at an end only for what it takes past the box.
+ */
+function fitAll(whole, world, free, pad, lines) {
+  let { over, below } = wordsOf(world, lines)
+  const bottom = whole.y + whole.h
+  const most = (list) => Math.max(0, ...list.map(([dp]) => dp))
+  const sides = free.w - 2 * pad < LEAST ? 0 : pad
+  let ends = pad
+  if (free.h - 2 * pad - most(over) - most(below) < LEAST) {
+    ends = 0
+    over = below = []
+  }
+  const [w, h] = [free.w - 2 * sides, free.h - 2 * ends]
+  let zoom = w / whole.w
+  for (const [above, y] of [[0, whole.y], ...over]) {
+    for (const [under, to] of [[0, bottom], ...below]) {
+      if (to > y) zoom = Math.min(zoom, (h - above - under) / (to - y))
+    }
+  }
+  const roomAt = (z) => {
+    const top = Math.max(0, ...over.map(([dp, y]) => dp - (y - whole.y) * z))
+    return {
+      ...{ x: free.x + sides, y: free.y + ends + top, w },
+      h: h - top - Math.max(0, ...below.map(([dp, y]) => dp - (bottom - y) * z)),
+    }
+  }
+  return { zoom, roomAt }
 }
 
 /** All's zoom, from which the smallest one follows; 1 with nothing in the world. */
 function zoomOfAll(world, free, lines) {
   const whole = wholeBox(world)
-  return whole ? Math.min(MAX_ZOOM, fit(free, whole, roomForWords(world, lines)).zoom) : 1
+  return whole ? Math.min(MAX_ZOOM, fitAll(whole, world, free, PAD, lines).zoom) : 1
 }
 
 /** Between half of all's zoom and limits.maxCanvasZoom. */
@@ -184,12 +220,13 @@ export function enlarge(camera, n, [px, py], world, free, lines = LINES) {
  */
 export function goTo(view, { world, free, from, selected = [], bar = 0, lines = LINES }) {
   if (view === null || typeof view !== 'object') return null
-  const { all, boards, by, pad } = view
+  const { all, boards, by } = view
+  const pad = view.pad ?? PAD
   if (all === true) {
     const whole = wholeBox(world)
     if (!whole) return null
-    const { room, zoom } = fit(free, whole, { pad, ...roomForWords(world, lines) })
-    return centred(whole, room, zoom, world, free, lines)
+    const { zoom, roomAt } = fitAll(whole, world, free, pad, lines)
+    return centred(whole, roomAt(zoomWithin(zoom, world, free, lines)), zoom, world, free, lines)
   }
   if (Array.isArray(boards)) {
     const there = placed(world.boards).filter((b) => boards.includes(b.id))
@@ -322,7 +359,7 @@ export function placePage([bw, bh], page, { resize = false } = {}) {
   const side = resize ? HANDLE : 0
   const room = { x: side, w: bw - 2 * side, h: bh }
   const w = clamp(page.w, MIN_PAGE[0], MAX_PAGE[0])
-  const given = page.h === undefined ? undefined : clamp(page.h, MIN_PAGE[1], MAX_PAGE[1])
+  const given = isNumber(page.h) ? clamp(page.h, MIN_PAGE[1], MAX_PAGE[1]) : undefined
   const scale = Math.min(1, room.w / w, given === undefined ? 1 : room.h / given)
   const h = given ?? room.h / scale
   return {
