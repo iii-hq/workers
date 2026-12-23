@@ -1,5 +1,5 @@
 {
-  "description": "Deploy the automatic hand-off's newest ready check to its environment, only when the environment is not production (production is the person's, on the page) and `check {run: true}` said ready. Refuses with NOT_AUTOMATIC, PRODUCTION_IS_THE_PERSONS or NOT_READY. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
+  "description": "Deploy your hand-off's newest ready check to its environment, after `check {run: true}` said ready. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh; `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
   "function_id": "iii-cloud::auto::deploy",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

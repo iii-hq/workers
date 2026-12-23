@@ -3802,7 +3802,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         // environment the deploy is the agent's own (the pushes_directly text below). On production
         // it is Ready's: the pull request, and the merge and deploy are the person's.
         HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
-        HandoffKind::LiveFix => crate::live::NEXT_STEP,
+        // Below: how far it goes says where it ends.
+        HandoffKind::LiveFix => "",
         // Replaced below by the question's own words.
         HandoffKind::Ask => "",
     }
@@ -3853,6 +3854,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         format!(
             "Fix the problems that are yours in the worktree, commit, push only your fix branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
         )
+    } else if h.kind == HandoffKind::LiveFix {
+        crate::live::next_step(crate::power::Reach::of(h), !pushes_directly)
     } else if pushes_directly && h.kind != HandoffKind::Import && !asks {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
@@ -3907,7 +3910,16 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     };
     // A question, or a fix the person paused to ask one: what the turn may do, whatever the kind says.
     let next_step = match (h.kind, h.agent.intent) {
-        (_, Intent::Fix) => next_step,
+        // The person said how far it goes: that is the last word, over what its kind says above.
+        (_, Intent::Fix) => match h.live.reach {
+            Some(reach) => format!("{next_step} {}", crate::power::words(reach)),
+            None => next_step,
+        },
+        (_, i) if h.live.reach == Some(crate::power::Reach::Look) => format!(
+            "{} {}",
+            crate::power::words(crate::power::Reach::Look),
+            question_step(i)
+        ),
         (HandoffKind::Ask, i) => question_step(i),
         (_, i) => format!(
             "The person paused the fix to ask something. {} The fix goes on when they say so.",
@@ -3931,6 +3943,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         other_compose_files,
         remote_branch_note,
         handoff_id: h.id.clone(),
+        reach: crate::power::Reach::of(h),
+        acts: h.live.acts.clone(),
+        verify: h.live.verify.clone(),
         team_id: h.team_id.clone(),
         environment_id: h.environment_id.clone(),
         checked_at: check.map(|c| c.checked_at.clone()),

@@ -918,6 +918,8 @@ rules:
   # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
   # page's live streams and alerts; and the internal on-* functions. The agent
   # reads (api, status, check, values, propose) and prepares; the person confirms.
+  # iii-cloud::auto::* act in an environment as far as the person let the hand-off go:
+  # the worker decides that itself, at each write (`power::may` in iii-cloud).
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
   # Opens the pull request from dev into production with the person's gh: the page's.
@@ -933,6 +935,7 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
+  # How far an agent may go in an environment: the person's word, never an agent's.
   - '!iii-cloud::handoff::reach'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'

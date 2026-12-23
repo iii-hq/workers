@@ -20,6 +20,130 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Act": {
+        "description": "What an agent can do to an environment.",
+        "enum": [
+          "deploy",
+          "rollback",
+          "retry",
+          "cancel",
+          "restart",
+          "set"
+        ],
+        "type": "string"
+      },
+      "ActOutcome": {
+        "oneOf": [
+          {
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Being prepared or sent now.",
+            "enum": [
+              "sending"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud has it, and it is on its way.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing was changed.",
+            "enum": [
+              "not_sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It was sent and the answer was lost, or the worker stopped in the middle: it may have happened.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Acted": {
+        "description": "One thing an agent did, kept with its hand-off.",
+        "properties": {
+          "action": {
+            "$ref": "#/definitions/Act"
+          },
+          "at": {
+            "type": "string"
+          },
+          "deployment_id": {
+            "description": "The deployment it made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "description": "What happened, when the outcome alone does not say it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/definitions/ActOutcome"
+          },
+          "production": {
+            "default": false,
+            "description": "The environment was production then.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "A deployment's id, the commit a deploy is of, a group, `engine`, or a variable's name.",
+            "type": "string"
+          },
+          "undo": {
+            "description": "The deployment to go back to: what served when it was done.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "A variable's new value. Never a secret's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "was": {
+            "description": "A variable's value before.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "The agent's own sentence.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "at",
+          "id",
+          "outcome",
+          "target"
+        ],
+        "type": "object"
+      },
       "AutoBrief": {
         "description": "The automatic hand-off's powers, decided by the worker from its environment and mode.",
         "properties": {
@@ -704,6 +828,32 @@
           }
         ]
       },
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "RunFailure": {
         "description": "Why the hand-off's latest local run failed.",
         "properties": {
@@ -886,6 +1036,60 @@
         ],
         "type": "object"
       },
+      "Verify": {
+        "properties": {
+          "deployment_id": {
+            "description": "The deployment that brought it. Absent for a restart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "What came back, or why it is not known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "When what the agent changed went live.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/VerifyState"
+          },
+          "until": {
+            "description": "Until when the sign is read.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "state",
+          "until"
+        ],
+        "type": "object"
+      },
+      "VerifyState": {
+        "oneOf": [
+          {
+            "enum": [
+              "verifying",
+              "held",
+              "came_back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody can say: the sign could not be read, or there is none to read.",
+            "enum": [
+              "not_known"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "Version": {
         "properties": {
           "commit": {
@@ -951,6 +1155,13 @@
     },
     "description": "`iii-cloud::handoff::brief` output: the brief, and the failed run when there is one.",
     "properties": {
+      "acts": {
+        "description": "What you did in the environment, oldest first.",
+        "items": {
+          "$ref": "#/definitions/Acted"
+        },
+        "type": "array"
+      },
       "agent_problems": {
         "description": "The problems that are the agent's to fix.",
         "items": {
@@ -1109,6 +1320,14 @@
         "description": "The environment is not production: it gets an assisted deploy, no pull request. Push only your fix branch; the person's deploy on the page sends the checked commit to the environment's own branch.",
         "type": "boolean"
       },
+      "reach": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          }
+        ],
+        "description": "How far the person lets you go: `look`, `prepare` or `production`. Only they change it."
+      },
       "remote_branch_note": {
         "default": null,
         "description": "One line when an earlier try left the fix branch on origin: the first push replaces it with `--force-with-lease`.",
@@ -1138,6 +1357,17 @@
         "description": "The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.",
         "type": "string"
       },
+      "verify": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Verify"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Whether the problem is gone, once what you changed serves."
+      },
       "worktree": {
         "anyOf": [
           {
@@ -1157,7 +1387,8 @@
       "manifest",
       "next_step",
       "other_compose_files",
-      "person_problems"
+      "person_problems",
+      "reach"
     ],
     "title": "HandoffBriefResponse",
     "type": "object"

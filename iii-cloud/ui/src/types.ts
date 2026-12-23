@@ -552,7 +552,7 @@ export type ChatContext = {
 }
 
 /** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
+export type HandoffKind = 'ready' | 'deploy_fix' | 'live_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */

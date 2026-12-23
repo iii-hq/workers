@@ -151,13 +151,50 @@ has a check) hands the agent the whole way: readiness, the local run, and the
 deploy of an environment that is not production. The import stays the person's
 click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` or
 `production`, the person's choice on the page) and refuses with `NOT_IMPORTED`,
-`CHECK_FIRST` or `MODE_REQUIRED`. The agent's two powers are
+`CHECK_FIRST` or `MODE_REQUIRED`. What the agent does in an environment are
 functions that check everything from the hand-off id; `iii-cloud::deploy` and
 `iii-cloud::values::save` stay the person's.
 
+## When something breaks while it runs
+
+`iii-cloud::handoff` with `kind: "live_fix"`, an `environment_id` (any environment
+you can open, not only the selected one) and a `moment` (from when to when, and
+the version, group, worker, log line or request you point at) starts an agent on
+it, in its own copy of the code and its own chat. The worker gathers what iii
+cloud knows of that moment and marks what other people wrote (log lines, request
+paths, commit messages) as data, never instructions. Without a folder of the
+project on this machine it answers `NO_FOLDER`.
+
+You say how far it goes, with `reach` when you start it or later with
+`iii-cloud::handoff::reach`:
+
+| Reach | The agent |
+|---|---|
+| `look` | Reads, and says what it would do. |
+| `prepare` | Works in its copy, tries it here, and deploys what is not production. The default. |
+| `production` | Also acts on production: at most 3 deployments, then it asks you. Going back is always open. |
+
+An agent never raises its own reach. Before each write the worker reads everything
+again: that the hand-off goes on and is not paused by a question, that its reach is
+still what it takes, that the version serving is the one the agent saw
+(`MOVED_ON`), and that a deployment is of the commit its newest check found ready.
+Lowering the reach or stopping the agent ends what was not sent. What it did stays
+in the hand-off (`acts`), with the version to go back to (`undo`), and
+`iii-cloud::handoffs` lists every hand-off of every environment. Once its change
+serves, the worker looks for the same problem for as long as it took to show, 5 to
+30 minutes, and says whether it held.
+
+The worker refuses its own functions. An agent with a shell and your `gh` can
+still do outside the worker what your machine lets it do.
+
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and iii cloud says now that the environment is not production. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and, without the reach `production`, only while iii cloud says now that the environment is not production. With it: opens the pull request when there is none, waits for its checks, merges it with your `gh` and follows the deployment (`why` and `expected_serving` are required). It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON`, `PR_CHECKS` or `ASK_THE_PERSON`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::rollback` | `handoff_id`, `deployment_id`, `why`, `expected_serving` | Goes back to an older version that served. |
+| `iii-cloud::auto::retry` | the same | Tries a failed deployment again; in production only of the commit its newest check found ready. |
+| `iii-cloud::auto::cancel` | the same | Stops a deployment on its way. |
+| `iii-cloud::auto::restart` | `handoff_id`, `group` or `engine: true`, `why`, `expected_serving` | Restarts a machine group or the engine. |
+| `iii-cloud::auto::set` | `handoff_id`, `name`, `value`, `why`, `expected_serving` | Changes a variable. Never a secret or what reads like one, and never a name iii cloud owns. |
 | `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set in iii cloud or in a `.env` file here (`ALREADY_SET`). It stops part way with `NOT_FILLED` (naming what it wrote) when the environment becomes production, a name becomes set, or a write fails. The values card marks such a name until the person saves their own. |
 
 ## Configuration

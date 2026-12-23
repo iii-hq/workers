@@ -5,6 +5,7 @@ mod support;
 use iii_cloud::handoff::create;
 use iii_cloud::minichat::send;
 use iii_cloud::moment::{Moment, MomentLine, MomentRequest};
+use iii_cloud::power::Reach;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::live::*;
@@ -499,4 +500,59 @@ async fn a_run_of_its_copy_takes_values_from_its_own_projects_folder() {
         iii_cloud::place::folder_of(&s.h.ctx, std::path::Path::new(&ws)),
         Some(s.checkout.clone())
     );
+}
+
+#[tokio::test]
+async fn the_brief_says_how_far_it_goes_and_what_that_means() {
+    let s = setup().await;
+    let made = s.start(fix()).await;
+    let says = |b: &Value| b["next_step"].as_str().unwrap().to_string();
+    let b = s.brief(&made.id).await;
+    assert_eq!(b["reach"], json!("prepare"));
+    let step = says(&b);
+    assert!(step.contains("open the pull request. Merging it and the deploy are the person's"));
+    assert!(!step.contains("auto::rollback") && step.contains("Production is theirs"));
+
+    let set = |reach: Reach| {
+        iii_cloud::power::reach(
+            &s.h.ctx,
+            HandoffReachRequest {
+                handoff_id: made.id.clone(),
+                reach,
+            },
+        )
+    };
+    set(Reach::Production).await.unwrap();
+    let b = s.brief(&made.id).await;
+    assert_eq!(b["reach"], json!("production"));
+    let step = says(&b);
+    assert!(step.contains("iii-cloud::auto::rollback") && step.contains("`expected_serving`"));
+    assert!(!step.contains("are the person's"), "{step}");
+
+    set(Reach::Look).await.unwrap();
+    let b = s.brief(&made.id).await;
+    assert_eq!(b["reach"], json!("look"));
+    let step = says(&b);
+    assert!(step.starts_with("The person lets you read, and nothing else"));
+    assert!(
+        !step.contains("auto::") && !step.contains("paused"),
+        "{step}"
+    );
+}
+
+#[tokio::test]
+async fn where_it_is_not_production_it_deploys_and_opens_no_pull_request() {
+    let s = setup().await;
+    let made = s
+        .start(HandoffRequest {
+            environment_id: Some(STAGING.into()),
+            ..fix()
+        })
+        .await;
+    let step = s.brief(&made.id).await["next_step"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(step.contains("iii-cloud::auto::deploy") && step.contains("No pull request"));
+    assert!(!step.contains("you never deploy"), "{step}");
 }
