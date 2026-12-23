@@ -107,6 +107,9 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     assert_eq!(backend, "off", "the edit was not read");
     let saved = worker.turn_reading_off("c-2").await;
     assert!(saved["error"].is_null(), "{saved}");
+    // Once for each return.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(worker.bus.asked("configuration::ensure").len(), 2);
 }
 
 /// A connection that called and left may have been fp, whose steps may not
