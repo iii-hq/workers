@@ -36,7 +36,7 @@ function Mark(props: { stem: Stem; up: boolean }) {
             <Boxes
               color="grey"
               width={at().w}
-              height={at().body}
+              height={at().body + STEM.under}
               of={[{ x: 0, y: 0, w: at().w, h: at().body, edge: 1.5 }]}
             />
           </Column>

@@ -281,12 +281,12 @@ export const goingWords = (d: Deployment): string => {
 
 // ── The "i" of a worker, bigger ─────────────────────────────────────────────
 
-/** What is solid is letters of the code face at this size: what isn't there yet is a picture as wide and as tall as their ink. */
-export const STEM = { font: 30, w: 18, dot: 15, gap: 4, body: 40, own: 83 } as const
+/** What is solid is letters of the code face at this size: what isn't there yet is a picture as wide and as tall as their ink, with what a line leaves under it. */
+export const STEM = { font: 30, w: 18, dot: 15, gap: 4, body: 40, own: 84, under: 2 } as const
 export function stemOf(own: boolean) {
   const { w, dot, gap } = STEM
   const body = own ? STEM.own : STEM.body
-  return { w, dot, gap, body, h: dot + gap + body }
+  return { w, dot, gap, body, h: dot + gap + body + STEM.under }
 }
 /** The edge of one that isn't there yet. */
 export function stemEdge(own: boolean): Rect[] {
