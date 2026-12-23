@@ -188,9 +188,8 @@ async fn an_event_that_got_lost_is_said_again_once() {
 }
 
 /// The disk says no between the message and the note that it was sent: it goes
-/// again, with the same key. The harness hears a key once, also after it and
-/// this worker began anew (tried with the real one: see the README's
-/// development part).
+/// again, with the same key, and the harness hears a key once: see
+/// `Agents::say`.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_reminder_that_couldnt_be_written_down_keeps_its_key() {
