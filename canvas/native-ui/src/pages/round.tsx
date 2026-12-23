@@ -27,17 +27,17 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
+import { phoneRoom, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
 import type { Size } from '../model/look'
 import { count, pinState, roundTitle } from '../model/words'
 import { Asks, NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
-import { isRoomy, isWide, Notices, ROW, roomyIcon, Shot, Waiting } from '../ui'
+import { isWide, Notices, ROW, Shot, Waiting } from '../ui'
 import { APART, nameIn, notesOf, replyOn, told, useNear } from './rounds'
 
 /** The screens it changed, beside the comparison. */
-const SIDE = () => (isRoomy() ? 340 : 264)
 
 export function RoundPage(props: { params: JsonObject }) {
   const id = typeof props.params.id === 'string' ? props.params.id : ''
@@ -63,7 +63,7 @@ export function RoundPage(props: { params: JsonObject }) {
     const [w, h] = [iii.env.width || 390, iii.env.height || 844]
     if (book()) return { w: w / 2 - 48, h: h - 300 }
     if (!isWide()) return { w: w - 32, h: h - 340 }
-    const all = w - SIDE() - 65
+    const all = w - sideWidth() - 65
     return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
   })
   const near = useNear(one, notes, room, () => 0.4)
@@ -96,7 +96,22 @@ export function RoundPage(props: { params: JsonObject }) {
     })
     toast(back ? `${nameOf(b)} is as it was. Nothing was lost` : `${nameOf(b)} is the new one again`)
   }
-  const turnWord = (b: Changed) => (undone().has(b.board) ? 'Redo' : b.after ? 'Undo' : 'Bring it back')
+  /** The two buttons share a line of `room`: what is left when `beside` says all it can. */
+  const turnWord = (b: Changed, room: number, icon: boolean, beside: string) => {
+    if (!undone().has(b.board) && !b.after) return 'Bring it back'
+    const words = undone().has(b.board) ? ['Use the new', 'Redo'] : ['Undo this', 'Undo']
+    return say(room - 10 - takes(beside), words, { icon })
+  }
+  /** What is left for the one beside it. */
+  const besideTurn = (b: Changed, room: number, icon: boolean, all: string[]) =>
+    say(canTurn(b) ? room - 10 - takes(turnWord(b, room, icon, all[0]), { icon }) : room, all)
+  const NOTE = ['Note on it', 'Note']
+  const nextWords = () => (after() ? [`Next, ${nameOf(after() as Changed)}`, 'Next'] : ['Done'])
+  /** The page of a book that says what is now. */
+  const bookRoom = () => {
+    const { at, size } = iii.env.hinge ?? { at: 0, size: 0 }
+    return (iii.env.width || 779) - at - size - 44
+  }
   const canTurn = (b: Changed) => b.before !== null && view.value()?.dropped !== true && b.what !== 'moved'
   const canNow = () => !drawing()?.drawing
   const noteOn = (b: Changed) => open(id, { board: b.board, note: true })
@@ -133,7 +148,7 @@ export function RoundPage(props: { params: JsonObject }) {
   }
   /** Side by side, the two stand near each other: as wide as they are at the height there is. */
   const across = (): number => {
-    const all = (iii.env.width || 1200) - SIDE() - 65
+    const all = (iii.env.width || 1200) - sideWidth() - 65
     if (mode() !== 'side') return all
     return Math.min(all, Math.round(2 * room().h * (near.shape() ?? 1)) + APART.gap)
   }
@@ -206,13 +221,13 @@ export function RoundPage(props: { params: JsonObject }) {
                           <Button
                             testTag="turn"
                             icon="rotate-ccw"
-                            weight={1}
+                            weight={b().after ? 0 : 1}
                             visible={canTurn(b())}
                             enabled={canNow()}
                             loading={busy()}
                             onPress={() => void turn(b())}
                           >
-                            {turnWord(b())}
+                            {turnWord(b(), phoneRoom(), true, NOTE[0])}
                           </Button>
                           <Button
                             testTag="note"
@@ -222,7 +237,7 @@ export function RoundPage(props: { params: JsonObject }) {
                             a11yLabel={`Note on ${nameOf(b())}`}
                             onPress={() => noteOn(b())}
                           >
-                            Note
+                            {besideTurn(b(), phoneRoom(), true, NOTE)}
                           </Button>
                         </Row>
                       </Column>
@@ -234,7 +249,7 @@ export function RoundPage(props: { params: JsonObject }) {
                       {compare(b(), { width: across() })}
                     </Row>
                     <Divider vertical />
-                    <Column width={SIDE()}>
+                    <Column width={sideWidth()}>
                       <Scroll testTag="boards" weight={1}>
                         <For each={boards()}>
                           {(each) => (
@@ -261,13 +276,14 @@ export function RoundPage(props: { params: JsonObject }) {
                         <Button
                           testTag="turn"
                           icon={roomyIcon('rotate-ccw')}
-                          weight={1}
+                          weight={b().after ? 0 : 1}
                           visible={canTurn(b())}
-                          enabled={canNow()}
-                          loading={busy()}
+                          enabled={canNow() && !busy()}
+                          // Where an icon has no room, nothing turns in its place either.
+                          loading={busy() && !!roomyIcon('rotate-ccw')}
                           onPress={() => void turn(b())}
                         >
-                          {turnWord(b())}
+                          {turnWord(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE[0])}
                         </Button>
                         <Button
                           testTag="note"
@@ -277,7 +293,7 @@ export function RoundPage(props: { params: JsonObject }) {
                           a11yLabel={`Note on ${nameOf(b())}`}
                           onPress={() => noteOn(b())}
                         >
-                          Note
+                          {besideTurn(b(), sideRoom(), !!roomyIcon('rotate-ccw'), NOTE)}
                         </Button>
                       </Row>
                     </Column>
@@ -323,13 +339,12 @@ export function RoundPage(props: { params: JsonObject }) {
                 <Button
                   testTag="turn"
                   icon="rotate-ccw"
-                  weight={1}
                   visible={canTurn(b())}
                   enabled={canNow()}
                   loading={busy()}
                   onPress={() => void turn(b())}
                 >
-                  {turnWord(b())}
+                  {turnWord(b(), bookRoom(), true, nextWords()[0])}
                 </Button>
                 <Button
                   testTag="next"
@@ -338,7 +353,7 @@ export function RoundPage(props: { params: JsonObject }) {
                   a11yLabel={after() ? `Next, ${nameOf(after() as Changed)}` : undefined}
                   onPress={() => (after() ? setPicked(after()?.board ?? null) : page.pop())}
                 >
-                  {after() ? 'Next' : 'Done'}
+                  {besideTurn(b(), bookRoom(), true, nextWords())}
                 </Button>
               </Row>
             </Column>

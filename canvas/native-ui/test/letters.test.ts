@@ -1,7 +1,10 @@
-/** With letters twice as large as usual no button is cut: every page, at every width, and what comes up when one uses it. */
+/**
+ * With letters twice as large as usual no button is cut and no word broken: every page, at every width, and what comes
+ * up when one uses it.
+ */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, calm, DESKTOP, FOLD, PHONE } from './fake'
+import { app, called, calm, DESKTOP, FOLD, Held, PHONE } from './fake'
 import { cut, type Node } from './letters'
 import { acme, checkout, only, type Stage, type World, world } from './world'
 
@@ -21,11 +24,16 @@ const ALL: [string, object & { width: number; windowClass: 'compact' | 'wide' }]
   ['a fold as a book', { ...FOLD, posture: 'book', hinge: { at: 353.5, size: 0 } } as never],
   ['a fold on the table', { ...FOLD, posture: 'tabletop', hinge: HINGE } as never],
   ['a narrow phone half open', { ...NARROW, posture: 'tabletop', hinge: { at: 420, size: 0 } } as never],
+  ['a tablet', { windowClass: 'wide', width: 1280, height: 800, platform: 'android' } as never],
+  ['a tablet that is just wide enough', { windowClass: 'wide', width: 1000, height: 700, platform: 'ipados' } as never],
   ['a computer', DESKTOP],
-  ['the narrowest wide one', { ...DESKTOP, width: 1000 }],
+  ['a small window of it', { ...DESKTOP, width: 1000 }],
+  ['a smaller one', { ...DESKTOP, width: 720, platform: 'web' } as never],
 ]
-const noneIsCut = (where: string, width: number, inst?: number, height?: number) =>
-  expect([where, ...cut(host.tree(inst) as Node, width, height)]).toEqual([where])
+const noneIsCut = (where: string, env: object & { width: number }, inst?: number, height?: number) => {
+  const times = ['macos', 'web'].includes((env as { platform?: string }).platform ?? '') ? 1 : 2
+  expect([where, ...cut(host.tree(inst) as Node, env.width, height, times)]).toEqual([where])
+}
 const drafts = (w: World, n: number) => {
   const c = w.canvases.find((one) => one.id === 'checkout') as World['canvases'][0]
   const [first] = checkout('draft').drafts
@@ -59,7 +67,7 @@ describe('no button is cut with the largest letters', () => {
         host = await app(world({ canvases: acme(stage) }), { env })
         await host.mount(page, params as never)
         await host.tick(300)
-        noneIsCut(`${page} ${JSON.stringify(params)}`, env.width)
+        noneIsCut(`${page} ${JSON.stringify(params)}`, env)
         calm(host)
         host.dispose()
       }
@@ -71,6 +79,7 @@ describe('no button is cut with the largest letters', () => {
   const tap = (tag: string): Step => [tag, async () => has(tag) && host.press(tag)]
   const point: Step = ['point', async () => host.press('surface', 'pay', 0.4, 0.4)]
   const type: Step = ['type', async () => has('words') && host.type('words', 'Smaller')]
+  const typing = async () => has('words') && host.emit('words', 'focus', [true])
   const USES: [string, Stage, number, string, object, Step[]][] = [
     ['writing a note', 'draft', 2, 'canvas', {}, [tap('note'), tap('add-note'), point, type, tap('add')]],
     ['changing one', 'draft', 2, 'canvas', {}, [['open', async () => host.open('surface', 'd0')], type]],
@@ -96,14 +105,7 @@ describe('no button is cut with the largest letters', () => {
     ['the page of a round', 'done', 0, 'round', { round: 4 }, [tap('near'), tap('turn'), tap('next')]],
     ['giving it to somebody', 'draft', 2, 'agent', {}, [tap('hand')]],
     ['giving it with nothing to send', 'calm', 0, 'agent', {}, [tap('hand')]],
-    [
-      'a page that plays',
-      'draft',
-      12,
-      'play',
-      { board: 'pay' },
-      [['type', async () => has('words') && host.emit('words', 'focus', [true])], type],
-    ],
+    ['a page that plays', 'draft', 12, 'play', { board: 'pay' }, [['typing', typing], type]],
     ['a page that plays in its place', 'calm', 0, 'canvas', {}, [point, tap('play'), tap('bar-play')]],
   ]
   for (const [where, env] of ALL)
@@ -111,13 +113,39 @@ describe('no button is cut with the largest letters', () => {
       host = await app(drafts(only(checkout(stage)), n), { env })
       await host.mount(page, { id: 'checkout', ...params } as never)
       await host.tick(300)
-      noneIsCut('at first', env.width)
+      noneIsCut('at first', env)
       for (const [name, step] of steps) {
         await step()
         await host.tick(400)
-        noneIsCut(`after ${name}`, env.width)
+        noneIsCut(`after ${name}`, env)
       }
     })
+
+  it.each(ALL)('on %s, while a button waits for its answer', async (_, env) => {
+    const SEND = 'canvas::notes::send'
+    const WAITS: [page: string, fn: string, stage: Stage, n: number, params: object, steps: Step[]][] = [
+      ...[2, 12, 120].map((n) => ['canvas', SEND, 'draft', n, {}, [tap('add-note'), tap('send')]] as never),
+      ['canvas', SEND, 'sent', 12, {}, [tap('send')]],
+      ['canvas', 'canvas::notes::add', 'draft', 2, {}, [tap('note'), tap('add-note'), point, type, tap('add')]],
+      ['play', SEND, 'draft', 12, { board: 'pay' }, [tap('send')]],
+      ['play', SEND, 'draft', 120, { board: 'pay' }, [['typing', typing], tap('send')]],
+      ['agent', 'canvas::hand', 'draft', 2, {}, [tap('hand')]],
+      ['round', 'canvas::rounds::bring-back', 'done', 0, { round: 4 }, [tap('turn')]],
+    ]
+    for (const [page, fn, stage, n, params, steps] of WAITS) {
+      host = await app(drafts(only(checkout(stage)), n), { env, hold: new Held([fn]) })
+      await host.mount(page, { id: 'checkout', ...params } as never)
+      await host.tick(300)
+      for (const [, step] of steps) await step()
+      await host.tick(400)
+      // A page that only plays has nothing to send.
+      if (page !== 'play') expect([page, called(host, fn).length]).toEqual([page, 1])
+      noneIsCut(`${page} ${fn} ${n}`, env)
+      calm(host)
+      host.dispose()
+    }
+    host = await app(world())
+  })
 
   it.each(ALL)('on %s, with more than one round since one looked', async (_, env) => {
     const w = only({ ...checkout('done'), seen: 1 })
@@ -125,7 +153,7 @@ describe('no button is cut with the largest letters', () => {
     await host.mount('canvas', { id: 'checkout' } as never)
     await host.tick(300)
     expect(has('earlier')).toBe(env.windowClass === 'wide')
-    noneIsCut('done', env.width)
+    noneIsCut('done', env)
   })
 
   it.each(ALL)('on %s, when nobody answers the notes', async (_, env) => {
@@ -138,7 +166,7 @@ describe('no button is cut with the largest letters', () => {
         await host.mount('canvas', { id: 'checkout' } as never)
         await host.tick(300)
         expect(has('stuck')).toBe(true)
-        noneIsCut('stuck', env.width)
+        noneIsCut('stuck', env)
         host.dispose()
       }
     }
@@ -168,11 +196,17 @@ describe('no button is cut with the largest letters', () => {
     ])
       for (const [id, sizes] of of)
         for (const size of sizes) {
-          host = await app(w())
+          host = await app(w(), { hold: new Held(['canvas::notes::send']) })
           const [width, h] = CELLS[size]
           const inst = await host.mountWidget(id, {} as never, { size, w: width, h })
           await host.tick(300)
-          noneIsCut(`${id} ${size}`, width, inst, h)
+          noneIsCut(`${id} ${size}`, { width }, inst, h)
+          if (has('current-send')) {
+            // The small widget has none.
+            await host.press('current-send')
+            await host.tick(300)
+            noneIsCut(`${id} ${size}, sending`, { width }, inst, h)
+          }
           host.dispose()
         }
     host = await app(world())

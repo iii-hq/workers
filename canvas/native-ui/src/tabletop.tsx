@@ -18,6 +18,7 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import type { OpenCanvas } from './drawing'
+import { phoneRoom, say, takes } from './fit'
 import type { BoardView } from './model/api'
 import { playable } from './model/play'
 import { count, roundWithTitle, sendWords } from './model/words'
@@ -27,6 +28,8 @@ import { Each } from './ui'
 
 /** With less than this the screens are a row over the notes. */
 const TWO_SIDES = 600
+/** The other screens, beside the notes: two in a line, with room for a word like "computer" in large letters. */
+const SCREENS = 312
 
 interface Given {
   id: string
@@ -54,7 +57,7 @@ export function Tabletop(props: Given) {
   }
   const type = (words: string) => {
     const now = book.writing()
-    if (!words.trim() && !now?.note) return book.cancel()
+    if (!words.trim() && !now?.note) return book.close()
     if (!now || (!book.words().trim() && !now.note && !now.replyTo)) book.write(whole())
     book.setWords(words)
   }
@@ -72,7 +75,11 @@ export function Tabletop(props: Given) {
     if (open && !book.drafts().length) return roundWithTitle(drawing()?.head.agent ?? null, open)
     return book.drafts().length ? 'Notes for the next round' : 'Say what should change'
   }
-  /** One under the other, or side by side: then in few letters, and without icons beside the keyboard of a fold. */
+  const sendRoom = (alone: boolean) => {
+    const all = beside() ? SCREENS - 40 : phoneRoom()
+    return alone ? all : all - 10 - takes('Stop', { icon: !beside() })
+  }
+  /** One under the other, or side by side: then without icons beside the keyboard of a fold. */
   const Actions = (given: { wide: boolean }) => (
     <>
       <Button
@@ -92,11 +99,14 @@ export function Tabletop(props: Given) {
         alignSelf={given.wide ? 'stretch' : undefined}
         a11yLabel={`Send ${count(book.drafts().length, 'note')}`}
         visible={book.drafts().length > 0}
-        enabled={iii.env.online}
-        loading={book.busy() && !book.writing()}
+        enabled={iii.env.online && !book.sending()}
+        // Beside the keyboard an icon has no room, nor what turns in its place.
+        loading={book.sending() && (given.wide || !beside())}
         onPress={() => void book.sendAll()}
       >
-        {given.wide ? sendWords(book.drafts().length) : `Send ${book.drafts().length}`}
+        {say(sendRoom(given.wide), sendWords(book.drafts().length), {
+          icon: given.wide || !beside(),
+        })}
       </Button>
     </>
   )
@@ -151,7 +161,7 @@ export function Tabletop(props: Given) {
           <Button
             testTag="add"
             enabled={!!book.words().trim() && iii.env.online}
-            loading={book.busy() && !!book.writing()}
+            loading={book.saving()}
             onPress={() => void book.save()}
           >
             {book.writing()?.note ? 'Save' : 'Add'}
@@ -165,7 +175,7 @@ export function Tabletop(props: Given) {
       </Column>
       <Show when={beside()}>
         <Divider vertical />
-        <Column width={292} gap={10} padding={typing() ? [8, 20] : [16, 20, 20, 20]}>
+        <Column width={SCREENS} gap={10} padding={typing() ? [8, 20] : [16, 20, 20, 20]}>
           <Text role="micro" tone="muted" visible={!typing()}>
             Screens
           </Text>
@@ -203,7 +213,7 @@ const Screen = (props: { board: BoardView; on: boolean; grows?: boolean; onPlay:
   <Card
     testTag={`play-${props.board.id}`}
     weight={props.grows ? 1 : 0}
-    padding={[12, 6]}
+    padding={[12, 0]}
     selected={props.on}
     onPress={() => props.onPlay(props.board.id)}
   >

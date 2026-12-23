@@ -2,6 +2,7 @@
 
 import {
   type Accessor,
+  Box,
   Button,
   Column,
   createMemo,
@@ -19,12 +20,12 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
+import { phoneRoom, roomyIcon, say, sideRoom, takes } from './fit'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
 import { Drafts, NoteLine, NoteLines, UnderWay, Waits, WriteNote } from './notes'
 import { clock, now, toast } from './store'
-import { roomyIcon } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
@@ -47,17 +48,20 @@ const HOLD = 'Hold to see it before'
 
 /**
  * Pressed, the surface shows the screens as they were; let go, as they are. Nothing was there before the first drawing:
- * that one is seen again. Its words are short, as large letters need; a tap and a screen reader say that it is held.
+ * that one is seen again. Where its words don't fit they are fewer, and say all the same that it is held.
  */
 function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
   const { desk } = props
   /** While it is held, which round one sees. */
   const word = () => {
-    if (props.beside) return 'Before'
-    if (!desk.held()) return 'See it before'
+    // Other words would make it another width, and the button beside it would jump.
+    if (props.beside) return HOLD
+    if (!desk.held()) return say(sideRoom(), [HOLD, 'Hold: before'])
     const before = desk.roundOf(props.round.round - 1)
-    return before ? `Round ${before.round}` : 'As it was'
+    if (!before) return say(sideRoom(), ['As it was before', 'As it was'])
+    return say(sideRoom(), [`As after ${before.title}`, `As after round ${before.round}`, `Round ${before.round}`])
   }
+  const watch = () => (props.beside ? undefined : roomyIcon('rotate-ccw'))
   const side = () => (props.beside ? undefined : 'stretch')
   return (
     <Show
@@ -65,13 +69,13 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
       fallback={
         <Button
           testTag="watch-here"
-          icon={props.beside ? undefined : roomyIcon('rotate-ccw')}
+          icon={watch()}
           a11yLabel="Watch it again"
           alignSelf={side()}
           enabled={!desk.watching()}
           onPress={desk.watch}
         >
-          {props.beside ? 'Again' : 'Watch again'}
+          {props.beside ? 'Watch it again' : say(sideRoom(), ['Watch it again', 'Watch again'], { icon: !!watch() })}
         </Button>
       }
     >
@@ -134,7 +138,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
                     }
                     line={[wayLine(open()), 'You can close this: the work goes on.'].filter(Boolean).join(' ')}
                   />
-                  <UnderWay desk={desk} open={open()} />
+                  <UnderWay desk={desk} open={open()} room={sideRoom()} />
                   <NextNotes desk={desk} />
                 </>
               )}
@@ -154,10 +158,11 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
                 }
               />
               <Drafts of={desk} />
-              <AddNote desk={desk} />
             </Match>
           </Choose>
           <Show when={desk.stage() !== 'past'}>
+            {/* One for all the stages: what is typed goes on when the notes are sent, or a round is done. */}
+            <AddNote desk={desk} />
             <Waits of={desk} boards={desk.boards()} />
           </Show>
         </Column>
@@ -166,7 +171,10 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
       <Column padding={[6, 0, PAD, 0]} gap={6}>
         {props.agent}
         <Column padding={[0, PAD]}>
-          <Show when={desk.stage() === 'done' && !desk.drafts().length} fallback={<SendButton desk={desk} wide />}>
+          <Show
+            when={desk.stage() === 'done' && !desk.drafts().length}
+            fallback={<SendButton desk={desk} room={sideRoom()} stretch />}
+          >
             <Button testTag="good" kind="primary" alignSelf="stretch" onPress={desk.looksGood}>
               Looks good
             </Button>
@@ -180,8 +188,9 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
 /** Where a new note begins: nothing, where to point, or the words. */
 function AddNote(props: { desk: Desk }) {
   const { desk } = props
+  const above = () => (desk.stage() === 'draft' || desk.drafts().length ? 8 : 16)
   return (
-    <Column padding={[8, 0, 0, 0]}>
+    <Column padding={[above(), 0, 0, 0]}>
       <Show when={!desk.writing()} fallback={<WriteNote desk={desk} />}>
         <Show
           when={desk.aiming()}
@@ -217,7 +226,7 @@ function Aim(props: { desk: Desk }) {
           a11yLabel="About all of it"
           onPress={() => desk.write({ board: null, x: null, y: null })}
         >
-          All of it
+          {say(sideRoom() - 8 - takes('Stop', { small: true }), ['About all of it', 'All of it'], { small: true })}
         </Button>
         <Button testTag="stop" small onPress={desk.stopNoting}>
           Stop
@@ -231,35 +240,34 @@ function Aim(props: { desk: Desk }) {
 function NextNotes(props: { desk: Desk }) {
   const { desk } = props
   return (
-    <Column padding={[14, 0, 0, 0]}>
-      <Show when={desk.drafts().length}>
+    <Show when={desk.drafts().length}>
+      <Column padding={[14, 0, 0, 0]}>
         <Text role="strong" padding={[0, 0, 4, 0]}>
           For the round after this one
         </Text>
         <Drafts of={desk} />
-      </Show>
-      <AddNote desk={desk} />
-    </Column>
+      </Column>
+    </Show>
   )
 }
 
-/** `wide` has a line of its own; beside another button it says only how many. */
-function SendButton(props: { desk: Desk; wide?: boolean }) {
+function SendButton(props: { desk: Desk; room: number; stretch?: boolean }) {
   const { desk } = props
   const n = () => desk.drafts().length
+  const icon = () => (props.stretch ? roomyIcon('arrow-up') : 'arrow-up')
   return (
     <Button
       testTag="send"
       kind="primary"
-      icon={props.wide ? roomyIcon('arrow-up') : 'arrow-up'}
-      alignSelf={props.wide ? 'stretch' : undefined}
+      icon={icon()}
+      alignSelf={props.stretch ? 'stretch' : undefined}
       a11yLabel={`Send ${count(n(), 'note')}`}
       visible={n() > 0 && desk.stage() !== 'past'}
       enabled={iii.env.online}
-      loading={desk.busy() && !desk.writing()}
+      loading={desk.sending()}
       onPress={() => void desk.sendAll()}
     >
-      {props.wide ? sendWords(n()) : `Send ${n()}`}
+      {say(props.room, sendWords(n()), { icon: !!icon() || desk.sending() })}
     </Button>
   )
 }
@@ -311,7 +319,7 @@ function DonePanel(props: { desk: Desk }) {
               a11yLabel={`See the ${count(earlier(), 'round')} before it`}
               onPress={desk.openRounds}
             >
-              Earlier rounds
+              {say(sideRoom(), [`See the ${count(earlier(), 'round')} before it`, 'Earlier rounds'])}
             </Button>
           </Column>
           <NextNotes desk={desk} />
@@ -361,7 +369,7 @@ function PastPanel(props: { desk: Desk }) {
           a11yLabel="What it changed"
           onPress={() => desk.openRound(n())}
         >
-          Its changes
+          {say(sideRoom(), ['What it changed', 'Its changes'], { icon: !!roomyIcon('columns-2') })}
         </Button>
       </Column>
       <Show when={desk.underWay()}>
@@ -378,6 +386,20 @@ function PastPanel(props: { desk: Desk }) {
 /** Notes shown before they scroll. */
 const MOST_LINES = 3
 const LINES = 208
+
+/** Android has no gap in a Row whose children are at both ends: the first of them brings it. */
+const APART = 10
+
+/**
+ * Two buttons side by side, and one under the other when the letters are large. Neither has a weight: in a Row that
+ * wraps, each phone makes something else of it.
+ */
+const Pair = (props: { first: JSX.Element; children: JSX.Element }) => (
+  <Row gap={10} wrap justify="spaceBetween">
+    <Box padding={[0, APART, 0, 0]}>{props.first}</Box>
+    {props.children}
+  </Row>
+)
 
 export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
   const { desk } = props
@@ -427,14 +449,26 @@ export function PhonePanel(props: { desk: Desk; onCopy: () => void }) {
                   </Text>
                 </Row>
                 <Scroll height={open().notes.length > MOST_LINES ? LINES : undefined}>
-                  <UnderWay desk={desk} open={open()} />
+                  <UnderWay desk={desk} open={open()} room={phoneRoom()} />
                 </Scroll>
-                <Row gap={10}>
-                  <Button testTag="add-note" icon="plus" weight={1} a11yLabel="Add a note" onPress={desk.startNote}>
-                    {desk.drafts().length ? 'Note' : 'Add a note'}
-                  </Button>
-                  <SendButton desk={desk} />
-                </Row>
+                <Show
+                  when={desk.drafts().length}
+                  fallback={
+                    <Button testTag="add-note" icon="plus" alignSelf="stretch" onPress={desk.startNote}>
+                      Add a note
+                    </Button>
+                  }
+                >
+                  <Pair
+                    first={
+                      <Button testTag="add-note" icon="plus" onPress={desk.startNote}>
+                        Add a note
+                      </Button>
+                    }
+                  >
+                    <SendButton desk={desk} room={phoneRoom()} />
+                  </Pair>
+                </Show>
               </>
             )}
           </Match>
@@ -504,7 +538,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
             kind="primary"
             icon="arrow-up"
             enabled={iii.env.online}
-            loading={desk.busy()}
+            loading={desk.sending()}
             onPress={() => void desk.sendAll()}
           >
             Send
@@ -557,12 +591,24 @@ function PhoneAim(props: { desk: Desk }) {
           <Drafts of={desk} />
         </Scroll>
       </Show>
-      <Row gap={10}>
-        <Button testTag="stop" weight={1} onPress={desk.stopNoting}>
-          Stop
-        </Button>
-        <SendButton desk={desk} />
-      </Row>
+      <Show
+        when={n()}
+        fallback={
+          <Button testTag="stop" alignSelf="stretch" onPress={desk.stopNoting}>
+            Stop noting
+          </Button>
+        }
+      >
+        <Pair
+          first={
+            <Button testTag="stop" onPress={desk.stopNoting}>
+              Stop noting
+            </Button>
+          }
+        >
+          <SendButton desk={desk} room={phoneRoom()} />
+        </Pair>
+      </Show>
     </Column>
   )
 }
@@ -577,8 +623,8 @@ function PhoneDone(props: { desk: Desk }) {
     <Show when={round()} fallback={<Spinner alignSelf="center" />}>
       {(r: Accessor<Round>) => (
         <>
-          <Row gap={10} align="end">
-            <Text testTag="panel-title" role="title" weight={1} maxLines={1}>
+          <Row gap={10} align="end" justify="spaceBetween" wrap>
+            <Text testTag="panel-title" role="title" maxLines={2} padding={[0, APART, 0, 0]}>
               {roundTitle(r())}
             </Text>
             <Text role="small" tone="muted" onPress={desk.openRounds} testTag="which-round">
@@ -603,27 +649,25 @@ function PhoneDone(props: { desk: Desk }) {
           >
             {(note: Accessor<Note>) => <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />}
           </Show>
-          <Row gap={10}>
-            <HoldButton desk={desk} round={r()} beside />
+          <Pair first={<HoldButton desk={desk} round={r()} beside />}>
             <Show
               when={isLast()}
               fallback={
                 <Button
                   testTag="next"
                   kind="primary"
-                  weight={1}
                   a11yLabel={`Next, note ${desk.at() + 2} of ${many()}`}
                   onPress={() => desk.showNote(desk.at() + 1)}
                 >
-                  Next
+                  {`Next, ${desk.at() + 2} of ${many()}`}
                 </Button>
               }
             >
-              <Button testTag="good" kind="primary" weight={1} onPress={desk.looksGood}>
+              <Button testTag="good" kind="primary" onPress={desk.looksGood}>
                 Looks good
               </Button>
             </Show>
-          </Row>
+          </Pair>
         </>
       )}
     </Show>

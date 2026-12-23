@@ -4,20 +4,23 @@ import { type HostFile, iii, type JsonObject, type NodeRef } from '@iii-dev/nati
 import { type Choice, type Handed, readHanded } from './model/agents'
 import {
   type Agent,
+  type Canvas,
   type Drawing,
   type Exported,
   type Head,
   type Listing,
   type Note,
+  type OpenRound,
   type Round,
   readDrawing,
   readExport,
   readNote,
   readRound,
+  readRoundView,
   readSent,
   type Sent,
 } from './model/api'
-import { count, isLost, screens, why } from './model/words'
+import { count, isGone, isLost, screens, tooMany, why } from './model/words'
 import { aloud, FN, listing, onTop, read, toast } from './store'
 
 interface Patience {
@@ -81,13 +84,13 @@ async function orFound<T>(
   what: string,
   id: string,
   failed: unknown,
-  find: (now: Drawing) => T | null | undefined,
+  find: (now: Drawing) => T | null | undefined | Promise<T | null | undefined>,
   /** Of a write with a key: what to do once it is found. Without one, asking again could do it twice. */
   found?: () => void,
 ): Promise<T | null> {
   if (!isLost(failed)) return cant(what, failed)
   const now = await read(FN.get, { canvas_id: id }).then(readDrawing, () => null)
-  const made = now && find(now)
+  const made = now && (await find(now))
   if (made) {
     found?.()
     return made
@@ -134,7 +137,7 @@ export const askRepair = (broken: Listing['unreadable']): Promise<void> => {
         [
           `${one ? 'This canvas' : 'These canvases'} can’t be read. Repair ${one ? 'it' : 'them'}, and lose nothing of what is there:`,
           ...each,
-          ...(rest > 0 ? [`- and ${rest} more: canvas::list names them all`] : []),
+          ...(rest > 0 ? [`- and ${rest} more: the list of this engine’s canvases has them all`] : []),
         ].join('\n'),
       ),
     'Open the Chat yourself, and ask an agent there to repair it',
@@ -162,10 +165,10 @@ async function move(head: Head): Promise<void> {
   await act('move it', FN.update, { canvas_id: head.id, project: project.trim() })
 }
 
-async function retag(head: Head): Promise<void> {
+async function retag(head: Head, initial = head.tags.join(', ')): Promise<void> {
   const said = await iii.ui.prompt({
     title: 'Tags, with a comma between them',
-    initial: head.tags.join(', '),
+    initial,
     placeholder: 'checkout, web',
     confirm: 'Save',
   })
@@ -174,6 +177,10 @@ async function retag(head: Head): Promise<void> {
     .split(',')
     .map((tag) => tag.trim())
     .filter(Boolean)
+  if (new Set(tags).size > 20 || tags.some((tag) => tag.length > 40)) {
+    toast('A canvas has 20 tags at the most, with 40 letters each. Make them fewer, or shorter', 'error')
+    return retag(head, said)
+  }
   if (tags.join() !== head.tags.join()) await act('save the tags', FN.update, { canvas_id: head.id, tags })
 }
 
@@ -333,6 +340,8 @@ const at = (spot: Spot): JsonObject =>
     ? {}
     : { board: spot.board, ...(spot.x === null || spot.y === null ? {} : { x: spot.x, y: spot.y }) }
 
+const MOST_NOTES = 500
+
 /** `known`: the notes that were there before, so that this one is told from them. */
 export async function addNote(
   id: string,
@@ -342,8 +351,9 @@ export async function addNote(
   known: readonly Note[] = [],
 ): Promise<Note | null> {
   const payload = { canvas_id: id, words, ...at(spot), ...(replyTo ? { reply_to: replyTo } : {}) }
-  const { answer, failed, found } = await once(FN.noteAdd, payload, '')
+  const { answer, failed: why, found } = await once(FN.noteAdd, payload, '')
   if (!answer) {
+    const failed = known.length < MOST_NOTES ? why : tooMany(why, 'too_many_drafts')
     const isNew = (n: Note) => n.words === words && !known.some((old) => old.id === n.id)
     return orFound('keep the note', id, failed, (now) => now.drafts.find(isNew), found)
   }
@@ -351,26 +361,49 @@ export async function addNote(
   return note && typeof note === 'object' && !Array.isArray(note) ? readNote(note) : null
 }
 
-/** True when it was changed. */
-export async function editNote(id: string, note: string, words: string): Promise<boolean> {
+/** `gone`: it was sent or taken off meanwhile, and nothing was changed. */
+export async function editNote(id: string, note: string, words: string): Promise<'changed' | 'gone' | null> {
   const { answer, failed } = await attempt(FN.noteEdit, { canvas_id: id, note, words })
+  if (answer) return 'changed'
+  if (isGone(failed)) return 'gone'
+  return orFound('change the note', id, failed, ({ drafts }) => {
+    const now = drafts.find((n) => n.id === note)
+    return !now ? 'gone' : now.words === words ? 'changed' : null
+  })
+}
+
+/** True when it is off. */
+export async function takeOff(id: string, note: Note): Promise<boolean> {
+  const what = 'take the note off'
+  const { answer, failed } = await attempt(FN.noteRemove, { canvas_id: id, note: note.id })
   if (answer) return true
-  const found = (now: Drawing) => now.drafts.find((n) => n.id === note && n.words === words)
-  return !!(await orFound('change the note', id, failed, found))
+  if (isGone(failed)) {
+    toast(`Couldn’t ${what}. It was sent or taken off already`, 'error')
+    return false
+  }
+  const isOff = (now: Drawing) => ![now, now.waiting, now.drawing].some((some) => notesOf(some).some(is(note)))
+  return !!(await orFound(what, id, failed, isOff))
 }
+/** True when the person wants it back. */
+export const putBack = (): Promise<boolean> => iii.ui.toast('Took the note off', { action: 'Undo' })
 
-/** Takes a note off, with a way back for as long as the toast stays. */
-export async function removeNote(id: string, note: Note): Promise<void> {
-  if (!(await act('take the note off', FN.noteRemove, { canvas_id: id, note: note.id }))) return
-  if (!(await iii.ui.toast('Took the note off', { action: 'Undo' }))) return
-  await addNote(id, note, note.words, note.replyTo ?? undefined)
-}
+const is = (note: Note) => (other: Note) => other.id === note.id
+const notesOf = (some: Drawing | OpenRound | null): readonly Note[] =>
+  !some ? [] : 'drafts' in some ? some.drafts : some.notes
 
-/** All the notes go together, as one round. `batch` tells these notes from the ones of another time. */
-export async function send(id: string, agent: string, batch: string): Promise<Sent | null> {
+/** What goes out: these notes, or all of a canvas that isn't open, whose notes nobody read here. */
+export type Batch = { notes: readonly Note[] } | { of: Canvas }
+
+/** All the notes go together, as one round. */
+export async function send(id: string, agent: string, batch: Batch): Promise<Sent | null> {
   const slow = 'Sending your notes. The engine is slow to answer.'
-  const { answer, failed, found } = await once(FN.send, { canvas_id: id }, batch, { slow })
-  const sent = answer ? readSent(answer) : await orFound('send the notes', id, failed, wereSent, found)
+  // Tells these notes from the ones of another time.
+  const key = 'notes' in batch ? batch.notes.map((n) => n.id).join(' ') : String(batch.of.updatedAt)
+  const { answer, failed, found } = await once(FN.send, { canvas_id: id }, key, { slow })
+  const find = (now: Drawing) => sentWith(batch, id, now)
+  const sent = answer
+    ? readSent(answer)
+    : await orFound('send the notes', id, tooMany(failed, 'too_many_sent'), find, found)
   if (!sent) return null
   if (sent.nothingNew) toast(`${sent.count === 1 ? 'Your note was' : 'Your notes were'} sent a moment ago`, 'info')
   else if (!sent.reaches) toast('Sent, but no chat hears them. Hand the canvas to another chat', 'info')
@@ -378,15 +411,29 @@ export async function send(id: string, agent: string, batch: string): Promise<Se
   return sent
 }
 
-/** What tells a batch from another: the notes in it. */
-export const batchOf = (drafts: readonly Note[]): string => drafts.map((n) => n.id).join(' ')
-
-/** None is left to send, and a round has them. */
-function wereSent(now: Drawing): Sent | null {
-  const last = now.waiting ?? now.drawing
-  if (now.drafts.length || !last) return null
-  const next = !!(now.waiting && now.drawing)
-  return { round: last.round.round, count: last.notes.length, nothingNew: false, next, reaches: !!now.head.agent }
+/**
+ * The round that has them. Notes that wait now say nothing of it: they may be of another device, written after. The
+ * answer may be so late that the round is done.
+ */
+async function sentWith(batch: Batch, id: string, now: Drawing): Promise<Sent | null> {
+  const has = (round: number, notes: readonly Note[]) =>
+    'notes' in batch
+      ? batch.notes.some((note) => notes.some(is(note)))
+      : !now.drafts.length || round > Math.max(batch.of.last?.round ?? 0, batch.of.open?.round ?? 0)
+  const sent = ({ round }: Round, count: number, next = false): Sent => ({
+    round,
+    count,
+    next,
+    nothingNew: false,
+    reaches: !!now.head.agent,
+  })
+  for (const open of [now.waiting, now.drawing])
+    if (open && has(open.round.round, open.notes))
+      return sent(open.round, open.notes.length, open === now.waiting && !!now.drawing)
+  const last = now.rounds[0]
+  if (last?.kind !== 'notes' || last.status === 'sent' || last.status === 'drawing') return null
+  const done = await read(FN.round, { canvas_id: id, round: last.round }).then(readRoundView, () => null)
+  return done && has(last.round, done.notes) ? sent(last, done.notes.length) : null
 }
 
 /** Tells the agent once more of a round nobody read. */

@@ -90,7 +90,7 @@ export async function app(
 
 export const PHONE = { windowClass: 'compact', width: 390, height: 844 } as const
 export const FOLD = { windowClass: 'wide', width: 779, height: 882 } as const
-export const DESKTOP = { windowClass: 'wide', width: 1368, height: 900 } as const
+export const DESKTOP = { windowClass: 'wide', width: 1368, height: 900, platform: 'macos' } as const
 
 /** The worker's event, once what it brings is read and drawn. */
 export async function changed(host: TestHost, id: string, what = 'boards'): Promise<void> {

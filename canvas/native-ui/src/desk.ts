@@ -22,6 +22,7 @@ import {
 import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
+import { sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import {
   doneLook,
@@ -61,7 +62,7 @@ export function useDesk(id: string, params: JsonObject) {
   readHome()
   const [selected, select] = createSignal<string | null>(null)
   const [aiming, aim] = createSignal(false)
-  const { writing, words, setWords, busy, drafts, cancel, aside, putAside, ...book } = useNotebook(id, drawing, reload)
+  const { writing, words, setWords, drafts, cancel, aside, putAside, ...book } = useNotebook(id, drawing, reload)
   const [past, setPast] = createSignal<number | null>(null)
   const [held, hold] = createSignal(false)
   const [view, ask] = createSignal<CanvasView | null>(null, { equals: false })
@@ -210,8 +211,8 @@ export function useDesk(id: string, params: JsonObject) {
     )
     for (const { key, writing, words } of aside().slice(-MANY)) {
       const { board, x, y } = writing.spot
-      // The note it changes has a pin already.
-      if (board === null || writing.note || (seen && !seen.has(board))) continue
+      // The note it changes has a pin already, unless it was taken off.
+      if (board === null || (seen && !seen.has(board)) || every.some((note) => note.id === writing.note)) continue
       on.push({ id: key, board, x: x ?? CORNER.x, y: y ?? CORNER.y, a11y: `Not finished: ${words.slice(0, 200)}` })
     }
     if (now && now.spot.board !== null) {
@@ -290,7 +291,7 @@ export function useDesk(id: string, params: JsonObject) {
     const { width, height, windowClass } = iii.env
     if (w && h) return { w: w * region().zoom, h: h * region().zoom }
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
-    return { w: (width || 1200) - ((width || 1200) >= 1000 ? 341 : 265), h: (height || 844) - 141 - ZOOM_ROOM.bottom }
+    return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - 141 - ZOOM_ROOM.bottom }
   }
   const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
   const compact = () => iii.env.windowClass !== 'wide'
@@ -402,10 +403,11 @@ export function useDesk(id: string, params: JsonObject) {
     if (playing()) setPlaying(null)
     else stopPointing()
   }
+  /** The pointing ends as they go, not when they are known to have gone: that may be much later. */
   const sendAll = async () => {
-    if (!(await book.sendAll())) return
-    stopNoting()
-    looksGood()
+    if (!drafts().length) return
+    stopPointing()
+    if (await book.sendAll()) looksGood()
   }
 
   // ── The rest ──────────────────────────────────────────────────────────────
@@ -590,7 +592,10 @@ export function useDesk(id: string, params: JsonObject) {
     /** Still pointing once it is kept: the next one is a tap away. */
     save: book.save,
     sendAll,
-    busy,
+    saving: book.saving,
+    sending: book.sending,
+    remove: book.remove,
+    leaving: book.leaving,
     looksGood,
     born,
     quiet,

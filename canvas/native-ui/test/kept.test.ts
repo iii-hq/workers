@@ -94,17 +94,14 @@ describe('words that were typed', () => {
     await host.press('add')
     expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'With VAT, and', reply_to: 'n2' })
   })
-  it('wait while a round goes out, or an earlier one is looked at', async () => {
+  it('wait while an earlier round is looked at', async () => {
     await open(only(checkout('draft')))
     await write('Not for this round')
     await host.press('round-1')
     await host.press('now')
-    expect(said()).toContain('Not for this round')
-    await host.press('go-on')
-    await host.press('send')
-    await host.settle()
-    expect(called(host, 'canvas::notes::send')).toHaveLength(1)
     expect(said()).toContain('Not for this round | Not finished, Payment')
+    await host.press('go-on')
+    expect(field()).toBe('Not for this round')
   })
   it('are all on the device, and there again', async () => {
     const w = await open(only(checkout('draft')))

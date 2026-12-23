@@ -120,11 +120,11 @@ describe('one round', () => {
     expect(called(host, 'canvas::rounds::bring-back')).toEqual([{ canvas_id: 'checkout', round: 3, boards: ['addr'] }])
     const image = (id: string) => w.canvases[0].scene.find((b) => b.id === id)?.img
     expect([image('addr'), image('pay')]).toEqual(['co-addr1', 'co-pay'])
-    expect(text('turn')).toBe('Redo')
+    expect(text('turn')).toBe('Use the new')
     await host.press('turn')
     await host.settle()
     expect(image('addr')).toBe('co-addr')
-    expect(text('turn')).toBe('Undo')
+    expect(text('turn')).toBe('Undo this')
   })
   it('stays on the round it was opened at when that makes a new one', async () => {
     await page('round', { round: 4 }, 'done', { env: DESKTOP })
@@ -185,7 +185,7 @@ describe('one round', () => {
     const env = { ...FOLD, posture: 'book', hinge: { at: 353, size: 0 } } as never
     await page('round', { round: 4 }, 'done', { env })
     expect(host.prop('compare', 'fold')).toBe(true)
-    expect(text('next')).toBe('Next')
+    expect(text('next')).toBe('Next, Payment')
     expect(host.prop('next', 'a11yLabel')).toBe('Next, Payment')
     await host.press('next')
     expect(words(host)).toContain('Pix comes first, with its own price.')

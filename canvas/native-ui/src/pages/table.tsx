@@ -32,6 +32,7 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
+import { grows } from '../fit'
 import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
 import { BYS, type By, groupsOf, thumb } from '../model/library'
 import { ZOOM_ROOM } from '../model/look'
@@ -279,7 +280,7 @@ export function ZoomControl(props: { zoom?: number; all?: string; onStep: (n: nu
             testTag="zoom-all"
             visible={props.zoom !== undefined}
             role="codeSmall"
-            width={52}
+            width={grows() ? 64 : 52}
             align="center"
             padding={[10, 0]}
             a11yLabel={props.all}

@@ -27,6 +27,7 @@ import {
 } from '@iii-dev/native-ui'
 import { canvasMenu, openChat, share } from '../actions'
 import { type Desk, useDesk } from '../desk'
+import { sideWidth } from '../fit'
 import type { Drawing } from '../model/api'
 import { ZOOM_ROOM } from '../model/look'
 import { agentLine, agentName, bornLine, screens } from '../model/words'
@@ -313,9 +314,6 @@ function OnPhone(props: { desk: Desk }) {
   )
 }
 
-/** The notes beside the surface: wider where there is room. */
-const SIDE = { roomy: 340, tight: 264 }
-
 function Wide(props: { desk: Desk; drawing: Drawing }) {
   const { desk } = props
   /** In the narrow one there is no room to say that it hears: only its harness. */
@@ -351,7 +349,7 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
       </Column>
       <Show when={!desk.quiet()}>
         <Divider vertical />
-        <Column width={isRoomy() ? SIDE.roomy : SIDE.tight}>
+        <Column width={sideWidth()}>
           <SidePanel desk={desk} agent={<AgentRow inset={6} canvas={props.drawing.head} line={hears()} />} />
         </Column>
       </Show>

@@ -30,10 +30,21 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, open, play, send } from './actions'
 import { useDrawing } from './drawing'
+import { say, takes } from './fit'
 import type { BoardView, Canvas, Drawing, News, Round } from './model/api'
 import { filling, forHome, homeLine, momentOf, type Said, SILENT, speaks, type Wanted, whole } from './model/home'
 import { fileFor, type Picture, thumb } from './model/library'
-import { agentName, blocksLabel, canvasLine, count, newsLine, openBlocks, openLine, screens } from './model/words'
+import {
+  agentName,
+  blocksLabel,
+  canvasLine,
+  count,
+  newsLine,
+  openBlocks,
+  openLine,
+  screens,
+  sendWords,
+} from './model/words'
 import { atHome, canvas, clock, listing, loadError, now, readHome, useCanvases, useListing, useNews } from './store'
 import { Each, pictured, Shot } from './ui'
 
@@ -200,7 +211,7 @@ function Saying(props: {
   const sendThem = async () => {
     if (busy()) return
     setBusy(true)
-    const went = await send(c().id, agentName(c().agent), String(c().updatedAt))
+    const went = await send(c().id, agentName(c().agent), { of: c() })
     setBusy(false)
     if (went) props.onSent(c().id)
   }
@@ -213,13 +224,19 @@ function Saying(props: {
       tone={
         c().open?.stuck && moment() !== 'new' && moment() !== 'asks' && moment() !== 'notes' ? 'warning' : 'default'
       }
-      maxLines={props.small ? 3 : 2}
+      maxLines={props.small ? 3 : buttons() ? 1 : 2}
     >
       {title()}
     </Text>
   )
   const Line = () => (
-    <Text testTag="current-line" role="small" tone="muted" maxLines={props.small ? 1 : 2} visible={!!line()}>
+    <Text
+      testTag="current-line"
+      role="small"
+      tone="muted"
+      maxLines={props.small || buttons() ? 1 : 2}
+      visible={!!line()}
+    >
       {line()}
     </Text>
   )
@@ -230,20 +247,20 @@ function Saying(props: {
           when={buttons()}
           fallback={
             <>
-              <Title />
-              <Show when={props.small}>
-                <Column weight={1} />
+              {/* The small one has its line at the end: that has its height first, and the title the rest. */}
+              <Show when={props.small} fallback={<Title />}>
+                <Column weight={1}>
+                  <Title />
+                </Column>
               </Show>
               <Line />
             </>
           }
         >
-          {/* Large letters: first the buttons have their height, then the title, then the line. */}
-          <Column weight={1} gap={4}>
+          {/* With letters twice as large the title, the line and buttons that are small just fill it. */}
+          <Column weight={1}>
             <Title />
-            <Column weight={1}>
-              <Line />
-            </Column>
+            <Line />
           </Column>
         </Show>
         <Show when={!props.small && moment() === 'drawing' && c().open}>
@@ -266,6 +283,7 @@ function Saying(props: {
               fallback={
                 <Button
                   testTag="current-choose"
+                  small
                   kind="primary"
                   onPress={() => void iii.nav.push('agent', { id: c().id })}
                 >
@@ -275,16 +293,20 @@ function Saying(props: {
             >
               <Button
                 testTag="current-send"
+                small
                 kind="primary"
                 a11yLabel={`Send ${count(c().drafts, 'note')}`}
                 enabled={iii.env.online}
                 loading={busy()}
                 onPress={() => void sendThem()}
               >
-                {c().drafts === 1 ? 'Send it' : 'Send them'}
+                {say(props.box.w - 8 - takes('Open', { small: true }), sendWords(c().drafts), {
+                  small: true,
+                  icon: busy(),
+                })}
               </Button>
             </Show>
-            <Button testTag="current-open" visible={!!c().agent} onPress={() => open(c().id)}>
+            <Button testTag="current-open" small visible={!!c().agent} onPress={() => open(c().id)}>
               Open
             </Button>
           </Row>
@@ -440,7 +462,7 @@ function LookView() {
                 visible={all().length > 1}
                 onPress={() => setPicked(all()[(at() + 1) % all().length]?.id ?? null)}
               >
-                Next
+                {say((w.box().w - 8) / 2, ['Next canvas', 'Next'])}
               </Button>
             </Row>
           </Show>

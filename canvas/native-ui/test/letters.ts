@@ -1,49 +1,41 @@
 /**
- * Whether the words of every button have room with the largest letters of a phone: twice the usual size. No screen is
- * told how large they are, so what is here must hold for all of them.
+ * Whether words have room with the largest letters of a phone: twice the usual size. No screen is told how large they
+ * are, so what is here must hold for all of them.
  *
  * It lays a page out sideways as the phones do: a Row gives its children what they need, in order, and what is left to
- * those with a weight; everything else passes its own width on. A button that needs more than it gets is cut.
+ * those with a weight; everything else passes its own width on. A button that needs more than it gets is cut, and a word
+ * that is wider than its place is broken in two.
  */
+import { buttonWidth, wordsWidth } from '../src/model/letters'
+
 export interface Node {
   type: string
   props?: Record<string, unknown>
   slots?: Record<string, Node[]>
 }
 
-/** Android's largest. */
-export const LETTERS = 2
-/** How wide the letters of a button are, in hundredths of their size: Inter, semibold, measured. */
-const INTER = {
-  25: ' ',
-  27: 'Iijl',
-  32: '!,.:·',
-  37: '()|/‘’\'"t',
-  40: 'rf-1',
-  52: '*?Ls',
-  58: 'kxz7FJacevy',
-  62: 'Eo2bdhnpu3gq',
-  67: '64589#PBR0&STZ×+',
-  73: 'KYADXCUVHG',
-  77: 'NOQ',
-  92: 'wmM',
-  102: 'W@%…—',
-}
-const EM = new Map(
-  Object.entries(INTER).flatMap(([em, all]) => [...all].map((one) => [one, Number(em) / 100] as const)),
-)
-const wide = (words: string, size: number) => [...words].reduce((w, c) => w + (EM.get(c) ?? 1.02), 0) * size * LETTERS
+/** Android's largest; a computer has no such setting. */
+let letters = 2
+const wide = (words: string, size: number) => wordsWidth(words, size) * letters
 
-const ROLES: Record<string, number> = {
-  display: 28,
-  title: 18,
-  large: 18,
-  heading: 16,
-  small: 12,
-  smallStrong: 12,
-  micro: 11,
+/** Each role's letters, and how high its lines are. */
+const ROLES: Record<string, [size: number, line: number]> = {
+  display: [28, 34],
+  title: [18, 24],
+  large: [16, 24],
+  heading: [16, 22],
+  small: [12, 16],
+  smallStrong: [12, 16],
+  micro: [11, 14],
+  code: [12, 16],
+  codeSmall: [11, 14],
 }
-const sizeOf = (node: Node) => Number(node.props?.size ?? ROLES[String(node.props?.role)] ?? 14)
+const isCode = (node: Node) => ['code', 'codeSmall'].includes(String(node.props?.role))
+const textWidth = (words: string, node: Node) =>
+  isCode(node) ? words.length * 0.6 * sizeOf(node) * letters : wide(words, sizeOf(node))
+const roleOf = (node: Node) => ROLES[String(node.props?.role)] ?? [14, 20]
+const sizeOf = (node: Node) => Number(node.props?.size ?? roleOf(node)[0])
+const lineOf = (node: Node) => sizeOf(node) * (roleOf(node)[1] / roleOf(node)[0])
 const OWN: Record<string, number> = {
   IconButton: 36,
   Avatar: 32,
@@ -52,6 +44,8 @@ const OWN: Record<string, number> = {
   StatusDot: 8,
   Pin: 24,
   Divider: 1,
+  Image: 0,
+  Spacer: 0,
 }
 
 const kids = (node: Node): Node[] =>
@@ -63,6 +57,11 @@ const sides = (node: Node): number => {
   const p = node.props?.padding
   if (!Array.isArray(p)) return Number(p ?? 0) * 2
   return p.length === 2 ? p[1] * 2 : p[1] + p[3]
+}
+/** The same above and below. */
+const ends = (node: Node): number => {
+  const p = node.props?.padding
+  return Array.isArray(p) ? (p.length === 2 ? p[0] * 2 : p[0] + p[2]) : Number(p ?? 0) * 2
 }
 const gaps = (node: Node, n: number) => Number(node.props?.gap ?? 0) * Math.max(0, n - 1)
 const weight = (node: Node) => Number(node.props?.weight ?? 0)
@@ -76,9 +75,9 @@ function needs(node: Node): number {
   if (props.width === -1) return Number.POSITIVE_INFINITY
   if (node.type === 'Button') {
     const icons = [props.icon ?? (props.loading ? 'spinner' : null), props.trailingIcon].filter(Boolean).length
-    return wide(wordsOf(node), props.small ? 12 : 14) + (props.small ? 20 : 32) + icons * 24
+    return buttonWidth(wordsOf(node), letters, { small: !!props.small }) + icons * 24
   }
-  if (node.type === 'Text') return wide(wordsOf(node), sizeOf(node)) + sides(node)
+  if (node.type === 'Text') return textWidth(wordsOf(node), node) + sides(node)
   if (node.type in OWN) return Number(props.size ?? OWN[node.type]) + sides(node)
   if (node.type === 'Segmented') {
     const options = props.options as string[]
@@ -89,8 +88,6 @@ function needs(node: Node): number {
   throw new Error(`letters.ts can’t say how wide a ${node.type} is beside a button`)
 }
 
-const hasButton = (node: Node): boolean => ['Button', 'IconButton'].includes(node.type) || kids(node).some(hasButton)
-
 /** How tall it is in the `room` it has, when nothing holds it back. */
 function tall(node: Node, room: number): number {
   const props = node.props ?? {}
@@ -98,13 +95,14 @@ function tall(node: Node, room: number): number {
   if (node.type === 'Button') return props.small ? 32 : 44
   if (node.type === 'Text') {
     const lines = Math.max(1, Math.ceil(wide(wordsOf(node), sizeOf(node)) / Math.max(1, room)))
-    return Math.min(lines, Number(props.maxLines ?? lines)) * sizeOf(node) * 1.25 * LETTERS
+    return Math.min(lines, Number(props.maxLines ?? lines)) * lineOf(node) * letters + ends(node)
   }
   if (node.type in OWN) return Number(props.size ?? OWN[node.type])
   const all = kids(node)
   const rooms = roomsIn(node, room)
   const each = all.map((n) => tall(n, rooms.get(n) ?? room))
-  return node.type === 'Row' && !props.wrap ? most(each) : each.reduce((h, one) => h + one, gaps(node, all.length))
+  if (node.type === 'Row' && !props.wrap) return most(each) + ends(node)
+  return each.reduce((h, one) => h + one, gaps(node, all.length)) + ends(node)
 }
 
 /** How wide what is in it may be: a Row's children share its width, those of all others have it whole. */
@@ -128,7 +126,7 @@ function heightsIn(node: Node, rooms: Map<Node, number>, height: number): Map<No
   const all = kids(node)
   if (node.type !== 'Column' && node.type !== 'Widget') return new Map(all.map((n) => [n, height]))
   const shares = all.reduce((sum, n) => sum + weight(n), 0)
-  let left = height - gaps(node, all.length)
+  let left = height - ends(node) - gaps(node, all.length)
   const heights = new Map<Node, number>()
   for (const one of all.filter((n) => !weight(n))) {
     heights.set(one, Math.max(0, left))
@@ -139,11 +137,32 @@ function heightsIn(node: Node, rooms: Map<Node, number>, height: number): Map<No
 }
 
 /**
- * The buttons in `node` that don't have the width of their words, or their own height, in the place it has; and the
- * words under an icon that are broken in two.
+ * The buttons in `node` that don't have the width of their words, or their own height, in the place it has; the words
+ * that are broken in two; and the lines that are seen in half. The letters are `times` as large as usual.
  */
-export function cut(node: Node, room: number, height = Number.POSITIVE_INFINITY): string[] {
+export function cut(node: Node, room: number, height = Number.POSITIVE_INFINITY, times = 2): string[] {
+  letters = times
+  return cutIn(node, room, height)
+}
+
+function cutIn(node: Node, room: number, height: number): string[] {
   const props = node.props ?? {}
+  if (node.type === 'Text') {
+    const has = (Number(props.width) > 0 ? Math.min(room, Number(props.width)) : room) - sides(node)
+    // On one line it ends in "…".
+    const long = props.maxLines === 1 ? [] : wordsOf(node).split(/[\s-]/)
+    const broken = long.find((word) => textWidth(word, node) > has)
+    return [
+      ...(broken
+        ? [`${wordsOf(node)}: ${broken} is ${Math.ceil(textWidth(broken, node))} wide in ${Math.floor(has)}`]
+        : []),
+      // Of more lines the phones leave out the last ones.
+      // And one that has no room at all isn't there.
+      ...(height > 2 && lineOf(node) * letters > height
+        ? [`${wordsOf(node)}: ${Math.floor(height)} is left for a line`]
+        : []),
+    ]
+  }
   if (node.type === 'Button') {
     const name = `#${props.testTag ?? ''} ${wordsOf(node)}`
     const need = needs({ ...node, props: { ...props, width: undefined } })
@@ -154,28 +173,18 @@ export function cut(node: Node, room: number, height = Number.POSITIVE_INFINITY)
     ]
   }
   const all = kids(node)
-  if (!all.some(hasButton)) return []
   const own = Number(props.width) > 0 ? Math.min(room, Number(props.width)) : room
   const high = Number(props.height) > 0 ? Number(props.height) : height
   // The bar of a surface scrolls sideways when it is wider than the surface.
   const aside = node.type === 'Canvas' || (node.type === 'Scroll' && props.axis === 'horizontal')
-  if (aside) return all.flatMap((n) => cut(n, Number.POSITIVE_INFINITY))
-  if (node.type === 'Scroll') return all.flatMap((n) => cut(n, own - sides(node)))
+  const NONE = Number.POSITIVE_INFINITY
+  if (aside) return all.flatMap((n) => cutIn(n, NONE, NONE))
+  if (node.type === 'Scroll') return all.flatMap((n) => cutIn(n, own - sides(node), NONE))
   if (node.type === 'StatusPanel' || node.type === 'EmptyState')
-    return all.flatMap((n) => cut(n, own - sides(node) - 32))
+    return all.flatMap((n) => cutIn(n, own - sides(node) - 32, NONE))
   // Beside its title.
   const title = node.type === 'Page' ? (node.slots?.actions ?? []) : []
   const rooms = roomsIn(node, own)
   const heights = heightsIn(node, rooms, high)
-  const under =
-    all.some((n) => n.type === 'IconButton') && node.type === 'Column' ? all.filter((n) => n.type === 'Text') : []
-  const broken = under.filter((n) =>
-    wordsOf(n)
-      .split(' ')
-      .some((word) => wide(word, sizeOf(n)) > own - sides(node)),
-  )
-  return [
-    ...broken.map((n) => `under an icon: ${wordsOf(n)}`),
-    ...all.flatMap((n) => cut(n, (rooms.get(n) ?? 0) - (title.includes(n) ? 160 : 0), heights.get(n))),
-  ]
+  return all.flatMap((n) => cutIn(n, (rooms.get(n) ?? 0) - (title.includes(n) ? 160 : 0), heights.get(n) ?? NONE))
 }

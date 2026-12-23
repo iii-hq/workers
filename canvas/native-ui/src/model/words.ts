@@ -8,9 +8,12 @@ export const grouped = (n: number): string => String(Math.round(n)).replace(/\B(
 
 /** `3 screens`, `1 screen`. */
 export const count = (n: number, one: string, many = `${one}s`): string => `${grouped(n)} ${n === 1 ? one : many}`
-/** What sends them, on a button: no more letters than have room there when the person's are the largest. */
-export const sendWords = (notes: number): string =>
-  notes < 10 ? `Send ${count(notes, 'note')}` : `Send all ${grouped(notes)}`
+/** What sends them, on a button: the most it can say first. */
+export const sendWords = (notes: number): string[] => [
+  `Send ${count(notes, 'note')}`,
+  ...(notes < 10 ? [] : [`Send all ${grouped(notes)}`]),
+  `Send ${grouped(notes)}`,
+]
 export const screens = (n: number): string => count(n, 'screen')
 export const canvases = (n: number): string => count(n, 'canvas', 'canvases')
 
@@ -194,8 +197,9 @@ export const beginnings = (other: string | null): string[] => [
 // ── What went wrong ─────────────────────────────────────────────────────────
 
 /** What each code means for the person, and what to do about it. */
-const CODES: Record<string, string> = {
+export const CODES: Record<string, string> = {
   bad_answer: 'The answer made no sense. Update the canvas worker, then try again',
+  bad_request: 'The canvas worker can’t use it as it is. Change it, then try again',
   broken_canvas: 'Its file can’t be read. Ask an agent to repair it',
   busy: 'The engine is busy. Try again in a moment',
   changed_meanwhile: 'Somebody changed it a moment ago. Look at it again, then try once more',
@@ -210,6 +214,9 @@ const CODES: Record<string, string> = {
   offline: 'Something this needs isn’t running on the engine. Start it, then try again',
   round_open: 'A round is being drawn. Try again once it is done',
   timeout: 'No answer came in time. Try again',
+  // These two are no code of the worker, which says `too_big`: too many are another thing to do than too long.
+  too_many_drafts: 'A canvas keeps 500 notes at the most. Send these first, then add this one',
+  too_many_sent: 'The agent has 500 notes to read. Try again once it has',
   too_big: 'It is too long or too large. Make it smaller, then try again',
   unsupported: 'This kind of file can’t be used. Try another one',
 }
@@ -223,5 +230,11 @@ const codeOf = (error: unknown): string => {
 export const why = (error: unknown): string =>
   CODES[codeOf(error)] ?? 'Something went wrong on the engine. Try again in a moment'
 
+/** The same error with another code when it is `too_big`. */
+export const tooMany = (error: unknown, code: 'too_many_drafts' | 'too_many_sent'): unknown =>
+  codeOf(error) === 'too_big' ? { code } : error
+
 /** Nobody knows whether it was done: its answer was lost on the way. */
 export const isLost = (error: unknown): boolean => ['timeout', 'connection_lost'].includes(codeOf(error))
+/** A note that isn't among those to send any more: it went, or somebody took it off. */
+export const isGone = (error: unknown): boolean => ['not_found', 'bad_request'].includes(codeOf(error))

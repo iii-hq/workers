@@ -12,6 +12,7 @@ import {
   EmptyState,
   For,
   Icon,
+  IconButton,
   iii,
   type JSX,
   type JsonObject,
@@ -27,11 +28,13 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { batchOf, hand, openChat, send } from '../actions'
+import { hand, openChat } from '../actions'
 import { useAnswer, useDrawing } from '../drawing'
+import { holds, phoneRoom, say, sideWidth, unbroken } from '../fit'
 import { type Agents, type Choice, type Handed, newChats, openChats, readAgents, readAgreed } from '../model/agents'
 import type { Agent, Drawing } from '../model/api'
 import { agentName, count, screens, sendWords, why } from '../model/words'
+import { useNotebook } from '../pen'
 import { clock, FN, now, read } from '../store'
 import { isRoomy, isWide, ROW, Slow, Waiting } from '../ui'
 
@@ -49,6 +52,7 @@ export function AgentPage(props: { params: JsonObject }) {
   const [handed, setHanded] = createSignal<(Handed & { before: Agent | null }) | null>(null)
 
   const drawing = () => canvas.drawing()
+  const book = useNotebook(id, canvas.drawing, canvas.reload)
   const agent = () => handed()?.agent ?? drawing()?.head.agent ?? null
   const fresh = createMemo(() => newChats(agents.value() ?? NOBODY))
   const open = createMemo(() => openChats(agents.value() ?? NOBODY, clock(), now()))
@@ -67,14 +71,12 @@ export function AgentPage(props: { params: JsonObject }) {
     agents.retry()
   }
   const sendAll = async () => {
-    if (busy()) return
-    setBusy(true)
-    const sent = await send(id, agentName(agent()), batchOf(drawing()?.drafts ?? []))
-    if (!sent) await canvas.reload()
-    setBusy(false)
-    if (sent) page.pop()
+    if (await book.sendAll()) page.pop()
   }
 
+  const side = () => (isRoomy() ? sideWidth() : TIGHT)
+  /** What the buttons at the end have: beside the page, or under it on a phone. */
+  const room = () => (isWide() ? side() - 40 : phoneRoom())
   const Footer = () => (
     <Show
       when={handed()}
@@ -95,7 +97,7 @@ export function AgentPage(props: { params: JsonObject }) {
             a11yLabel={`Hand it to ${choice()?.name ?? 'another chat'}`}
             onPress={() => void give(choice() as Choice)}
           >
-            Hand it over
+            {say(room(), ['Hand it to another chat', 'Hand it over'], { icon: busy() })}
           </Button>
         </Column>
       }
@@ -110,7 +112,7 @@ export function AgentPage(props: { params: JsonObject }) {
             a11yLabel="Back to the canvas"
             onPress={() => page.pop()}
           >
-            Back to canvas
+            {say(room(), ['Back to the canvas', 'Back to canvas'])}
           </Button>
         }
       >
@@ -121,11 +123,13 @@ export function AgentPage(props: { params: JsonObject }) {
             icon="arrow-up"
             alignSelf="stretch"
             enabled={iii.env.online}
-            loading={busy()}
+            loading={book.sending()}
             a11yLabel={n() === 1 ? 'Send it the note' : `Send it the ${n()} notes`}
             onPress={() => void sendAll()}
           >
-            {sendWords(n())}
+            {say(room(), [n() === 1 ? 'Send it the note' : `Send it the ${n()} notes`, ...sendWords(n())], {
+              icon: true,
+            })}
           </Button>
         )}
       </Show>
@@ -181,13 +185,19 @@ export function AgentPage(props: { params: JsonObject }) {
       <Column gap={10}>
         <Label>What goes along</Label>
         <Card padding={1}>
-          <Row align="start">
-            <Fact n={given.of.boards.length} one="screen" />
-            <Divider vertical height={factHeight()} />
-            <Fact n={given.of.rounds[0]?.round ?? 0} one="round" />
-            <Divider vertical height={factHeight()} />
-            <Fact n={given.of.drafts.length} one="note to send" many="notes to send" />
-          </Row>
+          <Show
+            when={holds((room() - 4) / 3 - 2 * FACT_PAD, 'screens')}
+            fallback={
+              // With large letters a word would break in its column: here each fact is as wide as it is.
+              <Row wrap gap={22} padding={[12, 14]} testTag="facts">
+                <Facts of={given.of} />
+              </Row>
+            }
+          >
+            <Row align="start" testTag="facts">
+              <Facts of={given.of} columns />
+            </Row>
+          </Show>
         </Card>
       </Column>
       <Column gap={4}>
@@ -256,25 +266,40 @@ export function AgentPage(props: { params: JsonObject }) {
     if (!now) return 'Your notes wait until somebody does.'
     return [now.harness, drawing()?.drawing ? 'drawing now' : ''].filter(Boolean).join(', ') || 'Your notes reach it'
   }
+  const name = () => (agent() ? agentName(agent()) : 'Nobody draws it')
   const Now = () => (
     <Row gap={14} padding={[20, 16, 6, 16]}>
       <Avatar name="" icon="bot" size={44} />
       <Column weight={1}>
-        <Text testTag="now" role="title" size={22} maxLines={2}>
-          {agent() ? agentName(agent()) : 'Nobody draws it'}
+        <Text testTag="now" role="title" size={unbroken(phoneRoom() - 108, name(), [22, 20])} maxLines={2}>
+          {name()}
         </Text>
         <Text testTag="now-line" tone="muted" maxLines={2}>
           {nowLine()}
         </Text>
       </Column>
-      <Button testTag="chat" small visible={!!agent()} onPress={() => void openChat(agent()?.session as string)}>
-        Open the chat
-      </Button>
+      {/* Where the words would take the room of the name, the icon stands for them. */}
+      <Show
+        when={isRoomy()}
+        fallback={
+          <IconButton
+            testTag="chat"
+            icon="message-circle"
+            label="Open the chat"
+            visible={!!agent()}
+            onPress={() => void openChat(agent()?.session as string)}
+          />
+        }
+      >
+        <Button testTag="chat" small visible={!!agent()} onPress={() => void openChat(agent()?.session as string)}>
+          Open the chat
+        </Button>
+      </Show>
     </Row>
   )
 
   /** In a wide window a row is no longer than one reads. */
-  const edge = () => (isRoomy() ? Math.max(0, Math.round(((iii.env.width || 1200) - SIDE.roomy - 720) / 2)) : 0)
+  const edge = () => (isRoomy() ? Math.max(0, Math.round(((iii.env.width || 1200) - side() - 720) / 2)) : 0)
   return (
     <Page title="Who draws it" subtitle={drawing()?.head.title}>
       <Show
@@ -325,7 +350,7 @@ export function AgentPage(props: { params: JsonObject }) {
             </Column>
             <Show when={isWide()}>
               <Divider vertical />
-              <Column width={isRoomy() ? SIDE.roomy : SIDE.tight}>
+              <Column width={side()}>
                 <Scroll weight={1}>
                   <Column padding={20}>
                     <Along of={d()} />
@@ -344,7 +369,8 @@ export function AgentPage(props: { params: JsonObject }) {
   )
 }
 
-const SIDE = { roomy: 340, tight: 300 }
+/** Wider than beside a canvas: a list needs less than a surface. */
+const TIGHT = 300
 const NOBODY: Agents = { now: null, conversations: [], more: false, harnesses: [] }
 
 const Label = (props: { children: JSX.Element }) => (
@@ -356,13 +382,34 @@ const Label = (props: { children: JSX.Element }) => (
 /** How tall one is, with its words on two lines beside the list: a Row that stretched would take the whole page on a phone. */
 const factHeight = () => (isWide() ? 90 : 72)
 
-const Fact = (props: { n: number; one: string; many?: string }) => (
-  <Column weight={1} padding={[12, 14]}>
+const FACT_PAD = 12
+const Facts = (props: { of: Drawing; columns?: boolean }) => {
+  const all = (): [n: number, one: string, many: string][] => [
+    [props.of.boards.length, 'screen', 'screens'],
+    [props.of.rounds[0]?.round ?? 0, 'round', 'rounds'],
+    [props.of.drafts.length, 'note to send', 'notes to send'],
+  ]
+  return (
+    <For each={all()}>
+      {([n, one, many], i) => (
+        <>
+          <Show when={props.columns && i()}>
+            <Divider vertical height={factHeight()} />
+          </Show>
+          <Fact n={n} of={n === 1 ? one : many} column={props.columns} />
+        </>
+      )}
+    </For>
+  )
+}
+
+const Fact = (props: { n: number; of: string; column?: boolean }) => (
+  <Column weight={props.column ? 1 : 0} padding={props.column ? [12, FACT_PAD] : 0}>
     <Text role="title" size={24}>
       {String(props.n)}
     </Text>
     <Text role="small" tone="muted">
-      {props.n === 1 ? props.one : (props.many ?? `${props.one}s`)}
+      {props.of}
     </Text>
   </Column>
 )

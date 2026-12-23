@@ -7,6 +7,7 @@ import {
   type Accessor,
   Avatar,
   Blocks,
+  Box,
   Button,
   Chip,
   Column,
@@ -26,6 +27,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask, askRepair, canvasMenu, open } from '../actions'
+import { phoneRoom, say, unbroken } from '../fit'
 import type { Canvas, Listing, News } from '../model/api'
 import { type Group, goesOn, groupsOf, type Picture, projectCount, strip, tagsOf } from '../model/library'
 import {
@@ -169,6 +171,9 @@ const ON_SHELF = 8
 const MOST_SHELVES = 12
 /** The pictures of what is new. */
 const NEW = { w: 104, h: 212 }
+/** Two of them leave a word its room on the narrowest phone too. */
+const newWidth = () => ((iii.env.width || 390) < 380 ? 91 : NEW.w)
+const SEE_IT = ['See it', 'See']
 
 function ShelvesPage(props: { listing: Listing }) {
   const [tag, setTag] = createSignal<string | null>(null)
@@ -290,9 +295,11 @@ function NewsHero(props: { canvas: Canvas }) {
     // Two phones, or one screen that is wider.
     const [first] = some
     if (!first) return []
-    if (first.w > first.h * 0.9) return strip([first], NEW.h, NEW.w * 2, 0)
-    return some.slice(0, 2).flatMap((b) => strip([b], NEW.h, NEW.w, 0))
+    if (first.w > first.h * 0.9) return strip([first], NEW.h, newWidth() * 2, 0)
+    return some.slice(0, 2).flatMap((b) => strip([b], NEW.h, newWidth(), 0))
   })
+  /** What the pictures leave. */
+  const room = () => phoneRoom() - 14 - pictures().reduce((w, one, i) => w + one.w + (i ? 10 : 0), 0)
   return (
     <>
       <Row gap={14} padding={16} align="start" testTag="news">
@@ -303,23 +310,26 @@ function NewsHero(props: { canvas: Canvas }) {
             )}
           </For>
         </Row>
-        {/* As tall as the pictures. Large letters: first the button has its height, then the title, then the line. */}
-        <Column weight={1} height={NEW.h} gap={8}>
-          <Column weight={1} gap={6}>
-            <Text testTag="news-title" role="title" size={22} maxLines={4}>
-              {said.title()}
-            </Text>
-            <Column weight={1}>
+        {/* As tall as the pictures, with the button at their end; taller when the letters are large. */}
+        <Box weight={1} contentAlign="bottomStart">
+          <Row width={-1} align="start">
+            <Column height={NEW.h} />
+            <Column weight={1} gap={6} padding={[0, 0, 52, 0]}>
+              <Text testTag="news-title" role="title" size={unbroken(room(), said.title(), [22, 18, 16])} maxLines={5}>
+                {said.title()}
+              </Text>
               <Text testTag="news-line" role="small" tone="muted" maxLines={4}>
                 {newsLine(props.canvas, news())}
               </Text>
             </Column>
-          </Column>
-          <Button testTag="see" kind="primary" alignSelf="stretch" onPress={() => open(props.canvas.id)}>
-            {/* Beside the pictures of a narrow phone one word is what goes in. */}
-            {(iii.env.width || 390) < 380 ? 'See' : 'See it'}
+          </Row>
+          <Button testTag="see" kind="primary" width={-1} onPress={() => open(props.canvas.id)}>
+            {say(
+              room(),
+              said.question() ? ['Open it', 'Open'] : news().boards === 1 ? SEE_IT : ['See them', ...SEE_IT],
+            )}
           </Button>
-        </Column>
+        </Box>
       </Row>
       <Divider />
     </>

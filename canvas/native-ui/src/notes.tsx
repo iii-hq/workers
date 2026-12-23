@@ -21,8 +21,9 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { openChat, removeNote, tellAgain } from './actions'
+import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
+import { phoneRoom, say, sideRoom } from './fit'
 import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
@@ -70,6 +71,8 @@ export function NoteLine(props: {
   under: 'where' | 'state' | 'none'
   onPress?: () => void
   onRemove?: () => void
+  /** It is being taken off. */
+  leaving?: boolean
   onReply?: () => void
 }) {
   // An answer says by itself that the note is done, unless it asks something too.
@@ -112,6 +115,7 @@ export function NoteLine(props: {
         size={28}
         label={`Take note ${props.note.n} off`}
         visible={!!props.onRemove}
+        enabled={!props.leaving}
         onPress={() => props.onRemove?.()}
       />
     </Row>
@@ -153,14 +157,15 @@ export function NoteLines(props: { notes: readonly Note[]; children: (note: Acce
 }
 
 /** The notes not sent yet: a tap changes one, the cross takes it off. */
-export const Drafts = (props: { of: Pick<Notebook, 'id' | 'drafts' | 'change'> }) => (
+export const Drafts = (props: { of: Pick<Notebook, 'drafts' | 'change' | 'remove' | 'leaving'> }) => (
   <NoteLines notes={props.of.drafts()}>
     {(note) => (
       <NoteLine
         note={note()}
         under="where"
         onPress={() => props.of.change(note())}
-        onRemove={() => void removeNote(props.of.id, note())}
+        onRemove={() => void props.of.remove(note())}
+        leaving={props.of.leaving(note().id)}
       />
     )}
   </NoteLines>
@@ -201,6 +206,9 @@ export function Waits(props: {
   )
 }
 
+const CANCEL = 132
+const KEYS = 36
+
 /** What should change here, in the person's words; a few beginnings for who would rather tap. */
 export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   const { desk } = props
@@ -215,6 +223,13 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
     const on = desk.board(spot()?.board ?? null)
     return on ? on.name : 'The whole canvas'
   }
+  const isStacked = () => isTight() && !props.compact
+  const saveWords = (): string[] => {
+    const now = desk.writing()
+    return now?.note ? ['Save note', 'Save'] : now?.replyTo ? ['Add answer', 'Add'] : ['Add note', 'Add']
+  }
+  /** Beside Cancel, and with the key the desktop draws in it. */
+  const saveRoom = () => (props.compact ? phoneRoom() : sideRoom()) - (isStacked() ? 0 : 10 + CANCEL) - KEYS
   const Save = (place: { weight?: number; alignSelf?: 'stretch' }) => (
     <Button
       testTag="add"
@@ -223,10 +238,10 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
       alignSelf={place.alignSelf}
       keys="mod+enter"
       enabled={!!desk.words().trim() && iii.env.online}
-      loading={desk.busy()}
+      loading={desk.saving()}
       onPress={() => void desk.save()}
     >
-      {desk.writing()?.note ? 'Save' : 'Add'}
+      {say(saveRoom(), saveWords())}
     </Button>
   )
   return (
@@ -255,10 +270,10 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
         </Show>
       </Scroll>
       <Show
-        when={isTight() && !props.compact}
+        when={isStacked()}
         fallback={
           <Row gap={10}>
-            <Button testTag="cancel" width={132} onPress={desk.cancel}>
+            <Button testTag="cancel" width={CANCEL} onPress={desk.cancel}>
               Cancel
             </Button>
             <Save weight={1} />
@@ -277,7 +292,7 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
 }
 
 /** Notes on their way: read or not, what is being drawn, and what to do when nobody answers. */
-export function UnderWay(props: { desk: Desk; open: OpenRound }) {
+export function UnderWay(props: { desk: Desk; open: OpenRound; room: number }) {
   const { desk } = props
   const round = () => props.open.round
   const agent = () => desk.drawing()?.head.agent ?? null
@@ -321,7 +336,7 @@ export function UnderWay(props: { desk: Desk; open: OpenRound }) {
             a11yLabel="Hand it to another chat"
             onPress={() => void iii.nav.push('agent', { id: desk.id })}
           >
-            Hand it over
+            {say(props.room, ['Hand it to another chat', 'Hand it over'], { small: true })}
           </Button>
         </Row>
       </Show>

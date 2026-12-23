@@ -368,8 +368,9 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
     <Column testTag={`round-${n}`}>
       <Divider />
       <Column gap={8} padding={[14, 16]}>
-        <Row gap={10} align="end">
-          <Text role="heading" weight={1} maxLines={2}>
+        {/* A long title has the line for itself, and the day goes under it. */}
+        <Row gap={10} align="end" justify="spaceBetween" wrap>
+          <Text role="heading" maxLines={2} padding={[0, 10, 0, 0]}>
             {props.round.title}
           </Text>
           <Text role="small" tone="muted">

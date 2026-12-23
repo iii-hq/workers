@@ -311,7 +311,7 @@ describe('what is new in the library', () => {
     await library(world({ canvases: [loans(1)] }))
     expect(text('news-title')).toBe(QUESTION)
     expect(host.findAll({ type: 'Button', testTag: 'see' })).toHaveLength(1)
-    expect(said()).toContain('See it')
+    expect(said()).toContain('Open it')
     host.dispose()
     await library(world({ canvases: [loans(1)] }), DESKTOP)
     expect(host.prop('new-loans', 'title')).toBe(QUESTION)
