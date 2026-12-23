@@ -881,6 +881,10 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
 - Without live words (every language but English) the volume tells one sentence
   from the next. In loud, constant noise sentences a few seconds apart arrive
   as one, once the noise ends or after `stt.max_utterance_secs`.
+- Whisper makes up a sentence for a hiss ("Thank you for watching."). What the
+  built-in one holds to be no speech is left out, and a dictation or a call
+  leaves out the sounds it names too ("[Music]"). Speech fainter than the noise
+  around it is written wrong, by any model.
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.

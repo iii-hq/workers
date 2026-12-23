@@ -104,7 +104,7 @@ impl Refiner {
                 REFINE_TIMEOUT_MS,
             )
             .await
-            .map(|transcript| transcript.text),
+            .map(crate::whisper_cpp::words_said),
             Refiner::Remote { iii, cfg, language } => match cfg.stt.backend {
                 SttBackend::Router => crate::router::transcribe_within(
                     iii,

@@ -738,6 +738,21 @@ mod tests {
         assert_eq!(of("one of the second ones once"), Vec::<String>::new());
     }
 
+    /// Long enough for one new word to be let through.
+    #[test]
+    fn in_a_long_text_too_a_no_a_path_and_the_first_word_are_the_persons() {
+        let raw = "please open src/sync.ts and change the retry count from five to three and \
+                   then run the tests again and tell me what breaks before you commit it";
+        let good = "Please open src/sync.ts and change the retry count from five to three, and \
+                    then run the tests again and tell me what breaks before you commit it.";
+        assert!(takes(raw, good));
+        assert!(takes(raw, &good.replace("breaks", "breaks there")));
+        assert!(!takes(raw, &good.replace("before you", "but never")));
+        assert!(!takes(raw, &good.replace("and tell me", "and not tell me")));
+        assert!(!takes(raw, &good.replace("src/sync.ts", "src/async.ts")));
+        assert!(!takes(raw, &format!("Sure! {good}")));
+    }
+
     #[test]
     fn a_number_that_was_said_is_there_and_no_other_is() {
         for (raw, cleaned) in [

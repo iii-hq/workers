@@ -566,6 +566,28 @@ pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Over this, Whisper itself holds that nobody speaks there, and what it wrote
+/// is made up ("Thank you for watching."). Speech under a louder hiss gives
+/// 0.58 at most, the hiss alone 0.65 at least.
+const NOBODY_SPEAKS: f32 = 0.6;
+
+/// The words of a transcript, without what Whisper writes of a sound that is
+/// none: "[BLANK_AUDIO]", "[Music]", "(door closes)".
+pub fn words_said(transcript: Transcript) -> String {
+    let is_a_sound = |segment: &Segment| {
+        [('[', ']'), ('(', ')')].iter().any(|(opens, closes)| {
+            let text = segment.text.trim().trim_end_matches('.');
+            let inside = text
+                .strip_prefix(*opens)
+                .and_then(|text| text.strip_suffix(*closes));
+            inside.is_some_and(|inside| !inside.contains(*closes))
+        })
+    };
+    let mut segments = transcript.segments;
+    segments.retain(|segment| !is_a_sound(segment));
+    join_segments(&segments)
+}
+
 unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
     // SAFETY: transcribe_embedded passes a shared Cancellation reference
     // that stays live until Whisper returns.
@@ -605,6 +627,9 @@ fn transcribe_embedded(
         .map_err(|e| format!("run Whisper inference: {e}"))?;
     let mut segments = Vec::new();
     for segment in state.as_iter() {
+        if segment.no_speech_probability() > NOBODY_SPEAKS {
+            continue;
+        }
         let text = segment
             .to_str_lossy()
             .map_err(|e| format!("read Whisper segment: {e}"))?;
@@ -1000,6 +1025,30 @@ mod tests {
             detected_language: None,
         };
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_sound_that_is_no_word_is_not_said() {
+        let of = |texts: &[&str]| {
+            let segment = |text: &&str| Segment {
+                segment: 0,
+                text: text.to_string(),
+                start_secs: None,
+                end_secs: None,
+            };
+            words_said(Transcript {
+                text: texts.join(" "),
+                segments: texts.iter().map(segment).collect(),
+                duration_secs: 1.0,
+                detected_language: None,
+            })
+        };
+        assert_eq!(of(&["[BLANK_AUDIO]"]), "");
+        assert_eq!(
+            of(&["[Music]", "Yes, go ahead.", "(music)."]),
+            "Yes, go ahead."
+        );
+        assert_eq!(of(&["[a] and [b]", "f(x)"]), "[a] and [b] f(x)");
     }
 
     #[test]

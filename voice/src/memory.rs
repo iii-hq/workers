@@ -102,7 +102,7 @@ impl<L, F> Kept<L, F> {
         if held {
             self.clock.touch();
         }
-        if held || !self.clock.idle(after) {
+        if !self.clock.idle(after) {
             return (None, None);
         }
         (live.take(), last.take())
@@ -264,6 +264,18 @@ mod tests {
         // Its last moment of work counts.
         assert!(kept.take_idle(Duration::from_secs(60)).await.0.is_none());
         assert!(kept.take_idle(Duration::ZERO).await.0.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_model_that_has_just_come_is_in_use() {
+        let kept = Kept::<&str, &str>::default();
+        let long = Duration::from_secs(3_600);
+        tokio::time::sleep(long).await;
+        kept.put_live(Arc::new("live")).await;
+        assert!(kept.take_idle(long).await.0.is_none());
+        tokio::time::sleep(long).await;
+        kept.put_last(Arc::new("last")).await;
+        assert!(kept.take_idle(long).await.1.is_none());
     }
 
     #[test]
