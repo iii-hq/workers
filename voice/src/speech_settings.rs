@@ -256,7 +256,7 @@ pub fn check_speed(name: &str, speed: f64) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{name} must be between {} and {}, got {speed}",
+            "{name} must be between {} and {}",
             SPEED_RANGE.start(),
             SPEED_RANGE.end()
         ))

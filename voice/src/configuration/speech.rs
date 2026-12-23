@@ -29,10 +29,42 @@ async fn read_raw(iii: &IIIClient) -> Result<Value, String> {
         .ok_or_else(|| "missing speech settings entry".into())
 }
 
+/// Only describe schema fields. Serde messages can quote stored values,
+/// and paths below these fields include user-defined preset and profile ids.
+fn expected(path: &serde_path_to_error::Path) -> &'static str {
+    use serde_path_to_error::Segment::Map;
+    let mut segments = path.iter();
+    if !matches!(segments.next(), Some(Map { key }) if key == "speech") {
+        return "expected an entry containing only the speech object";
+    }
+    let Some(Map { key }) = segments.next() else {
+        return "expected speech to be an object of speech settings";
+    };
+    match key.as_str() {
+        "version" => "expected speech.version to be a nonnegative integer",
+        "speed" => "expected speech.speed to be a number between 0.25 and 4",
+        "default_language" => "expected speech.default_language to be a language tag or null",
+        "languages" => {
+            "expected speech.languages to map language tags to settings with optional speak and transcribe fields"
+        }
+        "presets" => "expected speech.presets to map ids to presets with a chain of model entries",
+        "cleanup" => "expected speech.cleanup to map ids to profiles with a model",
+        "modes" => "expected speech.modes to be a list of modes with match and output fields",
+        _ => "expected only fields defined in the speech settings schema",
+    }
+}
+
 pub(super) fn decode(value: Value) -> Result<SpeechSettings, String> {
-    let entry: SpeechEntry =
-        serde_json::from_value(value).map_err(|_| "invalid speech settings entry".to_string())?;
-    entry.speech.validate()?;
+    let entry: SpeechEntry = serde_path_to_error::deserialize(value).map_err(|error| {
+        format!(
+            "{}; repair this entry through configuration",
+            expected(error.path())
+        )
+    })?;
+    entry
+        .speech
+        .validate()
+        .map_err(|error| format!("{error}; repair this entry through configuration"))?;
     Ok(entry.speech)
 }
 
@@ -115,6 +147,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_hints_identify_schema_fields_without_stored_keys_or_values() {
+        for (value, hint) in [
+            (
+                json!({"speech":{"speed":"private, expected anything"}}),
+                "speech.speed",
+            ),
+            (json!({"speech":{"speed":998877}}), "speech.speed"),
+            (json!({"speech":{"version":-1}}), "speech.version"),
+            (
+                json!({"speech":{"presets":{"private":{"chain":[{"model":false}]}}}}),
+                "speech.presets",
+            ),
+            (
+                json!({"speech":{"languages":{"private":{"speak":42}}}}),
+                "speech.languages",
+            ),
+            (json!({"speech":{"private":"private"}}), "speech"),
+            (json!({"private":"private"}), "speech"),
+            (
+                json!([{"presets":{"private":{"chain":"private"}}}]),
+                "speech",
+            ),
+        ] {
+            let error = decode(value).unwrap_err();
+            assert!(error.contains(hint), "{error}");
+            assert!(
+                error.contains("repair this entry through configuration"),
+                "{error}"
+            );
+            assert!(
+                !error.contains("private") && !error.contains("998877"),
+                "{error}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn preset_saves_cannot_replace_deployment_fields() {

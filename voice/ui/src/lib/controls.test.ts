@@ -222,6 +222,26 @@ describe('microphone button gestures with unresolved permission', () => {
 })
 
 describe('chat read-aloud controls use current availability on every attempt', () => {
+  it('follows settings events without a timer and flags failed observer setup', async () => {
+    const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
+    const reload = vi.fn()
+    const timer = vi.fn()
+    const on = vi.fn((_id: string, _fn: () => void) => vi.fn())
+    const observe = vi.fn(() => vi.fn())
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), setInterval: timer })
+    const host = { iii: { on, observe, browserId: 'tab', addConnectionStateListener: () => () => {} } } as unknown as Host
+    expect(render(() => realHook(host, reload))).toBe(false)
+    expect(timer).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+    expect(observe).toHaveBeenCalledWith('voice::on-settings-changed', on.mock.calls[0][0] + '::tab')
+    on.mock.calls[0][1]()
+    expect(reload).toHaveBeenCalledOnce()
+    observe.mockImplementationOnce(() => { throw new Error('offline') })
+    const offline = { ...host }
+    render(() => realHook(offline, reload))
+    expect(render(() => realHook(offline, reload))).toBe(true)
+  })
+
   it('does not observe settings or poll for a hidden chat row', async () => {
     const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
     vi.mocked(useSettingsChanged).mockImplementation(realHook)

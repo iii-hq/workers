@@ -148,8 +148,8 @@ where
     let stored = stored_value(call, deployment).await?;
     let speech = match stored.as_ref().and_then(|value| value.get("speech")) {
         Some(inline) if !inline.is_null() => {
-            serde_json::from_value::<SpeechSettings>(inline.clone())
-                .map_err(|_| "invalid inline speech settings".to_string())?
+            return decode(json!({"speech": inline}))
+                .map_err(|e| format!("configuration `{deployment}` (inline speech): {e}"));
         }
         _ => seed.cloned().unwrap_or_default(),
     };
@@ -332,6 +332,25 @@ mod tests {
             let err = store.register("voice", None).await.unwrap_err();
             assert!(err.contains(&id), "{err}");
             assert_eq!(store.value(&id), stored);
+            assert!(store.ensured.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn repair_hints_point_to_the_entry_being_imported() {
+        let stored = entry_id("voice");
+        for id in ["voice", "voice-speech", stored.as_str()] {
+            let name = if id == "voice" { "Voice" } else { ENTRY_NAME };
+            let broken = json!({"speech":{"speed":"private"}});
+            let store = Store::with(&[(id, name, broken.clone())]);
+            let error = store.register("voice", None).await.unwrap_err();
+            assert!(error.contains(&format!("`{id}`")), "{error}");
+            assert!(
+                error.contains("speech.speed") && error.contains("repair"),
+                "{error}"
+            );
+            assert!(!error.contains("private"));
+            assert_eq!(store.value(id), broken);
             assert!(store.ensured.borrow().is_empty());
         }
     }

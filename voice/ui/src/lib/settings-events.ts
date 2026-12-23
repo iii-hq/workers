@@ -2,15 +2,16 @@
  * `useSettingsChanged(host, onChange)` calls `onChange` whenever the worker
  * announces `voice::on-settings-changed`, received through `host.iii.on` +
  * `host.iii.observe` like the model progress, so an open page follows a
- * change made anywhere else.
+ * change made anywhere else. Returns true if observer setup threw.
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 const CHANGED_FN = 'iii::voice-ui::settings-changed'
 
-export function useSettingsChanged(host: Host, onChange: () => void, enabled = true): void {
+export function useSettingsChanged(host: Host, onChange: () => void, enabled = true): boolean {
+  const [unavailable, setUnavailable] = useState(false)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   const latest = useRef(onChange)
   latest.current = onChange
@@ -19,9 +20,7 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
     if (!enabled) return
     const localFn = `${CHANGED_FN}::${instance}`
     const reload = () => latest.current()
-    const offHandler = host.iii.on<{ version: number }>(localFn, reload)
-    // Notifications are best effort. Re-read after reconnect and periodically
-    // while visible so a missed event cannot leave this page stale indefinitely.
+    // Catch up when the tab returns or the connection recovers.
     const visible = () => {
       if (document.visibilityState === 'visible') reload()
     }
@@ -32,22 +31,24 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
       if (!subscribing && state === 'connected') reload()
     })
     subscribing = false
-    const timer = window.setInterval(visible, 60_000)
     window.addEventListener('online', visible)
     document.addEventListener('visibilitychange', visible)
+    let offHandler: (() => void) | null = null
     let offObserver: (() => void) | null = null
     try {
+      offHandler = host.iii.on<{ version: number }>(localFn, reload)
       offObserver = host.iii.observe('voice::on-settings-changed', `${localFn}::${host.iii.browserId}`)
+      setUnavailable(false)
     } catch {
-      offObserver = null
+      setUnavailable(true)
     }
     return () => {
-      window.clearInterval(timer)
       window.removeEventListener('online', visible)
       document.removeEventListener('visibilitychange', visible)
       offConnection()
       offObserver?.()
-      offHandler()
+      offHandler?.()
     }
   }, [host, instance, enabled])
+  return enabled && unavailable
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the concurrent writer check and, with a Voice binary, both import cases.
+"""Check concurrent writes and, with Voice and Node 22, imports, edits and events.
 
 python3 scripts/test_speech_configuration.py /path/to/iii [path/to/voice]
 """
@@ -108,6 +108,46 @@ def check_writers(call):
             last = latest
 
 
+def check_edits(call, url, env, entry, version):
+    subprocess.run(
+        ["node", Path(__file__).with_name("observe_preset.mjs").resolve(), url, str(version)],
+        cwd=env["HOME"],
+        env=env,
+        check=True,
+        timeout=25,
+    )
+
+    def verify_saved():
+        live = call("voice::settings::get")
+        stored = call("configuration::get", id=entry, raw=True)["value"]["speech"]
+        if (
+            live != stored
+            or stored["version"] != version + 1
+            or stored["presets"]["test"]["chain"][0]["model"] != "test-model"
+        ):
+            raise AssertionError("saved preset missing from live or stored speech settings")
+        return live
+
+    verify_saved()
+    try:
+        call("voice::presets::remove", id="test", if_version=version)
+    except subprocess.CalledProcessError as exc:
+        if "read them again" not in exc.stderr:
+            raise
+    else:
+        raise AssertionError("stale preset removal succeeded")
+    settings = verify_saved()
+    settings["speed"] = 1.5
+    saved = call("voice::settings::set", settings=settings, if_version=version + 1)
+    if saved["version"] != version + 2:
+        raise AssertionError("settings write did not increment version")
+    removed = call("voice::presets::remove", id="test", if_version=version + 2)
+    final = call("configuration::get", id=entry, raw=True)["value"]["speech"]
+    if not removed["removed"] or final["version"] != version + 3 or final["speed"] != 1.5 or final.get("presets"):
+        raise AssertionError("preset removal did not preserve the speed edit")
+    print("Verified preset notification, stale write refusal, settings save and removal")
+
+
 def check_import(call, url, env, voice, preview):
     deployment = "test-voice"
 
@@ -144,6 +184,8 @@ def check_import(call, url, env, voice, preview):
             if actual != expected:
                 raise AssertionError(f"{source} record has {actual}, expected {expected}")
         print("Verified preview upgrade" if preview else "Verified inline import")
+        if preview:
+            check_edits(call, url, env, entry, settings["version"])
 
 
 if __name__ == "__main__":
