@@ -16,7 +16,7 @@ use iii_canvas::error::{Refusal, Res, codes, refuse};
 use iii_canvas::folder::model::Agent;
 use iii_canvas::functions::{Book, answer, every};
 use iii_canvas::page::fetch::Fetch;
-use iii_canvas::pictures::{Browser, Render, Rendered};
+use iii_canvas::pictures::{Browser, Render, Rendered, UNMEASURED};
 use iii_canvas::worker::{Keeper, Others, Worker};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -30,6 +30,12 @@ pub struct Around {
     pub drawn: Mutex<Vec<Render>>,
     /// Why it draws none.
     pub no_browser: Mutex<Option<Refusal>>,
+    /// What its pages have wrong with them, as the script says it.
+    pub found: Mutex<Vec<Value>>,
+    /// Pages that contain this can't be measured.
+    pub unmeasured: Mutex<Option<&'static str>>,
+    /// The folder of the conversation `s-held`.
+    pub folder: Mutex<Option<PathBuf>>,
     pub fetched: Mutex<Vec<String>>,
     /// Conversations that hear, by canvas.
     pub heard: Mutex<Vec<(String, String)>>,
@@ -45,6 +51,21 @@ impl Browser for Fake {
         if let Some(refusal) = self.0.no_browser.lock().unwrap().clone() {
             return Err(refusal);
         }
+        let odd = *self.0.unmeasured.lock().unwrap();
+        if page.measure.is_some() && odd.is_some_and(|odd| page.html.contains(odd)) {
+            return Err(refuse(UNMEASURED, "x is not a function"));
+        }
+        let measured = page.measure.as_deref().map(|script| {
+            // `(script)(what it is asked)`.
+            let ask = script.rsplit_once(")(").unwrap().1.trim_end_matches(')');
+            let ask: Value = serde_json::from_str(ask).unwrap();
+            let points = ask["points"].as_array().unwrap().iter();
+            let under = points.map(|point| {
+                json!({ "selector": format!("#at-{}-{}", point[0], point[1]), "text": "Pay", "html": "<b>Pay</b>" })
+            });
+            let under: Vec<Value> = under.collect();
+            json!({ "found": *self.0.found.lock().unwrap(), "unsure": [], "more": 0, "under": under })
+        });
         let scale = page.scale.unwrap_or(1.0);
         let side = |points: f64| (points * scale).round() as u32;
         let clip = page.clip;
@@ -55,7 +76,8 @@ impl Browser for Fake {
             data: STANDARD.encode(png(width, height)),
             width,
             height,
-            ..Rendered::default()
+            measured,
+            errors: Vec::new(),
         })
     }
 }
@@ -82,12 +104,17 @@ impl Agents for Fake {
         Ok(Agent {
             session_id: session_id.to_string(),
             harness: Some("claude-code".to_string()),
+            harness_name: Some("Claude Code".to_string()),
             title: Some("The checkout".to_string()),
             observer_id: Some(format!("o-{session_id}")),
         })
     }
     async fn leave(&self, agent: &Agent) {
         self.0.left.lock().unwrap().push(agent.session_id.clone());
+    }
+    async fn held_to(&self, session_id: &str) -> Res<Option<PathBuf>> {
+        let folder = self.0.folder.lock().unwrap().clone();
+        Ok(folder.filter(|_| session_id == "s-held"))
     }
     async fn harnesses(&self) -> Res<Vec<Harness>> {
         Ok(vec![Harness {
@@ -317,13 +344,13 @@ pub fn keeps(root: &Value, schema: &Value, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
-/// A PNG as far as anybody here looks at one.
+/// A picture, all of one colour.
 pub fn png(width: u32, height: u32) -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    bytes.extend(width.to_be_bytes());
-    bytes.extend(height.to_be_bytes());
-    bytes.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
-    bytes
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(width, height, image::Rgb([240, 236, 228]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
 }
 
 pub fn golden_root() -> PathBuf {

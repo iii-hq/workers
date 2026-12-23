@@ -1,6 +1,7 @@
 //! Pictures of the screens. The `browser` worker draws a page where nothing
 //! reaches the network, and the picture is kept in `shots/` by what it is a
-//! picture of: the same version at the same width is drawn once.
+//! picture of: the same version at the same width is drawn once. What looks
+//! wrong with it is measured in the same drawing, and kept beside it.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::check::measured::{self, Measured, Under};
 use crate::error::{Refusal, Res, bad, codes, refuse};
 use crate::folder::fonts::on;
 use crate::folder::names::Rel;
@@ -90,6 +92,9 @@ pub struct PageError {
     pub line: Option<u32>,
 }
 
+/// The refusal of a page that was drawn and couldn't be measured.
+pub const UNMEASURED: &str = "measure_failed";
+
 /// Draws pages. Behind a trait, so that no test needs a browser.
 #[async_trait::async_trait]
 pub trait Browser: Send + Sync + 'static {
@@ -103,7 +108,7 @@ const AT_ONCE: usize = 2;
 pub struct Pictures {
     browser: Arc<dyn Browser>,
     turns: tokio::sync::Semaphore,
-    /// Pictures being made now: whoever asks for the same one waits for it.
+    /// Screens being drawn now: whoever asks for the same one waits for it.
     making: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Why the last one couldn't be made, when it was the browser's fault.
     trouble: Mutex<Option<Refusal>>,
@@ -138,19 +143,46 @@ impl Pictures {
         drawn
     }
 
-    /// The picture of a page at `width` pixels, and where it is on disk.
+    /// The picture of a screen at `width` pixels, and where it is on disk.
     pub async fn shot(
         &self,
         store: &Arc<Store>,
-        canvas_id: &str,
-        version_id: &str,
-        version: &Version,
+        screen: &Screen,
         width: u32,
     ) -> Res<(Vec<u8>, PathBuf)> {
+        let drawn = self.draw(store, screen, width, false, &[]).await?;
+        Ok((drawn.bytes, drawn.path))
+    }
+
+    /// The picture, with what looks wrong and what is under each of the
+    /// points, which are in fractions of the screen.
+    pub async fn seen(
+        &self,
+        store: &Arc<Store>,
+        screen: &Screen,
+        width: u32,
+        points: &[(f64, f64)],
+    ) -> Res<Drawn> {
+        self.draw(store, screen, width, true, points).await
+    }
+
+    async fn draw(
+        &self,
+        store: &Arc<Store>,
+        screen: &Screen,
+        width: u32,
+        measure: bool,
+        points: &[(f64, f64)],
+    ) -> Res<Drawn> {
+        let Screen {
+            canvas_id,
+            version_id,
+            version,
+        } = screen;
         if !matches!(version.source, Source::Page(_)) {
             return Err(refuse(codes::UNSUPPORTED, "a still screen has one size"));
         }
-        let (w, h) = (points(version.w), points(version.h));
+        let (w, h) = (side(version.w), side(version.h));
         let scale = f64::from(width) / f64::from(w);
         if !(0.25..=3.0).contains(&scale)
             || f64::from(w) * f64::from(h) * scale * scale > MOST_PIXELS
@@ -159,50 +191,115 @@ impl Pictures {
                 "this screen has no picture {width} pixels wide"
             )));
         }
-        let name = format!("shots/{version_id}-{width}.png");
-        let place = Rel::parse(&name).ok_or_else(|| bad("this is no version"))?;
-        let path = store.folder_of(canvas_id).join(&name);
+        let place = |name: String| {
+            Rel::parse(&format!("shots/{version_id}-{name}"))
+                .ok_or_else(|| bad("this is no version"))
+        };
+        let picture = place(format!("{width}.png"))?;
+        let report = place("check.json".to_string())?;
+        let path = store.folder_of(canvas_id).join(picture.as_str());
         let gate = {
             let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
             making.retain(|_, gate| Arc::strong_count(gate) > 1);
             making
-                .entry(format!("{canvas_id}/{name}"))
+                .entry(format!("{canvas_id}/{version_id}"))
                 .or_default()
                 .clone()
         };
         let _alone = gate.lock().await;
-        let at = place.clone();
-        let had = on(store, canvas_id, move |canvas| {
-            canvas.dir.read(&at, 4 * MAX_FILE)
+        let at = (picture.clone(), report.clone());
+        let (had, known) = on(store, canvas_id, move |canvas| {
+            let had = canvas.dir.read(&at.0, 4 * MAX_FILE)?;
+            let known = canvas.dir.read(&at.1, MAX_FILE)?;
+            let known = known.and_then(|(bytes, _)| Measured::from_bytes(&bytes));
+            Ok((had.map(|(bytes, _)| bytes), known))
         })
         .await?;
-        if let Some((bytes, _)) = had {
-            return Ok((bytes, path));
-        }
-        let html = {
-            let version = version.clone();
-            on(store, canvas_id, move |canvas| canvas.whole(&version))
-                .await?
-                .html
+        let had = match had {
+            Some(bytes) if points.is_empty() && (known.is_some() || !measure) => {
+                return Ok(Drawn {
+                    bytes,
+                    path,
+                    measured: known,
+                    under: Vec::new(),
+                });
+            }
+            had => had,
         };
-        let drawn = self
-            .render(Render {
-                scale: Some(scale),
-                ..Render::of(html, w, h)
+        let (html, lines) = {
+            let version = version.clone();
+            on(store, canvas_id, move |canvas| {
+                let whole = canvas.whole(&version)?.html;
+                let Source::Page(sha) = &version.source else {
+                    return Ok((whole, false));
+                };
+                let count = |bytes: &[u8]| bytes.iter().filter(|byte| **byte == b'\n').count();
+                let lines = count(&canvas.bytes(sha)?) == count(whole.as_bytes());
+                Ok((whole, lines))
             })
-            .await?;
-        let bytes = decode(&drawn.data)?;
-        let kept = bytes.clone();
+            .await?
+        };
+        let page = Render {
+            scale: Some(scale),
+            measure: Some(measured::script(w, h, points)),
+            ..Render::of(html, w, h)
+        };
+        let drawn = match self.render(page.clone()).await {
+            // A picture never depends on what is said of it.
+            Err(refusal) if refusal.code == UNMEASURED && had.is_none() => {
+                let page = Render {
+                    measure: None,
+                    ..page
+                };
+                self.render(page).await?
+            }
+            Err(refusal) if refusal.code == UNMEASURED => Rendered::default(),
+            drawn => drawn?,
+        };
+        let said = drawn.measured;
+        let said = said.and_then(|said| measured::understand(said, &drawn.errors, lines));
+        let (measured, under) = said.map_or((known, Vec::new()), |(new, under)| (Some(new), under));
+        let bytes = match had {
+            Some(bytes) => bytes,
+            None => decode(&drawn.data)?,
+        };
+        let kept = (bytes.clone(), measured.clone());
         on(store, canvas_id, move |canvas| {
-            canvas.dir.write(&place, &kept).map(|_| ())
+            canvas.dir.write(&picture, &kept.0)?;
+            if let Some(measured) = kept.1 {
+                canvas.dir.write(&report, &measured.to_bytes())?;
+            }
+            Ok(())
         })
         .await?;
-        Ok((bytes, path))
+        Ok(Drawn {
+            bytes,
+            path,
+            measured,
+            under,
+        })
     }
 }
 
-fn points(side: i32) -> u32 {
-    u32::try_from(side).unwrap_or(1).max(1)
+/// A screen as it was at one moment.
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub canvas_id: String,
+    pub version_id: String,
+    pub version: Version,
+}
+
+pub struct Drawn {
+    pub bytes: Vec<u8>,
+    pub path: PathBuf,
+    /// Missing: the page couldn't be measured.
+    pub measured: Option<Measured>,
+    /// One for each point, when they could be asked for.
+    pub under: Vec<Option<Under>>,
+}
+
+fn side(points: i32) -> u32 {
+    u32::try_from(points).unwrap_or(1).max(1)
 }
 
 pub fn decode(data: &str) -> Res<Vec<u8>> {

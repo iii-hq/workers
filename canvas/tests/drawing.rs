@@ -32,6 +32,7 @@ async fn a_first_drawing_from_the_plan_to_the_end() {
 
     let seen = desk.get(canvas).await;
     assert_eq!(seen["canvas"]["agent"]["title"], "The checkout");
+    assert_eq!(seen["canvas"]["agent"]["harness_name"], "Claude Code");
     assert_eq!(seen["boards"][0]["state"], "drawing");
     assert_eq!(seen["boards"][1]["state"], "planned");
     assert_eq!(seen["sections"][0]["title"], "When it goes wrong");
@@ -438,4 +439,35 @@ async fn deleting_lets_the_conversation_go() {
             .code,
         codes::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn times_come_with_the_clock_of_who_reads_them() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    desk.draw(&canvas, "cart", "<h1>Cart</h1>").await;
+    let done = json!({ "canvas_id": canvas, "session_id": "s-1" });
+    desk.call("canvas::rounds::finish", done).await;
+    let asks = [
+        ("canvas::list", json!({})),
+        ("canvas::get", json!({ "canvas_id": canvas })),
+        ("canvas::rounds::list", json!({ "canvas_id": canvas })),
+        (
+            "canvas::rounds::get",
+            json!({ "canvas_id": canvas, "round": 1 }),
+        ),
+    ];
+    let made = desk.get(&canvas).await["canvas"]["created_at"]
+        .as_i64()
+        .unwrap();
+    for (function, mut ask) in asks {
+        assert_eq!(desk.call(function, ask.clone()).await["clock"], Value::Null);
+        ask["viewer_timezone"] = json!("America/Sao_Paulo");
+        let clock = desk.call(function, ask.clone()).await["clock"].clone();
+        assert_eq!(clock["offsets"][0]["seconds"], -3 * 3_600, "{function}");
+        let from = clock["offsets"][0]["from"].as_i64().unwrap();
+        assert!(from - made < 60_000 && from <= clock["now"].as_i64().unwrap());
+        ask["viewer_timezone"] = json!("Mars/Olympus");
+        assert_eq!(desk.refused(function, ask).await.code, "INVALID_TIMEZONE");
+    }
 }

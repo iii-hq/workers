@@ -45,6 +45,8 @@ pub mod codes {
     pub const OFFLINE: &str = "offline";
     /// Try again soon.
     pub const BUSY: &str = "busy";
+    /// No timezone has this name. As `cron` says it.
+    pub const TIMEZONE: &str = "INVALID_TIMEZONE";
 }
 
 pub fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {

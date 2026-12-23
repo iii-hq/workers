@@ -15,6 +15,7 @@ use crate::folder::library::Unreadable;
 use crate::folder::model::{ChangeKind, Kind, Shown};
 use crate::folder::names::fold;
 use crate::worker::Worker;
+use crate::zone::{Clock, viewer};
 
 // ---- list ----
 
@@ -41,6 +42,10 @@ pub struct ListRequest {
     /// Screens shown of each: 12, 300 at most.
     #[serde(default)]
     pub boards: Option<usize>,
+    /// An IANA timezone, such as America/Sao_Paulo: the answer has its
+    /// `clock`.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -62,6 +67,9 @@ pub struct ListResponse {
     pub unreadable: Vec<UnreadableFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_pictures: Option<NoPictures>,
+    /// For its times, when `viewer_timezone` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Clock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -221,6 +229,7 @@ fn count<'a>(names: impl Iterator<Item = &'a String>) -> Vec<Count> {
 }
 
 async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
+    let zone = viewer(ask.viewer_timezone.as_deref())?;
     let no_pictures = no_pictures(&worker);
     let most = ask.boards.unwrap_or(12).min(300);
     let limit = ask.limit.unwrap_or(50).clamp(1, 200);
@@ -267,6 +276,20 @@ async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
     let more = rows.len() > limit;
     rows.truncate(limit);
     let last = rows.last().filter(|_| more);
+    let clock = zone.map(|zone| {
+        let rounds = |row: &Row| {
+            row.open
+                .iter()
+                .chain(&row.last)
+                .map(|round| round.created_at)
+                .min()
+        };
+        let oldest = |row: &Row| {
+            let head = row.head.created_at.min(row.head.updated_at);
+            rounds(row).map_or(head, |at| at.min(head))
+        };
+        Clock::over(zone, rows.iter().map(oldest))
+    });
     Ok(ListResponse {
         cursor: last.map(|row| format!("{}:{}", row.head.updated_at, row.head.canvas_id)),
         canvases: rows,
@@ -276,6 +299,7 @@ async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
         archived: away,
         unreadable: unreadable.into_iter().map(Into::into).collect(),
         no_pictures,
+        clock,
     })
 }
 

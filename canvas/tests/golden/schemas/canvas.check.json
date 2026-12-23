@@ -32,6 +32,13 @@
           "board": {
             "type": "string"
           },
+          "cant_tell": {
+            "description": "What nobody can tell without looking: colours over a picture.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "findings": {
             "description": "The worst first, 40 at most. Empty: nothing was found.",
             "items": {
@@ -47,6 +54,13 @@
           },
           "title": {
             "type": "string"
+          },
+          "why_not": {
+            "description": "Why it wasn't drawn and measured, when it wasn't.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -201,11 +215,11 @@
         "type": "array"
       },
       "measured": {
-        "description": "The screens were drawn and measured. false: only what the pages themselves tell was looked at, and `why_not` says why.",
+        "description": "The screens were drawn and measured. false: of one of them at least only what the page itself tells was looked at, and its `why_not` says why.",
         "type": "boolean"
       },
       "more": {
-        "description": "Screens left out: name them in another call.",
+        "description": "Screens left out, or still being drawn: name them in another call.",
         "items": {
           "type": "string"
         },

@@ -1,0 +1,160 @@
+//! What is measured of a page once it is drawn, by `measure.js`, in the same
+//! drawing as its picture.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Finding, FindingKind, finding, wont_load};
+use crate::pictures::PageError;
+
+/// It runs in the browser, right before the picture is taken.
+const MEASURE: &str = include_str!("measure.js");
+/// Raised with every change of what it finds: what an older one kept is
+/// measured again.
+const EDITION: u32 = 1;
+
+/// From here a screen is a computer's, which has a pointer.
+const COMPUTER: u32 = 1_024;
+/// How large a thing to press is at least, in points.
+const FINGER: u32 = 44;
+const POINTER: u32 = 32;
+
+/// What is under a point.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Under {
+    pub selector: String,
+    pub text: String,
+    pub html: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub findings: Vec<Finding>,
+    /// What the script couldn't tell.
+    pub unsure: Vec<String>,
+    /// Findings it left out.
+    pub more: usize,
+}
+
+/// What is asked of the page: an expression, whose value comes back.
+pub fn script(w: u32, h: u32, points: &[(f64, f64)]) -> String {
+    let press = if w >= COMPUTER { POINTER } else { FINGER };
+    let points: Vec<[f64; 2]> = points
+        .iter()
+        .map(|(x, y)| [x * f64::from(w), y * f64::from(h)])
+        .collect();
+    let ask = json!({ "w": w, "h": h, "press": press, "points": points });
+    format!("({MEASURE})({ask})")
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    found: Vec<Finding>,
+    unsure: Vec<String>,
+    more: usize,
+    under: Vec<Option<Under>>,
+}
+
+/// What the page answered, with what went wrong while it was drawn. `None`
+/// when it answered something else.
+///
+/// `lines`: the page drawn has the same lines as its file, so a line of it
+/// can be told.
+pub fn understand(
+    measured: Value,
+    errors: &[PageError],
+    lines: bool,
+) -> Option<(Measured, Vec<Option<Under>>)> {
+    let answer: Answer = serde_json::from_value(measured).ok()?;
+    let mut findings: Vec<Finding> = errors
+        .iter()
+        .map(|error| match error.kind.as_str() {
+            "refused" => wont_load(
+                &error.text,
+                "the page asked for it, and it reaches nothing outside",
+            ),
+            _ => {
+                let line = error.line.filter(|_| lines);
+                let line = line.map_or(String::new(), |line| format!(" (line {line})"));
+                let detail = format!("a script failed: {}{line}", error.text);
+                finding(FindingKind::ScriptError, detail)
+            }
+        })
+        .collect();
+    findings.extend(answer.found);
+    let measured = Measured {
+        findings,
+        unsure: answer.unsure,
+        more: answer.more,
+    };
+    Some((measured, answer.under))
+}
+
+/// As it is kept beside the pictures.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    edition: u32,
+    measured: Measured,
+}
+
+impl Measured {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        json!(Kept {
+            edition: EDITION,
+            measured: self.clone()
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let kept: Kept = serde_json::from_slice(bytes).ok()?;
+        (kept.edition == EDITION).then_some(kept.measured)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_has_a_pointer_and_the_rest_a_finger() {
+        assert!(script(1_440, 900, &[]).ends_with(r#""w":1440})"#));
+        assert!(script(1_440, 900, &[]).contains(r#""press":32"#));
+        assert!(script(884, 1_104, &[]).contains(r#""press":44"#));
+        assert!(script(390, 844, &[(0.5, 1.0)]).contains(r#""points":[[195.0,844.0]]"#));
+    }
+
+    #[test]
+    fn what_the_page_answers_is_taken_or_left_whole() {
+        let error = |kind: &str, line| PageError {
+            kind: kind.into(),
+            text: "x".into(),
+            line,
+        };
+        let errors = [error("script", Some(3)), error("refused", None)];
+        let answer = json!({
+            "found": [{ "what": "overflow", "detail": "y", "selector": "p", "place": { "x": 1, "y": 2, "w": 3, "h": 4.5 } }],
+            "unsure": ["z"], "more": 1, "under": [null, { "selector": "p", "text": "", "html": "<p>", "place": {} }],
+        });
+        let (measured, under) = understand(answer.clone(), &errors, true).unwrap();
+        let details: Vec<_> = measured
+            .findings
+            .iter()
+            .map(|f| f.detail.as_str())
+            .collect();
+        assert_eq!(details[0], "a script failed: x (line 3)");
+        assert!(details[1].starts_with("x won't load: "));
+        assert_eq!(details[2], "y");
+        assert_eq!((under[0].is_none(), under[1].is_some()), (true, true));
+        let (unsure_of_lines, _) = understand(answer, &errors, false).unwrap();
+        assert_eq!(unsure_of_lines.findings[0].detail, "a script failed: x");
+        assert_eq!(understand(json!(null), &errors, true), None);
+
+        let kept = measured.to_bytes();
+        assert_eq!(Measured::from_bytes(&kept), Some(measured));
+        let older = String::from_utf8(kept).unwrap();
+        let older = older.replace(&format!("\"edition\":{EDITION}"), "\"edition\":0");
+        assert_eq!(Measured::from_bytes(older.as_bytes()), None);
+    }
+}
