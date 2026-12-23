@@ -189,6 +189,16 @@ export const SINCE: Readonly<Record<string, number>> = {
   'IconButton.onHold': 6,
   'Page.shortcuts': 6,
   'Page.onShortcut': 6,
+  Canvas: 7,
+  Compare: 7,
+  Blocks: 7,
+  Pin: 7,
+  'HtmlView.page': 7,
+  'HtmlView.resize': 7,
+  'HtmlView.fold': 7,
+  'HtmlView.cover': 7,
+  'HtmlView.onFrame': 7,
+  'HtmlView.onEnd': 7,
 }
 
 export function sinceOf(key: string): number {
@@ -225,13 +235,19 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 5,
     title: 'Time and data',
     added:
-      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of the pieces of catalogues 5 and 6 show their source, and the iii app draws them.",
+      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws catalogue 4: the pages of the pieces of catalogues 5 to 7 show their source, and the iii app draws them.",
   },
   {
     version: 6,
     title: 'Media, gestures, the Chat and the microphone',
     added:
       "Video and HtmlView; files the worker has, fetched by the app part by part and never by the script (Image.file, Video, HtmlView, a Markdown's pictures). Image and RemoteScreen show a region, a pointer and a zoom, and an Image says where it was pressed; Markdown draws the pictures it is given; a Scroll stops at a child (snap, at); a DataGrid's rows are marked (checked); a Diff by words; a Chart's bars ahead; a Waveform of the recording that runs; a ListRow's subtitle in a tone, a CodeView's own line numbers, a Timeline's muted track, an elapsed Timestamp of any size. A Text of any size, a TextField in a role with no box, a ListRow's title of up to three lines, an Image cut from its top, a value, a cell, a Meter's segment and a track's detail in a tone, a Chart's zeros, a step's end, the words of a Timeline's now, a Button's key. Buttons held (onHold), a Page's shortcuts for a keyboard, iii.chat and iii.mic, and iii.nav.push from a widget. The events hold, shortcut, region, check and time. Ten icons: arrow-down-to-line, audio-lines, book-open, chart-no-axes-column-increasing, folder-x, message-circle-question-mark, message-square-plus, mic, pen-line, wrench.",
+  },
+  {
+    version: 7,
+    title: 'A surface of boards, before and after, a page at its own width',
+    added:
+      "Canvas, a surface with pictures at their places that the person moves and enlarges: titles, labels, a note's pins, a bar by the selected board, a small map, the cursor of who works on it, and a board's live page in its place. Compare (before and after), Blocks (done, being done, to come) and Pin (a note's number in a list). An HtmlView laid out at a width of its own (page), which the person changes with a handle (resize), with the events frame and end, a cover and a foldable's shadow. iii.clipboard.writeFile, and a file of the worker's in iii.share and iii.saveFile; env.hinge, where the screen bends.",
   },
 ]
 
@@ -266,6 +282,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
     ],
   },
   { id: 'media', title: 'Media', types: ['Video', 'HtmlView'] },
+  { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare', 'Blocks', 'Pin'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
     id: 'input',
@@ -372,6 +389,12 @@ export const SUMMARY: Record<string, string> = {
     'A recording the worker has, played in the page: a still to tap, a bar with marks at the moments worth going to.',
   HtmlView:
     'A page of HTML somebody published, with its own script, in a sealed box: it opens no connection, keeps nothing and sees nothing of the app.',
+  Canvas:
+    'A surface with pictures at their places, that the person moves and enlarges: titles, notes, a bar by the selected board, and its live page.',
+  Compare:
+    'Before and after of one picture: cut at a line to drag, side by side, or the before while it is held; on a foldable, a page each.',
+  Blocks: 'A block for each thing: done, being done, to come, or done before; in a line or as tiles.',
+  Pin: "A note's number as a Canvas draws it: not sent, waiting, being done or done.",
 }
 
 /** The JSX children that become a type's text. */

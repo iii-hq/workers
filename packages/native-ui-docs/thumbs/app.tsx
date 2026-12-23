@@ -727,7 +727,7 @@ const ClockThumb = () => (
   </Column>
 )
 
-// ── Catalogues 5 and 6 ──────────────────────────────────────────────────────
+// ── Catalogues 5 to 7 ───────────────────────────────────────────────────────
 
 /**
  * The pieces newer than what the web port draws (catalogue 4): each has a static card (its icon, what it does,
@@ -763,6 +763,13 @@ const CATALOG5: [string, KnownIcon, Hue, string][] = [
 const CATALOG6: [string, KnownIcon, Hue, string][] = [
   ['Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
   ['HtmlView', 'app-window', 'teal', 'A published page, in a sealed box'],
+]
+
+const CATALOG7: [string, KnownIcon, Hue, string][] = [
+  ['Canvas', 'layers', 'purple', 'Pictures at their places, to move and enlarge'],
+  ['Compare', 'columns-2', 'blue', 'Before and after, with a line to drag'],
+  ['Blocks', 'layout-grid', 'teal', 'Done, being done and to come'],
+  ['Pin', 'hash', 'amber', "A note's number, in its four states"],
 ]
 
 const INLINE = {
@@ -805,12 +812,14 @@ const INLINE = {
   RemoteScreen: RemoteScreenThumb,
   Widget: WidgetThumb,
   ...Object.fromEntries(
-    [...CATALOG5.map((piece) => [5, ...piece] as const), ...CATALOG6.map((piece) => [6, ...piece] as const)].map(
-      ([catalog, name, icon, hue, caption]) => [
-        name,
-        () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
-      ],
-    ),
+    [
+      ...CATALOG5.map((piece) => [5, ...piece] as const),
+      ...CATALOG6.map((piece) => [6, ...piece] as const),
+      ...CATALOG7.map((piece) => [7, ...piece] as const),
+    ].map(([catalog, name, icon, hue, caption]) => [
+      name,
+      () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
+    ]),
   ),
   clock: ClockThumb,
 }

@@ -1,4 +1,4 @@
-/** examples/hello, catalog2, catalog3, catalog5, catalog6 and widgets build (the known-good bundles for a host) and work in the harness. */
+/** examples/hello, catalog2, catalog3, catalog5, catalog6, catalog7 and widgets build (the known-good bundles for a host) and work in the harness. */
 
 import { createSocket } from 'node:dgram'
 import { Resolver } from 'node:dns/promises'
@@ -9,6 +9,7 @@ import { connect as connectTls } from 'node:tls'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { calls, files } from '../examples/catalog6/fixtures.mjs'
 import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
+import { calls as calls7, files as files7, WIDTHS } from '../examples/catalog7/fixtures.mjs'
 import { buildNativeUi } from '../src/build.mjs'
 import { ENUMS, TYPES } from '../src/generated/catalog'
 import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
@@ -903,3 +904,178 @@ describe('examples/catalog6', () => {
     expect(home.deck.map((c) => c.name)).toEqual(['root', 'zoom'])
   })
 })
+
+describe('examples/catalog7', () => {
+  type Named = { name: string }
+  const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
+  const NEW = new Set(['Canvas', 'Compare', 'Blocks', 'Pin'])
+  const out = join(pkg, 'examples/catalog7/dist/catalog7.js')
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog7/src/app.tsx'), outfile: out, ns: 'catalog7' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(7)
+    expect(r.widgets.map((w) => w.id)).toEqual(['round', 'canvas'])
+    source = readFileSync(out, 'utf8')
+  })
+  const host = (options: Partial<TestHostOptions> = {}) =>
+    createTestHost({ bundle: source, ns: 'catalog7', calls: calls7, ...options })
+  const open = async (page: string, params: Record<string, string | object> = {}, options = {}) => {
+    const h = await host(options)
+    await h.mount('root', JSON.parse(JSON.stringify(params)))
+    await h.press(`open-${page}`)
+    return h
+  }
+  const last = (h: TestHost, prefix: string) => h.prop(`${prefix}-last`, 'text') as string
+  const boardsOf = (h: TestHost, canvas: string) =>
+    h.prop(canvas, 'boards') as { id: string; files?: { w: number }[] }[]
+
+  it('opens every page, compact and wide, and its widgets, without a warning or a violation', async () => {
+    const clean = (h: TestHost, name: string) => {
+      expect(h.violations, name).toEqual([])
+      const said = h.logs.filter((l) => l.level === 'warn' || l.level === 'error')
+      expect(said, name).toEqual([])
+      h.dispose()
+    }
+    const root = await host()
+    await root.mount('root')
+    const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+    expect(pages).toHaveLength(19)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const)
+        clean(await open(page, {}, { env: { windowClass } }), page)
+    }
+    for (const id of ['round', 'canvas']) {
+      const h = await host()
+      await h.mountWidget(id)
+      clean(h, id)
+    }
+  })
+
+  it('draws every type of the catalogue, and uses every prop and event it added', async () => {
+    const used = new Map<string, Set<string>>()
+    const see = (node: { type: string; props?: Record<string, unknown>; slots?: object }) => {
+      const props = used.get(node.type) ?? new Set()
+      used.set(node.type, props)
+      const { events, ...rest } = node.props ?? {}
+      for (const name of [...Object.keys(rest), ...((events as string[]) ?? []).map((e) => `on ${e}`)]) props.add(name)
+    }
+    const root = await host()
+    await root.mount('root')
+    for (const b of root.findAll({ type: 'Button' })) {
+      const h = await open(String(b.props?.testTag).replace('open-', ''))
+      for (const act of h.findAll({ type: 'Chip' })) await h.press(String(act.props?.testTag))
+      for (const type of [...NEW, 'HtmlView']) {
+        for (const node of h.findAll({ type }, { templates: true })) see(node)
+      }
+      h.dispose()
+    }
+    for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.has(t.name))) {
+      const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
+      expect(
+        all.filter((p: string) => !used.get(name)?.has(p)),
+        name,
+      ).toEqual([])
+    }
+    const added = ['page', 'resize', 'fold', 'cover', 'on frame', 'on end']
+    expect(added.filter((p) => !used.get('HtmlView')?.has(p))).toEqual([])
+  })
+
+  it('serves its files right, each width as wide as it says, and fails as it should', async () => {
+    const h = await open('checkout')
+    const picture = (name: string) => h.readFile({ fn: 'catalog7::file', payload: { path: name } }, { as: 'picture' })
+    for (const board of [...boardsOf(h, 'cv-canvas'), ...boardsOf(await open('widths'), 'wt-canvas')]) {
+      expect(board.files?.length, board.id).toBeGreaterThan(1)
+      for (const f of board.files ?? []) {
+        const { bytes } = await h.readFile(f as never, { as: 'picture' })
+        expect(webpWidth(bytes), `${board.id} ${f.w}`).toBe(f.w)
+      }
+    }
+    expect(boardsOf(await open('widths'), 'wt-canvas')[0].files?.map((f) => f.w)).toEqual(WIDTHS)
+    await expect(picture('missing.webp')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(picture('too-big.webp')).rejects.toMatchObject({ code: 'too_big' })
+    await expect(picture('torn.webp')).rejects.toMatchObject({ code: 'bad_answer' })
+    // One page, that begins at the screen it is the page of.
+    for (const step of ['cart', 'addr', 'pay', 'done']) {
+      expect(files7[`${step}.html`].bytes.toString()).toContain(`<html lang="en" data-step="${step}">`)
+    }
+  })
+
+  it('selects, points, plays and goes where a link of the page says', async () => {
+    const h = await open('checkout')
+    await h.press('cv-canvas', 'pay', 0.5, 0.25)
+    expect(h.prop('cv-canvas', 'selected')).toBe('pay')
+    await h.press('cv-note')
+    expect(h.prop('cv-canvas', 'mode')).toBe('point')
+    await h.press('cv-canvas', 'pay', 0.3, 0.6)
+    expect(h.prop('cv-canvas', 'pins')).toContainEqual({ id: 'a1', board: 'pay', x: 0.3, y: 0.6, n: 5 })
+
+    await h.press('cv-play')
+    expect(h.prop('cv-canvas', 'playing')).toEqual({
+      board: 'pay',
+      src: { fn: 'catalog7::file', payload: { path: 'pay.html' } },
+    })
+    await h.pageSays('cv-canvas', 'ready')
+    await h.link('cv-canvas', 'kept.html')
+    expect(h.prop('cv-canvas', 'playing') ?? null).toBeNull()
+    expect(h.prop('cv-canvas', 'view')).toEqual({ boards: ['kept'] })
+    // A screen with no page has no Play.
+    expect(h.findAll('cv-play')).toEqual([])
+    expect(last(h, 'cv')).toMatch(/^link kept\.html/)
+  })
+
+  it('holds two hundred screens, in 25 groups with a name', async () => {
+    const h = await open('table')
+    expect(boardsOf(h, 'tb-canvas')).toHaveLength(200)
+    expect(h.prop('tb-canvas', 'labels')).toHaveLength(25)
+    await h.select('tb-canvas', 'g3')
+    expect(h.prop('tb-canvas', 'selected')).toEqual(Array.from({ length: 8 }, (_, i) => `g3-${i}`))
+    expect(await h.arrow('tb-canvas', 'right')).toBe('g4-0')
+  })
+
+  it('plays what its params say, and tells what the page told', async () => {
+    const h = await open('playing', { board: 'fold', page: { w: 700, h: 725 } })
+    expect(h.prop('pl-canvas', 'playing')).toMatchObject({ board: 'fold', page: { w: 700, h: 725 } })
+    await h.link('pl-canvas', 'report?w=700&x=10&y=12')
+    expect(last(h, 'pl')).toBe('link report?w=700&x=10&y=12')
+    await h.escape('pl-canvas')
+    await expect(h.pageSays('pl-canvas', 'ready')).rejects.toThrow(/no page plays/)
+    const gone = await open('playing', { path: 'missing.html' })
+    expect(gone.prop('pl-canvas', 'playing')).toMatchObject({ src: { payload: { path: 'missing.html' } } })
+  })
+
+  it('gives a page the width of a device, and says where a handle was let go', async () => {
+    const h = await open('size')
+    await h.press('sz-computer')
+    expect(h.prop('sz-page', 'page')).toMatchObject({ w: 1440, h: 900 })
+    await h.resize('sz-page', 860, { scale: 0.5 })
+    expect(last(h, 'sz')).toBe('end 851 882 · 851 × 882 at 0.5')
+  })
+
+  it('puts files out, or says why not', async () => {
+    const h = await open('out')
+    const codes: Record<string, string> = {}
+    for (const id of ['image', 'html', 'drawn', 'twice', 'share', 'save', 'missing', 'big', 'torn', 'kind']) {
+      await h.press(`ot-${id}`)
+      codes[id] = last(h, 'ot').replace(`${id} `, '')
+    }
+    expect(codes).toEqual({
+      ...{ image: 'ok', html: 'ok', drawn: 'ok', twice: 'ok', share: 'ok', save: 'ok' },
+      ...{ missing: 'not_found', big: 'too_big', torn: 'bad_answer', kind: 'unsupported' },
+    })
+    expect(h.clipboardFiles.map((f) => f.as)).toEqual(['image', 'text', 'image', 'text'])
+    const w = await host()
+    await w.mountWidget('canvas')
+    await w.press('wc-copy')
+    expect(last(w, 'wc')).toBe('forbidden')
+  })
+})
+
+/** The width of a WebP in px, from its header (lossy, lossless or extended). */
+function webpWidth(bytes: Uint8Array): number {
+  const b = Buffer.from(bytes)
+  const kind = b.toString('latin1', 12, 16)
+  if (kind === 'VP8X') return 1 + b.readUIntLE(24, 3)
+  if (kind === 'VP8L') return 1 + (b.readUInt16LE(21) & 0x3fff)
+  return b.readUInt16LE(26) & 0x3fff
+}
