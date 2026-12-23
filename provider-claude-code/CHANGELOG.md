@@ -85,7 +85,9 @@
 - **A finished turn no longer says that a question is still open.** The worker
   withdraws the cards a turn leaves open before it reports the turn's end, and
   waits up to 3 s for it, so `harness::on-turn-completed` does not count a
-  card that is being withdrawn.
+  card that is being withdrawn. A withdrawal that fails or takes longer does
+  not hold the end: the event can then still count that card, and the
+  withdrawal goes on after it.
 - **A pasted message can't end its own paste.** The marker that ends a paste
   was taken out of the text once, so one inside another was put together
   again, and Claude Code read the rest as keys: a line that starts with `!`
