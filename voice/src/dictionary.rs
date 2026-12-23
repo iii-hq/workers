@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod reply;
 mod source;
 pub use source::{current, install};
 
@@ -154,23 +155,6 @@ impl Dictionary {
         Self { entries }
     }
 
-    /// Read a `dictionary::list` reply: `{entries: [...]}` or a bare array.
-    /// An entry that does not parse is skipped.
-    pub fn from_reply(reply: &Value) -> Self {
-        let list = reply.get("entries").unwrap_or(reply);
-        let entries = list
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .take(MAX_ENTRIES)
-                    .filter_map(|item| Entry::deserialize(item).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self::new(entries)
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -292,6 +276,8 @@ fn substitute(text: &str, pairs: &[(&str, &str)]) -> String {
 pub enum FetchError {
     /// No `dictionary::list` on the engine: the list is empty.
     Missing,
+    /// The worker answered but did not supply a usable list.
+    Malformed(&'static str),
     /// Anything else: the last list stays.
     Failed(String),
 }
@@ -347,7 +333,8 @@ impl Store {
         // Decode and bound the list before locking out transcript readers.
         let fetched = (self.fetch)()
             .await
-            .map(|reply| Arc::new(Dictionary::from_reply(&reply)));
+            .and_then(|reply| Dictionary::from_reply(&reply))
+            .map(Arc::new);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
         let dict = match fetched {
@@ -361,6 +348,12 @@ impl Store {
                     );
                 }
                 state.dict = None;
+                state.failing = true;
+                state.retry_at = Some(Instant::now() + RETRY);
+                return;
+            }
+            Err(FetchError::Malformed(reason)) => {
+                tracing::warn!(reason, "invalid dictionary reply; keeping the last list");
                 state.failing = true;
                 state.retry_at = Some(Instant::now() + RETRY);
                 return;
@@ -400,14 +393,14 @@ mod tests {
             { "word": "Zürich", "languages": "de", "say": { "respell": "Tsüürich" }, "added_at": "2026-12-10T00:00:00Z" },
             { "word": "draft", "replaces": ["draught"], "status": "pending" },
             { "word": "New York", "replaces": ["new yolk"], "uses": 3, "languages": null }
-        ]}))
+        ]})).unwrap()
     }
 
     #[test]
     fn list_and_replacement_work_are_bounded() {
         let mut entries = vec![json!({"word":"included"}); MAX_ENTRIES];
         entries.push(json!({"word":"outside","replaces":"test"}));
-        let d = Dictionary::from_reply(&Value::Array(entries));
+        let d = Dictionary::from_reply(&Value::Array(entries)).unwrap();
         assert_eq!(d.entries.len(), MAX_ENTRIES);
         assert_eq!(d.replace("test"), "test");
         let d = Dictionary::new(vec![
@@ -537,12 +530,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn odd_replies_read_as_empty_or_partial() {
-        assert!(Dictionary::from_reply(&json!({ "unexpected": true })).is_empty());
-        assert!(Dictionary::from_reply(&json!(null)).is_empty());
-        let partial = Dictionary::from_reply(&json!([ { "word": "ok" }, { "nope": 1 } ]));
-        assert_eq!(partial.hints(None).as_deref(), Some("ok"));
+    #[tokio::test]
+    async fn malformed_refresh_keeps_the_list_until_a_valid_empty_reply() {
+        let (store, _) = counting(vec![
+            Ok(json!([{"word":"iii"}])),
+            Ok(json!({"entries":null})),
+            Ok(json!([{"bad":true}])),
+            Ok(json!([])),
+        ]);
+        store.refresh().await;
+        for _ in 0..2 {
+            store.refresh().await;
+            let state = store.state.lock().unwrap();
+            assert_eq!(
+                state.dict.as_ref().unwrap().hints(None).as_deref(),
+                Some("iii")
+            );
+            assert!(state.retry_at.is_some());
+        }
+        store.refresh().await;
+        assert!(store.current().is_empty());
+        assert!(store.state.lock().unwrap().retry_at.is_none());
     }
 
     #[tokio::test]
@@ -651,7 +659,8 @@ mod tests {
             { "word": "a", "uses": 2.7 },
             { "word": "b", "uses": -1 },
             { "word": "c", "uses": 5 }
-        ]));
+        ]))
+        .unwrap();
         assert_eq!(d.hints(None).as_deref(), Some("b, a, c"));
     }
 }

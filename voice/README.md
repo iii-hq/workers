@@ -451,9 +451,18 @@ and respellings over 512 bytes are skipped.
 Only entries whose `status` is `active` (or absent) apply. Voice fetches
 in the background on startup and configuration reload, then on use after
 30 seconds. A reload drops the old list. A missing function or failed
-ownership check clears the list. A transient list error with verified
-ownership keeps the last list. The next use after five seconds retries.
+ownership check clears the list. With verified ownership, a failed call,
+a malformed reply or a nonempty list with no valid rows keeps the last
+list. The next use after five seconds retries. A valid empty list clears
+it. Voice uses the valid rows of a partial reply and logs rejection
+counts by reason without recording the words.
 A form split across two dictated sentences is not replaced.
+
+Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine`
+with iii 0.28.0 and Node 22 as in CI. The test starts Voice on isolated
+engines. A local test worker serves the dictionary and echoes the text
+sent to the router. Only the configured owner should change pronunciation.
+No model or speech account is needed.
 
 ## Dictation over the bus
 
