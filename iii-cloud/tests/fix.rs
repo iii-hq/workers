@@ -928,6 +928,68 @@ async fn taking_back_a_fix_that_began_stops_no_agent() {
     assert_eq!(w.handoff().agent.state, AgentPhase::Working);
 }
 
+/// D-120: a page reads the fixes again when a queue changes, and at no other time: whoever changed it, with
+/// or without an agent there.
+#[tokio::test]
+async fn every_change_of_the_queue_is_told_once() {
+    let w = world(&["boom"]).await;
+    let news = || {
+        let mut events = w.h.fake.events.lock().unwrap();
+        let (queue, others) = events.drain(..).partition(|e| e.kind == EventKind::Queue);
+        *events = others;
+        let queue: Vec<ChangeEvent> = queue;
+        assert!(queue.is_sorted_by(|a, b| a.rev < b.rev));
+        let waiting = queue.into_iter().map(|e| {
+            assert_eq!((e.id.as_str(), e.terminal), (PROD, false));
+            assert_eq!(e.record["environment_id"], PROD);
+            serde_json::from_value(e.record["waiting"].clone()).unwrap()
+        });
+        waiting.collect::<Vec<Vec<String>>>()
+    };
+    let (_, asked, queue) = a_queue(&w).await;
+    assert_eq!(news(), [&queue[..1], &queue[..2], &queue[..]]);
+    // The same one again changes nothing.
+    w.press(asked[1].clone()).await;
+    assert_eq!(news(), Vec::<Vec<String>>::new());
+
+    // iii cloud takes one back: twice is once.
+    let take_back = async |id: &String| {
+        let request = HandoffStopRequest {
+            id: id.clone(),
+            waiting: Some(true),
+        };
+        iii_cloud::handoff::stop(&w.h.ctx, request).await.unwrap();
+    };
+    take_back(&queue[0]).await;
+    take_back(&queue[0]).await;
+    assert_eq!(news(), [&queue[1..]]);
+
+    // On its turn it can't begin: the page has a reason to show.
+    let model = |model: Value| {
+        w.h.fake.on("harness::chat-settings::get", move |_| {
+            Ok(json!({"settings": {"default_model": {"model": model}}}))
+        });
+    };
+    model(Value::Null);
+    w.agent.lock().unwrap().status = "completed".into();
+    w.is(AgentPhase::Done).await;
+    w.until("why", |f| f.handoff_id == queue[1] && f.why.is_some())
+        .await;
+    assert_eq!(news(), [&queue[1..]]);
+
+    // Nobody is on the environment.
+    w.h.ctx.store.update(|s| s.handoffs.clear());
+    take_back(&queue[1]).await;
+    assert_eq!(news(), [&queue[2..]]);
+
+    // The last one begins.
+    model(json!("anthropic::claude"));
+    w.sends(3).await;
+    w.until("reading", |f| f.handoff_id == queue[2]).await;
+    let told = news();
+    assert_eq!(told.last(), Some(&vec![]), "{told:?}");
+}
+
 /// On its turn there is nothing left to fix: it does not begin, says why, and the next one does.
 #[tokio::test]
 async fn a_fix_with_nothing_left_to_fix_leaves_the_queue_and_says_why() {

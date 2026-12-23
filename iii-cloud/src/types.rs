@@ -2866,6 +2866,17 @@ pub enum EventKind {
     /// This machine's link to iii cloud changed (removed there, or signed
     /// out): the record is `iii-cloud::machine::status`.
     Machine,
+    /// The fixes that wait in an environment changed, whoever changed them: the id is the
+    /// environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.
+    Queue,
+}
+
+/// The fixes that wait for the agent of an environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FixQueue {
+    pub environment_id: String,
+    /// Their hand-offs, the next one first.
+    pub waiting: Vec<String>,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -2878,11 +2889,30 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts or FixQueue.
     pub record: Value,
     /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
     /// Events can arrive out of order: a page keeps a record's newest.
     pub rev: u64,
+}
+
+impl ChangeEvent {
+    pub(crate) fn new<T: Serialize>(
+        kind: EventKind,
+        id: &str,
+        terminal: bool,
+        summary: String,
+        record: &T,
+    ) -> Self {
+        Self {
+            kind,
+            id: id.to_string(),
+            terminal,
+            summary,
+            record: serde_json::to_value(record).unwrap_or(Value::Null),
+            rev: crate::ctx::next_rev(),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ alerts

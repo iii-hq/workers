@@ -434,7 +434,11 @@ pub struct Store {
     state: Mutex<State>,
     /// The unreadable `state.json` could not be set aside: never write over it.
     keep_original: bool,
+    /// Who hears that a queue of fixes changed.
+    hears: Mutex<Option<Hears>>,
 }
+
+type Hears = Box<dyn Fn(ChangeEvent) + Send>;
 
 impl Store {
     /// Open `<dir>/state.json`. A missing file starts empty. A file that does not parse whole is
@@ -461,6 +465,7 @@ impl Store {
             path: path.clone(),
             state: Mutex::new(State::default()),
             keep_original: false,
+            hears: Mutex::new(None),
         };
         if !dropped.is_empty() {
             let file = backup_name(&path);
@@ -510,6 +515,7 @@ impl Store {
     /// Change the state and persist it atomically.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.lock().unwrap();
+        let queues = crate::queue::seen(&state);
         let ended = state.handoffs.iter().filter(|h| crate::leave::has_ended(h));
         let ended: Vec<String> = ended.map(|h| h.id.clone()).collect();
         let out = f(&mut state);
@@ -517,7 +523,17 @@ impl Store {
         if let Err(e) = self.persist(&state) {
             tracing::warn!(error = %e, "could not write state.json");
         }
+        let news = crate::queue::news(&queues, &state);
+        drop(state);
+        if let Some(tell) = self.hears.lock().unwrap().as_ref() {
+            news.into_iter().for_each(tell);
+        }
         out
+    }
+
+    /// Says to `tell` every change of a queue of fixes, from wherever it comes.
+    pub(crate) fn tells(&self, tell: impl Fn(ChangeEvent) + Send + 'static) {
+        *self.hears.lock().unwrap() = Some(Box::new(tell));
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {

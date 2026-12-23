@@ -662,7 +662,6 @@ async fn join(
         let what = (request, read_number(ctx, sel, request).await);
         let id = ctx.store.update(|s| queue::put(s, env, id, what, press));
         queue::follow(ctx, env);
-        queue::tell(ctx, env);
         return Ok(Joined::Answer(waits(ctx, env, &id)));
     }
     // A turn that hangs would take this message under its own policy: it is stopped, and the fix

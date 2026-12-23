@@ -186,6 +186,10 @@ doesn't answer, or the machine is signed out or has no default model. `iii-cloud
 back that one only; with `waiting: true` it does nothing else, and refuses one that began with `NOT_WAITING`. The queue
 is kept with the worker's records, so another agent on the environment, or a restart, loses and repeats nothing.
 
+Each change of a queue, whoever makes it, is an `iii-cloud::on-change` of kind `queue`: the `id` is the environment's and
+the record says which fixes wait there (`waiting`, the next one first). With the ones of kind `agent`, a page has all it
+needs to know when to read `fixes` again, and reads nothing from time to time.
+
 A fix that is ready does not hold the queue, and the next one does not take its place. The next one goes on from its
 commit, in the same worktree and chat, on a branch of its own (`…-2`), so the ready one keeps its branch, its pull request
 and the commit that was checked, and `iii-cloud::deploy` with its `handoff_id` and `check_id` puts up exactly that. The pull
@@ -440,7 +444,7 @@ it exists whenever the worker runs.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine", "id", "terminal", "summary", "record" }` |
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts" \| "machine" \| "queue", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in

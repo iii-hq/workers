@@ -3,7 +3,7 @@
 //! nothing in it. A fix leaves it when it begins, when there is nothing left to fix on its turn, or
 //! when the person takes it back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ctx::Ctx;
@@ -116,26 +116,47 @@ pub(crate) async fn take_back(ctx: &Ctx, id: &str) -> bool {
         if s.handoffs.iter().any(begun) {
             return None;
         }
-        let env = q.environment_id.clone();
         if q.left_at_ms.is_none() {
             leave(s, id, None);
         }
-        Some(env)
+        Some(())
     });
-    let Some(env) = taken else { return false };
-    tell(ctx, &env);
-    true
+    taken.is_some()
 }
 
-/// Whoever follows the fixes reads them again.
-pub(crate) fn tell(ctx: &Ctx, env: &str) {
-    let agent = ctx.store.read(|s| {
-        let h = s.handoffs.iter().find(|h| h.environment_id == env);
-        h.map(|h| h.agent.clone())
-    });
-    if let Some(agent) = agent {
-        crate::handoff::emit(ctx, &agent);
+/// By environment, what a page can see of each fix of its queue: which one, why it does not begin or
+/// left, and whether it waits.
+type Seen = BTreeMap<String, Vec<(String, Option<String>, bool)>>;
+
+pub(crate) fn seen(s: &State) -> Seen {
+    let mut all = Seen::new();
+    for q in &s.fix_queue {
+        let one = (q.id.clone(), q.why.clone(), q.left_at_ms.is_none());
+        all.entry(q.environment_id.clone()).or_default().push(one);
     }
+    all
+}
+
+/// One event for each environment whose queue is not as it was.
+pub(crate) fn news(before: &Seen, s: &State) -> Vec<ChangeEvent> {
+    let now = seen(s);
+    let all: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+    let changed = all.into_iter().filter(|e| before.get(*e) != now.get(*e));
+    changed
+        .map(|env| {
+            let waiting: Vec<String> = waiting(s, env).map(|q| q.id.clone()).collect();
+            let summary = match waiting.len() {
+                0 => "no fix waits".to_owned(),
+                1 => "1 fix waits".to_owned(),
+                n => format!("{n} fixes wait"),
+            };
+            let queue = FixQueue {
+                environment_id: env.clone(),
+                waiting,
+            };
+            ChangeEvent::new(EventKind::Queue, env, false, summary, &queue)
+        })
+        .collect()
 }
 
 /// A state of an earlier version had one place, in the record of the agent it waited for.
@@ -220,7 +241,6 @@ fn unheard(e: &CloudError) -> bool {
 /// came of each one that was tried. `STARTING` is held, and the environment is free.
 pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<HandoffResponse>)> {
     let mut tried = vec![];
-    let mut news = false;
     while let Some(first) = ctx.store.read(|s| waiting(s, env).next().cloned()) {
         let id = first.id;
         let answer = start(ctx, first.request, id.clone(), first.leave, true).await;
@@ -235,7 +255,6 @@ pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<Handoff
             Err(e) if for_now(e) => {
                 let why = (!unheard(e)).then(|| e.code.to_lowercase());
                 if let Some(q) = s.fix_queue.iter_mut().find(|q| q.id == id) {
-                    news |= q.why != why;
                     q.why = why;
                 }
                 false
@@ -244,7 +263,6 @@ pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<Handoff
                 // Taken back meanwhile, it left as the person's.
                 if waiting(s, env).any(|q| q.id == id) {
                     leave(s, &id, Some(e.code.to_lowercase()));
-                    news = true;
                 }
                 true
             }
@@ -253,9 +271,6 @@ pub(crate) async fn begin(ctx: &Arc<Ctx>, env: &str) -> Vec<(String, Res<Handoff
         if !next {
             break;
         }
-    }
-    if news {
-        tell(ctx, env);
     }
     tried
 }

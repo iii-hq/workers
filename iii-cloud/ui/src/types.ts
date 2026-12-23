@@ -464,7 +464,14 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts' | 'queue'
+
+/** The fixes that wait in an environment changed: `iii-cloud::project::status` has each one. */
+export type FixQueue = {
+  environment_id: string
+  /** Their hand-offs, the next one first. */
+  waiting: string[]
+}
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
 export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
@@ -492,7 +499,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | FixQueue
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
