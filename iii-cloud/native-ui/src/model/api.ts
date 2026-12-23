@@ -505,7 +505,8 @@ export function readSaid(raw: unknown): SaidPage | null {
   const o = obj(raw)
   if (!o || !Array.isArray(o.groups)) return null
   return {
-    capped: o.capped === true || typeof o.capped === 'string',
+    // Where it stopped, or nothing.
+    capped: !!o.capped,
     groups: each(o.groups, (g) => {
       const [id, say] = [str(g.id), str(g.say)]
       if (!id || !say) return null
