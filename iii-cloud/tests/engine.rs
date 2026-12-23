@@ -15,6 +15,7 @@ use iii_cloud::store::Store;
 use iii_sdk::{Capture, Error, RegisterFunction, Source};
 use serde_json::{Value, json};
 use support::real_engine::{RealEngine, call};
+use support::screens::{press, register, screen};
 use tokio::sync::RwLock;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -698,7 +699,7 @@ async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
     let s = support::live::setup().await;
     let (id, chat) = s.trusted().await;
     let iii = engine.client("iii-cloud").await;
-    register_all(&iii, &s.h.ctx);
+    register(&iii, &s);
     let probe = engine.client("probe").await;
     for id in ["iii-cloud::handoff::reach", "iii-cloud::auto::rollback"] {
         engine.function(&probe, id).await;
@@ -714,7 +715,7 @@ async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
         let probe = probe.clone();
         async move { probe.call(request.metadata(mark)).await }
     };
-    let screen = engine.client(support::live::SCREEN).await;
+    let screen = screen(&engine, support::live::SCREEN).await;
     // The person said `production`, then takes it back. The agent can't have it again, whatever it writes.
     let reach = |to: &str| json!({"handoff_id": id, "reach": to});
     ask("iii-cloud::handoff::reach", reach("prepare"), None)
@@ -734,9 +735,7 @@ async fn an_agents_call_is_told_from_the_persons_through_a_real_engine() {
     // Nor can a call without a mark that isn't from a screen.
     let e = ask("iii-cloud::handoff::reach", reach("production"), None).await;
     assert_eq!(remote_code(e.unwrap_err()), "PERSON_ONLY");
-    call(&screen, "iii-cloud::handoff::reach", reach("production"))
-        .await
-        .unwrap();
+    press(&screen, &id).await.unwrap();
     let back = |forged: Option<&str>| {
         let mut r = json!({"handoff_id": id, "deployment_id": support::live::V1, "why": "It broke orders.",
             "expected_serving": support::live::V2});

@@ -94,9 +94,15 @@ impl RealEngine {
 
     /// A worker connection named `name`, once it is connected.
     pub async fn client(&self, name: &str) -> Arc<IIIClient> {
+        self.client_in(None, name).await
+    }
+
+    /// The same, in a namespace.
+    pub async fn client_in(&self, namespace: Option<&str>, name: &str) -> Arc<IIIClient> {
         let iii = register_worker(
             &self.url,
             InitOptions {
+                namespace: namespace.map(str::to_owned),
                 metadata: Some(WorkerMetadata {
                     name: name.into(),
                     ..Default::default()

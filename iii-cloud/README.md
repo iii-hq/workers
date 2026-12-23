@@ -248,9 +248,9 @@ everything and production stays yours. The page and the hand-off say so
   still open a connection of its own that looks like a screen, and answer like one. So
   an agent that runs commands without asking you can give itself `production`. Only a
   key that lives in your device would stop that, and this worker does not have one.
-- A worker you connect to another iii (`bridge`) calls there in its own name and brings
-  the answer back. It is no screen there either, unless somebody sets it up to offer what
-  a screen offers.
+- A worker that joins this iii to another one (`bridge`) calls there like any program
+  and brings the answer back. It gives no `production` there, but it reaches what is
+  yours (`iii-cloud::deploy` too). Keep `bridge.invoke` from your agents.
 - An agent that drives the browser, or the screen, where this page is open can press the buttons on it.
 - Such an agent can also use your `gh` and your git to merge or push, without this
   worker.

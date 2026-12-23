@@ -644,10 +644,17 @@ pub fn handlers(name: &str) -> Vec<String> {
             "iii-desktop::on-event::0a1b2c3d4e5f".into(),
             "iii::tmux-ui::pty-output::console-desktop-99aabbcc".into(),
         ],
-        _ => vec![
-            "iii-cloud::ui::on-change::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11".into(),
-            "traces::live::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11".into(),
-        ],
+        // A page's id is its own, and no part of its name: here each has one all the same.
+        _ => {
+            let page = format!(
+                "console-3f0e8a52-7c1b-4e0e-9a53-0c5b{}",
+                &name[name.len().saturating_sub(8)..]
+            );
+            vec![
+                format!("iii-cloud::ui::on-change::{page}"),
+                format!("traces::live::{page}"),
+            ]
+        }
     }
 }
 

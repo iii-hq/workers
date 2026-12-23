@@ -379,13 +379,15 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
         },
         Caller::Other(None) => return Ok(()),
         Caller::Screen(name) | Caller::Other(Some(name)) => {
-            let schedule = match behind(ctx, name, None).await {
+            let asked = match behind(ctx, name, None).await {
                 Behind::Relay(what) => Err(what),
                 Behind::Cron => schedules_of(ctx, id).await,
-                Behind::ItsName if name == CRON => schedules_of(ctx, id).await,
-                Behind::ItsName => Ok(()),
+                _ if name == CRON => schedules_of(ctx, id).await,
+                // The engine not saying changes nothing here: anybody at this machine could always call these, and
+                // only what is seen to be a relay is refused.
+                Behind::ItsName | Behind::Unknown => Ok(()),
             };
-            match schedule {
+            match asked {
                 Ok(()) => return Ok(()),
                 Err(why) => why,
             }
@@ -416,11 +418,11 @@ async fn observer_of(ctx: &Ctx, id: &str) -> Result<(), String> {
     if is_relay(name) {
         return Err(format!("an observer that {name} made"));
     }
-    let Some(id) = of("/worker/worker_id") else {
-        return Ok(());
-    };
+    let id = of("/worker/worker_id").ok_or_else(unknown)?;
     match behind(ctx, name, Some(id)).await {
         Behind::Relay(what) => Err(format!("an observer that {what} made")),
+        // Its maker is gone, and with it what would say who that was.
+        Behind::Unknown => Err(unknown()),
         Behind::Cron | Behind::ItsName => Ok(()),
     }
 }
