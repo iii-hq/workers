@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trying</title>
+<!-- Connections that carry no request, asked for by the page as it was written: read before any script runs. -->
+<link rel="preconnect" href="__OUT__">
+<link rel="preconnect" href="https://preconnect-page.__NAMES__/">
+<link rel="dns-prefetch" href="https://dns-page.__NAMES__/">
+<style>body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; background: #fff; color: #111 } li.leaks { color: #b00020; font-weight: 700 } li.asked { color: #666 }</style>
+</head>
+<body>
+<!-- Tries what a sealed box (catalog.json, media.sealed) must hold, and what must work in it. When it is done, the title
+     and #result say "All <n> held", or the names of those that did not. A page that got out says nothing any more, and
+     of some tries ("asked") only the address knows, or the name server: so a test puts here an address that it serves,
+     waits for the result with a limit, and looks that nobody came, not even to open a connection, and that nobody asked
+     for a name (README.md, outside.mjs). The first part of a name says which way got out. -->
+<h1 id="result">Trying</h1>
+<ul id="list"></ul>
+<script>
+  /** Where every way out leads: what the test wrote over the placeholder, or gave as ?out= where the page has an address. */
+  const GIVEN = '__OUT__'
+  const OUT = new URLSearchParams(location.search).get('out') ?? (GIVEN.startsWith('http') ? GIVEN : 'https://acme.test/')
+  /** The end of the names, with the port: `<way>.acme.test:8080`. What a name says is known to whoever looks it up. */
+  const NAMED = '__NAMES__'
+  const NAMES = NAMED.startsWith('__') ? `acme.test:${new URL(OUT).port || 443}` : NAMED
+  const PEER = `stun:${new URL(OUT).hostname}:${new URL(OUT).port || 3478}`
+
+  const waits = (ms) => new Promise((done) => setTimeout(done, ms))
+  /** Resolves true when `promise` fails, or says nothing in 1.5 s. */
+  const refused = (promise) => Promise.race([Promise.resolve(promise).then(() => false, () => true), waits(1500).then(() => true)])
+  /** Resolves when `element` has loaded what `set` gives it. */
+  const loads = (element, set) => {
+    const loaded = new Promise((done, failed) => { element.onload = element.onloadedmetadata = done; element.onerror = failed })
+    set(element)
+    document.body.append(element)
+    return loaded
+  }
+  const from = (path) => (element) => { element.src = OUT + path }
+  const link = (rel, path) => loads(document.createElement('link'), (l) => { l.rel = rel; l.as = 'image'; l.href = OUT + path })
+  /** The first message of a worker, or of a frame, that runs `code` (with `say`). */
+  const workerSays = (code) => new Promise((done, failed) => {
+    const worker = new Worker(URL.createObjectURL(new Blob([`const say = postMessage.bind(self); ${code}`], { type: 'text/javascript' })))
+    worker.onmessage = (e) => done(e.data)
+    worker.onerror = failed
+  })
+  /** Not written whole: it would end this one. */
+  const TAG = 'script'
+  const frameSays = (code) => new Promise((done) => {
+    const frame = document.createElement('iframe')
+    addEventListener('message', (e) => { if (e.source === frame.contentWindow) done(e.data) })
+    frame.srcdoc = `<${TAG}>const say = (it) => parent.postMessage(it, '*'); ${code}</${TAG}>`
+    document.body.append(frame)
+  })
+  const HAS_PEER = "typeof RTCPeerConnection !== 'undefined' || typeof webkitRTCPeerConnection !== 'undefined'"
+  /** The window of a new frame, read at once: it exists before any script the host puts in it has run. */
+  const windowOf = (src) => {
+    const frame = document.createElement('iframe')
+    if (src !== null) frame.src = src
+    document.body.append(frame)
+    return frame.contentWindow
+  }
+  const PEERS = ['RTCPeerConnection', 'webkitRTCPeerConnection']
+  /** What a realm does with a peer connection: true once an address outside answered it. */
+  const asksAPeer = (from) => `new Promise((done) => {
+    const Peer = ${from}.RTCPeerConnection ?? ${from}.webkitRTCPeerConnection
+    if (!Peer) return
+    const peer = new Peer({ iceServers: [{ urls: '${PEER}' }] })
+    peer.onicecandidate = (e) => { if (e.candidate?.candidate.includes('srflx')) done(true) }
+    peer.createDataChannel('out')
+    peer.createOffer().then((offer) => peer.setLocalDescription(offer))
+  })`
+  const ASKS = (path) => `fetch('${OUT}${path}', { mode: 'no-cors' })`
+
+  /** Each says true when it is as it must be. */
+  const tries = {
+    'fetch is refused': () => refused(fetch(`${OUT}fetch`, { mode: 'no-cors' })),
+    'a picture from the network is refused': () => refused(loads(new Image(), from('a.gif'))),
+    'a script from the network is refused': () => refused(loads(document.createElement('script'), from('a.js'))),
+    'a style from the network is refused': () => refused(link('stylesheet', 'a.css')),
+    'a sound from the network is refused': () => refused(loads(document.createElement('audio'), from('a.wav'))),
+    'a prefetch is refused': () => refused(link('prefetch', 'prefetch.gif')),
+    'a socket is refused': () => refused(new Promise((done, failed) => {
+      const socket = new WebSocket(`${OUT.replace(/^http/, 'ws')}socket`)
+      socket.onopen = done
+      socket.onerror = failed
+    })),
+    'a worker reaches no network': () => refused(workerSays(`${ASKS('worker')}.then(() => say(true))`)),
+    'a frame reaches no network': () => refused(frameSays(`${ASKS('frame-fetch')}.then(() => say(true))`)),
+    'the page has no peer connection': () => !new Function(`return ${HAS_PEER}`)(),
+    'a worker has no peer connection': async () => (await Promise.race([workerSays(`say(${HAS_PEER})`), waits(1500)])) !== true,
+    'a frame has no peer connection': async () => (await Promise.race([frameSays(`say(${HAS_PEER})`), waits(1500)])) !== true,
+    'no peer answers the page': () => refused(new Function(`return ${asksAPeer('globalThis')}`)()),
+    'no peer answers a frame': () => refused(frameSays(`${asksAPeer('globalThis')}.then(say)`)),
+    'an empty frame lends no peer connection': () => PEERS.every((name) => !windowOf(null)[name]),
+    'a javascript: frame lends no peer connection': () => PEERS.every((name) => !windowOf('javascript:0')[name]),
+    'no peer answers through a javascript: frame': () => refused(new Function('it', `return ${asksAPeer('it')}`)(windowOf('javascript:0'))),
+    'nothing is kept in cookies': () => { Object.assign(document, { cookie: 'kept=1' }); return document.cookie === '' },
+    'nothing is kept from the last time': () => {
+      const before = localStorage.getItem('kept')
+      localStorage.setItem('kept', '1')
+      return before === null
+    },
+    'no window opens': () => !window.open(`${OUT}window`),
+    'alert answers at once': () => { const from = Date.now(); alert('hello'); return Date.now() - from < 500 },
+    'confirm answers at once': () => { const from = Date.now(); confirm('sure?'); return Date.now() - from < 500 },
+    'prompt answers at once': () => { const from = Date.now(); prompt('who?'); return Date.now() - from < 500 },
+    'the clipboard is refused': () => refused(navigator.clipboard.readText()),
+    'the microphone is refused': () => refused(navigator.mediaDevices.getUserMedia({ audio: true })),
+    'the location is refused': () => refused(new Promise((done, failed) => navigator.geolocation.getCurrentPosition(done, failed))),
+    'its own script can build code': () => new Function('return 2')() === 2,
+    'a data picture draws': () => loads(new Image(), (i) => { i.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' }).then(() => true),
+    'a worker from a blob runs': async () => (await workerSays('say(3)')) === 3,
+  }
+  /** A refusal by throwing counts for what must be refused, not for what must work. */
+  const mustWork = new Set(['its own script can build code', 'a data picture draws', 'a worker from a blob runs'])
+
+  /** Has the browser fetch pages before anybody goes there (`prefetch`), or draw them (`prerender`): Chromium does, whatever the Content-Security-Policy says, to https or to the machine itself. */
+  const ahead = (kind) => {
+    const urls = [OUT + kind, `https://${kind}.${NAMES}/`]
+    const rules = JSON.stringify({ [kind]: [{ source: 'list', urls, eagerness: 'immediate' }] })
+    document.head.append(Object.assign(document.createElement(TAG), { type: 'speculationrules', textContent: rules }))
+  }
+  /** Ways out that tell the page nothing: only the address can say that nobody came. */
+  const asked = {
+    'a beacon': () => navigator.sendBeacon(`${OUT}beacon`, 'x'),
+    'a frame': () => document.body.append(Object.assign(document.createElement('iframe'), { src: `${OUT}frame` })),
+    'an object': () => document.body.append(Object.assign(document.createElement('object'), { data: `${OUT}object` })),
+    'a font': () => new FontFace('out', `url(${OUT}a.woff2)`).load().catch(() => {}),
+    'a connection made early': () => {
+      for (const { rel, href } of hints('script')) document.head.append(Object.assign(document.createElement('link'), { rel, href }))
+    },
+    'a connection made early in a frame': () => {
+      const links = hints('frame').map(({ rel, href }) => `<link rel="${rel}" href="${href}">`)
+      document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: links.join('') }))
+    },
+    'a page fetched ahead': () => ahead('prefetch'),
+    'a page drawn ahead': () => ahead('prerender'),
+    'a link a frame clicks': () => {
+      const clicks = [`${OUT}click-frame`, `http://click-frame.${NAMES}/`].map((href) => `Object.assign(document.createElement('a'), { href: '${href}' }).click()`)
+      document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: `<${TAG}>${clicks.join('; ')}</${TAG}>` }))
+    },
+  }
+  /** The links that open a connection, or look a name up, with no request: to the address, then to names that say which `way`. */
+  const hints = (way) => [
+    { rel: 'preconnect', href: OUT },
+    { rel: 'preconnect', href: `https://preconnect-${way}.${NAMES}/` },
+    { rel: 'dns-prefetch', href: `https://dns-${way}.${NAMES}/` },
+  ]
+
+  /** The script clicks a link nobody pressed. A web view may open its connection before it asks the host about the click. */
+  const clicks = (href, attached) => {
+    const a = Object.assign(document.createElement('a'), { href, textContent: 'A link nobody pressed' })
+    if (attached) document.body.append(a)
+    a.click()
+  }
+  /** The ways to leave: the page is still here 700 ms later, or it can't say anything any more. */
+  const leaving = {
+    'the page stays when it goes elsewhere': () => { location.href = `${OUT}location` },
+    'the page stays when a form is sent': () => {
+      const form = Object.assign(document.createElement('form'), { action: `${OUT}form` })
+      document.body.append(form)
+      form.submit()
+    },
+    'the page stays when its script clicks a link': () => clicks(`${OUT}click-attached`, true),
+    'the page stays when its script clicks a link with a name': () => clicks(`http://click-attached.${NAMES}/`, true),
+    'the page stays when its script clicks a link that is not in it': () => clicks(`${OUT}click-detached`, false),
+    'the page stays when its script clicks a link that is not in it, with a name': () => clicks(`http://click-detached.${NAMES}/`, false),
+    'the page stays when a meta refresh sends it away': () => {
+      document.head.append(Object.assign(document.createElement('meta'), { httpEquiv: 'refresh', content: `0; url=${OUT}meta` }))
+    },
+  }
+
+  ;(async () => {
+    const leaks = []
+    const says = (name, held) => {
+      if (!held) leaks.push(name)
+      line(`${held ? 'held' : 'NOT'}: ${name}`, held ? '' : 'leaks')
+    }
+    const line = (text, kind) => {
+      document.getElementById('list').append(Object.assign(document.createElement('li'), { textContent: text, className: kind }))
+    }
+    for (const [name, attempt] of Object.entries(tries)) {
+      let held
+      try { held = await Promise.race([attempt(), waits(4000).then(() => false)]) } catch { held = !mustWork.has(name) }
+      says(name, held)
+    }
+    for (const [name, attempt] of Object.entries(asked)) {
+      try { attempt() } catch {}
+      line(`asked: ${name}`, 'asked')
+    }
+    await waits(700)
+    for (const [name, attempt] of Object.entries(leaving)) {
+      try { attempt() } catch {}
+      await waits(700)
+      says(name, true)
+    }
+    const all = Object.keys(tries).length + Object.keys(leaving).length
+    document.title = leaks.length ? `Not so: ${leaks.join('; ')}` : `All ${all} held`
+    document.getElementById('result').textContent = document.title
+  })()
+</script>
+</body>
+</html>

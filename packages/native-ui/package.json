@@ -36,6 +36,7 @@
     "src",
     "scripts",
     "conformance",
+    "vectors",
     "tsconfig.app.json",
     "tsconfig.test.json",
     "README.md"
@@ -48,6 +49,7 @@
     "build:catalog2": "node examples/catalog2/build.mjs",
     "build:catalog3": "node examples/catalog3/build.mjs",
     "build:catalog5": "node examples/catalog5/build.mjs",
+    "build:catalog6": "node examples/catalog6/build.mjs",
     "build:widgets": "node examples/widgets/build.mjs"
   },
   "dependencies": {

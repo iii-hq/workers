@@ -446,6 +446,91 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog6-pictures',
+    app: 'catalog6-pictures',
+    description:
+      'Catalogue 6, pictures. Image: file (19, {fn, payload, key}) with src, aspect (20), region (21, [x, y, w, h]), point (22) and zoom (23). A press has where, in fractions of the whole picture (1, [x, y]): the script puts the region around it, moved to stay inside. region (25, [x, y, w, h]) is what the person sees now; the script leaves its own region, so nothing goes back. RemoteScreen: zoom (24), region (25), point (26) and the same event. Markdown: images (19) by the address in the text, one with file, one with src and play, one still loading; open (22, [address]). In a List template file, region and point are bound to the item, and the press has the place too. Last, the file fails: error (11).',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.press('screen', 0.95, 0.2)
+      await h.region('screen', [0.25, 0.25, 0.5, 0.5])
+      await h.region('remote', [0, 0, 0.5, 1])
+      await h.open('text', 'b.png')
+      await h.itemEmit('clicks', 'c2', undefined, 'press', [0.5, 0.25])
+      await h.emit('screen', 'error', ['not_found: There is no delivery.jpg'])
+    },
+  },
+  {
+    name: 'catalog6-rows',
+    app: 'catalog6-rows',
+    description:
+      "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series. ListRow subtitleTone (31): danger under a name, and back to the default when the bar is selected; the next row's subtitle is a path, in mono. CodeView numbers (23): a patch of two hunks with the file's own lines, null at the hunks' titles; a tap on its last line selects 6, the position, not the 1039 it shows. Timestamp size (20): 12:34 in digits of 64 dp, counting up. A Timeline track muted: its failed mark tall and not red; the next one's detail in danger (detailTone), and Today in now's chip (nowLabel, 25). With the bar selected the second grid gets a new array of columns: the columns go out as they were, without the function, and only m4's row again, with tones beside its cells. The last ones: Text size (23), Image anchor (24) top, ListRow titleLines (32), TextField role (31), Button keys (23), Meter tones (23), Chart zeros (32) with a tick only in the last slot, a step's end, a hint's tone.",
+    host: { ns: 'demo', ...HOST, now: NOW, env: { windowClass: 'wide' } },
+    async run(h) {
+      await h.mount('root')
+      await h.check('grid', 'm4')
+      await h.check('grid', 'm1')
+      await h.check('grid', 'm3')
+      await h.checkAll('grid')
+      await h.check('one', 'm4')
+      await h.select('hours', 4)
+      await h.select('patch', 6)
+    },
+  },
+  {
+    name: 'catalog6-gestures',
+    app: 'catalog6-gestures',
+    description:
+      "Catalogue 6, gestures. Button and IconButton hold (23, [phase] by name): held, out, back, let go; held on the other, out and let go there (cancel); a short press is a press. Page shortcuts (20) with shortcut (24, [id]): j moves the script's at, mod+enter says send; the third has keys no host has, and is skipped. Scroll snap center (19) and at (20): the person's drag comes to rest at 3 (select, [3]), the script sets the same at, and nothing moves.",
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.hold('talk', ['start', 'out', 'back', 'release'])
+      await h.hold('talk-icon', ['start', 'out', 'cancel'])
+      await h.press('talk')
+      await h.shortcut('j')
+      await h.shortcut('mod+enter')
+      await h.select('pictures', 3)
+    },
+  },
+  {
+    name: 'catalog6-media',
+    app: 'catalog6-media',
+    description:
+      'Catalogue 6, the new types. Video (65): src, poster, label, seconds, aspect, marks, at, loop. It is ready, plays (27, [seconds, playing]), the script sends at 2.5 and it goes on from there, then it stops. HtmlView (66) with html, whose link (14) comes with its address as the page means it (&amp; is &), and with src: ready (13), then an error (11, [code: words]).',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.emit('video', 'ready')
+      await h.time('video', 0.5)
+      await h.press('off')
+      await h.time('video', 2.5)
+      await h.time('video', 3, false)
+      await h.link('report', 'https://acme.test/482?a=1&b=2')
+      await h.emit('report-file', 'ready')
+      await h.emit('report-file', 'error', ['stopped: the page stopped answering'])
+    },
+  },
+  {
+    name: 'catalog6-voice',
+    app: 'catalog6-voice',
+    description:
+      "Catalogue 6, the app's functions. micStart (36, {seconds, chunkMs}) answers {id, rate}; the script asks for the end at once (micDone 39), then says where the sound goes (micSend 37: {id, to: {fn, args}}, $seq, $pcm and $last still in them: the host fills them, and the script never gets the sound). After 1.2 s micStop (38): it and micDone answer when the last chunk was answered. The person says no the first time, which is denied, and yes the second. chatStart (34, {text}) and chatOpen (35, {session}) answer {opened}. Waveform source mic (20) has nothing else to say.",
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::sound': null },
+    ui: { mic: (_, host) => host.requests.length > 1, chat: (asked) => 'text' in asked },
+    async run(h) {
+      await h.mount('root')
+      await h.press('record')
+      await h.press('record')
+      await h.speak(1200)
+      await h.press('stop')
+      await h.press('ask')
+      await h.press('open')
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:
