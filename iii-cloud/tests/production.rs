@@ -158,6 +158,10 @@ async fn it_stays_on_the_record_when_it_is_over() {
             "lowered" => {
                 reach(&s.h.ctx, to(&id, Reach::Prepare)).await.unwrap();
             }
+            // The follower found that its chat was stopped.
+            "found stopped" => s.h.ctx.store.update(|st| {
+                st.handoffs[0].agent.state = AgentPhase::Stopped;
+            }),
             "done" => s.h.ctx.store.update(|st| {
                 st.handoffs[0].agent.state = AgentPhase::Done;
                 st.handoffs[0].live.finished = true;
@@ -185,7 +189,7 @@ async fn it_stays_on_the_record_when_it_is_over() {
         let gave = |g: &Given| g.reach == Reach::Production && g.by == SCREEN;
         assert!(row.given.iter().any(gave), "{how}: {:?}", row.given);
     };
-    for how in ["stopped", "lowered", "done", "replaced"] {
+    for how in ["stopped", "lowered", "found stopped", "done", "replaced"] {
         Box::pin(end(how)).await;
     }
 }
