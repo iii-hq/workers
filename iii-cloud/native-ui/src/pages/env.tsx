@@ -261,7 +261,12 @@ export function MomentView(props: {
 }
 
 /** Every project and environment down the side: the next one is a tap away. */
-function Tree(props: { world: World; hue: (id: string) => Hue; selected: string; onSelect: (id: string) => void }) {
+export function Tree(props: {
+  world: World
+  hue: (id: string) => Hue
+  selected: string
+  onSelect: (id: string) => void
+}) {
   return (
     <Scroll width={248} testTag="tree">
       <Column gap={14} padding={[16, 8]}>
