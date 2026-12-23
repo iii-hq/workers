@@ -3,7 +3,20 @@ import { describe, expect, it } from 'vitest'
 import type { Bars, Env } from '../src/model/api'
 import type { Need } from '../src/model/needs'
 import type { Speed } from '../src/model/speed'
-import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, SLOTS, seenNow } from '../src/model/widgets'
+import {
+  aboutOf,
+  dayText,
+  detailLines,
+  doorOf,
+  fitting,
+  grownOf,
+  isLow,
+  lanesIn,
+  marksOf,
+  readSeen,
+  SLOTS,
+  seenNow,
+} from '../src/model/widgets'
 import { MINUTE, NOW } from './world'
 
 const bars = (n: number, failed = 0): Bars =>
@@ -93,12 +106,23 @@ describe('a queue as this device saw it', () => {
   })
 })
 
-describe('how many sentences fit', () => {
-  it('by the room each takes, one at least', () => {
+describe('how much fits', () => {
+  it('of the sentences: by the room each takes, one at least', () => {
     const [short, long] = ['POST /positions 503', 'a'.repeat(80)]
-    expect(fitting([short, short, short], 340, 100)).toBe(2)
-    expect(fitting([long, long, long], 340, 100)).toBe(1)
+    expect(fitting([short, short, short], 340, 80)).toBe(2)
+    expect(fitting([long, long, long], 340, 80)).toBe(1)
     expect(fitting([long], 340, 10)).toBe(1)
     expect(fitting([short], 340, 300)).toBe(1)
+  })
+  it('of what needs you: its title whole first, then its detail, and the buttons always', () => {
+    const [title, two] = ['tracker keeps running out of memory', 'a'.repeat(60)]
+    // The lowest cell of the apps, the usual one, and one with room.
+    expect([86, 102, 118].map((h) => detailLines(title, { w: 310, h }))).toEqual([2, 2, 2])
+    expect([86, 102, 118].map((h) => detailLines(two, { w: 310, h }))).toEqual([0, 1, 2])
+    expect(detailLines('', { w: 310, h: 20 })).toBe(0)
+  })
+  it('of the lanes: all of them, or one line less for how many more there are', () => {
+    expect([lanesIn(8, 256, 32), lanesIn(8, 246, 32), lanesIn(8, 220, 32), lanesIn(8, 10, 32)]).toEqual([8, 7, 6, 1])
+    expect([106, 107.9, 108].map(isLow)).toEqual([true, true, false])
   })
 })

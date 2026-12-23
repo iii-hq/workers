@@ -10,7 +10,6 @@
 
 import {
   type Accessor,
-  Badge,
   Box,
   Button,
   Chart,
@@ -45,7 +44,20 @@ import { hourOf, quickOf, speedOf } from './model/speed'
 import type { Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
 import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
-import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, type Seen, seenNow } from './model/widgets'
+import {
+  aboutOf,
+  dayText,
+  detailLines,
+  doorOf,
+  fitting,
+  grownOf,
+  isLow,
+  lanesIn,
+  marksOf,
+  readSeen,
+  type Seen,
+  seenNow,
+} from './model/widgets'
 import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
 import {
@@ -176,7 +188,7 @@ function Frame(props: {
           </Column>
         }
       >
-        <Column weight={1} gap={4}>
+        <Column weight={1} gap={isLow(props.home.box().h) ? 0 : 4}>
           {props.children}
         </Column>
       </Show>
@@ -226,6 +238,8 @@ function NeedsView() {
   const head = createMemo(() => headline(h.needs(), h.world.projects(), h.world.state))
   const fit = () => Math.max(1, Math.floor((h.box().h - 40) / ROW))
   const one = () => h.size() === 'M' && first()
+  /** The lines its detail has between the title and the buttons. */
+  const room = () => detailLines(first()?.title ?? '', h.box())
   const tone = (): Tone | undefined => {
     const n = first()
     return !one() || !n || n.kind === 'ready' ? undefined : n.kind === 'failing' ? 'danger' : 'attention'
@@ -264,14 +278,18 @@ function NeedsView() {
       open={one() ? door()?.page : 'root'}
       params={one() ? door()?.params : undefined}
     >
-      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} />}>
+      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} lines={h.box().h < 95 ? 1 : 2} />}>
         <Show when={one()} fallback={<Rows />}>
           {(n) => (
             <>
               <Text role="strong" maxLines={2} testTag="need-title">
                 {n().title}
               </Text>
-              <Line lines={1}>{n().detail}</Line>
+              <Show when={room()}>
+                <Line lines={room()} testTag="need-detail">
+                  {n().detail}
+                </Line>
+              </Show>
               <Fill />
               <Row gap={8}>
                 <Button
@@ -304,7 +322,7 @@ function NeedsView() {
   )
 }
 /** How many, and whose: the smallest. */
-function Count(props: { urgent: readonly Need[] }) {
+function Count(props: { urgent: readonly Need[]; lines: number }) {
   const n = () => props.urgent.length
   return (
     <Show
@@ -320,7 +338,7 @@ function Count(props: { urgent: readonly Need[] }) {
     >
       <Big testTag="count">{String(n())}</Big>
       <Text role="strong">{n() === 1 ? 'needs you' : 'need you'}</Text>
-      <Line lines={2}>{and([...new Set(props.urgent.map((x) => x.env.project))])}</Line>
+      <Line lines={props.lines}>{and([...new Set(props.urgent.map((x) => x.env.project))])}</Line>
     </Show>
   )
 }
@@ -387,12 +405,14 @@ function ServingView() {
             </Row>
             <Line>{titleOf(d())}</Line>
             <Fill />
-            <Stages
-              done={d().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
-              of={d().stages.length}
-              label={doing(d())}
-            />
-            <Line testTag="going-at">{`It is ${doing(d())}${at()?.detail ? `, ${at()?.detail?.replace('/', ' of ')}` : ''}`}</Line>
+            <Column gap={4}>
+              <Stages
+                done={d().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
+                of={d().stages.length}
+                label={doing(d())}
+              />
+              <Line testTag="going-at">{`It is ${doing(d())}${at()?.detail ? `, ${at()?.detail?.replace('/', ' of ')}` : ''}`}</Line>
+            </Column>
           </>
         )}
       </Show>
@@ -413,7 +433,7 @@ function DayView() {
   const bars = () => read().value ?? e().bars
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   /** What the words and the versions over it leave. */
-  const tall = () => h.box().h - 64
+  const tall = () => h.box().h - (isLow(h.box().h) ? 56 : 64)
   return (
     <Frame
       tag="day"
@@ -453,10 +473,7 @@ function EveryoneView() {
   const w = () => h.world
   const hue = createMemo(() => huesOf(w().projects()))
   const all = createMemo(() => worstFirst(w().envs(), w()))
-  const fit = () => {
-    const rows = Math.max(1, Math.floor(h.box().h / LANE))
-    return all().length > rows ? rows - 1 : rows
-  }
+  const fit = () => lanesIn(all().length, h.box().h, LANE)
   return (
     <Frame tag="everyone" home={h} aside="24 hours" open="day">
       <Column>
@@ -585,7 +602,13 @@ function MemoryView() {
             <Column width={-1} height={-1} padding={8} justify="end">
               <Big testTag="share">{`${Math.round(f().share * 100)}%`}</Big>
               <Line lines={2} tone="default" testTag="memory-text">
-                {`${whoIn(f().m)}, of ${bytes(f().of.limit)}${f().left === null ? '' : `. ${(f().left as number) < MINUTE ? 'Full by now' : `Full in about ${lasting(f().left as number)}`}`}`}
+                {[
+                  // In little width, when it is full is worth more than of how much.
+                  f().left !== null && h.box().w < 160 ? whoIn(f().m) : `${whoIn(f().m)}, of ${bytes(f().of.limit)}`,
+                  ...(f().left === null
+                    ? []
+                    : [(f().left as number) < MINUTE ? 'Full by now' : `Full in about ${lasting(f().left as number)}`]),
+                ].join('. ')}
               </Line>
             </Column>
           </Box>
@@ -705,7 +728,7 @@ function RepeatsView() {
             <Row gap={8} align="center">
               <Line>{s().worker ?? 'iii'}</Line>
               <Show when={s().state === 'new'}>
-                <Badge text="new" variant="warn" />
+                <Line tone="warning">new</Line>
               </Show>
               <Fill />
               <Text role="codeSmall" maxLines={1}>{`× ${grouped(s().count)}`}</Text>

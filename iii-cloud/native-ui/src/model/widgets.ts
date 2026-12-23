@@ -111,10 +111,27 @@ export function grownOf(seen: readonly Seen[], now: number): (number | null)[] |
 export function fitting(texts: readonly string[], width: number, height: number): number {
   let left = height
   const n = texts.findIndex((t) => {
-    left -= 28 + 16 * Math.min(2, Math.ceil((t.length * LETTER) / width))
+    left -= 22 + 16 * Math.min(2, Math.ceil((t.length * LETTER) / width))
     return left < 0
   })
   return Math.max(1, n < 0 ? texts.length : n)
 }
 /** One of the code face, in dp. */
 const LETTER = 6.8
+
+/**
+ * The apps' cells leave a widget from 86 to 106 dp of height, and twice that and a gap for the large: where it is
+ * little, its lines stand close together.
+ */
+export const isLow = (height: number): boolean => height < 108
+
+/** Between a title of one or two lines and a row of buttons, how many lines of detail there is room for. */
+export function detailLines(title: string, box: { w: number; h: number }): number {
+  const lines = Math.min(2, Math.ceil((title.length * 7.6) / box.w))
+  const gaps = isLow(box.h) ? 0 : 8
+  return Math.max(0, Math.min(2, Math.floor((box.h - 32 - 20 * lines - gaps) / 16)))
+}
+
+/** How many of `n` lanes there is room for: all, or as many as leave a line to count the others. */
+export const lanesIn = (n: number, height: number, lane: number): number =>
+  n * lane <= height ? n : Math.max(1, Math.floor((height - 16) / lane))

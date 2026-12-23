@@ -61,6 +61,8 @@ const top = () => {
   return c && [c.name, c.params]
 }
 
+type Node = ReturnType<TestHost['find']>
+
 describe('every widget', () => {
   for (const [id, sizes] of ALL) {
     it(`${id} takes its sizes in place, and asks nothing again`, async () => {
@@ -205,6 +207,39 @@ describe('every widget', () => {
     await host.tick(7 * MINUTE)
     for (const [id] of ALL) expect(frame(id).badge, id).toMatch(/ old$/)
     expect(host.failed).toBeNull()
+  })
+
+  it('in the lowest cell of the apps nothing it says is over its edge', async () => {
+    // Every line as tall as the apps draw it, and what holds them as they lay it out: down, across, one over another.
+    const LINE: Record<string, number> = { display: 1.1, strong: 20 }
+    const under = (n: Node) => Object.values(n.slots ?? {}).flat()
+    const tall = (n: Node): number => {
+      const p = (n.props ?? {}) as Json
+      const inside = under(n).map(tall)
+      const sum = inside.reduce((a, b) => a + b, 0) + Number(p.gap ?? 0) * Math.max(0, inside.length - 1)
+      if (typeof p.height === 'number' && p.height > 0) return p.height
+      if (n.type === 'Text')
+        return p.role === 'display' ? Math.ceil(Number(p.size) * LINE.display) : (LINE[String(p.role)] ?? 16)
+      if (n.type === 'Button') return 32
+      if (n.type === 'Badge') return 24
+      if (n.type === 'Row' || n.type === 'Box') return Math.max(0, ...inside)
+      return sum + 2 * Number(p.padding ?? 0)
+    }
+    const LOW = { S: { size: 'S', w: 126, h: 86 }, M: { size: 'M', w: 290, h: 86 } } as const
+    for (const [id, sizes] of ALL)
+      for (const size of sizes.filter((s): s is 'S' | 'M' => s === 'S' || s === 'M')) {
+        const params = id === 'queue' ? { environment: 'cour-prod' } : {}
+        const seen = Array.from({ length: 12 }, (_, i) => [NOW - i * 10 * MINUTE, 128 - i * 4])
+        const inst = await home(id, size, params, whole(), { 'queue cour-prod store-emails': seen })
+        await host.resizeWidget(inst, LOW[size])
+        await host.tick(50)
+        expect(there('in-the-way')).toBe(false)
+        const all = under(host.find(`home-${id}`)).map(tall)
+        expect(all, `${id} ${size}`).toHaveLength(1)
+        expect(all[0], `${id} ${size}`).toBeGreaterThan(30)
+        expect(all[0], `${id} ${size}`).toBeLessThanOrEqual(86)
+        host.dispose()
+      }
   })
 })
 
