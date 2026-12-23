@@ -119,7 +119,7 @@ export function Tower(props: { history: History; d: Deployment }) {
   })
   const end = () => Math.max(1, ...[...laid().values()].map((x) => Math.max(x.to, x.usualTo ?? 0))) * 1.04
   const cell = (children: JSX.Element) => (
-    <Column width={BLOCK.w + 2} align="center">
+    <Column width={BLOCK.w + 4} align="center">
       {children}
     </Column>
   )
@@ -128,7 +128,7 @@ export function Tower(props: { history: History; d: Deployment }) {
       <For each={down()}>
         {(s, i) => (
           <>
-            <Row gap={room() === 'phone' ? 8 : 12} align="center" testTag={`step:${s.name}`}>
+            <Row gap={room() === 'phone' ? 6 : 12} align="center" testTag={`step:${s.name}`}>
               <Show when={room() === 'fold'}>
                 <Column weight={1} align="end">
                   <Small maxLines={1}>
@@ -177,7 +177,7 @@ export function Tower(props: { history: History; d: Deployment }) {
           </>
         )}
       </For>
-      <Row gap={room() === 'phone' ? 8 : 12} align="center">
+      <Row gap={room() === 'phone' ? 6 : 12} align="center">
         <Show when={room() === 'fold'}>
           <Spacer weight={1} />
         </Show>
@@ -197,9 +197,10 @@ export function Tower(props: { history: History; d: Deployment }) {
     </Column>
   )
 }
+/** Without its `#` on a phone, where larger text leaves no room for it: cut, a number is another one. */
 const Mark = (props: { n: number; tone: Tone }) => (
-  <Text role="codeSmall" tone={props.tone} maxLines={1} overflow="clip">
-    {`#${props.n}`}
+  <Text role="codeSmall" tone={props.tone} maxLines={1}>
+    {room() === 'phone' ? String(props.n) : `#${props.n}`}
   </Text>
 )
 
@@ -251,28 +252,28 @@ export function GoingTitle(props: { history: History; d: Deployment }) {
   const usual = () => usualOf(props.history.all(), props.d)
   const queued = () => props.d.status === 'queued'
   return (
-    <Row gap={12} align="start" testTag="going">
-      <Column weight={1} gap={4}>
-        <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={3}>
+    <Column gap={4} testTag="going">
+      <Row gap={12} align="start">
+        <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={3} weight={1}>
           {queued() ? `#${props.d.number} waits its turn` : `#${props.d.number} is going live`}
         </Text>
-        <Small maxLines={2}>{titleOf(props.d, props.history.all())}</Small>
-        <Small maxLines={2} testTag="until">
-          {[
-            props.d.detail && queued() ? `It is ${props.d.detail}.` : queued() ? null : `It is ${doing(props.d)}.`,
-            props.history.env().current
-              ? `#${props.history.env().current?.number} serves until it is ready.`
-              : 'Nothing serves until it is ready.',
-          ]
-            .filter((x) => x)
-            .join(' ')}
-        </Small>
-      </Column>
-      <Column align="end" gap={4}>
-        <Timestamp at={props.d.startedAt ?? props.d.createdAt} style="elapsed" role="code" size={28} />
-        <Show when={usual()}>{(ms) => <Small testTag="usual">{`usually ${clock(ms())}`}</Small>}</Show>
-      </Column>
-    </Row>
+        <Column align="end" gap={4}>
+          <Timestamp at={props.d.startedAt ?? props.d.createdAt} style="elapsed" role="code" size={28} />
+          <Show when={usual()}>{(ms) => <Small testTag="usual">{`usually ${clock(ms())}`}</Small>}</Show>
+        </Column>
+      </Row>
+      <Small maxLines={2}>{titleOf(props.d, props.history.all())}</Small>
+      <Small maxLines={3} testTag="until">
+        {[
+          props.d.detail && queued() ? `It is ${props.d.detail}.` : queued() ? null : `It is ${doing(props.d)}.`,
+          props.history.env().current
+            ? `#${props.history.env().current?.number} serves until it is ready.`
+            : 'Nothing serves until it is ready.',
+        ]
+          .filter((x) => x)
+          .join(' ')}
+      </Small>
+    </Column>
   )
 }
 

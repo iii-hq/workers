@@ -31,7 +31,7 @@ import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, t
 import { Gate } from '../ui/gate'
 import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
-import { Choice, Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
+import { Choice, Each, EnvTag, Heading, huesOf, room, ShortTag, Silence, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -331,11 +331,11 @@ function Board(props: {
                 <Show when={env}>
                   {(e) => (
                     <Column align={wide() ? 'start' : 'center'} gap={4} testTag={`column:${e().id}`}>
-                      <Show when={wide()} fallback={<ShortTag env={e()} />}>
+                      <Show when={wide()} fallback={<ShortTag env={e()} onPress={() => openEnv(e())} />}>
                         <EnvTag env={e()} onPress={() => openEnv(e())} />
                       </Show>
                       <Text role="codeSmall" tone="muted" maxLines={1} visible={!wide() || !e().current}>
-                        {e().current ? `#${e().current?.number}` : 'nothing yet'}
+                        {e().current ? `#${e().current?.number}` : wide() ? 'nothing yet' : 'none'}
                       </Text>
                     </Column>
                   )}
@@ -405,14 +405,6 @@ function Board(props: {
     </Column>
   )
 }
-
-/** A narrow column's name: production is filled there too, by its first letters. */
-const ShortTag = (props: { env: Env }) => (
-  <EnvTag
-    env={{ ...props.env, name: props.env.production && /^production$/i.test(props.env.name) ? 'prod' : props.env.name }}
-    onPress={() => openEnv(props.env)}
-  />
-)
 
 /** The projects whose values somebody asked to compare. */
 const [asked, setAsked] = createSignal<ReadonlySet<string>>(new Set())

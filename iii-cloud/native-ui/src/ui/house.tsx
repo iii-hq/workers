@@ -222,7 +222,7 @@ export function Rooms(props: {
                 <Text role="strong" maxLines={1}>
                   {shortName(m.title)}
                 </Text>
-                <Text role="codeSmall" tone="muted" maxLines={1} weight={1} testTag={`full:${m.name}`}>
+                <Text role="codeSmall" tone="muted" maxLines={2} weight={1} testTag={`full:${m.name}`}>
                   {m.later
                     ? 'from the next deploy on'
                     : `${full() === null ? '' : `${percent(full() ?? 0, 1)} of `}${sizeText(m.size)}`}

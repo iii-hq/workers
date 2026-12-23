@@ -713,17 +713,16 @@ export function SentenceView(props: {
       templates={[
         (row: Bound<LineRow>) => (
           <Column gap={2}>
+            {/* Over the line: with its day, or in larger text, a time is wider than any column beside it. */}
+            <Row gap={8} align="center" padding={[8, 16, 0, 28]}>
+              <Timestamp at={row.at} style={row.style} role="codeSmall" tone="muted" />
+              <Text role="codeSmall" tone={row.tone} text={row.sec} />
+            </Row>
             <ListRow
               testTag="sentence-line"
               title={row.text}
               titleLines={3}
               hue={row.hue}
-              leading={
-                <Column width={74}>
-                  <Timestamp at={row.at} style={row.style} role="codeSmall" tone="muted" />
-                  <Text role="codeSmall" tone={row.tone} text={row.sec} />
-                </Column>
-              }
               trailing={
                 <IconButton
                   icon="copy"

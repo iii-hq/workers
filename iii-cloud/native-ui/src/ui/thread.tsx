@@ -37,6 +37,8 @@ const ICON: Partial<Record<What, IconName>> = {
   other: 'dot',
 }
 const [TIME, MARK, GAP] = [62, 20, 10]
+/** Before the thread, on a desk; else over the words, where a time has the width its person's text needs. */
+const before = () => (room() === 'desk' ? TIME + GAP : 0)
 const BAR = 10
 const LEAST = 44
 /** Down to what was changed right before it. */
@@ -167,19 +169,31 @@ export function EventRow(props: {
       <Show when={props.tagged && props.env}>{(env: Accessor<Env>) => <EnvTag env={env()} />}</Show>
     </Row>
   )
+  const When = () => (
+    <>
+      <Timestamp visible={props.dated} at={e().at} style="date" role="small" tone="secondary" />
+      <Timestamp visible={e().at !== null} at={e().at} style="time" role="codeSmall" tone="muted" />
+      <Small visible={e().at === null}>now</Small>
+    </>
+  )
   return (
     <Row gap={12} align="start" testTag={`event:${e().id}`}>
       <Column weight={1} gap={2}>
         <Row gap={GAP} align="start">
-          <Column width={TIME}>
-            <Timestamp visible={props.dated} at={e().at} style="date" role="small" tone="secondary" />
-            <Timestamp visible={e().at !== null} at={e().at} style="time" role="codeSmall" tone="muted" />
-            <Small visible={e().at === null}>now</Small>
-          </Column>
+          <Show when={before()}>
+            <Column width={TIME}>
+              <When />
+            </Column>
+          </Show>
           <Column width={MARK} align="center">
             {mark()}
           </Column>
           <Column weight={1} gap={3}>
+            <Show when={!before()}>
+              <Row gap={6} align="center">
+                <When />
+              </Row>
+            </Show>
             <Text
               role="strong"
               tone={trouble() || e().what === 'failed' ? 'danger' : 'default'}
@@ -203,7 +217,7 @@ export function EventRow(props: {
           fallback={
             <Show when={after()} fallback={<Spacer size={16} />}>
               {(text) => (
-                <Row gap={GAP} align="center" padding={[2, 0, 6, TIME + GAP]}>
+                <Row gap={GAP} align="center" padding={[2, 0, 6, before()]}>
                   <Column width={MARK} align="center">
                     <Boxes color="red" width={2} height={26} of={DOTS} label="" />
                   </Column>
@@ -215,7 +229,7 @@ export function EventRow(props: {
             </Show>
           }
         >
-          <Row gap={GAP + MARK / 2} align="stretch" padding={[0, 0, 0, TIME + GAP + MARK / 2 - 1]}>
+          <Row gap={GAP + MARK / 2} align="stretch" padding={[0, 0, 0, before() + MARK / 2 - 1]}>
             <Divider vertical visible={!props.last} />
             <Column weight={1} padding={[2, 0, 22, 0]}>
               <Whose />

@@ -269,14 +269,7 @@ function Unit(props: { c: Computer; team: Team; sizes: Sizes | null | undefined;
         {(ssh) => (
           <Column gap={4}>
             <Row gap={8} align="center">
-              <Text
-                role="codeSmall"
-                weight={1}
-                maxLines={1}
-                overflow="middle"
-                testTag="ssh"
-                onPress={() => void copy(ssh())}
-              >
+              <Text role="codeSmall" weight={1} maxLines={3} testTag="ssh" onPress={() => void copy(ssh())}>
                 {ssh()}
               </Text>
               <IconButton testTag="copy" icon="copy" label="Copy the command" onPress={() => void copy(ssh())} />
@@ -524,6 +517,9 @@ const sizeSaid = (s: Size | null): string => {
   return `${s.memory} GiB${cpu}.${s.own ? ' It gets a machine of its own, which has to come first.' : ''}`
 }
 
+/** Three in a line of a phone, wide enough for `Medium` in twice the text. */
+const plateWide = () => (room() === 'phone' ? Math.min(130, Math.floor((iii.env.width - 48) / 3)) : roomOf(0.5) + 64)
+
 /** The sizes side by side, each as tall as its memory; the one picked is on. */
 function SizePicker(props: { sizes: readonly Size[]; picked: string | null; onPick: (size: string) => void }) {
   return (
@@ -532,7 +528,8 @@ function SizePicker(props: { sizes: readonly Size[]; picked: string | null; onPi
         {(s) => (
           <Card
             testTag={`size:${s().size}`}
-            width={roomOf(0.5) + 64}
+            width={plateWide()}
+            padding={room() === 'phone' ? [14, 8] : undefined}
             gap={6}
             selected={props.picked === s().size}
             onPress={() => props.onPick(s().size)}
@@ -543,7 +540,7 @@ function SizePicker(props: { sizes: readonly Size[]; picked: string | null; onPi
               power={props.picked === s().size ? 'on' : 'off'}
               label={s().no ? 'can’t be had now' : props.picked === s().size ? 'picked' : 'not picked'}
             />
-            <Text role="smallStrong" maxLines={1} tone={s().no ? 'muted' : 'default'}>
+            <Text role="smallStrong" maxLines={2} tone={s().no ? 'muted' : 'default'}>
               {s().name}
             </Text>
             <Small maxLines={1}>{`${s().memory} GiB`}</Small>

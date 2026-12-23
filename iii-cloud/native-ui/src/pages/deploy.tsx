@@ -100,6 +100,9 @@ function Version(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
   )
 }
 
+/** `#1234`, before how far it got. */
+const NUMBER = 56
+
 /** A page's own frame: what is read, and what can be done always in reach under it. */
 function Frame(props: { children: JSX.Element; foot?: JSX.Element; footed: boolean; aside?: JSX.Element }) {
   return (
@@ -275,7 +278,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
       <Show when={before()}>
         {(b) => (
           <Row gap={12} align="center">
-            <Column width={44}>
+            <Column width={NUMBER}>
               <Text role="codeSmall" maxLines={1}>
                 {`#${b().number}`}
               </Text>
@@ -287,7 +290,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
         )}
       </Show>
       <Row gap={12} align="center">
-        <Column width={44}>
+        <Column width={NUMBER}>
           <Text role="codeSmall" tone="danger" maxLines={1}>
             {`#${d().number}`}
           </Text>
@@ -300,7 +303,7 @@ function Failed(props: { history: History; d: Deployment; hue: Hue }) {
           />
         </Column>
       </Row>
-      <Row gap={12} align="center" justify="spaceBetween">
+      <Row gap={6} align="center" justify="spaceBetween" wrap>
         <Text role="small" tone="danger" maxLines={2} testTag="stopped">
           {`${stageName(d().failure?.stage ?? stopped()?.name ?? 'On its way')}${stopped()?.took ? `, after ${clock(stopped()?.took ?? 0)}` : ''}`}
         </Text>
