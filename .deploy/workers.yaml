@@ -361,6 +361,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: computer/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   ade:
     source:
@@ -713,6 +732,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: github/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: github/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -1417,6 +1455,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: memory/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: memory/native-ui
         runtime:
           name: node
           version: 22.20.0

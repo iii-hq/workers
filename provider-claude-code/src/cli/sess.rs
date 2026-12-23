@@ -210,6 +210,9 @@ pub struct CardAnswer {
     pub cancelled: bool,
     /// Cancelled because the person stopped the turn.
     pub stopped: bool,
+    /// Cancelled because Claude Code went away: its card is withdrawn as
+    /// `hook_gone`, any other cancelled one as `turn_stopped`.
+    pub gone: bool,
     /// Who answered (`by.user` of `<ns>::harness::answer`, the device label).
     pub by: Option<String>,
 }

@@ -1,5 +1,5 @@
 {
-  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs.",
+  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs. Refused with `busy` while a person has the wheel (`hold` in computer::sessions::list), and with `screen_changed` when the screen has another size than your last screenshot. Cannot be observed: what is typed can be a password; observe computer::on-acted instead.",
   "function_id": "computer::act",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -8,9 +8,22 @@
         "description": "By coordinate: `click`, `right_click`, `double_click`, `move`, `drag`, `scroll`, `type`, `press`, or `hotkey`. By `ref`: `invoke`, `set_value` (with `text`), `toggle`, or `select`.",
         "type": "string"
       },
+      "at_pointer": {
+        "default": false,
+        "description": "For a click of any kind: at that pointer, instead of `x` and `y`. An agent leaves it out.",
+        "type": "boolean"
+      },
       "button": {
         "default": null,
         "description": "Mouse button for `drag` (`left`, `right`, `middle`). Default `left`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "holder": {
+        "default": null,
+        "description": "Who has the wheel, as they said it to computer::sessions::hold: while somebody does, only their own calls do anything. An agent has none.",
         "type": [
           "string",
           "null"
@@ -27,11 +40,39 @@
           "null"
         ]
       },
+      "pointer_px": {
+        "default": null,
+        "description": "For `action=move`, how far a finger was dragged over the live picture, `[x, y]` in pixels of the screen and told as in `scroll_px`, instead of `x` and `y`: a trackpad. The pointer goes the finger's way from where it is, further with a fast one, and computer::on-pointer tells where to. The desktop's own follows once the finger rests. For the person who has the wheel; an agent leaves it out.",
+        "items": {
+          "format": "double",
+          "type": "number"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "ref": {
         "default": null,
         "description": "Element ref from `computer::observe` (include_a11y) or `computer::find`, for invoke/set_value/toggle/select. Refs die when a newer observe/find replaces them or a coordinate action runs.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "scroll_px": {
+        "default": null,
+        "description": "For `action=scroll`, how far to move the content in pixels of the screen, `[x, y]`, instead of `scroll_x`/`scroll_y`: a finger's drag, told little by little. What does not make a whole step of the wheel is kept for the next one.",
+        "items": {
+          "format": "double",
+          "type": "number"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": [
+          "array",
           "null"
         ]
       },
@@ -48,6 +89,16 @@
         "default": null,
         "description": "Vertical scroll amount for `action=scroll`; positive scrolls down. Default 3.",
         "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "seen_frame": {
+        "default": null,
+        "description": "The `frame_seq` of the live picture a person made this on (computer::on-frame-event). When the screen has another size than that picture by now, or the place under a click (or the start of a drag) looks different, or that picture is long gone, nothing is done and the call fails with `screen_changed`. An agent leaves it out.",
+        "format": "uint64",
+        "minimum": 0.0,
         "type": [
           "integer",
           "null"
@@ -110,6 +161,54 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PointerEvent": {
+        "description": "What `computer::on-pointer` returns: the pixel it is on, of a screen of that size.",
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "moves": {
+            "description": "How often it was moved: the greater one is the newer place.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "moves",
+          "session_id",
+          "timestamp",
+          "width",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "detail": {
         "description": "What was done, for the transcript.",
@@ -117,6 +216,17 @@
       },
       "ok": {
         "type": "boolean"
+      },
+      "pointer": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PointerEvent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the pointer is, after `pointer_px`."
       }
     },
     "required": [

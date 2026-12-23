@@ -26,10 +26,12 @@ packages:
   - sandbox-code-runner/ui
   - code-runner/ui
   - computer/ui
+  - computer/native-ui
   - database/ui
   - eval/ui
   - harness/ui
   - memory/ui
+  - memory/native-ui
   - pdf/ui
   - image-resize/ui
   - state/ui
@@ -45,6 +47,7 @@ packages:
   - sentinel/ui
   - sentinel/native-ui
   - github/ui
+  - github/native-ui
   - iii-cloud/ui
   - llm-router/ui
   - provider-openai-codex/ui

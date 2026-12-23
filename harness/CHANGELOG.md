@@ -223,11 +223,25 @@
 
 ### Fixed
 
+- **The end of a turn in another harness is announced when its queue cannot be read.** The end
+  reads the session's queued messages after the turn is written as ended, and a read that failed
+  there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
+  that its sub-agent ended, and the worker's resend was answered as stale, so nothing announced
+  it later. The end now goes out as `terminal: true`, and the queued messages, which could not be
+  read, start when the session's next turn ends.
 - **A turn in another harness that ended on a question is not announced with none open.** The end
   of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
   that could not be read went out as `open_asks: 0`: the board moved the card on while its agent
   waited on the person. It now goes out as `1`, so a reader of the event holds and reads
   `harness::status`, which has the count or says that it cannot be read.
+- **`harness::metrics` reports a session another harness runs as complete once its turn ended.** It
+  read only iii's own turn record, so `complete` stayed `false` for ever for a Codex or Claude Code
+  conversation, and for every tree with one: a caller waiting for it never went on, and the card
+  always said "partial". It now reads that harness's turn record, and for a sub-agent the other
+  agent started itself, the status its worker wrote. As in an iii session, a turn that ended on a
+  question is complete, and `open_asks` tells of the question. A refused turn held for a retry stays
+  incomplete until it is retried, and so does a session with a message still queued. A turn that
+  starts while the transcript is read makes that answer incomplete.
 - **A message sent right after a Stop is answered.** While the stopped turn still ended, the
   message joined its queue and the turn's end dropped it: the person saw it in the chat with
   nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so

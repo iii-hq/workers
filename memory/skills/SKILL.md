@@ -161,8 +161,9 @@ rule; point-in-time information belongs in memories.
 - `memory::get / list / update / delete / pin` — memory CRUD; delete tombstones,
   update bumps a revision, pinned records are shown on every turn and are
   untouchable by automatic paths.
-  From a turn, update revises only a note saved from a turn, delete refuses a
-  pinned memory, and `memory::pin` is refused.
+  From a turn, update revises only a note saved from a turn that no person
+  confirmed or reworded since, delete refuses a pinned memory, and
+  `memory::pin` is refused.
 - `memory::recall` — rank a bank's memories against a query (the injection
   hook's exact scorer); response names the retrieval mode that ran; `tag`
   narrows to one label. A query matching a superseded memory's words returns
@@ -184,7 +185,10 @@ rule; point-in-time information belongs in memories.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
   handed (its pinned ones first, then those past the relevance cut and token
-  budget), and the appended message verbatim;
+  budget), and the appended message verbatim; `explain: true` adds the words
+  that brought each one (`by`) and up to 20 that came close and are not told
+  (`left_out`, each with why), and `by_words: true` matches by words alone,
+  so the message goes to no embedding model;
   naming a directory's bank (`<name>-<6 hex>`) previews it with
   `default_bank` read under it, as its turns get it.
 - `memory::tags` — a bank's distinct tags with counts. Add `tags` on save
@@ -202,13 +206,21 @@ rule; point-in-time information belongs in memories.
 - `memory::supersede` — retire one memory in favor of another (tombstone +
   pointer); the consolidation seam, refused from inside a turn. `reinforce`
   makes it a merge; `reason` rides the `memory::on-item-changed` events.
+- `memory::correct`, `memory::transcript`, `memory::journal`, `memory::move`,
+  `memory::restore` — a person's pages in the iii app and memory-consolidate
+  use them; all refused from inside a turn. Point the user to the Memory
+  page to move a memory, read what was learnt by day, or take a change back.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
-  coverage (with the embed error stalling a bank's backfill) and extraction
+  coverage (with the error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.
 - `memory::providers` — where extraction and embeddings send data: provider,
-  model, why that one, `local` / `remote` / `unknown`, what blocks it and its
-  latest failure. Calls no provider. Blocked by `local_only`, capture is off and
-  recall is lexical-only: tell the user, never turn the mode off for them.
+  model, why that one, `local` / `remote` / `unknown` (take it as remote),
+  what blocks it and its latest failure; `other_senders` are workers the mode
+  does not cover. Calls no provider. Blocked by `local_only`, capture is off
+  and recall is lexical-only: tell the user, never turn the mode off for them,
+  here or through `configuration::set`.
+- `memory::local-only` — the person's switch for that mode in the iii app;
+  refused from inside a turn.
 - `memory::reload` — re-read every bank from disk after hand-editing files;
   refused from inside a turn.
 

@@ -76,6 +76,9 @@ rbac-proxy --url ws://127.0.0.1:49134
 - `--config <file.yaml>` — optional one-time seed installed as the
   `configuration` entry's `initial_value` when none exists yet.
 - `--manifest` — print the publish manifest as JSON and exit.
+- `--instance <name>` (or `RBAC_PROXY_INSTANCE`) — an instance name, for a
+  proxy that shares its engine with another one; see
+  [Several proxies on one engine](#several-proxies-on-one-engine).
 
 ## Before you start: expose the endpoints
 
@@ -475,7 +478,9 @@ there. The proxy refuses to register that id for the connections it serves.
 
 The proxy hosts no observable event source. Two internal functions are the
 targets of its own observers; both are never agent-callable (denied in
-`iii-permissions.yaml`) and answer `{ ok: true }`:
+`iii-permissions.yaml`) and answer `{ ok: true }`. A proxy started with an
+instance name registers all three functions under `rbac-proxy::<instance>::`
+([Several proxies on one engine](#several-proxies-on-one-engine)):
 
 | Function | Observes | Receives | Does |
 |---|---|---|---|
@@ -486,6 +491,54 @@ targets of its own observers; both are never agent-callable (denied in
 so a caller that needs the pin can refuse a proxy whose answer lacks it.
 
 The config id is `rbac-proxy`, or `III_CONFIG_NAME` when set.
+
+### Several proxies on one engine
+
+Function ids are unique per engine namespace. When a second proxy registers
+the ids of one that is connected, the engine refuses them
+(`FUNCTION_NAMESPACE_CONFLICT`, in the second proxy's log), and the second
+proxy's observers call the first one's handlers: the second applies no
+configuration change and its catalog cache is refreshed by its TTL alone.
+Each proxy after the first needs three names of its own:
+
+| Name | Set with | Without it |
+|---|---|---|
+| Worker name | `III_WORKER_NAME` | the engine closes its connection (`WORKER_NAMESPACE_CONFLICT`) |
+| Configuration entry | `III_CONFIG_NAME` | it shares the first proxy's settings, its port included |
+| Instance name | `--instance <name>` or `RBAC_PROXY_INSTANCE=<name>` | its functions are refused, as above |
+
+Compose sets the first two from the container's key, so there only the
+instance name is left to set. Leave the proxy that the `mesh` worker manages
+without an instance name: mesh calls `rbac-proxy::on-config-change` by that
+id. Its configuration entry must also be the one mesh prefers (`rbac-proxy`
+beside a mesh entry named `mesh`, `<namespace>-rbac-proxy` beside
+`<namespace>-mesh`): with several entries and none of that name, mesh picks
+none, and its gateway goes inactive and closes its sessions.
+
+A proxy with an instance name registers its functions under
+`rbac-proxy::<name>::`, and its observers target those ids. Where other
+instructions check a proxy with `rbac-proxy::status`, use the status function
+of the proxy your clients connect to. The ids:
+
+| Without an instance name | With `--instance clients` |
+|---|---|
+| `rbac-proxy::status` | `rbac-proxy::clients::status` |
+| `rbac-proxy::on-config-change` | `rbac-proxy::clients::on-config-change` |
+| `rbac-proxy::on-functions-changed` | `rbac-proxy::clients::on-functions-changed` |
+
+A proxy without an instance name registers the ids it always did, whatever its
+config id: a supervisor names each entry after its container
+(`<namespace>-<container>` under Compose), so the ids do not follow the config
+id. The name is lowercase kebab-case (`a-z`, `0-9`, single `-` between them),
+at most 63 characters; any other value stops the proxy at startup, before it
+connects, so a name can neither add a `::` segment nor put a glob into a
+permission rule. Whitespace around the name is trimmed first, and a blank
+value counts as unset. Every id stays under
+`rbac-proxy::`, so a rule written for `rbac-proxy::*` covers every instance;
+`iii-permissions.yaml` denies the two internal handlers of every instance.
+
+`rbac-proxy::session` is not registered on the engine: each proxy answers it
+on the connections it serves, so it keeps its id in every instance.
 
 ## Local development & testing
 

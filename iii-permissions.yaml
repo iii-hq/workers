@@ -448,7 +448,17 @@ rules:
   - '!computer::screencast::start'
   - '!computer::screencast::stop'
   - '!computer::frame'
+  - '!computer::look'
   - '!computer::on-config-change'
+  # A person's own: the wheel (an agent holding it would lock the others out),
+  # the shape the desktop takes for whoever has it, the kept pictures of a
+  # screen, and how long they are kept. journal::list only reads (counts, never
+  # text), and run::stop ends only the caller's own runs (the worker refuses the
+  # others): both stay at the default.
+  - '!computer::sessions::hold'
+  - '!computer::resize'
+  - '!computer::journal::picture'
+  - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
   # consumer on a shared Mac). The device surface stays at needs_approval.
@@ -465,6 +475,10 @@ rules:
   # the engine URL / bound port topology is itself sensitive.
   - '!rbac-proxy::on-config-change'
   - '!rbac-proxy::on-functions-changed'
+  # The same handlers of a proxy started with an instance name
+  # (`rbac-proxy::<instance>::...`).
+  - '!rbac-proxy::*::on-config-change'
+  - '!rbac-proxy::*::on-functions-changed'
   - '!telegram-bot::on-config-change'
   - '!telegram-bot::on-message-added'
   - '!telegram-bot::on-message-updated'
@@ -499,6 +513,10 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
@@ -814,6 +832,19 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind its native UI; that UI's writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.

@@ -1,11 +1,29 @@
 {
-  "description": "Internal: join the live desktop capture for a console viewer (the page or a corner preview); the first viewer starts it. Each new frame is a call of computer::on-frame-changed and is read with computer::frame. Console-UI plumbing; agents use computer::screenshot. Not an agent function.",
+  "description": "Internal: join the live desktop capture for a viewer (a console page or the iii app); the first viewer starts it. With a viewer_id the viewer holds a lease it renews by calling again. Each new frame is a call of computer::on-frame-changed, read with computer::frame, and of computer::on-frame-event with the picture inside. UI plumbing; agents use computer::screenshot. Not an agent function.",
   "function_id": "computer::screencast::start",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "lease_ms": {
+        "default": null,
+        "description": "How long the lease lasts (default 20000, from 5000 to 120000).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
+      },
+      "viewer_id": {
+        "default": null,
+        "description": "Names this viewer, which then holds a lease: call again before `lease_ms` ends to renew it, and it leaves by itself otherwise. Without it the viewer stays until it stops.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

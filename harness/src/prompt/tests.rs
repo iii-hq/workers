@@ -96,7 +96,7 @@ fn default_prompt_enforces_efficiency_discipline() {
     assert!(out.contains("After the required deliverable exists"));
     assert!(out.contains("do not replay successful work"));
     assert!(
-        out.len() <= 27_000,
+        out.len() <= 27_040,
         "default prompt grew to {} bytes",
         out.len()
     );
@@ -365,6 +365,7 @@ fn sdk_doc_gate() {
         "https://iii.dev/docs/reference/sdk-node",
         "https://iii.dev/docs/reference/sdk-python",
         "https://iii.dev/docs/reference/sdk-rust",
+        "https://iii.dev/docs/reference/sdk-go",
         "https://iii.dev/docs/reference/sdk-browser",
         "https://iii.dev/docs/reference/engine-protocol",
     ] {
