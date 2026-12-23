@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
 use browser::functions::render_html::{Job, PageErrorKind, RenderHtmlInput};
-use browser::html_render::{Rendered, Renderer};
+use browser::html_render::{Rendered, Renderer, has_room_for_two};
 use serde_json::{Value, json};
 
 fn chromium_present() -> bool {
@@ -720,10 +720,11 @@ async fn a_worker_that_stops_ends_the_pages_it_draws_and_those_that_wait() {
     let endless = "<script>onload = () => setTimeout(() => { for (;;) {} }, 1)</script>";
     let slow = "<p>Hi";
     let more = || json!({ "wait_ms": 20_000 });
+    let at_once = if has_room_for_two() { 2 } else { 1 };
     let stop = async {
-        // One draws, one starts or draws, and two wait.
+        // One draws, one starts or draws where both fit, and the others wait.
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(chromium.alive().len(), 2);
+        assert_eq!(chromium.alive().len(), at_once);
         renderer.close().await;
         (chromium.alive(), chromium.folders())
     };
@@ -741,7 +742,7 @@ async fn a_worker_that_stops_ends_the_pages_it_draws_and_those_that_wait() {
     }
     let later = chromium.draw(&renderer, slow, json!({})).await;
     assert!(later.err().unwrap().starts_with("stopping:"));
-    assert_eq!(chromium.launched().len(), 2);
+    assert_eq!(chromium.launched().len(), at_once);
 }
 
 /// The worker that `a_killed_workers_folder_is_swept` kills.
@@ -840,6 +841,7 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
         ),
     ] {
         let before = chromium.launched().len();
+        let room = has_room_for_two();
         let done = std::sync::atomic::AtomicBool::new(false);
         let from = Instant::now();
         let (stuck, beside) = tokio::join!(
@@ -873,7 +875,7 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
             "{what}: {:?}",
             from.elapsed()
         );
-        assert_eq!(beside, 3, "{what}: the others waited for it");
+        assert!(beside == 3 || !room, "{what}: the others waited for it");
         // Its processes are gone when it answers, and the other's are not.
         assert_eq!(chromium.alive().len(), 1, "{what}");
         assert_eq!(chromium.folders().len(), 1, "{what}");

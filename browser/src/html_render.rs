@@ -89,6 +89,13 @@ pub async fn sweep() {
     }
 }
 
+/// Whether two pages would be drawn at once with the memory free now. For the
+/// tests of what goes on beside a page.
+#[doc(hidden)]
+pub fn has_room_for_two() -> bool {
+    room::fits_two(room::free())
+}
+
 impl Renderer {
     /// Draws one page. A caller that goes away takes its page with it: the
     /// browser is this future's own, and ends when it drops. So it is when
