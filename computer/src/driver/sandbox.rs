@@ -118,6 +118,35 @@ fn display_script(screen: Screen) -> String {
     )
 }
 
+/// The display, then the image's desktop, printing `resizable` or `fixed` last.
+/// mutter takes the largest mode there is as it starts: once it runs, the
+/// display has `screen` again.
+fn bootstrap_script(screen: Screen) -> String {
+    format!(
+        "{display}picks=; \
+         if ! pgrep -x xfce4-session >/dev/null 2>&1 && ! pgrep -x mutter >/dev/null 2>&1 \
+            && ! pgrep -x openbox >/dev/null 2>&1; then \
+            if command -v startxfce4 >/dev/null 2>&1; then setsid startxfce4 >/tmp/desktop.log 2>&1 & \
+            elif command -v mutter >/dev/null 2>&1; then \
+                XDG_SESSION_TYPE=x11 setsid mutter --replace --sm-disable >/tmp/desktop.log 2>&1 & \
+                picks=1; \
+                rc=$(ls /home/*/.config/tint2/tint2rc 2>/dev/null | head -n 1); \
+                if command -v tint2 >/dev/null 2>&1; then setsid tint2 ${{rc:+-c \"$rc\"}} >/tmp/tint2.log 2>&1 & fi; \
+            elif command -v openbox >/dev/null 2>&1; then setsid openbox >/tmp/desktop.log 2>&1 & \
+            fi; \
+         fi; \
+         if [ $picks$size = 1resizable ]; then \
+            n=0; \
+            until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 0x || [ $n -ge 100 ]; do \
+                n=$((n+1)); sleep 0.1; \
+            done; \
+            set_mode >/dev/null 2>&1; \
+         fi; \
+         echo $size",
+        display = display_script(screen),
+    )
+}
+
 /// One live desktop inside an iii-sandbox microVM.
 pub struct IiiSandboxHost {
     iii: Arc<IIIClient>,
@@ -246,21 +275,7 @@ impl IiiSandboxHost {
     /// own size back, so `attach` reuses it. Answers whether the display takes
     /// another size.
     async fn bootstrap(&self) -> Result<bool, String> {
-        let script = format!(
-            "{display}\
-             if ! pgrep -x xfce4-session >/dev/null 2>&1 && ! pgrep -x mutter >/dev/null 2>&1 \
-                && ! pgrep -x openbox >/dev/null 2>&1; then \
-                if command -v startxfce4 >/dev/null 2>&1; then setsid startxfce4 >/tmp/desktop.log 2>&1 & \
-                elif command -v mutter >/dev/null 2>&1; then \
-                    XDG_SESSION_TYPE=x11 setsid mutter --replace --sm-disable >/tmp/desktop.log 2>&1 & \
-                    rc=$(ls /home/*/.config/tint2/tint2rc 2>/dev/null | head -n 1); \
-                    if command -v tint2 >/dev/null 2>&1; then setsid tint2 ${{rc:+-c \"$rc\"}} >/tmp/tint2.log 2>&1 & fi; \
-                elif command -v openbox >/dev/null 2>&1; then setsid openbox >/tmp/desktop.log 2>&1 & \
-                fi; \
-             fi; \
-             echo $size",
-            display = display_script(self.screen),
-        );
+        let script = bootstrap_script(self.screen);
         let out = self
             .exec_sh(&script)
             .await
@@ -696,6 +711,10 @@ mod tests {
             script.contains("--newmode iii-1280x800 60 1280 1280 1280 1280 800 800 800 800"),
             "{script}"
         );
+        // mutter takes the largest mode: it is set again once mutter runs.
+        let all = bootstrap_script(screen);
+        let started = all.find("setsid mutter").unwrap();
+        assert!(all[started..].contains("set_mode >/dev/null"), "{all}");
         // A configured size past the usual maximum gets a maximum of its own.
         let wide = display_script(Screen {
             width: 3840,
@@ -704,7 +723,7 @@ mod tests {
         assert!(wide.contains("start_x 3840x2048"), "{wide}");
         // The guest runs it with `sh`: it must at least parse.
         let parsed = std::process::Command::new("sh")
-            .args(["-n", "-c", &format!("{script}echo $size")])
+            .args(["-n", "-c", &bootstrap_script(screen)])
             .status();
         if let Ok(status) = parsed {
             assert!(status.success(), "{script}");
