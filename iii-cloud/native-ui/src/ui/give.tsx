@@ -419,6 +419,8 @@ export function HoldOr(props: {
   hold?: boolean
   loading?: boolean
   enabled: boolean
+  /** Its share of the row it stands in. */
+  weight?: number
 }) {
   const kind = () => props.kind ?? (props.primary ? 'primary' : 'outline')
   return (
@@ -428,6 +430,7 @@ export function HoldOr(props: {
         <Button
           testTag={props.testTag}
           kind={kind()}
+          weight={props.weight}
           loading={props.loading}
           enabled={props.enabled}
           onPress={() => props.onDone()}
@@ -439,6 +442,7 @@ export function HoldOr(props: {
       <HoldButton
         testTag={props.testTag}
         kind={kind()}
+        weight={props.weight}
         production={props.env.production}
         loading={props.loading}
         enabled={props.enabled}

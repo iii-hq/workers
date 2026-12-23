@@ -5,6 +5,7 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
+import { ENV, giveBegin, put } from './begin'
 import { app, DESK, FOLD, type Worker, worker } from './fake'
 import { asked, asking, feed, mended, watching, withHands } from './hands'
 import { type Json, status, world } from './world'
@@ -49,6 +50,11 @@ const SCENES: Record<string, () => Worker> = {
         device: { user_code: 'ABCD-1234', verification_uri: SIGN_IN, expires_at: '2026-12-18T18:27:00Z' },
       }),
     }),
+  'a new project': () => {
+    const w = giveBegin(worker(world()))
+    put(w.cloud)
+    return w
+  },
   refused: () => {
     const w = worker(world())
     w.cloud.refused['/projects/summary'] = {
@@ -86,6 +92,8 @@ const PAGES: [string, Json][] = [
   ['back', { env: 'cour-prod' }],
   ['back', { env: 'shop-prod' }],
   ['code', { env: 'cour-prod' }],
+  ['new', {}],
+  ['env', { id: ENV }],
 ]
 
 describe('the way out', () => {
@@ -105,7 +113,7 @@ describe('the way out', () => {
             pressed.add(next)
             await host.press(next).catch(() => undefined)
             await host.tick(50)
-            expect(shown().replaceAll(SIGN_IN, '')).not.toMatch(CLOUD)
+            expect(shown().replaceAll(SIGN_IN, '').replaceAll(SIGN_IN.replace('https://', ''), '')).not.toMatch(CLOUD)
             // Where it led is walked by its own turn.
             while (host.deck.length > 1) await host.back()
           }

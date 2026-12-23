@@ -24,6 +24,7 @@ import { bytes, lasting } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
 import { EnvFrame, type Tab } from '../ui/envframe'
+import { begins, FirstFoot, FirstView, useFirst } from '../ui/first'
 import {
   ChangeCard,
   DayAxis,
@@ -111,6 +112,37 @@ const BigTime = (props: { place: Place }) => (
   </Show>
 )
 
+/** Nothing serves here yet: what it will be, and the way to put it online; else how its first version comes. */
+function Never(props: { place: Place }) {
+  const p = () => props.place
+  return (
+    <Show
+      when={begins(p().env(), p().world)}
+      fallback={
+        <Text tone="muted" testTag="never">
+          {p().env().branch
+            ? `Push to ${p().env().branch}, and its first version goes up here.`
+            : 'Its first version shows here when it goes up.'}
+        </Text>
+      }
+    >
+      <Begins place={p()} />
+    </Show>
+  )
+}
+function Begins(props: { place: Place }) {
+  const first = useFirst(props.place.world, () => props.place.env())
+  return (
+    <Column gap={20}>
+      <FirstView of={first} />
+      {/* Once it has a version, the page's own steps lead to it. */}
+      <Show when={!first.version()}>
+        <FirstFoot of={first} />
+      </Show>
+    </Column>
+  )
+}
+
 /** One column: how it is, its day, what was true at the moment, then what a person can do, always in reach. */
 export function MomentView(props: {
   world: World
@@ -137,16 +169,7 @@ export function MomentView(props: {
         <Column gap={18} padding={[16, 16, 24, 16]}>
           <StateLine place={p} beside={props.named} />
           <Waits place={p} />
-          <Show
-            when={!empty()}
-            fallback={
-              <Text tone="muted" testTag="never">
-                {p.env().branch
-                  ? `Push to ${p.env().branch}, and its first version goes up here.`
-                  : 'Its first version shows here when it goes up.'}
-              </Text>
-            }
-          >
+          <Show when={!empty()} fallback={<Never place={p} />}>
             <Column gap={6}>
               <Row align="center" gap={12} justify="spaceBetween">
                 <MomentLine at={p.at()} every={p.bars().every} onNow={() => p.setAt(null)} />
@@ -229,12 +252,10 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
         <Column weight={1} padding={24} gap={12}>
           <StateLine place={p} />
           <Waits place={p} />
-          <Text tone="muted" testTag="never">
-            {p.env().branch
-              ? `Push to ${p.env().branch}, and its first version goes up here.`
-              : 'Its first version shows here when it goes up.'}
-          </Text>
-          <Steps place={p} />
+          <Never place={p} />
+          <Column width={340}>
+            <Steps place={p} />
+          </Column>
         </Column>
       }
     >

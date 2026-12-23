@@ -37,7 +37,20 @@ describe('nobody signed in', () => {
     await host.press('sign-in')
     await host.tick(200)
     expect(called(host, 'iii-cloud::connect')).toEqual([{ method: 'browser' }])
-    expect(read(host, 'user-code')).toEqual(['ABCD-1234'])
+    expect(read(host, 'user-code').join('')).toBe('ABCD1234')
+    // Read as one, and copied as it is typed.
+    expect(host.prop('user-code', 'a11yLabel')).toBe('Your code is A B C D 1 2 3 4')
+    await host.press('open-browser')
+    await host.tick(50)
+    expect([host.clipboard, host.opened]).toEqual([['ABCD-1234'], ['https://cloud.example/device']])
+    expect(read(host, 'code')[0]).toBe('Waiting for you there')
+    // Another code is another wait: it was copied nowhere yet.
+    const wait = w.status.connection as Json
+    w.status = connection({ ...wait, device: { ...(wait.device as Json), user_code: 'WXYZ-9876' } })
+    await host.press('another-code')
+    await host.tick(200)
+    expect(read(host, 'code')[0]).toBe('Type this at iii cloud')
+    expect(called(host, 'iii-cloud::connect')).toHaveLength(2)
     w.status = status()
     await host.emitObserved('iii-cloud::on-change', { kind: 'connection' })
     await host.tick(1000)

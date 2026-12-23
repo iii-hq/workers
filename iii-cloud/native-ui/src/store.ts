@@ -59,6 +59,7 @@ import {
   type Usage,
   type Vitals,
 } from './model/api'
+import { type Repo, readRepos } from './model/begin'
 import { isCounted, type State, stateOf, sum } from './model/day'
 import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
@@ -443,6 +444,12 @@ export const planAsk = (e: Place, sha: string): Ask<Review | null> => ({
   key: `plan ${e.id} ${sha}`,
   every: 5 * MINUTE,
   run: async () => readReview(await cloud(`${envPath(e)}/plan`, { commit: sha })),
+})
+/** The repositories a team's iii cloud sees, each with its compose files. It reads them all on GitHub. */
+export const reposAsk = (teamId: string): Ask<readonly Repo[]> => ({
+  key: `repos ${teamId}`,
+  every: 5 * MINUTE,
+  run: async () => readRepos(await cloud(`/teams/${teamId}/github/repositories`), teamId),
 })
 export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> => ({
   key: `activity ${p.id}`,

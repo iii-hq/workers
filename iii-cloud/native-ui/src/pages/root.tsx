@@ -26,6 +26,7 @@ import { headline, needsOfAll } from '../model/needs'
 import { many } from '../model/words'
 import { again, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
+import { mayBegin, openNew } from '../ui/begin'
 import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
@@ -52,7 +53,10 @@ export function RootPage() {
   }
   const menu = async () => {
     const who = world.look().value?.who
-    const items: readonly [string, string, () => unknown][] = [['Read it again', 'refresh-cw', () => again()]]
+    const items: readonly [string, string, () => unknown][] = [
+      ...(mayBegin(world) ? [['New project', 'plus', openNew] satisfies [string, string, () => unknown]] : []),
+      ['Read it again', 'refresh-cw', () => again()],
+    ]
     const i = await iii.ui.actionMenu(more, {
       ...(who ? { title: `Signed in as ${who}` } : {}),
       actions: items.map(([label, icon]) => ({ label, icon })),

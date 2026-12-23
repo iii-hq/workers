@@ -1,63 +1,19 @@
 /** What stands before the projects: signing in, a key that opens one environment only, nothing made yet, no answer. */
 
-import {
-  type Accessor,
-  Button,
-  Column,
-  EmptyState,
-  iii,
-  type JSX,
-  Match,
-  Show,
-  Spinner,
-  Text,
-} from '@iii-dev/native-ui'
+import { type Accessor, Button, EmptyState, iii, type JSX, Match, Show, Spinner } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { isBusy, openUrl, signIn } from '../actions'
+import { isBusy, signIn } from '../actions'
 import { why } from '../model/words'
 import { again, type World } from '../store'
+import { mayBegin, openNew } from './begin'
+import { SignIn } from './signin'
 
-function SignIn(props: { world: World }) {
-  const look = () => props.world.look().value
-  const code = () => (look()?.sign === 'waiting' ? look()?.code : null)
-  return (
-    <Show
-      when={code()}
-      fallback={
-        <EmptyState
-          testTag="signed-out"
-          icon="cloud"
-          title={look()?.sign === 'expired' ? 'Your sign-in ended' : 'Sign in to iii cloud'}
-          description="See what runs there, what needs you, and put it right from here."
-          actions={
-            <Button testTag="sign-in" kind="primary" loading={isBusy('sign in')} onPress={() => void signIn()}>
-              Sign in
-            </Button>
-          }
-        />
-      }
-    >
-      {(c: Accessor<{ code: string; url: string }>) => (
-        <Column testTag="code" gap={16} padding={[48, 24]} align="center">
-          <Text role="heading" align="center">
-            Type this code in the browser
-          </Text>
-          <Text role="code" size={34} selectable testTag="user-code">
-            {c().code}
-          </Text>
-          <Text tone="muted" align="center">
-            This page goes on by itself when it is done.
-          </Text>
-          <Button testTag="open-browser" kind="primary" icon="external-link" onPress={() => openUrl(c().url)}>
-            Open the browser
-          </Button>
-        </Column>
-      )}
-    </Show>
-  )
-}
-
-export function Gate(props: { world: World; children: JSX.Element }) {
+export function Gate(props: {
+  world: World
+  /** The page is of use without any project. */
+  empty?: boolean
+  children: JSX.Element
+}) {
   const look = () => props.world.look()
   const failed = () => (look().value ? null : look().error)
   const unread = () => props.world.projects().length === 0 && props.world.silent().length > 0
@@ -107,12 +63,23 @@ export function Gate(props: { world: World; children: JSX.Element }) {
           }
         />
       </Match>
-      <Match when={props.world.ready() && props.world.projects().length === 0}>
+      <Match when={!props.empty && props.world.ready() && props.world.projects().length === 0}>
         <EmptyState
           testTag="no-project"
           icon="box"
           title="No project yet"
-          description="A project you put in iii cloud shows here, with what it needs from you."
+          description={
+            mayBegin(props.world)
+              ? 'Put a repository online, and it shows here with what it needs from you.'
+              : 'A project of your team shows here, with what it needs from you.'
+          }
+          actions={
+            <Show when={mayBegin(props.world)}>
+              <Button testTag="new-project" kind="primary" icon="plus" onPress={openNew}>
+                New project
+              </Button>
+            </Show>
+          }
         />
       </Match>
       <Match when={props.world.ready()}>{props.children}</Match>

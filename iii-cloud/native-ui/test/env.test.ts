@@ -283,6 +283,18 @@ describe('handing it to an agent', () => {
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(2)
     expect(host.deck.map((p) => p.name)).toEqual(['env', 'agent'])
   })
+  it('says where the code is when it still can’t be handed over from there', async () => {
+    await open('cour-prod', able({ without: new Set(), more: { ...NO_FOLDER } }), {})
+    await host.press('hand')
+    await host.press('hand:look')
+    await host.tick(200)
+    await host.press('bring')
+    await host.tick(300)
+    expect(read(host, 'is-here')).toEqual(['It is in /home/ana/work/courier.'])
+    expect(read(host, 'clone-failed')[0]).toContain('Nothing was started')
+    // It isn't brought twice.
+    expect(host.prop('bring', 'enabled')).toBe(false)
+  })
   it('says why the code didn’t come, in the page, and keeps the folder typed', async () => {
     const w = able({ without: new Set(), more: { ...NO_FOLDER } })
     await open('cour-prod', w, {})

@@ -339,7 +339,7 @@ export const sendUp = (way: Ready, sha: string, review: Review): Promise<string 
     let sent = false
     try {
       const [newest] = readDeployments(await cloud(path))
-      if ((newest?.id ?? null) !== (to.latest ?? to.current)?.id) {
+      if ((newest?.id ?? null) !== ((to.latest ?? to.current)?.id ?? null)) {
         toast(`${called(to)} got #${newest?.number} meanwhile. Nothing was sent.`, 'error')
         return null
       }
@@ -361,6 +361,49 @@ export const sendUp = (way: Ready, sha: string, review: Review): Promise<string 
       return null
     } finally {
       againEnv(to.id)
+    }
+  })
+
+// ── A new project ───────────────────────────────────────────────────────────
+
+export interface NewProject {
+  teamId: string
+  repositoryId: number
+  /** `owner/name`. */
+  repository: string
+  file: string
+  env: string
+  production: boolean
+}
+export const newKey = (p: Pick<NewProject, 'repositoryId'>): string => `new ${p.repositoryId}`
+
+/** Makes the project and its first environment, and runs nothing. The environment, or null and why was said. */
+export const makeProject = (p: NewProject): Promise<{ project: string; env: string } | null> =>
+  once(newKey(p), async () => {
+    try {
+      const made = obj(
+        await write(
+          `new ${p.teamId} ${p.repositoryId} ${p.file} ${p.env} ${p.production}`,
+          `/teams/${p.teamId}/projects`,
+          { repository_id: p.repositoryId, manifest: p.file, environment_name: p.env, production: p.production },
+        ),
+      )
+      const [project, env] = [str(obj(made?.project)?.id), str(obj(made?.environment)?.id)]
+      if (!project || !env) throw new Refusal('UNREADABLE', 'iii cloud gave no answer this version can read')
+      return { project, env }
+    } catch (e) {
+      const code = (e as { code?: unknown }).code
+      toast(
+        isLost(e)
+          ? `No answer about it. Look whether ${p.repository} is among your projects before you try again.`
+          : code === 'PROJECT_NAME_TAKEN' || code === 'CONFLICT'
+            ? `${p.repository} has a project in this team already`
+            : `Couldn’t make the project: ${why(e)}`,
+        'error',
+      )
+      return null
+    } finally {
+      again((k) => k.startsWith('summary') || k.startsWith('repos'))
     }
   })
 
@@ -593,7 +636,7 @@ export async function clone(repository: string, path: string): Promise<{ path: s
 
 // ── Signing in ──────────────────────────────────────────────────────────────
 
-/** Opens the browser's sign-in; the code to type there comes with the next reading. */
+/** Asks for a code, a new one each time; it comes with the next reading, and the person types it in the browser. */
 export const signIn = (): Promise<boolean | null> =>
   once('sign in', async () => {
     try {

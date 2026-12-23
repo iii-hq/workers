@@ -65,7 +65,12 @@ export function CodePage(props: { params: JsonObject }) {
     const e = env()
     if (!e || !problem) return
     const said = await hand(e, problem, reach)
-    if (said === null || said === 'no folder') return void setFailed('Its folder isn’t known yet. Hand it over again')
+    if (said === null) return
+    // The worker takes a folder from what it knows, and it doesn't know this one yet.
+    if (said === 'no folder')
+      return void setFailed(
+        'The code is here now, but the iii-cloud worker can’t hand it to an agent from there yet. Nothing was started.',
+      )
     if ('failed' in said) return void setRefused(said)
     if (said.note || said.draft) return void setCame(said)
     iii.nav.pop(me)
@@ -95,8 +100,8 @@ export function CodePage(props: { params: JsonObject }) {
               title={`${env()?.project ?? 'This project'} has no folder on this computer`}
               description={
                 repository()
-                  ? 'An agent works in the project’s own folder. Open that folder on the iii cloud page of this computer’s iii, then hand it over again.'
-                  : 'An agent works in the project’s own folder, and this project has no repository to bring it from.'
+                  ? 'An agent works in the project’s own folder, and the iii-cloud worker on this computer is too old to bring it here.'
+                  : 'An agent works in the project’s own folder, and this project has no repository to bring it from: its code is sent by your CI. A question needs no folder.'
               }
             />
           }
@@ -120,6 +125,13 @@ export function CodePage(props: { params: JsonObject }) {
                   <Text weight={1}>Copying from GitHub</Text>
                   <Timestamp at={at()} style="elapsed" role="code" tone="muted" />
                 </Row>
+              )}
+            </Show>
+            <Show when={here()}>
+              {(at) => (
+                <Text testTag="is-here" maxLines={3}>
+                  {`It is in ${at()}.`}
+                </Text>
               )}
             </Show>
             <Show when={failed()}>
