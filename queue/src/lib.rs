@@ -12,6 +12,7 @@ pub mod observability;
 pub mod on_message;
 pub mod overview;
 pub mod runtime;
+pub mod steps;
 pub mod store;
 pub mod subscriber_config;
 pub mod subscribers;

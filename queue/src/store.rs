@@ -2140,6 +2140,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The same where nothing but the snapshot is there, and nothing in it has
+    /// to run again: what was learnt is written down at once. A dead letter that
+    /// is fixed into the looks of a call then stays a message.
+    #[tokio::test]
+    async fn what_an_older_snapshot_teaches_outlives_a_crash() {
+        let dir = temp_store_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot = json!({
+            "revision": 1, "stats": {}, "queues": {}, "inflight": {},
+            "dlqs": {"turns": [{"id": "dead", "payload": {}, "attempts": 0, "enqueued_at_ms": 1}]},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+
+        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let forged = json!({
+            "function_id": "harness::turn", "data": {}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 1,
+        });
+        let fixed = store
+            .replace_dlq_message("turns", "dead", &|_| Ok(forged.clone()))
+            .await;
+        assert!(fixed.unwrap());
+        drop(store);
+
+        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let line = store.waiting("turns", Look::First(9)).await.unwrap().jobs;
+        assert_eq!(line[0].payload, forged);
+        assert!(!line[0].is_call(), "{line:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Replay skips only a line that ends early, so a write cut short at any byte
     /// has to read that way or it would refuse the whole store.
     #[test]

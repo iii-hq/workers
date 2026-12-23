@@ -187,9 +187,11 @@ error that says so, where the message was a dead letter at once before.
 `queue::publish` refuses the name of a named queue also when somebody listens to
 a topic of that name; `iii::durable::publish` still publishes to them. Over
 RabbitMQ, where the listener may be another worker's, `iii::durable::publish`
-goes to the topic's exchange as before, which no named queue reads. A published
-message never runs as a call, whatever it holds: one that was there before the
-queue was defined becomes a dead letter that says why.
+goes to the topic's exchange as before, which no named queue reads. What is
+published since this version never runs as a call, whatever it holds: a message
+that was there before the queue was defined becomes a dead letter that says why.
+An older version didn't write down who sent a message, so what it stored in the
+shape of a call is still taken for one.
 
 **`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
 `running_since` (when the oldest of these began, epoch ms, while some run),
@@ -365,7 +367,12 @@ away.
 A step of `fp::pipe` or `fp::batch` runs as `fp`, past the agent's own rule. fp
 refuses the older names, and this worker refuses its own to it, whichever version
 it is: `queue::publish`, `queue::waiting` and what puts back, changes or throws
-away messages.
+away messages. It goes by the connection the call came through and what that one
+has registered, not by a name, which a step can change. It asks the engine once
+for each connection. When the engine doesn't say within 5 seconds, the call does
+nothing and answers an error that says to try again. A step that comes over the
+mesh from another machine comes as the mesh, so there only that machine's fp can
+refuse it.
 
 Sharing `queue` over the mesh also hands over what messages hold
 (`queue::dead`, `queue::find`, `queue::waiting`), which none of the names shared
@@ -483,13 +490,13 @@ entry the worker cannot read stops it from opening the store, as an unreadable
 snapshot does, and the journal stays on disk. The directory belongs to one
 running worker.
 
-Rolling back: an older binary reads only the snapshot, so it does not see what
-is still in the journal. Stop publishing and wait one `save_interval_ms` before
-stopping the worker, or restart once on this version, which folds the journal
-into the snapshot when it opens. This matters once more with
-`queue::replace`, `queue::redrive-messages` and `queue::discard-messages`:
-their journal lines are new, and a binary that doesn't know them stops there
-instead of losing them.
+Rolling back: a binary from before the journal reads only the snapshot, so it
+does not see what is still in the journal. One that has a journal reads both, but
+the lines of `queue::replace`, `queue::redrive-messages` and
+`queue::discard-messages` are new: a binary that doesn't know them does not
+start, and loses nothing. For either, stop publishing and wait one
+`save_interval_ms` before stopping the worker, or restart once on this version,
+which folds the journal into the snapshot when it opens.
 
 #### `redis`
 

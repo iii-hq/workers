@@ -14,6 +14,7 @@ use crate::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, S
 use crate::adapters::builtin::is_envelope;
 use crate::cut::{Cut, shorten};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
+use crate::steps::Steps;
 use crate::store::{Job, Look, Waiting};
 use crate::tries::Try;
 
@@ -445,6 +446,9 @@ pub fn register_all(
     adapter: Arc<SwappableAdapter>,
     runtime: FunctionQueueRuntime,
 ) {
+    // Only for the names an fp may not know. Every fp refuses the older ones
+    // for what they begin with.
+    let steps = Steps::new(project_iii.clone());
     let define_runtime = runtime.clone();
     project_iii.register_function(
         DEFINE_QUEUE_FN_ID,
@@ -480,13 +484,13 @@ pub fn register_all(
         .description("Enqueue a message onto a queue topic")
         .metadata(json!({ "title": "Send a message to a topic" })),
     );
-    let publish_runtime = runtime.clone();
+    let (publish_runtime, publish_steps) = (runtime.clone(), steps.clone());
     project_iii.register_function(
         QUEUE_PUBLISH_FN_ID,
         RegisterFunction::new_async(move |input: PublishInput| {
-            let runtime = publish_runtime.clone();
+            let (runtime, steps) = (publish_runtime.clone(), publish_steps.clone());
             async move {
-                not_a_step(QUEUE_PUBLISH_FN_ID)?;
+                steps.refuse(QUEUE_PUBLISH_FN_ID).await?;
                 runtime.publish(input).await
             }
         })
@@ -510,13 +514,15 @@ pub fn register_all(
              the first try",
         ),
     ] {
-        let adapter = adapter.clone();
+        let (adapter, steps) = (adapter.clone(), steps.clone());
         project_iii.register_function(
             id,
             RegisterFunction::new_async(move |input: RedriveInput| {
-                let adapter = adapter.clone();
+                let (adapter, steps) = (adapter.clone(), steps.clone());
                 async move {
-                    not_a_step(id)?;
+                    if scope == Scope::All {
+                        steps.refuse(id).await?;
+                    }
                     redrive(adapter, scope, input).await
                 }
             })
@@ -537,13 +543,15 @@ pub fn register_all(
             "Put back one message that gave up. Writes: it is tried again from the first try",
         ),
     ] {
-        let adapter = adapter.clone();
+        let (adapter, steps) = (adapter.clone(), steps.clone());
         project_iii.register_function(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
-                let adapter = adapter.clone();
+                let (adapter, steps) = (adapter.clone(), steps.clone());
                 async move {
-                    not_a_step(id)?;
+                    if scope == Scope::All {
+                        steps.refuse(id).await?;
+                    }
                     redrive_message(adapter, scope, input).await
                 }
             })
@@ -564,13 +572,15 @@ pub fn register_all(
             "Throw away one message that gave up, for good. Writes: it cannot be brought back",
         ),
     ] {
-        let adapter = adapter.clone();
+        let (adapter, steps) = (adapter.clone(), steps.clone());
         project_iii.register_function(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
-                let adapter = adapter.clone();
+                let (adapter, steps) = (adapter.clone(), steps.clone());
                 async move {
-                    not_a_step(id)?;
+                    if scope == Scope::All {
+                        steps.refuse(id).await?;
+                    }
                     discard_message(adapter, scope, input).await
                 }
             })
@@ -579,13 +589,13 @@ pub fn register_all(
         );
     }
 
-    let many_adapter = adapter.clone();
+    let (many_adapter, many_steps) = (adapter.clone(), steps.clone());
     project_iii.register_function(
         QUEUE_REDRIVE_MESSAGES_FN_ID,
         RegisterFunction::new_async(move |input: MessagesInput| {
-            let adapter = many_adapter.clone();
+            let (adapter, steps) = (many_adapter.clone(), many_steps.clone());
             async move {
-                not_a_step(QUEUE_REDRIVE_MESSAGES_FN_ID)?;
+                steps.refuse(QUEUE_REDRIVE_MESSAGES_FN_ID).await?;
                 redrive_messages(adapter, input).await
             }
         })
@@ -595,13 +605,13 @@ pub fn register_all(
         )
         .metadata(json!({ "title": "Put back the messages you pick" })),
     );
-    let many_adapter = adapter.clone();
+    let (many_adapter, many_steps) = (adapter.clone(), steps.clone());
     project_iii.register_function(
         QUEUE_DISCARD_MESSAGES_FN_ID,
         RegisterFunction::new_async(move |input: MessagesInput| {
-            let adapter = many_adapter.clone();
+            let (adapter, steps) = (many_adapter.clone(), many_steps.clone());
             async move {
-                not_a_step(QUEUE_DISCARD_MESSAGES_FN_ID)?;
+                steps.refuse(QUEUE_DISCARD_MESSAGES_FN_ID).await?;
                 discard_messages(adapter, input).await
             }
         })
@@ -612,14 +622,15 @@ pub fn register_all(
         .metadata(json!({ "title": "Throw away the messages you pick" })),
     );
 
-    let replace_adapter = adapter.clone();
+    let (replace_adapter, replace_steps) = (adapter.clone(), steps.clone());
     let replace_runtime = runtime.clone();
     project_iii.register_function(
         QUEUE_REPLACE_FN_ID,
         RegisterFunction::new_async(move |input: ReplaceInput| {
-            let (adapter, runtime) = (replace_adapter.clone(), replace_runtime.clone());
+            let (adapter, steps) = (replace_adapter.clone(), replace_steps.clone());
+            let runtime = replace_runtime.clone();
             async move {
-                not_a_step(QUEUE_REPLACE_FN_ID)?;
+                steps.refuse(QUEUE_REPLACE_FN_ID).await?;
                 let config = runtime.config_snapshot().await;
                 replace(adapter, config.queue_configs.get(&input.queue), input).await
             }
@@ -731,9 +742,9 @@ pub fn register_all(
     project_iii.register_function(
         QUEUE_WAITING_FN_ID,
         RegisterFunction::new_async(move |input: WaitingInput| {
-            let adapter = adapter.clone();
+            let (adapter, steps) = (adapter.clone(), steps.clone());
             async move {
-                not_a_step(QUEUE_WAITING_FN_ID)?;
+                steps.refuse(QUEUE_WAITING_FN_ID).await?;
                 waiting(adapter, input).await
             }
         })
@@ -743,24 +754,6 @@ pub fn register_all(
         )
         .metadata(json!({ "title": "See which messages wait in a queue" })),
     );
-}
-
-/// The worker that runs the steps of a pipe or a batch.
-const STEPS_WORKER: &str = "fp";
-
-/// Refuses a call that is a step of `fp::pipe` or `fp::batch`: fp makes it as
-/// itself, past what the agent's own rule for `id` says. It refuses the older
-/// ids by their names, and one that is older than this worker doesn't know the
-/// `queue::` ones. The engine says who calls; one that doesn't is let through.
-fn not_a_step(id: &str) -> Result<(), Error> {
-    let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
-    match caller.and_then(|caller| caller.worker_name) {
-        Some(name) if name == STEPS_WORKER => Err(Error::Handler(format!(
-            "{id} is not supported as a step: it would run as {STEPS_WORKER}, past the rule \
-             that says who may call it. Call it directly"
-        ))),
-        _ => Ok(()),
-    }
 }
 
 /// `name` is a named queue, and what is published there runs nothing.
@@ -1577,64 +1570,35 @@ mod tests {
         }
     }
 
-    fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
-        iii_sdk::InvocationCtx {
-            function_id: QUEUE_REPLACE_FN_ID.to_string(),
-            invocation_id: "i1".to_string(),
-            caller: Some(iii_sdk::protocol::Caller {
-                worker_name: name.map(str::to_string),
-                ..Default::default()
-            }),
-            activation: None,
-            observe_depth: 0,
-            metadata: None,
-            traceparent: None,
-            baggage: None,
-        }
-    }
-
-    /// An fp that doesn't know this worker's own names would run them as itself.
-    #[tokio::test]
-    async fn no_step_of_a_pipe_changes_a_queue() {
-        let step = |name| iii_sdk::scope(called_by(name), async { not_a_step("queue::replace") });
-        let refused = step(Some("fp")).await.unwrap_err().to_string();
-        assert!(
-            refused.contains("queue::replace is not supported as a step"),
-            "{refused}"
-        );
-        for other in [Some("harness"), Some("fp2"), None] {
-            assert!(step(other).await.is_ok(), "{other:?}");
-        }
-        assert!(not_a_step("queue::replace").is_ok());
-    }
-
     #[tokio::test]
     async fn publish_refuses_a_name_that_is_only_a_queue() {
         let store = Arc::new(crate::store::InMemoryStore::new());
         let builtin = crate::adapters::builtin::BuiltinAdapter::new(store, Arc::new(NoInvoker));
-        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
-        adapter
-            .setup_function_queue("emails", &FunctionQueueConfig::default())
-            .await
-            .unwrap();
-        let send = |topic: &str| {
-            let input = PublishInput {
-                topic: topic.to_string(),
-                data: json!({"to": "x"}),
+        let memory = crate::adapters::memory::MemoryAdapter::new(Arc::new(NoInvoker));
+        let adapters: [Arc<dyn QueueAdapter>; 2] = [Arc::new(builtin), Arc::new(memory)];
+        for adapter in adapters {
+            let adapter = Arc::new(SwappableAdapter::new(adapter, "builtin"));
+            adapter
+                .setup_function_queue("emails", &FunctionQueueConfig::default())
+                .await
+                .unwrap();
+            let send = |topic: &str| {
+                let input = PublishInput {
+                    topic: topic.to_string(),
+                    data: json!({"to": "x"}),
+                };
+                publish(adapter.clone(), input)
             };
-            publish(adapter.clone(), input)
-        };
-        let refused = send("emails").await.unwrap_err().to_string();
-        assert!(
-            refused.contains("CallAction.Enqueue({ queue: 'emails' })"),
-            "{refused}"
-        );
-        assert_eq!(adapter.topic_stats("emails").await.unwrap().depth, 0);
-        assert!(send("orders.created").await.is_ok());
-        assert_eq!(
-            adapter.topic_stats("orders.created").await.unwrap().depth,
-            1
-        );
+            let refused = send("emails").await.unwrap_err().to_string();
+            assert!(
+                refused.contains("CallAction.Enqueue({ queue: 'emails' })"),
+                "{refused}"
+            );
+            let depth = async |topic| adapter.topic_stats(topic).await.unwrap().depth;
+            assert_eq!(depth("emails").await, 0);
+            assert!(send("orders.created").await.is_ok());
+            assert_eq!(depth("orders.created").await, 1);
+        }
     }
 
     #[tokio::test]

@@ -432,6 +432,10 @@ async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
     wait_for_adapter_dlq(&boot.adapter, &later).await;
     assert!(receiver.try_recv().is_err());
 
+    // Called fp, then something else: it still has what runs the steps. The
+    // same names from `outside`, which has not, do what they say.
+    register_counting_function(&steps, "fp::batch", Arc::default(), Arc::default());
+    wait_for_function(&steps, "fp::batch", &namespace).await;
     let own = [
         ("queue::publish", json!({"topic": "t", "data": {}})),
         ("queue::waiting", json!({"queue": queue})),
@@ -454,9 +458,17 @@ async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
             json!({"queue": queue, "message_id": "m", "changes": [{"path": [], "value": 1}]}),
         ),
     ];
+    for name in ["fp", "helper", "outside-2"] {
+        let renamed = json!({"name": name, "namespace": namespace});
+        ask(&steps, "engine::workers::register", renamed)
+            .await
+            .unwrap();
+        for (id, payload) in &own {
+            let refused = ask(&steps, id, payload.clone()).await.unwrap_err();
+            assert!(refused.contains("not supported as a step"), "{refused}");
+        }
+    }
     for (id, payload) in own {
-        let refused = ask(&steps, id, payload.clone()).await.unwrap_err();
-        assert!(refused.contains("not supported as a step"), "{refused}");
         assert_eq!(ask(&outside, id, payload).await.err(), None, "{id}");
     }
 
