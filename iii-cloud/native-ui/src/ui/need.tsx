@@ -26,6 +26,7 @@ import type { Crossing } from '../model/up'
 import { marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
 import { useCanWrite, type World } from '../store'
+import { Again } from './agent'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
 import { Held } from './held'
@@ -39,6 +40,7 @@ export const openEnv = (env: Env, at?: number | null): void =>
 
 const KIND: Record<Need['kind'], { word: string; icon: IconName; tone: Tone; card: Tone }> = {
   failing: { word: 'Failing', icon: 'square', tone: 'danger', card: 'danger' },
+  back: { word: 'Came back', icon: 'square', tone: 'danger', card: 'danger' },
   off: { word: 'Stopped', icon: 'square', tone: 'attention', card: 'attention' },
   part: { word: 'Partly up', icon: 'square', tone: 'attention', card: 'attention' },
   held: { word: 'Waits for you', icon: 'circle-dashed', tone: 'attention', card: 'attention' },
@@ -133,13 +135,44 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
       Look closer
     </Button>
   )
+  const again = () => (
+    <Show when={n().agent}>
+      {(h) => (
+        <Again
+          of={h()}
+          given={h().moment}
+          testTag={`hand:${n().key}`}
+          env={env()}
+          world={props.world}
+          kind={n().kind === 'back' ? 'primary' : 'outline'}
+          small={props.small}
+        />
+      )}
+    </Show>
+  )
   return (
     <Choose>
       {/* What is off is turned on from its own page: another version doesn't start it. */}
       <Match when={['off', 'part'].includes(n().kind) || env().status === 'stopped'}>{closer()}</Match>
       <Match when={n().kind === 'failing'}>
         <BackButton env={env()} deployments={props.world.known(env().id).deployments} small={props.small} />
+        {again()}
         {closer()}
+      </Match>
+      <Match when={n().kind === 'back' && n().agent}>
+        {(h) => (
+          <>
+            {again()}
+            <Button
+              testTag={`agent:${n().key}`}
+              kind="outline"
+              small={props.small}
+              onPress={() => openAgent(h().handoff)}
+            >
+              See what it did
+            </Button>
+          </>
+        )}
       </Match>
       <Match when={n().kind === 'held'}>{closer()}</Match>
       <Match when={n().kind === 'question'}>

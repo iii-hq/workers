@@ -1,4 +1,4 @@
-/** Everything handed to an agent, in every project: who asks, who is at work, and what held. */
+/** Everything handed to an agent, in every project: who asks, who is at work, and what was seen since. */
 
 import {
   Column,
@@ -19,6 +19,7 @@ import {
 import {
   type Acted,
   actSays,
+  factsOf,
   type Hand,
   headlineOf,
   inTurn,
@@ -29,7 +30,7 @@ import {
 } from '../model/agents'
 import { isCounted, lastHours, startOf } from '../model/day'
 import { grouped, lasting, many, TOO_OLD, why } from '../model/words'
-import { allHandoffsAsk, FN, now, unseenIn, useRead, useWorld, type World } from '../store'
+import { FN, handoffsAsk, now, unseenIn, useRead, useWorld, type World } from '../store'
 import { Ask, Goes, lookOf, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
 import { AllPage } from '../ui/gate'
@@ -48,7 +49,7 @@ export function AgentsPage() {
 
 /** The way to them from the first page, once there is one: how many ask, and how many are at work. */
 export function AgentsRow(props: { world: World }) {
-  const all = useRead<readonly Hand[]>(() => (props.world.can(FN.handoffs) ? allHandoffsAsk : null))
+  const all = useRead<readonly Hand[]>(() => (props.world.can(FN.handoffs) ? handoffsAsk : null))
   const head = createMemo(() => headlineOf(all().value ?? []))
   return (
     <Show when={all().value?.length}>
@@ -72,7 +73,7 @@ export function AgentsRow(props: { world: World }) {
 
 export function Agents(props: { world: World; hue: (projectId: string) => Hue }) {
   const able = () => props.world.can(FN.handoffs)
-  const kept = useRead<readonly Hand[]>(() => (able() ? allHandoffsAsk : null))
+  const kept = useRead<readonly Hand[]>(() => (able() ? handoffsAsk : null))
   const all = createMemo(() => inTurn(kept().value ?? []))
   const head = createMemo(() => headlineOf(all()))
   const desk = () => room() === 'desk'
@@ -111,7 +112,7 @@ export function Agents(props: { world: World; hue: (projectId: string) => Hue })
               <Small width={LEFT}>What was handed over</Small>
               <Small weight={1}>The last six hours, and when it was at work</Small>
               <Small width={CHANGED}>What it did and changed</Small>
-              <Small width={STATE}>Did it hold</Small>
+              <Small width={STATE}>Was it seen again</Small>
             </Row>
           </Show>
           <Each of={all()} id={(h) => h.handoff} first={6} step={2}>
@@ -128,6 +129,7 @@ export function Agents(props: { world: World; hue: (projectId: string) => Hue })
   )
 }
 
+const watched = (h: Hand) => (h.verify?.seen ? h.verify.seen.to - h.verify.seen.from : 0)
 const LEFT = 270
 const CHANGED = 280
 const STATE = 130
@@ -181,6 +183,7 @@ function Line(props: { of: Hand; world: World; hue: (projectId: string) => Hue }
       <Text role="smallStrong" tone={lookOf(h())[1] === 'danger' ? 'danger' : 'default'} maxLines={1}>
         {lookOf(h())[2]}
       </Text>
+      <Small visible={stageOf(h()) === 'not_seen' && !!h().verify?.seen}>{`in ${lasting(watched(h()))}`}</Small>
       <Show
         when={stageOf(h()) === 'watching' && h().verify}
         fallback={<Timestamp at={h().since} style="relative" role="small" tone="muted" />}
@@ -257,7 +260,7 @@ function Day(props: { of: Hand; world: World; hue: Hue }) {
               <Timestamp at={props.of.startedAt} style="dateTime" role="small" />
               <Small>{`for ${lasting((props.of.since ?? 0) - (props.of.startedAt ?? 0))}`}</Small>
             </Row>
-            <Small maxLines={2}>{proofOf(props.of, now())}</Small>
+            <Small maxLines={3}>{[proofOf(props.of, now()), factsOf(v())].filter((x) => x).join(' ')}</Small>
           </Column>
         </Show>
       }

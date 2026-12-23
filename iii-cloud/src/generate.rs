@@ -28,7 +28,7 @@ pub struct SecretGenerate {
     #[serde(default)]
     #[schemars(range(min = 16, max = 128))]
     pub bytes: Option<u32>,
-    /// Write over the value the name has now. Without it a name that is set is refused.
+    /// Write over the value the name has now, its compose file's default too. Without it a name that has one is refused.
     #[serde(default)]
     pub replace: Option<bool>,
 }
@@ -47,6 +47,8 @@ pub struct SecretGenerated {
 #[derive(Clone, PartialEq)]
 struct Kept {
     builtin: bool,
+    /// It has a value, also its compose file's default: what reads it reads that now.
+    set: bool,
     /// Somebody gave it a value: a name with only its compose file's default was given none.
     given: bool,
     updated_at: Option<String>,
@@ -70,9 +72,11 @@ async fn kept(ctx: &Ctx, place: &Place, name: &str) -> Res<Option<Kept>> {
         .find(|v| text(v, "name").as_deref() == Some(name));
     Ok(row.map(|v| {
         let updated_at = text(v, "updated_at");
+        let set = text(v, "status").as_deref() == Some("set");
         Kept {
             builtin: text(v, "type").as_deref() == Some("builtin"),
-            given: text(v, "status").as_deref() == Some("set") && updated_at.is_some(),
+            set,
+            given: set && updated_at.is_some(),
             updated_at,
         }
     }))
@@ -256,7 +260,7 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
     });
     let unchecked: Vec<String> = bound.into_iter().chain(doubt).collect();
     let unchecked = (!unchecked.is_empty()).then(|| unchecked.join(" "));
-    if before.as_ref().is_some_and(|k| k.given) && request.replace != Some(true) {
+    if before.as_ref().is_some_and(|k| k.set) && request.replace != Some(true) {
         return Err(CloudError::new(
             "ALREADY_SET",
             format!("{name} already has a value."),

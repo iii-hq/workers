@@ -121,12 +121,50 @@ export const verify = (state: string, more: Json = {}): Json => ({
   until: iso(at(0, 15, 20)),
   deployment_id: 'dep-cour-prod-59',
   note: null,
+  doubts: [],
   ...more,
 })
+/** What was seen for so many minutes. */
+export const seen = (minutes: number, more: Json = {}, from = at(0, 15, 4)): Json => ({
+  from: iso(from),
+  to: iso(from + minutes * 60_000),
+  requests: {
+    ...{ counted: 812, failed: 3, from: iso(from + 60_000), to: iso(from + minutes * 60_000) },
+    before: { counted: 900, failed: 1 },
+  },
+  log: { whole: true },
+  ...more,
+})
+/** Each thing there is to weigh, as the worker says it and in its order. */
+export const DOUBTS: Record<string, string> = {
+  replaced: 'Not seen in 2 hours, until #60 took its place.',
+  took_longer: 'It took 38 minutes to show the first time.',
+  rare: 'It went about 10 minutes without showing.',
+  still_failing: '3 of 812 requests failed. Before the version that had the problem, 1 of 900 did.',
+  around: '5 of 8 requests failed in the 10 minutes around the change.',
+  new_error: 'mail said 200 times what it did not say before: “orders::label not found”.',
+  restarted: 'web restarted 4 minutes after the change.',
+  late_log: 'The newest line of the log was 3 minutes old.',
+}
+export const doubts = (...kinds: string[]): Json[] => kinds.map((kind) => ({ kind, text: DOUBTS[kind] ?? kind }))
 export const asking = (more: Json = {}): Json =>
   hand({ state: 'waiting_for_you', question: QUESTION, measure: MEASURE, changed: CHANGED, acts: [act({})], ...more })
 export const watching = (more: Json = {}): Json =>
   hand({ acts: [act({}), wentLive()], changed: CHANGED, measure: MEASURED, verify: verify('verifying'), ...more })
+
+/** One whose agent was done when the problem was there again, at 15:08. */
+export const cameBack = (more: Json = {}, v: Json = {}): Json =>
+  watching({
+    ...{ state: 'done', open: false, result: 'not_seen', production: true },
+    moment: { from: iso(BEGAN), to: iso(at(0, 14, 46)), worker: 'tracker' },
+    verify: verify('came_back', {
+      until: iso(at(0, 15, 6)),
+      came_back_at: iso(at(0, 15, 8)),
+      note: 'It restarted 2 times.',
+      ...v,
+    }),
+    ...more,
+  })
 
 /** courier once #56 came back at 14:50, as #58; with `fixed`, #59 serves since 15:04 too. */
 export function mended(fixed = true, live = at(0, 15, 4)): World {
@@ -231,7 +269,7 @@ export function withHands(w: Worker, rows: () => Json[], says: { feed?: () => Js
 export const twenty = (w: World): Json[] => {
   const envs = w.projects.flatMap((p) => p.envs.map((e) => ({ p, e })))
   const over: Json[] = [
-    { result: 'held', verify: verify('held') },
+    { result: 'not_seen', verify: verify('not_seen', { seen: seen(119), doubts: doubts('rare', 'around') }) },
     { result: 'came_back', verify: verify('came_back', { note: 'It restarted 2 times.' }) },
     { result: 'changed_nothing' },
     { state: 'stopped', result: 'stopped' },

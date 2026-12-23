@@ -123,11 +123,12 @@ export function beganAt(b: Bars | null, vitals: Vitals | null | undefined): numb
 
 // ── How an environment is ───────────────────────────────────────────────────
 
-export type State = 'well' | 'failing' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'
+export type State = 'well' | 'failing' | 'back' | 'part' | 'waits' | 'going' | 'stopped' | 'empty' | 'unread'
 
 export const WORD: Record<State, string> = {
   well: 'Well',
   failing: 'Failing',
+  back: 'Came back',
   part: 'Partly up',
   waits: 'Waits for you',
   going: 'Going live',
@@ -136,7 +137,17 @@ export const WORD: Record<State, string> = {
   unread: 'Not known',
 }
 /** The worst first. */
-export const WORST: readonly State[] = ['failing', 'waits', 'part', 'going', 'stopped', 'well', 'empty', 'unread']
+export const WORST: readonly State[] = [
+  'failing',
+  'back',
+  'waits',
+  'part',
+  'going',
+  'stopped',
+  'well',
+  'empty',
+  'unread',
+]
 
 const isGoing = (e: Env): boolean => e.latest?.status === 'queued' || e.latest?.status === 'in_progress'
 

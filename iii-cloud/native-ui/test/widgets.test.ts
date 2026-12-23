@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, paths, read, tagged, type Worker, worker } from './fake'
-import { hand } from './hands'
+import { cameBack, hand, mended } from './hands'
 import { giveInside, inside, SECRET } from './inside'
 import { answerSaid } from './logs'
 import { queue } from './machines'
@@ -244,6 +244,23 @@ describe('every widget', () => {
 })
 
 describe('what needs you', () => {
+  it('has what came back once its agent was done, and never a tick beside it', async () => {
+    const back = () => {
+      const w = whole(mended())
+      w.more['iii-cloud::handoffs'] = () => ({ handoffs: [cameBack()] })
+      return w
+    }
+    await home('needs', 'L', {}, back())
+    const row = host.find('need:again:hand-courier-7c1e')
+    expect(JSON.stringify(row)).toContain('A problem came back')
+    expect(JSON.stringify(row)).not.toMatch(/circle-check|success/)
+    host.dispose()
+    await home('needs', 'M', {}, back())
+    expect(frame('needs')).toMatchObject({ title: 'courier production', tone: 'danger', open: 'agent' })
+    expect(read(host, 'answer')).toEqual(['See what came back'])
+    await host.press('answer')
+    expect(top()).toEqual(['agent', { id: 'hand-courier-7c1e' }])
+  })
   it('says the worst, and its button opens the page that has the hold: nothing is changed from Home', async () => {
     await home('needs', 'M')
     expect(frame('needs')).toMatchObject({ title: 'courier production', badge: '1 of 2', tone: 'danger', open: 'back' })

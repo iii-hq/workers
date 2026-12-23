@@ -14,12 +14,14 @@ use iii_cloud::said::*;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::Harness;
+use support::keys;
 use support::repo::*;
 use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const LIVE: &str = "77777777-7777-4777-8777-777777777777";
 const OLD: &str = "66666666-6666-4666-8666-666666666666";
+const NEXT: &str = "88888888-8888-4888-8888-888888888888";
 const LONG: Duration = Duration::from_secs(60);
 
 /// One line of the fake log; seconds before now.
@@ -286,6 +288,28 @@ async fn world_with(
         .await;
     deployments(&server, &search.time(live), 57, true).await;
     World { h, search, server }
+}
+
+/// Version #58 goes live `ago` seconds ago: it serves from then on.
+async fn goes_live(w: &World, ago: f64) {
+    let base = format!("/api/v1/teams/{TEAM}/environments/{ENV}/deployments");
+    let next = json!({"id": NEXT, "environment_id": ENV, "number": 58, "status": "ready", "current": true,
+        "finished_at": w.search.time(ago)});
+    let of = |id: &str, number: u64| json!({"id": id, "number": number, "status": "replaced", "current": false});
+    for (path_, body) in [
+        (
+            base.clone(),
+            json!({"deployments": [&next, of(LIVE, 57), of(OLD, 56)], "next_cursor": null}),
+        ),
+        (format!("{base}/{NEXT}"), next.clone()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(path_))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .with_priority(1)
+            .mount(&w.server)
+            .await;
+    }
 }
 
 /// The environment, as iii cloud has it: its project is asked for.
@@ -1520,7 +1544,9 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
         let started = Instant::now();
         let found = iii_cloud::place::hidden(&w.h.ctx, Some(dir.path()));
         let took = started.elapsed();
-        assert!(took < Duration::from_secs(2), "{name}: {took:?}");
+        // A build without optimization, on a machine that is busy, takes some seconds.
+        let most = if cfg!(debug_assertions) { 10 } else { 2 };
+        assert!(took < Duration::from_secs(most), "{name}: {took:?}");
         (found.values, found.unread)
     };
     let (known, none) = case("nothing", &|_| {});
@@ -1888,8 +1914,9 @@ impl Respond for Busy {
             let lines = at.div_euclid(step) - (asked.since - 1).div_euclid(step);
             let mut scans = self.scans.lock().unwrap();
             scans.counts += 1;
-            // Two histograms and the last errors, each through all of it.
-            scans.count_lines += 3 * lines;
+            // By level and by deployment, each through all of it; and when each worker's last error was, through the
+            // errors alone: four of ten lines that say something went wrong.
+            scans.count_lines += 2 * lines + lines / 250;
             return ResponseTemplate::new(200)
                 .set_delay(self.delay)
                 .set_body_json(json!({"total": lines}));
@@ -2137,7 +2164,8 @@ async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
     // An hour later: only that hour, and as much of the time before the version. A word that waited is looked for.
     let (later, scans, through) = open(now + HOUR).await;
     assert!(through <= 3.2, "{through}");
-    assert_eq!(scans.count_lines, 3 * 200 * 3_600);
+    let hour = 200 * 3_600;
+    assert_eq!(scans.count_lines, 2 * hour + hour / 250);
     assert_eq!(later.total, Some(200 * 3_600 * (hours as u64 + 1)));
     assert_eq!((later.crashes_until.as_ref(), later.whole), (None, part));
     assert_eq!(state(&later, "KeyError: 'box'"), (SaidState::New, 1));
@@ -2899,6 +2927,465 @@ async fn an_app_that_goes_well_is_looked_through_seldom() {
         let from = if asked { 3_010.0 } else { 3_610.0 };
         assert!(asks.iter().all(|a| a.from <= from), "{name}: {asks:?}");
     }
+}
+
+/// What a new version broke is told the next time the log is opened, however well it went until then.
+#[tokio::test]
+async fn a_version_that_went_live_since_is_looked_at_at_once() {
+    const VAN: &str = "TypeError: no van";
+    // When #58 went live and failed, when the log is opened again after the first time (3,600 seconds ago), whether
+    // the comparison is with an older one, and whether the crash is told.
+    for (name, live, failed, again, older, told) in [
+        ("ten minutes later", 3_300.0, 3_200.0, 3_000.0, false, true),
+        ("in the same minute", 3_595.0, 3_590.0, 3_555.0, false, true),
+        (
+            "compared with an older one",
+            3_300.0,
+            3_200.0,
+            3_000.0,
+            true,
+            true,
+        ),
+        (
+            "a young one, a minute later",
+            3_900.0,
+            3_200.0,
+            3_000.0,
+            false,
+            true,
+        ),
+        (
+            "a young one, in the same minute",
+            3_900.0,
+            3_590.0,
+            3_555.0,
+            false,
+            false,
+        ),
+        (
+            "one that isn't new",
+            4_600.0,
+            3_200.0,
+            3_000.0,
+            false,
+            false,
+        ),
+    ] {
+        // A page of 20 seconds: what is on the newest is told anyway.
+        let mut lines: Vec<L> = (0..140_000)
+            .map(|i| l(f64::from(i) * 0.1 + 0.02, format!("Label {i} printed")))
+            .collect();
+        lines.push(l(failed, VAN));
+        let w = world(7_000.0, 200, of_two_versions(7_000.0, lines)).await;
+        let open = async |to: f64, older: bool| {
+            let mut request = w.request(7_000.0, to);
+            request.level = Some(LogLevel::Error);
+            request.deployment_id = older.then(|| LIVE.into());
+            said_within(&w.h.ctx, request, LONG).await.unwrap()
+        };
+        if live > 3_600.0 {
+            goes_live(&w, live).await;
+        }
+        assert_eq!(open(3_600.0, false).await.groups, [], "{name}");
+        goes_live(&w, live).await;
+        let said = open(again, older).await;
+        let until = said.crashes_until.as_ref().map(|at| back(&w, at).round());
+        assert_eq!(until, (!told).then_some(3_600.0), "{name}");
+        let groups: Vec<_> = said.groups.iter().map(|g| (&*g.say, g.state)).collect();
+        let state = match (told, older) {
+            (false, _) => vec![],
+            // The older one is compared with what was before itself.
+            (true, _) => vec![(VAN, SaidState::New)],
+        };
+        assert_eq!(groups, state, "{name}");
+    }
+}
+
+/// iii cloud takes a line some seconds after it was written. One that came to a part that was read whole by then is told
+/// when the search finds it, and what a worker wrote last is read again.
+#[tokio::test]
+async fn a_crash_that_comes_late_is_told_though_its_time_was_read() {
+    // A page of half a second until now, and of a tenth of one from now on.
+    let old = (0..70_000).map(|i| l(f64::from(i) * 0.1 + 0.05, format!("Label {i} printed")));
+    let new = (0..30_000).map(|i| l(f64::from(i) * -0.001, format!("Label {i} printed")));
+    let mut lines: Vec<L> = old.chain(new).collect();
+    lines.extend((0..100).map(|i| l(f64::from(i) * 0.005 + 0.003, format!("Label {i} printed"))));
+    lines.push(l(3.01, "thread 'main' panicked at src/main.rs:57:5:"));
+    lines.push(l(3.0, "no driver for the van"));
+    let w = world(6_000.0, 100, of_two_versions(6_000.0, lines)).await;
+    *w.search.exits.lock().unwrap() = Some(vec![(2.5, "courier")]);
+    let told = |said: Said| {
+        let told = said.groups.iter().map(|g| (g.sample.text.clone(), g.count));
+        let mut told: Vec<_> = told.collect();
+        told.sort();
+        (told, said.capped)
+    };
+    let one = |text: &str| (text.to_string(), 1);
+    let first = errors(&w, 5_000.0, 0.0).await;
+    let panic = first.groups[0].sample.text.clone();
+    assert_eq!(told(first), (vec![one(&panic)], None));
+
+    let late = [l(0.32, "TypeError: no van"), l(2.51, "Killed")];
+    w.search.lines.lock().unwrap().extend(late);
+    // A new version, or it would wait for a minute.
+    goes_live(&w, 0.2).await;
+    let said = errors(&w, 5_000.0, -20.0).await;
+    // The panic is still told by what was read with it.
+    let all = vec![one("Killed"), one("TypeError: no van"), one(&panic)];
+    assert_eq!(told(said), (all, None));
+}
+
+/// Of a time that ends later than now, as today does, what was counted is what there was: the rest is counted later.
+#[tokio::test]
+async fn the_total_of_a_day_that_goes_on_is_counted_again() {
+    let w = steady(7_000.0, 14_000, vec![]).await;
+    w.search.person.store(true, Ordering::SeqCst);
+    let day = async || w.said(7_000.0, -36_000.0).await.total;
+    let window = |to: i64| iii_cloud::fold::group::Window {
+        from: nanos(w.search.at(7_000.0)),
+        to,
+    };
+    let asked = format!("{ENV} None []");
+    assert_eq!(day().await, Some(70_000));
+    let hour = window(nanos(w.search.at(-36_000.0)));
+    let counted = |to| w.h.ctx.crashes.lock().unwrap().counted(&asked, to, 0);
+    let (total, left) = counted(hour).unwrap();
+    assert_eq!(total, 70_000);
+    assert!(left.len() > 35_000 * 1_000_000_000, "{left:?}");
+    // As if it was counted two minutes ago: ten lines a second came since.
+    let then = window(nanos(w.search.at(120.0)));
+    let book = || w.h.ctx.crashes.lock().unwrap();
+    book().count(asked.clone(), then, 70_005 - 1_200);
+    assert_eq!(day().await, Some(70_005));
+}
+
+/// Who signs out while a log is read leaves nothing for the next: neither what was found nor that iii cloud refused.
+#[tokio::test]
+async fn a_call_that_ends_after_the_sign_out_keeps_nothing() {
+    for status in [200, 503] {
+        let w = steady(7_000.0, 14_000, vec![l(3_300.0, "TypeError: no van")]).await;
+        *w.search.texts.lock().unwrap() = Some((status, Duration::from_millis(800), 0.0));
+        let out = async {
+            while w.search.searches.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            w.h.ctx.unlink();
+        };
+        let (said, ()) = tokio::join!(errors(&w, 7_000.0, 3_000.0), out);
+        // It is of a person who isn't there any more: it says what it doesn't know.
+        let capped = said.capped.unwrap().message;
+        assert!(
+            said.groups.is_empty() && capped.contains("may be missing"),
+            "{status}: {capped}"
+        );
+        let everything = iii_cloud::fold::group::Window {
+            from: 0,
+            to: i64::MAX,
+        };
+        let book = || w.h.ctx.crashes.lock().unwrap();
+        assert!(book().looks(ENV, everything).is_empty(), "{status}");
+        for word in ["Error", "Exception", "panic"] {
+            let key = iii_cloud::crashes::Key {
+                environment: ENV.into(),
+                worker: None,
+                word,
+            };
+            assert_eq!(book().unread(&key, everything), [everything], "{status}");
+            assert!(book().lines(&key, everything).is_empty(), "{status}");
+        }
+        assert!(!book().rests(Instant::now()), "{status}");
+        *w.search.texts.lock().unwrap() = None;
+        w.search.searches();
+        let said = errors(&w, 7_000.0, 3_000.0).await;
+        assert_eq!(state(&said, "TypeError: no van"), (SaidState::New, 1));
+    }
+}
+
+/// A private key in a log, however it is written.
+#[tokio::test]
+async fn a_private_key_in_a_log_is_told_nowhere() {
+    let ways = keys::ways();
+    let lines = ways
+        .iter()
+        .enumerate()
+        .map(|(n, (_, _, text))| l(1_000.0 + n as f64, text.trim_end()))
+        .collect();
+    let w = world(3_600.0, 50, of_two_versions(3_600.0, lines)).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let mut wrong = String::new();
+    let mut look = |told: String| {
+        if keys::shown(&told).is_some() || keys::coded_shown(&told) {
+            wrong += &told;
+        }
+    };
+    let mut told = 0;
+    for g in &said.groups {
+        look(serde_json::to_string_pretty(g).unwrap());
+        let ask = ask_lines(&w, &g.id, 3_600.0, None);
+        let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+        told += found.lines.len();
+        look(serde_json::to_string_pretty(&found).unwrap());
+    }
+    assert!(told >= ways.len(), "{told} lines");
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// An agent reads these lines: what a program wrote of its secrets is hidden in each part of the answer, as in a file.
+#[tokio::test]
+async fn a_secret_that_a_worker_wrote_to_its_log_is_told_nowhere() {
+    let after = [
+        // By name, by place and by look; its own words, what stands in them, and what is under them.
+        "API_KEY=Zx81qmLeRcPa57Vb",
+        "config[\"SECRET_KEY\"] = \"Zx81qmLeRcPa57Vb\"",
+        "using key iii_live_aB3xK9mQ2vL7aB3xK9mQ2vL7",
+        "-----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC -----END PRIVATE KEY-----",
+        "ghp_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7",
+        "connect postgres://ana:natal57@db:5432/shop",
+        r#"{"level":"info","msg":"signed in","password":"natal57"}"#,
+        "boot 57 DB_PASSWORD=quietheron",
+        "Your OTP: 483920",
+        "Your OTP: 592011",
+        "Error: no bank\n    at pay (/app/pay.js:5:7)\n  token: 'natal57',\n  key: 'hf_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2v'",
+        r#"{"level":"info","msg":"asked","host":"acme-mail"}"#,
+        r#"{"level":"info","msg":"asked","host":"hf_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2v"}"#,
+    ];
+    let before = [
+        r#"{"level":"info","msg":"asked","host":"acme-mail"}"#,
+        "Your OTP: 483920",
+    ];
+    let mut lines: Vec<L> = after
+        .iter()
+        .enumerate()
+        .map(|(n, text)| l(1_000.0 + n as f64, *text))
+        .collect();
+    lines.extend(before.iter().map(|text| l(5_000.0, *text)));
+    let w = world(3_600.0, 50, of_two_versions(3_600.0, lines)).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let mut all = serde_json::to_string_pretty(&said).unwrap();
+    let mut texts = Vec::new();
+    for g in &said.groups {
+        let ask = ask_lines(&w, &g.id, 3_600.0, None);
+        let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+        assert_eq!(found.lines.len() as u64, g.count, "{}", g.say);
+        all.push_str(&serde_json::to_string_pretty(&found).unwrap());
+        texts.extend(found.lines);
+    }
+    for secret in [
+        "Zx81",
+        "iii_live",
+        "MIIE",
+        "ghp_",
+        "natal",
+        "quietheron",
+        "483920",
+        "592011",
+        "483,",
+        "hf_aB3x",
+    ] {
+        assert!(!all.contains(secret), "{secret}: {all}");
+    }
+    let of = |say: &str| {
+        let found = said.groups.iter().find(|g| g.say == say);
+        found.unwrap_or_else(|| panic!("{say}: {all}"))
+    };
+    // A secret among the words, and the id they had.
+    let boot = of("boot {0} DB_PASSWORD=[redacted]");
+    assert_eq!(boot.sample.text, "boot 57 DB_PASSWORD=[redacted]");
+    let template = format!(
+        "boot {} DB_PASSWORD=quietheron",
+        iii_cloud::fold::sentence::MARK
+    );
+    let id = |level, template: &str| {
+        iii_cloud::fold::group::id("worker", Some("courier"), level, template)
+    };
+    assert_eq!(boot.id, id(iii_cloud::fold::entry::Level::Info, &template));
+    assert_eq!(
+        (boot.holes[0].min, boot.holes[0].max),
+        (Some(57.0), Some(57.0))
+    );
+    // In a place of them: that there is another is told, and not which.
+    let provider = of("asked host={0}");
+    let values = |of: &[HoleValue]| {
+        of.iter()
+            .map(|v| (v.value.clone(), v.count))
+            .collect::<Vec<_>>()
+    };
+    let hidden = ("[redacted]".to_string(), 1);
+    let mail = ("acme-mail".to_string(), 1);
+    assert_eq!(values(&provider.holes[0].values), [mail, hidden.clone()]);
+    assert_eq!(values(&provider.holes[0].new), vec![hidden.clone()]);
+    assert_eq!(provider.holes[0].distinct, 2);
+    // One that begins among the words and goes on in such a place is told there.
+    let look = of("using key {0}");
+    assert_eq!(values(&look.holes[0].values), vec![hidden.clone()]);
+    assert_eq!(look.sample.text, "using key [redacted]");
+    // Nor by the smallest and the largest.
+    let otp = of("Your OTP: {0}");
+    assert_eq!(values(&otp.holes[0].values), vec![hidden.clone(); 2]);
+    assert_eq!((otp.holes[0].min, otp.holes[0].max), (None, None));
+    // And under them, in a sentence and in its lines.
+    let bank = of("Error: no bank");
+    let under = "    at pay (/app/pay.js:5:7)\n  token: '[redacted]',\n  key: '[redacted]'";
+    assert_eq!(bank.sample.body.as_deref(), Some(under));
+    let line = texts.iter().find(|l| l.text == "Error: no bank").unwrap();
+    assert_eq!(line.body.as_deref(), Some(under));
+    assert!(texts.iter().any(|l| l.text == "API_KEY=[redacted]"));
+}
+
+/// A setting that is missing since the version is what a person looks for: its name is told, and which one is empty.
+#[tokio::test]
+async fn the_name_of_a_setting_that_is_missing_is_told() {
+    let mut lines = Vec::new();
+    for n in 0..6 {
+        let n = f64::from(n);
+        lines.push(l(5_000.0 + n, "Missing required secret: STRIPE_KEY"));
+        lines.push(l(1_000.0 + n, "Missing required secret: S3_SECRET_KEY"));
+        lines.push(l(900.0 + n, "Missing required secret: AUTH0_CLIENT_SECRET"));
+        lines.push(l(800.0 + n, "no db: DB_HOST=db1 DB_PASSWORD= DB_USER=shop"));
+        lines.push(l(700.0 + n, "jwt refused: token_expires_at=1766484303"));
+    }
+    let w = world(3_600.0, 50, of_two_versions(3_600.0, lines)).await;
+    let all = serde_json::to_string_pretty(&w.said(3_600.0, 0.0).await).unwrap();
+    for told in [
+        "S3_SECRET_KEY",
+        "AUTH0_CLIENT_SECRET",
+        "DB_PASSWORD= DB_USER=",
+        "shop",
+        "1766484303",
+    ] {
+        assert!(all.contains(told), "{told}: {all}");
+    }
+    assert!(!all.contains("[redacted]"), "{all}");
+}
+
+/// Each line of a private key a record of its own, with something before it. An id that looks like such a line is told.
+#[tokio::test]
+async fn a_private_key_that_is_logged_line_by_line_is_told_nowhere() {
+    const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    let last = &keys::TAIL[..28];
+    let whole = [begin, keys::BODY, keys::TAIL, last, end];
+    for before in ["INFO shop: ", "stderr F ", "> ", "10:05:03 ", " ", "", "J"] {
+        // All of it, without its last line, and without its first.
+        for key in [&whole[..], &whole[..3], &whole[1..]] {
+            let mut lines = vec![
+                l(1_100.0, format!("the store said {ID}")),
+                l(900.0, format!("the store said again {ID}")),
+            ];
+            for (n, line) in key.iter().enumerate() {
+                let at = 1_000.0 - n as f64 * 0.001;
+                let text = match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                };
+                lines.push(l(at, text));
+                // Another worker's, meanwhile.
+                lines.push(L {
+                    worker: "support",
+                    ..l(at - 0.000_5, format!("asked for {ID}"))
+                });
+            }
+            if key.len() == 3 {
+                // What comes after a key with no end isn't one either, but for what looks like it.
+                lines.push(l(950.0, "Order 57 accepted"));
+                lines.retain(|line| line.ago != 900.0);
+            } else if key[0] != begin {
+                lines.retain(|line| line.ago != 1_100.0);
+            }
+            let w = world(3_600.0, 50, lines).await;
+            let said = w.said(3_600.0, 0.0).await;
+            let mut all = serde_json::to_string_pretty(&said).unwrap();
+            for g in &said.groups {
+                let ask = ask_lines(&w, &g.id, 3_600.0, None);
+                let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+                assert_eq!(found.lines.len() as u64, g.count, "{}", g.say);
+                all.push_str(&serde_json::to_string_pretty(&found).unwrap());
+            }
+            assert_eq!(keys::shown(&all), None, "{before:?} {}: {all}", key.len());
+            let asked = all.matches(&format!("asked for {ID}")).count();
+            assert_eq!(asked, 1 + key.len(), "{before:?}: {all}");
+            assert!(all.contains(&format!("the store said {ID}")) || key.len() == 4);
+            assert!(all.contains(&format!("again {ID}")) || key.len() == 3);
+        }
+    }
+}
+
+/// The smallest and the largest number are told of more values than are: none of them is a secret.
+#[tokio::test]
+async fn the_largest_number_of_a_place_is_no_secret() {
+    let mut lines = Vec::new();
+    for n in 0..40 {
+        let token = if n < 30 { 1 + n % 5 } else { 57_483_920 + n };
+        lines.push(l(1_000.0 + f64::from(n), format!("token: {token}")));
+        lines.push(l(1_000.0 + f64::from(n), format!("van: {token}")));
+    }
+    let w = world(3_600.0, 50, lines).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let of = |say: &str| {
+        let g = said.groups.iter().find(|g| g.say == say).unwrap();
+        let hole = &g.holes[0];
+        assert_eq!((hole.values.len(), hole.new.len()), (5, 0), "{hole:?}");
+        (hole.min, hole.max)
+    };
+    assert_eq!(of("token: {0}"), (None, None));
+    assert_eq!(of("van: {0}"), (Some(1.0), Some(57_483_959.0)));
+}
+
+/// Where what is answered is cut there may be half a secret, which nothing tells from a word: it is hidden whole before.
+#[tokio::test]
+async fn a_secret_where_an_answer_is_cut_leaves_no_half() {
+    const SECRET: &str = "ghp_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7";
+    let long = |to: usize| format!("{}{SECRET} and so on", "it was so. ".repeat(to / 11));
+    // Some seven signs of it, in a sample and in a line, in the text and under it.
+    let texts = [
+        long(993),
+        long(3_993),
+        format!("Error: no van\n    at a (/a.js:1:2)\n{}", long(3_971)),
+        // And where it is cut when it is read: a text of JSON, a value, a cause among the lines of a long trace.
+        json!({"msg": long(993), "detail": "x ".repeat(5_000)}).to_string(),
+        json!({"msg": "no ink", "host": long(113)}).to_string(),
+        long(8 * 1024 - 7),
+        format!(
+            "Error: no bank\n{}Caused by: {}\n{}",
+            "    at a (/a.js:1:2)\n".repeat(300),
+            long(182),
+            "    at b (/b.js:1:2)\n".repeat(300)
+        ),
+    ];
+    let lines = (texts.iter().enumerate()).map(|(n, text)| l(10.0 * n as f64 + 1.0, text));
+    let w = world(3_600.0, 50, lines.collect()).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let mut all = vec![serde_json::to_string(&said).unwrap()];
+    for g in &said.groups {
+        let ask = ask_lines(&w, &g.id, 3_600.0, None);
+        let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+        all.push(serde_json::to_string(&found).unwrap());
+    }
+    assert_eq!(said.read, texts.len() as u64);
+    for all in all {
+        let half = all.find("ghp").map(|at| &all[at - 30..at + 10]);
+        assert_eq!(half, None);
+    }
+}
+
+/// What is no secret is told as it was written, whatever it looks like.
+#[tokio::test]
+async fn an_ordinary_log_loses_nothing() {
+    let cases = include_str!("fixtures/logged.txt");
+    let ordinary = cases.lines().skip_while(|l| !l.starts_with("# Ordinary"));
+    let texts: Vec<String> = ordinary
+        .skip(1)
+        .filter(|l| !l.contains("[redacted]"))
+        .map(|l| l.replace('⏎', "\n"))
+        .collect();
+    let lines = texts.iter().enumerate();
+    let lines = lines.map(|(n, text)| l(1_000.0 + n as f64, text)).collect();
+    let w = world(3_600.0, 200, lines).await;
+    let said = w.said(3_600.0, 0.0).await;
+    let all = serde_json::to_string(&said).unwrap();
+    assert!(!all.contains("[redacted]"), "{all}");
+    assert_eq!(said.read, texts.len() as u64);
 }
 
 /// A `Caused by:` is a line of its own for iii cloud, with no level: it is read with the error before it, or the

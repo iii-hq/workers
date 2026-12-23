@@ -38,7 +38,7 @@ import { drawnText, nothingWrong } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
 import { endOf } from './model/moment'
-import { type Head, type Need, needsOfAll } from './model/needs'
+import { type Head, isBroken, type Need, needsOfAll } from './model/needs'
 import type { Rect } from './model/png'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import { readLate, type Store } from './model/stores'
@@ -250,7 +250,7 @@ function NeedsView() {
   const room = () => detailLines(first()?.title ?? '', h.box())
   const tone = (): Tone | undefined => {
     const n = first()
-    return !one() || !n || n.kind === 'ready' ? undefined : n.kind === 'failing' ? 'danger' : 'attention'
+    return !one() || !n || n.kind === 'ready' ? undefined : isBroken(n) ? 'danger' : 'attention'
   }
   const Rows = () => (
     <Column gap={6}>

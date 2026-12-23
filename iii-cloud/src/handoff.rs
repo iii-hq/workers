@@ -4152,7 +4152,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         handoff_id: h.id.clone(),
         reach: crate::power::Reach::of(h),
         acts: h.live.acts.clone(),
-        verify: h.live.verify.clone(),
+        verify: h.live.verify.clone().map(crate::verify::Verify::for_agent),
         team_id: h.team_id.clone(),
         environment_id: h.environment_id.clone(),
         checked_at: check.map(|c| c.checked_at.clone()),

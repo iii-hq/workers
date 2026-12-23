@@ -6,6 +6,7 @@ import {
   actSays,
   answerText,
   type Free,
+  factsOf,
   freeOf,
   freeOne,
   type Hand,
@@ -24,6 +25,7 @@ import {
   thenText,
   undoOf,
   usedUp,
+  type Verify,
   watchedTo,
 } from '../src/model/agents'
 import { each, readDeployments } from '../src/model/api'
@@ -34,11 +36,14 @@ import {
   asking,
   brief,
   CHANGED,
+  DOUBTS,
+  doubts,
   feed,
   hand,
   inProduction,
   line,
   mended,
+  seen,
   twenty,
   verify,
   watching,
@@ -91,6 +96,8 @@ describe('what an answer sends', () => {
 
 describe('what it is at', () => {
   const at15 = verify('verifying')
+  const SEEN = verify('not_seen', { seen: seen(120) })
+  const LATE = verify('came_back', { came_back_at: iso(at(0, 16, 40)), seen: seen(120) })
   const cases: [string, Json, string][] = [
     ['starting', { state: 'starting' }, 'It is starting'],
     ['looking', {}, 'It looks for the cause'],
@@ -101,7 +108,8 @@ describe('what it is at', () => {
     ['maybe', { acts: [wentLive({ outcome: 'unknown' })], changed: CHANGED }, 'It may have gone out'],
     ['maybe', { acts: [wentLive({ outcome: 'unknown' })], state: 'done', result: 'changed' }, 'It may have gone out'],
     ['asks', { state: 'waiting_for_you', acts: [wentLive({ outcome: 'sending' })] }, 'It waits for your answer'],
-    ['watching', { verify: at15 }, '#59 holds so far'],
+    ['watching', { verify: at15 }, 'Not seen so far'],
+    ['watching', { verify: { ...at15, seen: seen(12) } }, 'Not seen so far, 12 minutes'],
     [
       'watching',
       { verify: verify('verifying', { restart: { group: 'live', ready: false } }) },
@@ -110,9 +118,21 @@ describe('what it is at', () => {
     ['back', { verify: verify('came_back') }, 'It came back. The agent looks again'],
     ['waiting', { state: 'waiting' }, 'It waits for something to finish'],
     ['quiet', { state: 'stalled' }, 'Nothing is heard from it'],
-    ['held', { state: 'done', result: 'held', verify: verify('held') }, '#59 held'],
+    ['not_seen', { state: 'done', result: 'not_seen', verify: SEEN }, 'Not seen again in 2 hours'],
+    // It is still at it: writing what it found.
+    ['not_seen', { verify: SEEN, changed: CHANGED }, 'Not seen again in 2 hours'],
+    // Found after the agent was done, whatever it ended with; after it was stopped; and while its chat is still open.
+    ['came_back', { state: 'done', result: 'not_seen', verify: LATE }, 'It came back'],
+    ['came_back', { state: 'stopped', result: 'stopped', verify: LATE }, 'It came back'],
+    ['came_back', { state: 'working', verify: LATE }, 'It came back'],
     ['came_back', { state: 'done', result: 'came_back', verify: verify('came_back') }, 'It came back'],
-    ['not_known', { state: 'done', result: 'changed', verify: verify('not_known') }, 'Nobody knows if it held'],
+    ['not_known', { state: 'done', result: 'changed', verify: verify('not_known') }, 'Couldn’t look for it'],
+    ['not_known', { state: 'done', verify: verify('not_known', { seen: seen(20) }) }, 'It can’t be told'],
+    [
+      'not_known',
+      { state: 'done', verify: verify('not_known', { seen: seen(20), next_look_at: iso(at(0, 17)) }) },
+      'It can’t be told yet',
+    ],
     ['yours', { state: 'done', result: 'changed', changed: CHANGED }, 'Its fix is ready. You deploy it'],
     ['changed', { state: 'done', result: 'changed', acts: [act({})], changed: CHANGED }, 'It is done'],
     ['nothing', { state: 'done', result: 'changed_nothing' }, 'It changed nothing'],
@@ -121,24 +141,78 @@ describe('what it is at', () => {
   it.each(cases)('%s: %j', (stage, row, sentence) => {
     expect([stageOf(of(row)), sentenceOf(of(row), numbered)]).toEqual([stage, sentence])
   })
-  it('tells held, came back and not known apart, each with what shows it', () => {
-    const over = (state: string, note: string | null = null) =>
-      proofOf(
-        of({ state: 'done', result: state === 'not_known' ? 'changed' : state, verify: verify(state, { note }) }),
-        NOW,
-      )
-    expect([over('held'), over('came_back', 'It restarted 2 times.'), over('not_known')]).toEqual([
-      'The problem didn’t come back in 16 minutes.',
+  it('says of each what it knows, and never that the problem is gone', () => {
+    const over = (state: string, more: Json = {}) => proofOf(of({ state: 'done', verify: verify(state, more) }), NOW)
+    expect([over('not_seen'), over('came_back', { note: 'It restarted 2 times.' }), over('came_back')]).toEqual([
+      '',
       'It restarted 2 times.',
+      'What came back wasn’t said.',
+    ])
+    expect([over('not_known', { note: 'It is stopped now.' }), over('not_known')]).toEqual([
+      'It is stopped now.',
       'What would show it couldn’t be read.',
     ])
-    expect(over('held', 'Nobody used it in that time, so this says little.')).toMatch(/16 minutes\. Nobody used it/)
   })
   it('reads a state of a newer worker as at work, and an outcome as not known', () => {
     expect(stageOf(of({ state: 'dreaming' }))).toBe('looking')
     expect(of({ acts: [act({ outcome: 'perhaps' })] }).acts[0].outcome).toBe('unknown')
     expect(of({ verify: verify('perhaps') }).verify?.state).toBe('not_known')
     expect(readHand({ title: 'no id' })).toBeNull()
+  })
+})
+
+describe('what was seen since', () => {
+  const facts = (more: Json, state = 'not_seen', v: Json = {}) =>
+    factsOf(of({ verify: verify(state, { seen: seen(118, more), ...v }) }).verify)
+  const requests = (more: Json) => ({ requests: { ...(seen(1).requests as Json), ...more } })
+  it('is its numbers, each only where it was read', () => {
+    expect(facts({})).toBe(
+      '812 requests since, 3 failed. Before the problem, 1 in 900 failed. Every line of the log was read.',
+    )
+    expect(facts({ ...requests({ failed: 0, before: null }), log: { whole: false } })).toBe(
+      '812 requests since, 0 failed. The log was searched for its words.',
+    )
+    expect(facts({ ...requests({ counted: 1, failed: 1, before: { counted: 5, failed: 4 } }), log: null })).toBe(
+      '1 request since, 1 failed. Before the problem, 4 of 5 failed.',
+    )
+    const queue = { name: 'orders::label', out: 1240, failed: 1, waiting: 1 }
+    expect(facts({ ...requests({ before: { counted: 40, failed: 0 } }), queue, log: null })).toBe(
+      '812 requests since, 3 failed. Before the problem, 0 of 40 failed. orders::label: 1,240 messages went through, 1 try failed, 1 waits.',
+    )
+  })
+  it('leaves what still fails to be told once', () => {
+    expect(facts({ log: null }, 'not_seen', { doubts: doubts('still_failing') })).toBe('812 requests since, 3 failed.')
+  })
+  it('says that nobody used it, and that nothing was counted, for what they are', () => {
+    const none = requests({ counted: 0, failed: 0 })
+    expect(facts({ ...none, log: null })).toBe('Nobody used it since.')
+    const queue = { name: 'orders::label', out: 6, failed: 0, waiting: 0 }
+    expect(facts({ ...none, queue, log: null })).toBe(
+      'No request since. orders::label: 6 messages went through, 0 tries failed, 0 wait.',
+    )
+    expect(facts({ requests: null, log: null }, 'verifying')).toBe('The requests aren’t counted yet.')
+    expect(facts({ requests: null, log: null }, 'not_seen', { next_look_at: iso(at(0, 18)) })).toMatch(/counted yet/)
+    expect(facts({ requests: null, log: null })).toBe('The requests weren’t counted.')
+  })
+  it('is nothing where nothing was read, and a part that lacks a number is left out', () => {
+    expect(factsOf(of({ verify: verify('not_known') }).verify)).toBe('')
+    expect(factsOf(null)).toBe('')
+    expect(of({ verify: verify('not_seen', { seen: { from: null, to: iso(NOW) } }) }).verify?.seen).toBeNull()
+    const queue = { name: 'orders::label', out: 6, failed: null, waiting: 0 }
+    expect(facts({ queue, log: {} })).toBe('812 requests since, 3 failed. Before the problem, 1 in 900 failed.')
+  })
+  it('keeps what there is to weigh in its order, also of a kind that isn’t known here', () => {
+    const v = of({
+      verify: verify('not_seen', {
+        doubts: [...doubts(...Object.keys(DOUBTS)), { kind: 'moon', text: 'It was a full moon.' }, { kind: 'rare' }],
+      }),
+    }).verify
+    expect(v?.doubts.map((d) => d.text)).toEqual([...Object.values(DOUBTS), 'It was a full moon.'])
+  })
+  it('is looked for until its last look, however long after', () => {
+    const v = (state: string, more: Json) => of({ verify: verify(state, more) }).verify as Verify
+    expect(watchedTo(v('not_seen', { seen: seen(118) }), NOW)).toBe(at(0, 17, 2))
+    expect(watchedTo(v('verifying', { seen: seen(3) }), NOW)).toBe(at(0, 15, 20))
   })
 })
 
@@ -266,6 +340,12 @@ describe('what it was given', () => {
 })
 
 describe('all of them', () => {
+  it('count what isn’t known too', () => {
+    const over = (state: string) => readHand(hand({ id: state, state: 'done', verify: verify(state) })) as Hand
+    expect(headlineOf([over('not_seen'), over('not_known')]).detail).toBe(
+      'Of 2 done, 1 not seen again and 1 not known.',
+    )
+  })
   const read = (rows: Json[]) => rows.map((r) => readHand(r) as Hand)
   it('come with the ones that ask first, then at work, then over, newest first', () => {
     const rows = [
@@ -284,7 +364,7 @@ describe('all of them', () => {
     })
     expect(headlineOf(read(twenty(world())))).toEqual({
       title: 'Four at work',
-      detail: 'Of 16 done, 4 held, 4 came back, 4 changed nothing and 4 stopped.',
+      detail: 'Of 16 done, 4 not seen again, 4 came back, 4 changed nothing and 4 stopped.',
     })
   })
 })

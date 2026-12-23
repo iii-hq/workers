@@ -2,10 +2,11 @@
 //! of everybody, and goes through a whole window for each word it is asked for: so no part of a log is looked
 //! through twice. What was found is kept here, in memory only, and goes with the sign-in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::fold::crash;
 use crate::fold::entry::Line;
 use crate::fold::group::{self, Window};
 use crate::said::Stop;
@@ -18,6 +19,8 @@ const ALL: usize = 24 << 20;
 const SHEETS: usize = 60;
 const LOOKS: usize = 600;
 const LOOKED: usize = 8 << 20;
+/// Parts of a log known of one word, read or not, that don't touch each other: the oldest go, and are asked for again.
+const PARTS: usize = 300;
 /// A line reaches iii cloud's log this long after it was written, at most: what was read of a moment just past is
 /// read again.
 pub const LATE: i64 = 10_000_000_000;
@@ -54,11 +57,24 @@ pub struct Look {
     pub worker: Option<String>,
     /// The lines of the crashes in it, raised.
     pub lines: Vec<Line>,
+    /// When each of its lines that a search finds was written, a crash or not: one that isn't among them came to the
+    /// log after this was read.
+    pub times: HashSet<i64>,
+    /// When it was read.
+    pub read: i64,
 }
 
 impl Look {
+    /// The line was read with those around it: what it is was told by them.
     pub fn holds(&self, line: &Line) -> bool {
-        self.window.holds(line.at) && (self.worker.is_none() || self.worker == line.worker)
+        self.window.holds(line.at)
+            && (self.worker.is_none() || self.worker == line.worker)
+            && (self.times.contains(&line.at) || crash::word(&line.text).is_none())
+    }
+
+    pub fn times(lines: &[Line]) -> HashSet<i64> {
+        let found = lines.iter().filter(|l| crash::word(&l.text).is_some());
+        found.map(|l| l.at).collect()
     }
 }
 
@@ -79,6 +95,8 @@ pub struct Book {
     /// iii cloud was slow, or refused: nothing is looked for until then.
     rest: Option<Instant>,
     uses: u64,
+    /// How many times a person signed out: what a call of the one before finds is no longer kept.
+    pub signed: u64,
 }
 
 /// `windows` without the parts that `less` covers.
@@ -147,6 +165,7 @@ impl Book {
     pub fn forget(&mut self) {
         *self = Book {
             turns: std::mem::take(&mut self.turns),
+            signed: self.signed + 1,
             ..Book::default()
         };
     }
@@ -262,6 +281,11 @@ impl Book {
             .extend(lines.into_iter().filter(|l| window.holds(l.at)));
         group::in_order(&mut sheet.lines);
         sheet.trim();
+        let over = sheet.read.len().saturating_sub(PARTS);
+        if let Some(gone) = sheet.read.drain(..over).next_back() {
+            sheet.lines.retain(|l| l.at >= gone.to);
+        }
+        sheet.left.drain(..sheet.left.len().saturating_sub(PARTS));
         self.trim(at);
     }
 
@@ -287,7 +311,8 @@ impl Book {
     }
 
     pub fn look(&mut self, look: Look) {
-        let size = |l: &Look| l.lines.iter().map(|l| l.text.len()).sum::<usize>();
+        let size =
+            |l: &Look| l.lines.iter().map(|l| l.text.len()).sum::<usize>() + 16 * l.times.len();
         self.looks.push(look);
         let mut bytes = 0;
         let newest = self.looks.iter().rev().take(LOOKS);
@@ -486,6 +511,55 @@ mod tests {
         assert!(book.lines(&key, w(0, 200)).is_empty());
     }
 
+    /// What was read with the lines around it is told by them, a crash or not; what came later isn't.
+    #[test]
+    fn a_line_that_came_after_its_time_was_read_was_not_read() {
+        let lines = [
+            line(5, "TypeError: no van".into()),
+            line(6, "Retrying after a TypeError".into()),
+        ];
+        let look = Look {
+            environment: "e".into(),
+            window: w(0, 10),
+            worker: Some("courier".into()),
+            lines: vec![],
+            times: Look::times(&lines),
+            read: 10 * SECOND,
+        };
+        assert!(lines.iter().all(|l| look.holds(l)));
+        assert!(!look.holds(&line(7, "TypeError: no van".into())));
+        // No search finds this one: that it wasn't read isn't known.
+        assert!(look.holds(&line(7, "the van is late".into())));
+        assert!(!look.holds(&line(11, "the van is late".into())));
+        let other = Line {
+            worker: Some("support".into()),
+            ..lines[0].clone()
+        };
+        assert!(!look.holds(&other));
+    }
+
+    /// A part of a line each: the oldest are forgotten with what was in them, and asked for again.
+    #[test]
+    fn the_parts_known_of_a_log_are_only_so_many() {
+        let mut book = Book::default();
+        let key = key("Error");
+        let parts = PARTS as i64;
+        for n in 0..parts + 5 {
+            let part = w(n * 10, n * 10 + 6);
+            let gap = w(n * 10 + 4, n * 10 + 6);
+            let lines = vec![line(n * 10 + 1, format!("{n}"))];
+            book.note(&key, part, lines, &[gap], None, 1_000_000 * SECOND);
+        }
+        let sheet = &book.sheets[0].1;
+        assert_eq!((sheet.read.len(), sheet.left.len()), (PARTS, PARTS));
+        let all = w(0, parts * 10 + 50);
+        assert_eq!(book.unread(&key, all).last(), Some(&w(0, 50)));
+        let missing = book.missing(&key, all, Instant::now());
+        assert_eq!(missing.last(), Some(&w(0, 50)));
+        let lines = book.lines(&key, all);
+        assert_eq!((lines.len(), lines[0].text.as_str()), (PARTS, "5"));
+    }
+
     #[test]
     fn the_last_seconds_are_read_again_and_no_line_is_told_twice() {
         let mut book = Book::default();
@@ -600,6 +674,8 @@ mod tests {
                 window: w(n, n + 1),
                 worker: None,
                 lines: vec![],
+                times: HashSet::new(),
+                read: 0,
             });
             book.count(format!("{n}"), w(0, 10), 5);
         }
@@ -609,6 +685,8 @@ mod tests {
             window: w(n, n + 1),
             worker: None,
             lines: vec![mega(n)],
+            times: HashSet::new(),
+            read: 0,
         };
         (0..20).for_each(|n| book.look(look(n)));
         let looks: Vec<Window> = book.looks.iter().map(|l| l.window).collect();

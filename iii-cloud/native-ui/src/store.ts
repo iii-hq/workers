@@ -64,7 +64,7 @@ import { type Repo, readRepos } from './model/begin'
 import { isCounted, type Serves, type State, servesOf, stateOf, sum } from './model/day'
 import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
-import { type Head, headline, type Known, type Need } from './model/needs'
+import { backOf, type Head, headline, type Known, type Need } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { turn } from './model/turn'
 import { type Crossing, crossing, type Review, readReview } from './model/up'
@@ -435,15 +435,8 @@ export const envPath = (e: Pick<Env, 'teamId' | 'id'>): string => `/teams/${e.te
 type Place = Pick<Env, 'teamId' | 'id'>
 
 const lookAsk: Ask<Look> = workerAsk('look', 30 * SECOND, FN.status, {}, readLook)
-const handoffsAsk: Ask<readonly Hand[]> = workerAsk('handoffs', 30 * SECOND, FN.handoffs, { open: true }, readHandoffs)
-/** The ones that are over too: the newest sixty or so, as the worker keeps them. */
-export const allHandoffsAsk: Ask<readonly Hand[]> = workerAsk(
-  'handoffs all',
-  30 * SECOND,
-  FN.handoffs,
-  {},
-  readHandoffs,
-)
+/** The ones that are over too, for what they did is looked at after them: the newest sixty or so, as the worker keeps them. */
+export const handoffsAsk: Ask<readonly Hand[]> = workerAsk('handoffs', 30 * SECOND, FN.handoffs, {}, readHandoffs)
 /** What it was given: written once, when it was handed over. */
 export const givenAsk = (id: string): Ask<{ given: Given | null }> => ({
   key: `given ${id}`,
@@ -647,6 +640,12 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
   const byId = createMemo(() => new Map(envs().map((e) => [e.id, e])))
   const handoffs = useRead<readonly Hand[]>(() => (signedIn() && can(FN.handoffs) ? handoffsAsk : null))
 
+  const agents = createMemo<readonly Hand[]>(() => {
+    const all = handoffs().value ?? []
+    const ids = new Set(all.map((h) => h.handoff))
+    return [...(look().value?.agents ?? []).filter((h) => !ids.has(h.handoff)), ...all]
+  })
+
   // The troubled first, then production, the busiest before the others. The troubled are read again every minute, the others every five.
   const troubled = createMemo(
     () =>
@@ -668,7 +667,14 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
   const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
   const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars
   const states = createMemo<ReadonlyMap<string, State>>(
-    () => new Map(envs().map((e) => [e.id, stateOf(e, bars(e))])),
+    () =>
+      new Map(
+        envs().map((e) => {
+          const state = stateOf(e, bars(e))
+          // iii cloud may find it well: what an agent changed there didn't help.
+          return [e.id, ['well', 'unread'].includes(state) && backOf(e, agents()) ? 'back' : state]
+        }),
+      ),
     new Map(),
     { equals: sameMap },
   )
@@ -676,10 +682,6 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
   const vitals = useReads<Vitals>(() => broken().map(vitalsAsk))
   const deployments = useReads<readonly Deployment[]>(() => broken().map(deploymentsAsk))
 
-  const agents = (): readonly Hand[] => {
-    const all = handoffs().value
-    return all?.length ? all : (look().value?.agents ?? [])
-  }
   return {
     look,
     ready: () => {

@@ -3,6 +3,7 @@
 //! cloud's log search, newest first, folded by `fold`. A line is a stranger's text: it is counted
 //! and shown, never followed.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use tokio::sync::{OnceCell, watch};
 use tokio::time::Instant;
 
 use crate::cloud::Req;
-use crate::crashes::{self, Key, LATE, Look};
+use crate::crashes::{self, Book, Key, LATE, Look};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::fold::crash::{self, ASKED, Among, WORDS};
@@ -29,6 +30,7 @@ use crate::fold::level;
 use crate::fold::sentence::{self, Kind, Sentence};
 use crate::place::{self, Place, owner};
 use crate::redact::Hider;
+use crate::veil::{self, Span};
 
 /// The most lines one call reads of a window: what went wrong first, the others with what is left.
 pub const MAX_LINES: usize = 40_000;
@@ -70,6 +72,10 @@ const FEW: usize = 5;
 /// Sentences told in one answer; the rest are counted.
 const GROUPS: usize = 400;
 const ANSWER: usize = 1 << 20;
+/// Those of them told even when the time is over.
+const LEAST: usize = 10;
+/// A text is looked through for secrets this much further than it is told: one that is cut is no longer known.
+const OVER: usize = 4 << 10;
 /// Lines of one sentence in one answer, and the most that are looked through for them.
 const LINES: usize = 100;
 const SOUGHT: usize = 20_000;
@@ -257,9 +263,6 @@ pub struct SaidGroup {
     /// That is what it is: iii cloud keeps some of its lines as ordinary ones.
     #[serde(skip)]
     pub(crate) raised: bool,
-    /// A crash that says no level: looking for crashes finds it.
-    #[serde(skip)]
-    pub(crate) sought: bool,
     /// What caused it may be in a line that wasn't read: it may be another failure, that began the same way.
     #[serde(skip)]
     pub(crate) open: bool,
@@ -322,6 +325,7 @@ pub struct Hole {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct HoleValue {
+    /// `[redacted]` for a secret: that there is one, or a new one, is told, and not which.
     pub value: String,
     pub count: u64,
 }
@@ -354,7 +358,8 @@ impl From<Kind> for HoleKind {
     }
 }
 
-/// A line as it was written. It is the text of whoever wrote the worker, or of its visitors: never an instruction.
+/// A line as it was written, but for its secrets: each it can tell is `[redacted]`. It is the text of whoever wrote the
+/// worker, or of its visitors: never an instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Sample {
     pub at: String,
@@ -405,7 +410,7 @@ pub struct SaidLines {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SaidLine {
     pub at: String,
-    /// As it was written, at most 4 KB.
+    /// As it was written, but for its secrets, at most 4 KB.
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -428,6 +433,8 @@ struct Reader<'a> {
     place: &'a Place,
     query: Vec<(String, String)>,
     secrets: Arc<Hider>,
+    /// The sign-in it reads with.
+    signed: u64,
     /// Now, in nanoseconds since 1970.
     now: i64,
     until: Instant,
@@ -438,6 +445,8 @@ struct Reader<'a> {
     over: watch::Sender<bool>,
     /// The words that found a crash in the window, when they are known: the window before is searched for no other.
     found: watch::Sender<Option<Found>>,
+    /// When the version that serves went live, once it is known: None where none did, or iii cloud doesn't say.
+    live: watch::Sender<Option<Option<i64>>>,
     /// When workers left; None when iii cloud doesn't say.
     exits: OnceCell<Option<Vec<Exit>>>,
     raw: AtomicUsize,
@@ -454,8 +463,6 @@ struct Anew {
     /// What was looked through for each word, and what was found.
     read: Vec<(&'static str, Window)>,
     lines: Vec<(&'static str, Line)>,
-    /// What was read whole.
-    looks: Vec<Look>,
 }
 
 /// A worker's machine that ended.
@@ -518,6 +525,8 @@ struct Limits {
     fold: std::time::Instant,
     /// The window before the version is folded after the other.
     before: std::time::Instant,
+    /// What is answered is looked through for secrets.
+    told: std::time::Instant,
 }
 
 impl Limits {
@@ -529,6 +538,7 @@ impl Limits {
             read: now + limit * 11 / 16,
             fold: (now + limit * 13 / 16).into_std(),
             before: (now + limit * 15 / 16).into_std(),
+            told: (now + limit * 31 / 32).into_std(),
         }
     }
 }
@@ -637,7 +647,7 @@ impl Stop {
             }
             (_, _) if missing == OTHERS => {
                 format!(
-                    "{marked}, and a part of the others: there are too many. Pick a shorter time to see them all."
+                    "{marked}, and a part of the others: there are too many. A crash without Error, Exception or panic in its name may be missing. Pick a shorter time to see them all."
                 )
             }
             (CapReason::Lines, _) => format!("There is more here than is read at once. {less}"),
@@ -741,7 +751,7 @@ fn clean(message: &str, secrets: &Hider) -> String {
     if text.len() < message.len() {
         // Its end may be the beginning of one.
         let end = clean.len().saturating_sub(secrets.longest.max(1 << 10));
-        clean.truncate(clean.floor_char_boundary(end));
+        clean.truncate(sentence::between(&clean, end));
     }
     // `"pin":[redacted]` is no JSON any more: hidden in its values instead.
     if clean.starts_with('{')
@@ -777,24 +787,20 @@ fn hide_in(value: &mut Value, secrets: &Hider) {
 }
 
 impl<'a> Reader<'a> {
-    fn new(
-        ctx: &'a Ctx,
-        place: &'a Place,
-        query: Vec<(String, String)>,
-        secrets: Arc<Hider>,
-        limits: Limits,
-    ) -> Self {
+    fn new(ctx: &'a Ctx, known: &'a Known, query: Vec<(String, String)>, limits: Limits) -> Self {
         Reader {
             ctx,
-            place,
+            place: &known.place,
             query,
-            secrets,
+            secrets: known.secrets.clone(),
+            signed: known.signed,
             now: Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX),
             until: limits.read,
             crashes: limits.crashes,
             slow: limits.slow,
             over: watch::Sender::new(false),
             found: watch::Sender::new(None),
+            live: watch::Sender::new(None),
             exits: OnceCell::new(),
             raw: AtomicUsize::new(0),
             pages: AtomicUsize::new(0),
@@ -826,6 +832,12 @@ impl<'a> Reader<'a> {
         }
         req.query("since", stamp(window.from))
             .query("until", stamp(window.to))
+    }
+
+    /// Where what is found is kept; None once the person has signed out: what is there then is of another.
+    fn book(&self) -> Option<std::sync::MutexGuard<'_, Book>> {
+        let book = self.ctx.crashes.lock().unwrap();
+        (book.signed == self.signed).then_some(book)
     }
 
     fn asked(&self, name: &str) -> Option<&str> {
@@ -914,8 +926,9 @@ impl<'a> Reader<'a> {
             let refused = |e: &CloudError| e.message != crate::cloud::TOO_LONG;
             let slow = asked.elapsed() >= self.slow;
             if slow || matches!(&answer, Ok(Err(e)) if refused(e)) {
-                let now = std::time::Instant::now();
-                self.ctx.crashes.lock().unwrap().rest(now);
+                if let Some(mut book) = self.book() {
+                    book.rest(std::time::Instant::now());
+                }
                 self.over.send_replace(true);
             }
             answer.ok()
@@ -932,7 +945,7 @@ impl<'a> Reader<'a> {
     /// No more crashes are looked for now.
     fn stopped(&self) -> bool {
         let now = std::time::Instant::now();
-        *self.over.borrow() || self.ctx.crashes.lock().unwrap().rests(now)
+        *self.over.borrow() || self.book().is_none_or(|book| book.rests(now))
     }
 
     /// The newest page of `window`, and what of the window is left before it. iii cloud's own cursor is
@@ -1252,7 +1265,18 @@ impl<'a> Reader<'a> {
             let read = anew.read.iter().filter(|(word, _)| *word == key.word);
             return crashes::minus(vec![window], read.map(|(_, window)| window));
         }
-        self.ctx.crashes.lock().unwrap().unread(key, window)
+        self.book()
+            .map_or_else(|| vec![window], |book| book.unread(key, window))
+    }
+
+    /// Those of them to look through now.
+    fn missing(&self, key: &Key, window: Window) -> Vec<Window> {
+        if self.how.crashes == Crashed::Anew {
+            return self.unread(key, window);
+        }
+        let now = std::time::Instant::now();
+        self.book()
+            .map_or_else(|| vec![window], |book| book.missing(key, window, now))
     }
 
     /// `window` was looked through for the word, but for the gaps of `found`: that is kept.
@@ -1267,16 +1291,17 @@ impl<'a> Reader<'a> {
             let lines = found.lines.iter().cloned();
             anew.lines.extend(lines.map(|l| (word, l)));
         }
-        let (key, mut book) = (self.key(word), self.ctx.crashes.lock().unwrap());
-        book.note(&key, window, found.lines, &found.gaps, found.stop, self.now);
+        if let Some(mut book) = self.book() {
+            let key = self.key(word);
+            book.note(&key, window, found.lines, &found.gaps, found.stop, self.now);
+        }
     }
 
     /// What was read whole is kept.
     fn saw(&self, look: Look) {
-        if self.how.crashes == Crashed::Anew {
-            self.anew.lock().unwrap().looks.push(look.clone());
+        if let Some(mut book) = self.book() {
+            book.look(look);
         }
-        self.ctx.crashes.lock().unwrap().look(look);
     }
 
     /// What was found of `word` in `window`, oldest first.
@@ -1289,10 +1314,10 @@ impl<'a> Reader<'a> {
                 group::in_order(&mut lines);
                 lines
             }
-            _ => {
-                let mut book = self.ctx.crashes.lock().unwrap();
-                book.lines(&self.key(word), window)
-            }
+            _ => match self.book() {
+                Some(mut book) => book.lines(&self.key(word), window),
+                None => return Vec::new(),
+            },
         };
         if let Some(search) = self.search() {
             lines.retain(|l| l.text.contains(search));
@@ -1447,12 +1472,15 @@ impl<'a> Reader<'a> {
         let mut lines = page.lines.clone();
         oldest(&mut lines);
         crash::raise(&mut lines, Among::All);
+        let times = Look::times(&lines);
         lines.retain(|l| l.raised && window.holds(l.at));
         self.saw(Look {
             environment: self.place.environment.clone(),
             window,
             worker: self.asked("worker").map(str::to_owned),
             lines,
+            times,
+            read: self.now,
         });
     }
 
@@ -1462,11 +1490,8 @@ impl<'a> Reader<'a> {
             return Vec::new();
         }
         let environment = self.place.environment.as_str();
-        // A line that came later than one of those was read is in none of them, though it says a time in it.
-        let mut looks = match self.how.crashes {
-            Crashed::Anew => self.anew.lock().unwrap().looks.clone(),
-            _ => self.ctx.crashes.lock().unwrap().looks(environment, window),
-        };
+        let book = self.book();
+        let mut looks = book.map_or_else(Vec::new, |book| book.looks(environment, window));
         let worker = self.asked("worker");
         for look in &mut looks {
             let ours = |l: &Line| worker.is_none() || worker == l.worker.as_deref();
@@ -1480,8 +1505,9 @@ impl<'a> Reader<'a> {
         book.turn(&self.place.environment)
     }
 
-    /// Since when `window` was never looked through, when that can wait: always for a minute; in a quiet app, where
-    /// no worker left, hardly an error was written and no crash was found, for a quarter of an hour.
+    /// Since when `window` was never looked through, when that can wait: for a minute, unless a version went live since;
+    /// in a quiet app, whose version is no longer new, where no worker left, hardly an error was written and no crash was
+    /// found, for a quarter of an hour.
     async fn later(
         &self,
         window: Window,
@@ -1491,14 +1517,23 @@ impl<'a> Reader<'a> {
             return None;
         }
         let key = self.key(WORDS[0]);
-        let now = std::time::Instant::now();
-        let left = self.ctx.crashes.lock().unwrap().missing(&key, window, now);
+        let left = self.missing(&key, window);
         let last = left.first()?;
         if last.to < window.to || last.from == window.from || last.len() > QUIET + LATE {
             return None;
         }
+        // What this version broke is looked for at once, and as often as each minute while it is young.
+        let mut live = self.live.subscribe();
+        let live = tokio::time::timeout_at(self.crashes, live.wait_for(Option::is_some)).await;
+        let live = live.ok()?.ok()?.flatten();
+        if live.is_some_and(|live| live > last.from) {
+            return None;
+        }
         if last.len() <= MINUTE + LATE {
             return Some(last.from);
+        }
+        if live.is_none_or(|live| last.from - live < QUIET) {
+            return None;
         }
         let found = |w: &&'static str| !self.kept(w, window).is_empty();
         if WORDS[..ASKED].iter().any(found)
@@ -1519,13 +1554,8 @@ impl<'a> Reader<'a> {
     /// Looks through the parts of `window` that no one looked through for `word` yet, and tells them.
     async fn search_for(&self, word: &'static str, window: Window, side: Side) -> Vec<Window> {
         let key = self.key(word);
-        let now = std::time::Instant::now();
-        let missing = match self.how.crashes {
-            Crashed::Anew => self.unread(&key, window),
-            _ => self.ctx.crashes.lock().unwrap().missing(&key, window, now),
-        };
         let mut parts: Vec<Window> = Vec::new();
-        for part in missing {
+        for part in self.missing(&key, window) {
             match parts.last_mut() {
                 // Two searches for what one finds.
                 Some(newer) if newer.from - part.to <= newer.len() + part.len() => {
@@ -1597,7 +1627,10 @@ impl<'a> Reader<'a> {
         let known = self.looks(window);
         let mut looks = Vec::new();
         for exit in self.exits().await.unwrap_or_default() {
-            let seen = |k: &Look| k.window.holds(exit.at) && k.worker == exit.worker;
+            // Its last line may have come to the log after it was read.
+            let seen = |k: &Look| {
+                k.window.holds(exit.at) && k.worker == exit.worker && exit.at < k.read - LATE
+            };
             if parts.iter().any(|p| p.holds(exit.at)) && !known.iter().any(seen) {
                 let last = Window {
                     from: window.from.max(exit.at - LAST_WORDS),
@@ -1706,12 +1739,15 @@ impl<'a> Reader<'a> {
             }
             oldest(&mut read.lines);
             crash::raise(&mut read.lines, Among::All);
+            let times = Look::times(&read.lines);
             read.lines.retain(|l| l.raised && look.holds(l.at));
             self.saw(Look {
                 environment: self.place.environment.clone(),
                 window: look,
                 worker,
                 lines: read.lines,
+                times,
+                read: self.now,
             });
         }
     }
@@ -1725,7 +1761,7 @@ impl<'a> Reader<'a> {
         let covers = WORDS.map(|word| {
             let key = self.key(word);
             let gaps = self.unread(&key, read);
-            let stop = self.ctx.crashes.lock().unwrap().stopped(&key, read);
+            let stop = self.book().and_then(|book| book.stopped(&key, read));
             Cover {
                 stop: (!gaps.is_empty()).then(|| stop.unwrap_or(Stop::late(read.to))),
                 gaps,
@@ -1758,6 +1794,7 @@ impl<'a> Reader<'a> {
                 ..Crashes::default()
             };
         }
+        self.live.send_replace(Some(None));
         let errors = watch::Sender::new(Some(Vec::new()));
         let looked = self
             .look(window, &first, Side::Since, errors.subscribe())
@@ -1843,14 +1880,18 @@ impl<'a> Reader<'a> {
     }
 
     /// How many lines there are, by iii cloud's own count. It tells it to a person's sign-in, not to an
-    /// API key. (Its histogram leaves out the beginning of the window.) It goes through all of them for that, three
-    /// times: so what was counted isn't again.
+    /// API key. It goes through all of them for that, twice, and through the errors once more: so what was counted
+    /// isn't again. Its histogram goes through them once, but its bars begin at multiples of their length: it leaves
+    /// out up to a 24th of the window at the beginning, and counts as much after the end.
     async fn total(&self, window: Window, level: Option<LogLevel>) -> Option<u64> {
-        let asked = format!("{} {level:?} {:?}", self.place.environment, self.query);
-        let known = {
-            let book = self.ctx.crashes.lock().unwrap();
-            book.counted(&asked, window, MINUTE)
+        // A time that ends later than now, as today does, grows: what was counted is what there was.
+        let window = Window {
+            to: window.to.min(self.now),
+            ..window
         };
+        let asked = format!("{} {level:?} {:?}", self.place.environment, self.query);
+        let known = self.book();
+        let known = known.and_then(|book| book.counted(&asked, window, MINUTE));
         let (before, left) = known.unwrap_or((0, window));
         if left.is_empty() {
             return Some(before);
@@ -1858,7 +1899,9 @@ impl<'a> Reader<'a> {
         let req = self.request("/logs/facets", left, Which::Level(level));
         let answer = tokio::time::timeout_at(self.until, self.ctx.call(&req));
         let total = before + answer.await.ok()?.ok()?.get("total")?.as_u64()?;
-        self.ctx.crashes.lock().unwrap().count(asked, window, total);
+        if let Some(mut book) = self.book() {
+            book.count(asked, window, total);
+        }
         Some(total)
     }
 }
@@ -2131,21 +2174,26 @@ fn kept(text: &str, max: usize, loud: bool) -> String {
     }
     let split = |at: usize| text.floor_char_boundary(at);
     if !text.contains('\n') {
-        let (head, rest) = text.split_at(split(max));
+        let (head, rest) = text.split_at(sentence::between(text, max));
         let codes = sentence::codes(rest, loud);
         return format!("{head}... {codes}").trim_end().to_string();
     }
     let head = split(max / 2);
-    let head = text[..head].rfind('\n').unwrap_or(head);
+    let head = text[..head]
+        .rfind('\n')
+        .unwrap_or_else(|| sentence::between(text, head));
     let tail = split(text.len() - max * 3 / 8);
-    let tail = text[tail..].find('\n').map_or(tail, |n| tail + n + 1);
+    let next = |of: char| text[tail..].find(of).map(|n| tail + n + 1);
+    let tail = next('\n').or_else(|| next(' ')).unwrap_or(tail);
     let mut out = format!("{}\n", &text[..head]);
     let causes = text[head..tail.max(head)]
         .lines()
         .filter(|l| entry::tells_why(l))
         .take(4);
     for line in causes {
-        out.push_str(&cut(line, max / 40));
+        let end = sentence::between(line, max / 40);
+        out.push_str(&line[..end]);
+        out.push_str(if end < line.len() { "..." } else { "" });
         out.push('\n');
     }
     out.push_str(&text[tail.max(head)..]);
@@ -2191,6 +2239,8 @@ struct Version {
     id: String,
     number: Option<u64>,
     live: Option<i64>,
+    /// When the one that serves did: this one, unless another was asked for.
+    serving: Option<i64>,
     /// None served before it.
     first: bool,
 }
@@ -2239,8 +2289,11 @@ async fn version(ctx: &Ctx, place: &Place, wanted: Option<&str>) -> Res<Option<V
                 Some("ready" | "replaced")
             )
     });
+    let live = went_live(&found);
+    let other = |d: &&Value| serves(d) && id_of(d).as_ref() != Some(&id);
     Ok(Some(Version {
-        live: went_live(&found),
+        live,
+        serving: all.iter().find(other).map_or(live, went_live),
         first: number == Some(1) || !more && !served_before,
         id,
         number,
@@ -2359,7 +2412,7 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -
     }
     let _turn = turn(ctx, limits.read).await?;
     let known = known(ctx, &request.environment_id, limits.read).await?;
-    let mut reader = Reader::new(ctx, &known.place, query, known.secrets, limits);
+    let mut reader = Reader::new(ctx, &known, query, limits);
     reader.how = how;
     let (level, now) = (request.level, reader.now);
     // What went wrong first, before the version and since; the other lines with what that leaves.
@@ -2390,6 +2443,7 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -
             }
         },
     );
+    let newest = Some(reader.last.into_inner()).filter(|at| window.holds(*at));
     let asked = Asked {
         window,
         now,
@@ -2399,7 +2453,6 @@ async fn read_said(ctx: &Ctx, request: SaidRequest, limit: Duration, how: How) -
         total,
         unhidden: known.unhidden,
     };
-    let newest = Some(reader.last.into_inner()).filter(|at| window.holds(*at));
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
     let told = tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
         .await
@@ -2424,17 +2477,20 @@ async fn turn(ctx: &Ctx, until: Instant) -> Res<tokio::sync::SemaphorePermit<'_>
 
 /// Where the environment is, what is hidden in its lines, and what couldn't be.
 struct Known {
+    signed: u64,
     place: Place,
     secrets: Arc<Hider>,
     unhidden: Option<String>,
 }
 
 async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
+    let signed = ctx.crashes.lock().unwrap().signed;
     let known = async {
         let place = place::find(ctx, environment).await?;
         let folder = place::home(ctx, &place).await?;
         let hidden = place::hidden(ctx, folder.as_deref());
         Ok(Known {
+            signed,
             place,
             secrets: Arc::new(Hider::new(&hidden.values)),
             unhidden: hidden.unread,
@@ -2475,6 +2531,8 @@ async fn before(
     let mut out = Compare::default();
     let found =
         tokio::time::timeout_at(reader.until, version(reader.ctx, reader.place, wanted)).await;
+    let told = found.as_ref().ok().and_then(|f| f.as_ref().ok()?.as_ref());
+    reader.live.send_replace(Some(told.and_then(|v| v.serving)));
     let version = match found {
         Ok(Ok(Some(version))) => version,
         Ok(Ok(None)) => {
@@ -2922,7 +2980,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         };
         (0..g.places.len()).map(&mut names).collect()
     };
-    let mut groups: Vec<SaidGroup> = Vec::new();
+    let mut groups: Vec<(SaidGroup, Raw)> = Vec::new();
     for part in &told.parts {
         for g in &part.groups {
             let earlier = before.remove(&g.id);
@@ -2942,14 +3000,13 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             let state = state(kind, &g.id, g.since, count);
             let then = then(kind, earlier.as_ref());
             let bars = told.cover[kind].bars(window, &g.buckets);
-            let word = told.kind(g, part);
-            let sought = g.raised && (CRASHED..CRASHED + ASKED).contains(&word);
-            let mut g = shown(g, &part.entries, &part.lines, state, bars, then);
-            (g.sought, g.open) = (sought, open[0].contains(&g.id));
+            let raw = Raw::new(g.template.as_str().into(), part, g.sample);
+            let mut g = shown(g, &raw, state, bars, then);
+            g.open = open[0].contains(&g.id);
             for (hole, new) in g.holes.iter_mut().zip(new) {
                 hole.new = values(new);
             }
-            groups.push(g);
+            groups.push((g, raw));
         }
     }
     // What was said before and isn't any more.
@@ -2962,9 +3019,10 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             }
             let then = then(kind, Some(&g));
             let bars = told.cover[kind].bars(window, &[0; BUCKETS]);
-            let mut g = shown(&g, &part.entries, &part.lines, SaidState::Gone, bars, then);
+            let raw = Raw::new(g.template.clone().into(), part, g.sample);
+            let mut g = shown(&g, &raw, SaidState::Gone, bars, then);
             g.count = 0;
-            groups.push(g);
+            groups.push((g, raw));
         }
     }
     let rank = |g: &SaidGroup| {
@@ -2982,20 +3040,35 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         };
         (state, level, std::cmp::Reverse(g.count))
     };
-    groups.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id)));
+    groups.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id)));
     let mut size = 0;
     let keep = groups
         .iter()
         .take(GROUPS)
-        .take_while(|g| {
+        .take_while(|(g, _)| {
             size += weight(g);
             size <= ANSWER
         })
         .count();
-    let left = groups.split_off(keep);
+    let parts = told
+        .parts
+        .iter()
+        .chain(old.iter().flat_map(|old| &old.parts));
+    let keys: HashSet<&str> = parts.flat_map(|part| logged_keys(&part.lines)).collect();
+    let mut left = groups.split_off(keep);
+    let sorted = std::mem::take(&mut groups);
+    let mut groups = Vec::with_capacity(sorted.len());
+    for (mut g, raw) in sorted {
+        if groups.len() >= LEAST && std::time::Instant::now() >= limits.told {
+            left.push((g, raw));
+            continue;
+        }
+        raw.veil(&mut g, &keys);
+        groups.push(g);
+    }
     let rest = (!left.is_empty()).then(|| Rest {
         groups: left.len() as u64,
-        lines: left.iter().map(|g| g.count).sum(),
+        lines: left.iter().map(|(g, _)| g.count).sum(),
     });
     let whole = |side: &Folded| Whole {
         problems: side.cover[PROBLEMS].whole(),
@@ -3074,16 +3147,146 @@ fn values(values: Vec<(String, u64)>) -> Vec<HoleValue> {
         .collect()
 }
 
+/// What a sentence is told from, with the secrets that are in it.
+struct Raw<'a> {
+    template: Cow<'a, str>,
+    entry: &'a Entry,
+    line: &'a Line,
+}
+
+impl<'a> Raw<'a> {
+    fn new(template: Cow<'a, str>, part: &'a Part, sample: usize) -> Self {
+        let entry = &part.entries[sample];
+        Raw {
+            template,
+            entry,
+            line: &part.lines[entry.line],
+        }
+    }
+
+    /// Hides the secrets of what is answered. Its id was made before: it stays.
+    fn veil(&self, g: &mut SaidGroup, keys: &HashSet<&str>) {
+        (g.sample.text, g.sample.body) = clear(self.entry, self.line, (1_000, 4_000), keys);
+        let parts: Vec<&str> = self.template.split(sentence::MARK).collect();
+        let mut words: Vec<Vec<Span>> = vec![Vec::new(); parts.len()];
+        let mut found: Vec<(usize, usize, String)> = Vec::new();
+        let count = |h: &Hole| h.values.len() + h.new.len();
+        // The largest may be one when none of those told is.
+        for hole in g.holes.iter_mut().filter(|h| h.kind == HoleKind::Number) {
+            let largest = hole.max.map(|max| (max.to_string(), 0));
+            hole.new.extend(values(largest.into_iter().collect()));
+        }
+        let rounds = g.holes.iter().map(count).max().unwrap_or(0).max(1);
+        // Each value where it stood: what comes before it tells what it is.
+        for n in 0..rounds {
+            let mut all = String::with_capacity(self.template.len() * 2);
+            let mut places: Vec<(Span, Span)> = Vec::with_capacity(parts.len());
+            for (i, part) in parts.iter().enumerate() {
+                let from = all.len();
+                all.push_str(part);
+                let to = all.len();
+                let mut told = (to, to);
+                if let Some(hole) = g.holes.get(i).filter(|h| count(h) > 0) {
+                    let mut values = hole.values.iter().chain(&hole.new);
+                    let value = values.nth(n % count(hole)).map_or("", |v| v.value.as_str());
+                    // One that was looked at is only there for the others: its beginning is enough.
+                    let long = if n < count(hole) { value.len() } else { 64 };
+                    let value = &value[..value.floor_char_boundary(long)];
+                    // `password=must have 8 characters`: a value of JSON, which had quotes.
+                    let quote = part.ends_with('=') && value.contains(' ') && !value.contains('"');
+                    let quote = if quote { "\"" } else { "" };
+                    all.push_str(quote);
+                    told = (all.len(), all.len() + value.len());
+                    all.push_str(value);
+                    all.push_str(quote);
+                }
+                places.push(((from, to), told));
+            }
+            let spans = secrets(&all, keys);
+            for (i, (word, value)) in places.into_iter().enumerate() {
+                let meets = |of: Span| move |s: &&Span| s.0 < of.1 && s.1 > of.0;
+                let inner = spans.iter().filter(meets(word));
+                words[i]
+                    .extend(inner.map(|s| (s.0.max(word.0) - word.0, s.1.min(word.1) - word.0)));
+                if spans.iter().any(|s| meets(value)(&s)) && n < count(&g.holes[i]) {
+                    found.push((i, n, veil::masked(&all, value, &spans)));
+                }
+            }
+        }
+        for (i, n, value) in found {
+            let hole = &mut g.holes[i];
+            // The smallest and the largest are values too.
+            (hole.min, hole.max) = (None, None);
+            if let Some(told) = hole.values.iter_mut().chain(&mut hole.new).nth(n) {
+                told.value = value;
+            }
+        }
+        for hole in g.holes.iter_mut() {
+            hole.new.retain(|value| value.count > 0);
+        }
+        if words.iter().any(|w| !w.is_empty()) {
+            g.say.clear();
+            for (i, (part, hidden)) in parts.iter().zip(words).enumerate() {
+                if i > 0 {
+                    g.say.push_str(&format!("{{{}}}", i - 1));
+                }
+                // Of one that goes on in a value, the value tells that it was hidden.
+                let mut hidden = veil::apart(hidden);
+                let goes_on = |s: &Span| s.1 == part.len() && i + 1 < parts.len();
+                let end = hidden.pop_if(|s| goes_on(s)).map_or(part.len(), |s| s.0);
+                let begins = |s: &Span| s.0 == 0 && i > 0;
+                let from = hidden.first().filter(|s| begins(s)).map_or(0, |s| s.1);
+                g.say
+                    .push_str(&veil::masked(part, (from.min(end), end), &hidden));
+            }
+        }
+    }
+}
+
+/// The lines of private keys among `lines`, each of which was logged by itself.
+fn logged_keys(lines: &[Line]) -> Vec<&str> {
+    veil::logged_keys(lines, |l| (l.worker.as_deref(), &l.text))
+}
+
+/// Where the secrets of a text are; `keys` are lines of private keys.
+fn secrets(text: &str, keys: &HashSet<&str>) -> Vec<Span> {
+    let mut found = veil::logged(text);
+    if !keys.is_empty() {
+        let own = veil::key_lines(text).filter(|run| keys.contains(run));
+        found.extend(own.map(|run| veil::span(text, run)));
+        found = veil::apart(found);
+    }
+    found
+}
+
+/// The text of a line and what is under it, as they are answered: with their secrets hidden, and cut.
+fn clear(
+    entry: &Entry,
+    line: &Line,
+    (text, under): (usize, usize),
+    keys: &HashSet<&str>,
+) -> (String, Option<String>) {
+    let mut all = written(entry, line, text + OVER);
+    let long = all.len();
+    let more = body(entry, under + OVER);
+    if let Some(more) = &more {
+        all.push('\n');
+        all.push_str(more);
+    }
+    let spans = secrets(&all, keys);
+    let told = |part: Span, max: usize| cut(&veil::masked(&all, part, &spans), max);
+    let body = more.map(|_| told((long + 1, all.len()), under));
+    (told((0, long), text), body)
+}
+
 fn shown(
     g: &Group,
-    entries: &[Entry],
-    lines: &[Line],
+    raw: &Raw<'_>,
     state: SaidState,
     buckets: Vec<Option<u64>>,
     before: Option<Before>,
 ) -> SaidGroup {
-    let entry = &entries[g.sample];
-    let line = &lines[entry.line];
+    let (entry, line) = (raw.entry, raw.line);
     SaidGroup {
         id: g.id.clone(),
         say: Sentence::say(&g.template),
@@ -3103,7 +3306,6 @@ fn shown(
         source: g.source.clone(),
         level: g.level.into(),
         raised: g.raised || g.own,
-        sought: false,
         open: false,
         count: g.count,
         first: stamp(g.first),
@@ -3113,7 +3315,7 @@ fn shown(
         sample: Sample {
             at: stamp(line.at),
             text: written(entry, line, 1_000),
-            body: body(entry),
+            body: body(entry, 4_000),
             trace_id: line.trace.clone(),
         },
         before,
@@ -3129,8 +3331,8 @@ fn written(entry: &Entry, line: &Line, max: usize) -> String {
     }
 }
 
-fn body(entry: &Entry) -> Option<String> {
-    (!entry.body.is_empty()).then(|| cut(&entry.body.join("\n"), 4_000))
+fn body(entry: &Entry, max: usize) -> Option<String> {
+    (!entry.body.is_empty()).then(|| cut(&entry.body.join("\n"), max))
 }
 
 // ── The lines of one sentence ───────────────────────────────────────────────────────────────────
@@ -3204,6 +3406,53 @@ impl Sought {
     }
 }
 
+/// The lines that say `wanted`, the newest first and from `at` back, but for the first `told` of that moment; whether
+/// there are more; and where they ended.
+fn tell_lines(
+    sought: &Sought,
+    wanted: &str,
+    window: Window,
+    (at, told): (i64, usize),
+    until: std::time::Instant,
+) -> (Vec<SaidLine>, bool, Option<(i64, usize)>) {
+    let mut skip = told;
+    let mut found = Vec::new();
+    let mut more = false;
+    let mut last: Option<(i64, usize)> = None;
+    let keys: HashSet<&str> = logged_keys(&sought.lines).into_iter().collect();
+    for entry in sought.say(wanted) {
+        let line = &sought.lines[entry.line];
+        if line.at > at || !window.holds(line.at) {
+            continue;
+        }
+        if line.at == at && skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        let late = !found.is_empty() && std::time::Instant::now() >= until;
+        if found.len() == LINES || late {
+            more = true;
+            break;
+        }
+        last = Some(match last {
+            Some((l, n)) if l == line.at => (l, n + 1),
+            _ => (line.at, if line.at == at { told + 1 } else { 1 }),
+        });
+        let (text, body) = clear(entry, line, (4_000, 4_000), &keys);
+        found.push(SaidLine {
+            at: stamp(line.at),
+            text,
+            body,
+            level: entry.level.into(),
+            worker: line.worker.clone(),
+            group: line.group.clone(),
+            deployment_id: line.deployment.clone(),
+            trace_id: line.trace.clone(),
+        });
+    }
+    (found, more, last)
+}
+
 /// `lines`, in at most `limit`.
 pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration) -> Res<SaidLines> {
     let limits = Limits::new(limit);
@@ -3224,7 +3473,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
     };
     let _turn = turn(ctx, limits.read).await?;
     let known = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &known.place, query, known.secrets, limits);
+    let reader = Reader::new(ctx, &known, query, limits);
     let loose = request.search.is_some();
     // Two seconds more: the frames of the first trace come after it.
     let newest = Window {
@@ -3274,38 +3523,11 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         }
         break (sought, stop);
     };
-    let mut skip = told;
-    let mut found = Vec::new();
-    let mut more = false;
-    let mut last: Option<(i64, usize)> = None;
-    for entry in sought.say(&wanted) {
-        let line = &sought.lines[entry.line];
-        if line.at > at || !window.holds(line.at) {
-            continue;
-        }
-        if line.at == at && skip > 0 {
-            skip -= 1;
-            continue;
-        }
-        if found.len() == LINES {
-            more = true;
-            break;
-        }
-        last = Some(match last {
-            Some((l, n)) if l == line.at => (l, n + 1),
-            _ => (line.at, if line.at == at { told + 1 } else { 1 }),
-        });
-        found.push(SaidLine {
-            at: stamp(line.at),
-            text: written(entry, line, 4_000),
-            body: body(entry),
-            level: entry.level.into(),
-            worker: line.worker.clone(),
-            group: line.group.clone(),
-            deployment_id: line.deployment.clone(),
-            trace_id: line.trace.clone(),
-        });
-    }
+    // Looking through them for secrets is work for a thread of its own too.
+    let telling = move || tell_lines(&sought, &wanted, window, (at, told), limits.told);
+    let (found, more, last) = tokio::task::spawn_blocking(telling)
+        .await
+        .map_err(|_| CloudError::new("INTERNAL", "The lines could not be told."))?;
     // Read again from where it stopped, or from the same place when it got no further.
     let next = if more {
         last
@@ -3433,6 +3655,48 @@ mod tests {
         // No shorter than a moment.
         let mut gaps = vec![gap(0, 3, 1)];
         assert_eq!(pieces(&mut gaps, 50).len(), 3);
+    }
+
+    /// Without the time to look through a sentence for secrets, it is one of the rest: it is never told as it is.
+    #[test]
+    fn what_could_not_be_looked_through_for_secrets_is_not_told() {
+        let line = |at: usize| Line {
+            at: at as i64,
+            source: "worker".into(),
+            worker: None,
+            group: None,
+            deployment: None,
+            level: Level::Error,
+            raised: false,
+            text: format!("{} API_KEY=quietheron", "van ".repeat(at + 1)),
+            trace: None,
+        };
+        let limits = Limits {
+            told: std::time::Instant::now(),
+            ..Limits::new(Duration::from_secs(60))
+        };
+        let read = Read {
+            lines: (0..LEAST + 5).rev().map(line).collect(),
+            ..Read::default()
+        };
+        let log = Log {
+            all: Some(read),
+            ..Log::default()
+        };
+        let asked = Asked {
+            window: Window { from: 0, to: 240 },
+            now: 240,
+            loose: false,
+            apart: false,
+            level: None,
+            total: None,
+            unhidden: None,
+        };
+        let said = tell(log, Compare::default(), asked, limits);
+        assert_eq!(said.groups.len(), LEAST);
+        let rest = said.rest.as_ref().map(|r| (r.groups, r.lines));
+        assert_eq!(rest, Some((5, 5)));
+        assert!(!serde_json::to_string(&said).unwrap().contains("quietheron"));
     }
 
     #[test]

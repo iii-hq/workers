@@ -23,8 +23,8 @@ import {
 import { Switch as Choose } from 'solid-js'
 import type { Env } from '../model/api'
 import { isCounted, lastHours } from '../model/day'
-import { needsOfAll } from '../model/needs'
-import { sameList } from '../model/same'
+import { type Need, needsOfAll } from '../model/needs'
+import { reuse, sameList } from '../model/same'
 import { many } from '../model/words'
 import { again, headOf, unseenIn, useWaiting, useWorld, type World } from '../store'
 import { LooseCards, WereLoose } from '../ui/agent'
@@ -33,6 +33,7 @@ import { DayBars } from '../ui/clock'
 import { EnvRow } from '../ui/envrow'
 import { Gate } from '../ui/gate'
 import { useKept } from '../ui/kept'
+import { NeedCard } from '../ui/need'
 import { Each, huesOf, room, Silence } from '../ui/parts'
 import { Agents, AgentsRow } from './agents'
 import { worstFirst } from './day'
@@ -149,7 +150,11 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
     if (chosen() === null && envs().length) setChosen(envs()[0].id)
   })
   const env = createMemo(() => envs().find((e) => e.id === chosen()) ?? envs()[0])
-  const head = createMemo(() => headOf(w(), needsOfAll(w().projects(), w().agents(), w().known)))
+  const needs = createMemo<readonly Need[]>(
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    [],
+  )
+  const head = createMemo(() => headOf(w(), needs()))
   return (
     <ListDetail
       testTag="fold"
@@ -165,6 +170,10 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
             </Column>
             <Column gap={12} padding={[0, 16, 12, 16]}>
               <LooseCards world={w()} hue={props.hue} />
+              {/* What else needs the person is told by its environment; this one looks well there. */}
+              <Each of={needs().filter((n) => n.kind === 'back')} id={(n) => n.key}>
+                {(n) => <NeedCard need={n()} world={w()} hue={props.hue(n().env.projectId)} waiting={null} />}
+              </Each>
               <AgentsRow world={w()} />
               <WereLoose world={w()} hue={props.hue} />
             </Column>

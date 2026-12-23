@@ -240,6 +240,7 @@ export function huesOf(projects: readonly Project[]): (projectId: string) => Hue
 const MARK: Record<State, { icon: IconName; tone: Tone }> = {
   well: { icon: 'circle-check', tone: 'success' },
   failing: { icon: 'square', tone: 'danger' },
+  back: { icon: 'square', tone: 'danger' },
   part: { icon: 'circle-minus', tone: 'warning' },
   waits: { icon: 'circle-dashed', tone: 'attention' },
   going: { icon: 'loader-circle', tone: 'accent' },
@@ -257,7 +258,7 @@ export const StateMark = (props: { state: State; size?: number }) => (
   />
 )
 export const toneOf = (state: State): Tone =>
-  state === 'failing' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
+  state === 'failing' || state === 'back' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
 
 const TAG = 24
 /** A phone's text may be twice as large: this much holds it, and in less the foot of its letters is cut. */

@@ -21,7 +21,7 @@ import {
 } from '@iii-dev/native-ui'
 import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
-import { sentenceOf } from '../model/agents'
+import { isBack, proofOf, sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, isUp, lastHours, type State, startOf, sum } from '../model/day'
 import { memoryHeard, problemsHeard } from '../model/heard'
@@ -40,7 +40,7 @@ import {
   restartsIn,
   tellingFirst,
 } from '../model/moment'
-import { partOf, troubleOf } from '../model/needs'
+import { backOf, CAME_BACK, partOf, troubleOf } from '../model/needs'
 import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
 import {
   bytes,
@@ -211,6 +211,8 @@ export function StateLine(props: {
         return 'Nothing was deployed here yet'
       case 'unread':
         return isUp(env) ? 'It is up. Its requests aren’t counted now' : 'iii cloud doesn’t say how it is'
+      case 'back':
+        return CAME_BACK
       default:
         return 'It is well'
     }
@@ -236,7 +238,9 @@ export function StateLine(props: {
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">
         {title()}
       </Text>
-      <Show when={p().world.can(FN.handoffs) && agentAt(p().world, p().env())}>
+      <Show
+        when={p().world.can(FN.handoffs) && (backOf(p().env(), p().world.agents()) ?? agentAt(p().world, p().env()))}
+      >
         {(h) => (
           <Row gap={8} align="center">
             <StageMark of={h()} />
@@ -248,7 +252,9 @@ export function StateLine(props: {
               testTag="at-it"
               onPress={() => openAgent(h().handoff)}
             >
-              {`An agent has it. ${sentenceOf(h(), () => null)}`}
+              {isBack(h())
+                ? `${proofOf(h(), 0)} See what the agent did`
+                : `An agent has it. ${sentenceOf(h(), () => null)}`}
             </Text>
             <Icon name="chevron-right" size={14} tone="muted" />
           </Row>

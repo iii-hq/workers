@@ -160,7 +160,7 @@ describe('everyone’s day', () => {
     return w
   }
   it('was quiet only where nothing failed', async () => {
-    expect(await title(errors(calm(), 0))).toEqual(['A quiet day: nothing failed.'])
+    expect(await title(errors(calm(), 0))).toEqual(['A quiet day: no request failed.'])
     host.dispose()
     expect(await title(errors(calm(), 1))).toEqual(['Nothing stands out.'])
   })

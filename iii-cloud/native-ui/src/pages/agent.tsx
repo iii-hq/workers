@@ -1,4 +1,4 @@
-/** An agent at work, or what came of it: what it is at, its question, what it did there, and whether it held. */
+/** An agent at work, or what came of it: what it is at, its question, what it did there, and what was seen since. */
 
 import {
   type Accessor,
@@ -26,7 +26,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { openUrl, type Problem } from '../actions'
+import { openUrl } from '../actions'
 import {
   type Changed,
   type Feed,
@@ -35,7 +35,6 @@ import {
   type Hand,
   isOpen,
   type Numbered,
-  onlyReads,
   proofOf,
   sentenceOf,
   sentSoFar,
@@ -52,13 +51,13 @@ import { changeBefore, marksIn } from '../model/versions'
 import { grouped, HOUR, lasting, many, TOO_OLD, why } from '../model/words'
 import {
   again,
-  allHandoffsAsk,
   copyOf,
   deploymentsAsk,
   FN,
   feedAsk,
   givenAsk,
   groupsAsk,
+  handoffsAsk,
   now,
   usageAsk,
   useRead,
@@ -69,6 +68,7 @@ import {
 } from '../store'
 import {
   Acts,
+  Again,
   ANSWER,
   Ask,
   atFoot,
@@ -77,6 +77,7 @@ import {
   Measured,
   OwnWords,
   Reins,
+  Saw,
   StageMark,
   Stretch,
   ToChat,
@@ -87,7 +88,6 @@ import {
 import { along } from '../ui/along'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
-import { HandButton } from '../ui/hand'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { Heading, How, low, room, Small, TONE } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
@@ -96,12 +96,12 @@ export function AgentPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
   const [env, setEnv] = createSignal<readonly string[]>([])
   const world = useWorld(env)
-  const all = useRead<readonly Hand[]>(() => (world.can(FN.handoffs) ? allHandoffsAsk : null))
+  const all = useRead<readonly Hand[]>(() => (world.can(FN.handoffs) ? handoffsAsk : null))
   // One handed over just now isn't in a list read before that: only a newer one can say that it is gone.
   const born = Date.now()
   const gone = () => !!all().value && (all().at ?? 0) >= born
   onMount(() => {
-    if (!h()) again((key) => key === allHandoffsAsk.key)
+    if (!h()) again((key) => key === handoffsAsk.key)
   })
   const h = createMemo(() => all().value?.find((x) => x.handoff === id))
   const place = createMemo(() => h()?.environmentId)
@@ -363,6 +363,7 @@ function Head(props: Shared) {
       <Text tone="secondary" maxLines={4} visible={!!proof()} testTag="proof">
         {proof()}
       </Text>
+      <Show when={h().verify}>{(v) => <Saw of={v()} />}</Show>
       {/* What was handed over: a line of the log at times, so never bold. */}
       <Small maxLines={3} testTag="about">
         {`About: ${h().title}`}
@@ -440,7 +441,8 @@ function Trial(props: Shared & { given: Given | null }) {
             <Show when={room() === 'desk' && props.world.can(FN.said)}>
               <Strips env={env()} span={past()} wide={1 - left()} />
             </Show>
-            <Show when={v()}>
+            {/* What couldn’t be looked for wasn’t watched. */}
+            <Show when={(v()?.state !== 'not_known' || v()?.seen) && v()}>
               {(w) => (
                 <Column gap={4} padding={[6, 0, 0, 0]} testTag="watched">
                   <Row gap={4} align="center">
@@ -667,18 +669,10 @@ const mayNow = (h: Hand, world: World) => {
 /** Always in reach: how far it goes and Stop while it works, and another go once it is over. On a phone on its side it stands after the question, with what scrolls. */
 function Foot(props: Shared & { given: Given | null }) {
   const h = () => props.of()
-  const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
+  const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand()
   const small = () => room() !== 'desk'
   const reins = () => isOpen(h()) && h().mine && small()
   const free = createMemo(() => (small() ? mayNow(h(), props.world) : null))
-  const problem = (g: Given): Problem => ({
-    from: g.from,
-    // It went on since: what is handed over again is all of it.
-    to: Math.max(g.to, Math.min(now(), g.from + 24 * HOUR)),
-    says: h().title,
-    deployment: props.env().current?.id ?? null,
-    worker: g.worker,
-  })
   return (
     <Show when={reins() || again() || free()}>
       <Show when={!low()}>
@@ -693,14 +687,12 @@ function Foot(props: Shared & { given: Given | null }) {
           fallback={<Reins of={h()} env={props.env()} world={props.world} numbered={props.numbered} />}
         >
           {(g) => (
-            <HandButton
+            <Again
+              of={h()}
+              given={g()}
               env={props.env()}
               world={props.world}
-              problem={() => problem(g())}
-              gets={() => []}
-              kind={onlyReads(h()) ? 'primary' : 'outline'}
               weight={room() === 'phone' ? 1 : undefined}
-              label={onlyReads(h()) ? 'Have it fixed' : 'Hand it over again'}
             />
           )}
         </Show>
