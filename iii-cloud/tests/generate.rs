@@ -13,6 +13,23 @@ use support::repo::*;
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+/// A call as the engine hands it over: from the worker `name`, with the harness's mark when it is for an agent.
+fn called_by(name: &str, agent: bool) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "iii-cloud::secret::generate".into(),
+        invocation_id: "i-1".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: agent.then(|| json!({"__harness_session": "s-1"})),
+        traceparent: None,
+        baggage: None,
+    }
+}
+
 /// What the fake iii cloud has, and how it answers.
 #[derive(Default)]
 struct Cloud {
@@ -184,6 +201,58 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
             "{told}"
         );
     }
+}
+
+/// The policy denies it to an agent, and where approvals are off nobody reads the policy: the worker says it too.
+#[tokio::test]
+async fn an_agent_has_no_value_replaced_whoever_calls_for_it() {
+    let w = world().await;
+    w.row("SESSION_KEY", "secret", "set", Some("2026-12-01T00:00:00Z"));
+    let ask = |call: Option<iii_sdk::InvocationCtx>| {
+        let over = SecretGenerate {
+            replace: Some(true),
+            ..request("SESSION_KEY")
+        };
+        iii_sdk::scope(call, generate(&w.h.ctx, over))
+    };
+    let mut observed = called_by("iii-engine", false);
+    observed.activation = Some(iii_sdk::Activation {
+        observer_id: "o-1".into(),
+        activation_id: None,
+    });
+    let mut calls = vec![
+        called_by("harness", true),
+        called_by("browser:0a1b2c3d", true),
+        observed,
+    ];
+    let relays = [
+        "queue",
+        "iii-queue",
+        "cron",
+        "fp",
+        "code-runner",
+        "sandbox-code-runner:8c2f",
+        "harness",
+        "workflow",
+        "rbac-proxy:s1:queue",
+    ];
+    calls.extend(relays.map(|name| called_by(name, false)));
+    for call in calls {
+        let who = format!("{:?}", call.caller);
+        let e = ask(Some(call)).await.unwrap_err();
+        assert_eq!(e.code, "PERSON_ONLY", "{who}");
+    }
+    assert_eq!(w.values(), []);
+    // The person's screens, and an engine that doesn't say who calls.
+    for name in [
+        "browser:0a1b2c3d",
+        "ide-android-4f2a9c1e7b30-0a1b2c3d",
+        "iii-desktop-0a1b2c3d",
+    ] {
+        ask(Some(called_by(name, false))).await.unwrap();
+    }
+    ask(None).await.unwrap();
+    assert_eq!(w.values().len(), 4);
 }
 
 #[tokio::test]

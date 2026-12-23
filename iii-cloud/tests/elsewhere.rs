@@ -316,6 +316,10 @@ async fn a_folder_of_two_projects_runs_the_one_used_last() {
     let mut other = w.h.ctx.store.read(|s| s.recent_projects[0].clone());
     other.cloud_project_id = "courier-web-id".into();
     other.environment_id = Some("55555555-5555-4555-8555-555555555555".into());
+    // Opened through a link to it: the same folder.
+    let link = w.root.path().join("web");
+    std::os::unix::fs::symlink(&w.folder, &link).unwrap();
+    other.path = link.to_string_lossy().into();
     w.h.ctx.store.update(|s| s.remember_project(other));
     let told = w.give(PROD, "STRIPE_KEY", VALUE).await.unwrap();
     assert_eq!(told.local_skipped, Some(LocalSkip::NoRunHere));
@@ -502,7 +506,7 @@ async fn a_value_given_while_one_is_made_up_is_the_one_that_stays() {
 async fn two_saves_of_the_same_names_never_wait_for_each_other() {
     let w = world().await;
     w.cloud.lock().unwrap().takes = Duration::from_millis(40);
-    let request = |names: [&str; 3]| {
+    let request = |names: &[&str]| {
         let items: Vec<Value> = names
             .iter()
             .map(|n| json!({"name": n, "from": "typed", "type": "secret", "value": VALUE}))
@@ -511,10 +515,13 @@ async fn two_saves_of_the_same_names_never_wait_for_each_other() {
     };
     let both = async {
         for _ in 0..5 {
-            let (a, b) = tokio::join!(
-                save(&w.h.ctx, request(["A_KEY", "B_KEY", "C_KEY"])),
-                save(&w.h.ctx, request(["C_KEY", "B_KEY", "A_KEY"]))
+            // Both begin while a third holds the first name: each then has one that the other wants.
+            let (one, a, b) = tokio::join!(
+                save(&w.h.ctx, request(&["A_KEY"])),
+                save(&w.h.ctx, request(&["A_KEY", "B_KEY", "C_KEY"])),
+                save(&w.h.ctx, request(&["C_KEY", "B_KEY", "A_KEY"]))
             );
+            assert!(one.unwrap().results[0].ok);
             assert!(a.unwrap().results.iter().all(|r| r.ok));
             assert_eq!(b.unwrap().results[0].name, "C_KEY", "in the order asked");
         }

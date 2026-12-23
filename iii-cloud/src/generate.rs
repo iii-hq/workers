@@ -43,6 +43,44 @@ pub struct SecretGenerated {
     pub unchecked: Option<String>,
 }
 
+/// Workers that call whatever function somebody else names, in their own name: an agent may be behind them, and their
+/// call doesn't say so.
+const RELAYS: [&str; 11] = [
+    "queue",
+    "iii-queue",
+    "cron",
+    "harness",
+    "fp",
+    "code-runner",
+    "sandbox-code-runner",
+    "workflow",
+    "mcp-server",
+    "bridge",
+    "http",
+];
+
+/// The policy keeps an agent from this function, and where approvals are off nobody reads the policy. The harness marks
+/// each call it makes for an agent.
+fn only_the_person() -> Res<()> {
+    let Some(call) = iii_sdk::current_invocation() else {
+        return Ok(());
+    };
+    let marked = call.metadata.as_ref();
+    let marked = marked.and_then(|m| m.get("__harness_session"));
+    let name = call.caller.and_then(|c| c.worker_name).unwrap_or_default();
+    // A name may say through what it came: `rbac-proxy:<session>:<name>`.
+    let relayed = name.split(':').any(|part| RELAYS.contains(&part));
+    // The engine, for an observer that anybody made.
+    let observed = call.activation.is_some() && (name.is_empty() || name == "iii-engine");
+    if marked.is_some_and(|m| !m.is_null()) || relayed || observed {
+        return Err(CloudError::new(
+            "PERSON_ONLY",
+            "Only the person has a secret made: ask them to do it on the screen.",
+        ));
+    }
+    Ok(())
+}
+
 /// What iii cloud has for a name.
 #[derive(Clone, PartialEq)]
 struct Kept {
@@ -80,6 +118,7 @@ async fn kept(ctx: &Ctx, place: &Place, name: &str) -> Res<Option<Kept>> {
 
 /// Set `name` to random bytes in the environment.
 pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGenerated> {
+    only_the_person()?;
     let name = request.name.as_str();
     if let Some(why) = crate::secret::name_refusal(name) {
         return Err(CloudError::new("NAME_NOT_ALLOWED", why));
