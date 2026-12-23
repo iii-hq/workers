@@ -421,15 +421,21 @@ fn forbidden_unprefixed_step(
              the agent-level deny on them",
         );
     }
-    // A check that asks the service and a voice that says its sentence may be
-    // paid by the person, who presses the button on Voice's page.
+    // Choosing who hears the person writes Voice's settings and may send the
+    // microphone to another server; a check that asks the service and a voice
+    // that says its sentence may be paid by the person. All of it is theirs to
+    // allow, one call at a time.
     if matches!(
         function_id,
-        "voice::choices::check" | "voice::voices::sample"
+        "voice::choices::set"
+            | "voice::choices::remove"
+            | "voice::choices::check"
+            | "voice::voices::sample"
     ) {
         return Some(
-            "what may spend from the person's voice account is not supported in a pipe — steps \
-             run with worker authority, which would bypass the agent-level deny on it",
+            "who hears the person, and what may spend from their voice account, is not \
+             supported in a pipe — steps run with worker authority, which would bypass the \
+             yes it needs",
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
@@ -1782,6 +1788,10 @@ mod tests {
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
+            ("voice::choices::set", "hears the person"),
+            ("voice::choices::remove", "hears the person"),
+            ("voice::choices::check", "hears the person"),
+            ("voice::voices::sample", "hears the person"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
