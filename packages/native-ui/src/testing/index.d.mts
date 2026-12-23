@@ -259,23 +259,19 @@ export interface TestHost {
   prop(target: Target, name: string): unknown
   emit(target: Target, event: string, args?: Json[]): Promise<void>
   /**
-   * A tap: `press`. On an Image (catalogue 6) at `x`, `y`, fractions of the whole picture (its middle by default).
+   * A tap: `press`. On an Image (catalogue 6) `press(image, x, y)`, fractions of the whole picture (its middle by default).
+   *
+   * On a Canvas (catalogue 7) `press(canvas, board, x, y)`, fractions of the board (its middle by default), or
+   * `press(canvas, null, x, y)`, a place in the world. Throws when the board has no place, when another is drawn over it
+   * there, or when a page plays there.
    *
    * In an app of catalogue 6 on, `press`, `longPress`, `itemPress`, `itemLongPress`, `toggle`, `type` and `submit`
    * throw where a host sends nothing: a control that is off (`enabled`, `loading`) or held, an Image without a picture.
    * For a press that was on its way when the control went off: `emit(target, 'press')`.
    */
-  press(target: Target, x?: number, y?: number): Promise<void>
-  /**
-   * On a Canvas (catalogue 7): a `board` and where on it (fractions, its middle by default), or null and a place in the
-   * world. Throws when the board has no place, when another is drawn over it there, or when a page plays there.
-   */
-  press(target: Target, board: string, x?: number, y?: number): Promise<void>
-  press(target: Target, board: null, x: number, y: number): Promise<void>
-  longPress(target: Target, args?: Json[]): Promise<void>
-  /** On a Canvas: as its `press`. */
-  longPress(target: Target, board: string, x?: number, y?: number): Promise<void>
-  longPress(target: Target, board: null, x: number, y: number): Promise<void>
+  press(target: Target, at?: number | string | null, x?: number, y?: number): Promise<void>
+  /** On a Canvas (catalogue 7) `longPress(canvas, board, x, y)`, as its `press`. */
+  longPress(target: Target, args?: Json[] | string | null, x?: number, y?: number): Promise<void>
   type(target: Target, texts: string | string[]): Promise<void>
   typeWhileBusy(target: Target, text: string): void
   submit(target: Target): Promise<void>
