@@ -1762,7 +1762,7 @@ mod tests {
         assert_eq!(call.machine.ended(), Some(EndReason::AppGone));
     }
 
-    const TAP: &str = "This one needs a tap on the screen.";
+    const TAP: &str = "This one needs your answer on the screen.";
 
     /// The agent said "I will run it." (one second, heard by 5.0) and its
     /// function waits for a tap since 6.0.

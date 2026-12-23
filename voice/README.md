@@ -525,7 +525,7 @@ iii call voice::call::stop call_id=c_… call_token=…
   and those that began before the tap and were written after it. Nobody sends them later; the app shows them, and the person
   may send them by hand, as a typed message. No
   `voice::*` function answers an approval or a question. The call says so aloud,
-  once an approval: "This one needs a tap on the screen.", in the call's
+  once an approval: "This one needs your answer on the screen.", in the call's
   language (English, Portuguese, Spanish, French, German, Italian and Dutch; in
   another one the state alone says it).
 - **A forgotten call ends by itself** (`reason`): after 120 seconds in which
