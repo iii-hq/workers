@@ -488,8 +488,16 @@ impl Watched {
             dir.display(),
             found.path.display()
         );
-        std::fs::write(&script, text).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another process: one another test starts meanwhile would
+        // have it open too, and Linux doesn't run a file somebody writes
+        // ("Text file busy").
+        let draft = dir.join("draft");
+        std::fs::write(&draft, text).unwrap();
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = std::process::Command::new("cp")
+            .args([&draft, &script])
+            .status();
+        assert!(copied.unwrap().success());
         Self {
             config: WorkerConfig {
                 executable: script.display().to_string(),
