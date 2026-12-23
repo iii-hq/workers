@@ -36,10 +36,12 @@ export interface DictationState {
   /** Segment index of each committed line, a stable key for rendering. */
   committedIds: number[]
   error?: string
+  /** What the person should know while the dictation goes on. */
+  notice?: string
   /** Shown in a dialog until the person closes it. */
   help?: MicHelpKind
   /** What the last dictation came to, when the text does not say it: shown in a small bar for a while. */
-  notice?: string
+  outcome?: string
 }
 
 /** Internal reducer state: `lastSeq` guards ordering and is not exposed. */
@@ -61,12 +63,14 @@ export const initialDictationReduceState: DictationReduceState = {
 export function reduceTranscriptEvent(state: DictationReduceState, event: TranscriptEvent): DictationReduceState {
   if (event.seq <= state.lastSeq) return state
   const lastSeq = event.seq
+  const notice = event.problem?.message ?? state.notice
   switch (event.kind) {
     case 'partial':
-      return { ...state, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
+      return { ...state, notice, status: state.status === 'stopping' ? 'stopping' : 'listening', partial: event.text, lastSeq }
     case 'final':
       return {
         ...state,
+        notice,
         status: state.status === 'stopping' ? 'stopping' : 'listening',
         committed: [...state.committed, event.text],
         committedIds: [...state.committedIds, event.segment],
@@ -161,8 +165,8 @@ export class DictationController {
     if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
   }
 
-  dismissNotice = (): void => {
-    if (this.state.notice) this.set((s) => ({ ...s, notice: undefined }))
+  dismissOutcome = (): void => {
+    if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -435,9 +439,11 @@ export class DictationController {
       this.lastDiscard = mode.discard
       const [text, raw] = [res?.text.trim() ?? '', res?.raw_text?.trim() ?? '']
       this.said = !mode.discard && text && raw && raw !== text ? { text, raw } : null
+      // What was said while the words came is not said again.
+      const outcome = res?.error ?? (res?.problem?.message === this.state.notice ? undefined : res?.problem?.message)
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
-        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', notice: res?.error ?? res?.problem?.message })
+        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
@@ -478,6 +484,7 @@ export function useDictation(controller: DictationController): UseDictationResul
       committed: state.committed,
       committedIds: state.committedIds,
       error: state.error,
+      notice: state.notice,
     },
     start: controller.start,
     stop: controller.stop,

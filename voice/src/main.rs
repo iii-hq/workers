@@ -230,11 +230,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let leftovers = engine.spawn_sweep(cell.clone());
 
     let options = functions::choices::watch(&iii, &state);
+    let look_at_the_yes = |state: Arc<AppState>, begins| async move {
+        if let Err(error) = functions::choices::look_at_the_yes(&state, begins).await {
+            tracing::warn!(%error, "an old yes to live words is still in the settings");
+        }
+    };
+    look_at_the_yes(state.clone(), true).await;
     let reload_engine = engine.clone();
     let on_reload: configuration::OnReload = Arc::new(move |cfg| {
         // Another screen may have changed who listens or reads.
         options.tell();
         let engine = reload_engine.clone();
+        tokio::spawn(look_at_the_yes(state.clone(), false));
         tokio::spawn(async move {
             let now = LoadKey::from_config(&cfg);
             if engine.live_key().await.is_some_and(|key| key != now) {

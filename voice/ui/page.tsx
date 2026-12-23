@@ -5,8 +5,7 @@
  * own `style` asset. `setup(host)` creates one shared dictation controller and
  * registers the voice page, its palette commands, the mic (in the composer
  * toolbar when the console has that slot, otherwise as a chat-header chip),
- * the live-transcript row above the composer (only where the mic is a
- * chip), the way back to a dictation as it was said, what to do when the mic
+ * the live-transcript row above the composer, the way back to a dictation as it was said, what to do when the mic
  * cannot listen, and the read-aloud turn summary.
  */
 
@@ -58,13 +57,10 @@ export default function setup(host: Host) {
     },
   ])
 
-  if (typeof chat?.registerComposerAction === 'function') {
-    // The mic shows the live words beside itself; nothing stacks above the editor.
-    chat.registerComposerAction(createVoiceComposerAction(host, controller, keys))
-  } else {
-    chat?.registerSessionChip(createVoiceSessionChip(host, controller))
-    chat?.registerTurnSummary?.(createVoiceLiveSummary(host, controller))
-  }
+  const inComposer = typeof chat?.registerComposerAction === 'function'
+  if (inComposer) chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
+  else chat?.registerSessionChip(createVoiceSessionChip(host, controller))
+  chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer))
   chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
   chat?.registerTurnSummary?.(createVoiceTurnSummary(host))
   host.overlays?.register({
