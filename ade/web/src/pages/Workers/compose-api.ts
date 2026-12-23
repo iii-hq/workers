@@ -2,7 +2,7 @@ import type { ExtensionIii } from '@/types/injectable-ui'
 import { fetchRawWorkersSnapshot } from './api/workers'
 import { mergeWorkers } from './lib/merge-workers'
 import type { WorkerRow } from './types'
-import { updateProvider } from './update-reasons'
+import { updateProvider, watchUpdateReport } from './update-reasons'
 
 export type ContainerState =
   | 'starting'
@@ -208,12 +208,10 @@ export function composeApi(iii: ExtensionIii, file: () => string | undefined) {
         ),
       }
     },
-    updateReport: (namespace: string) =>
-      iii.call<unknown>(
-        'package-updates::status',
-        {},
-        { namespace, timeoutMs: 3000 },
-      ),
+    watchUpdateReport: (
+      namespace: string,
+      publish: (report: unknown) => void,
+    ) => watchUpdateReport(iii, namespace, publish),
     lifecycle: (verb: 'up' | 'down' | 'restart', container?: string) =>
       call<MutationOutcome>(
         `compose::${verb}`,

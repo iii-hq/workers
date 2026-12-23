@@ -524,9 +524,18 @@ version resolved in the Compose lock (for example, `1.0.0`). Set `latest` to
 the target version or `null` if unknown. Keep each reason between 1 and 500
 characters after trimming. An invalid entry hides the entire report.
 
-The page checks once a minute while there are updates. It shows a dated note
-only for a unique match on container name, running version and update target.
-The report is optional. It never selects versions or prevents an update.
+Expose `package-updates::on-changed` in the same namespace. Call it with
+`{}` after publishing, replacing or clearing the report. Notify each new
+observer once when it becomes active, as `ade::workspace::on-changed` does,
+to cover changes during setup. Return `null` from `package-updates::status`
+when no report is available.
+
+While updates are available, the page reads the report when the view opens,
+on reconnect and on each change notification. It ignores the event payload.
+Without notifications, an open page can keep an old note until it reconnects
+or the view reopens. A dated note requires a unique match on container name,
+running version and update target. It never selects versions or prevents an
+update.
 
 ## Tech stack
 

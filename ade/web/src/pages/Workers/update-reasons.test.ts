@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { updateProvider, updateReasons } from './update-reasons'
+import { describe, expect, it, vi } from 'vitest'
+import type { ExtensionIii } from '@/types/injectable-ui'
+import {
+  updateProvider,
+  updateReasons,
+  watchUpdateReport,
+} from './update-reasons'
 
 const checkedAt = '2026-06-05T08:00:00+02:00'
 const item = {
@@ -102,4 +107,40 @@ describe('Registry update provider', () => {
     expect(updateProvider([worker], status, null, file)).toBeNull()
     expect(updateProvider([worker], another, list, file)).toBeNull()
   })
+})
+
+it('drops superseded and disposed report reads and releases the subscription', async () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce('stale')
+    .mockResolvedValueOnce('fresh')
+    .mockResolvedValueOnce('late')
+  const offHandler = vi.fn()
+  const offObserver = vi.fn()
+  const offConnection = vi.fn()
+  const on = vi.fn((_id: string, _handler: () => void) => offHandler)
+  const client: ExtensionIii = {
+    browserId: 'tab',
+    call,
+    trigger: call,
+    on,
+    observe: () => offObserver,
+    addConnectionStateListener: (listener) => {
+      listener('connected')
+      return offConnection
+    },
+  }
+  const publish = vi.fn()
+  const stop = watchUpdateReport(client, 'project', publish)
+  const changed = on.mock.calls[0][1]
+  changed()
+  await flush()
+  expect(publish.mock.calls).toEqual([['fresh']])
+  changed()
+  stop()
+  await flush()
+  expect(publish.mock.calls).toEqual([['fresh']])
+  for (const off of [offHandler, offObserver, offConnection])
+    expect(off).toHaveBeenCalledOnce()
 })

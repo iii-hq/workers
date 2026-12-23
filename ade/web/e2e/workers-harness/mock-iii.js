@@ -133,10 +133,26 @@ if (parameters.has('cycleWorkers')) {
   entries.storage.start_after = ['state']
 }
 
+const handlers = new Map()
+const observers = new Map()
+const connections = new Set()
+
 export const harness = {
   calls: [],
   packageRef: packageWorker,
   updateReason,
+  reportChanged(namespace = 'iii-local') {
+    for (const [target, source] of observers) {
+      if (
+        source.function_id === 'package-updates::on-changed' &&
+        source.namespace === namespace
+      )
+        handlers.get(target)?.({})
+    }
+  },
+  connection(state) {
+    for (const listener of connections) listener(state)
+  },
   dirty: false,
   saveMode: 'success',
   saveDelay: 0,
@@ -358,6 +374,7 @@ async function call(functionId, payload = {}, options) {
           : [],
       }
     case 'package-updates::status':
+      if (harness.updateReason === null) return null
       return {
         checkedAt: '2026-06-05T08:00:00Z',
         packages: [
@@ -432,9 +449,20 @@ async function call(functionId, payload = {}, options) {
 const iii = {
   browserId: 'workers-harness',
   call,
-  on: () => () => {},
-  observe: () => () => {},
-  addConnectionStateListener: () => () => {},
+  on(id, handler) {
+    const target = `${id}::${iii.browserId}`
+    handlers.set(target, handler)
+    return () => handlers.delete(target)
+  },
+  observe(source, target) {
+    observers.set(target, source)
+    return () => observers.delete(target)
+  },
+  addConnectionStateListener(listener) {
+    connections.add(listener)
+    listener('connected')
+    return () => connections.delete(listener)
+  },
 }
 
 export const getIiiClient = async () => iii

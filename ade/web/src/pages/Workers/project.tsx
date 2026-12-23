@@ -160,17 +160,9 @@ export function ProjectView({
       setReport(null)
       return
     }
-    let cancelled = false
-    const refresh = async () => {
-      const value = await api.updateReport(namespace).catch(() => null)
-      if (!cancelled) setReport({ source, value })
-    }
-    void refresh()
-    const timer = window.setInterval(refresh, 60_000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
+    return api.watchUpdateReport(namespace, (value) => {
+      setReport({ source, value })
+    })
   }, [api, namespace, source])
   const reasonFor = updateReasons(
     report?.source === source ? report.value : null,

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { WorkerSummary } from '@/components/chat/engine/parsers'
+import type { ExtensionIii } from '@/types/injectable-ui'
 import { isEngineLive } from './api/workers'
 import type { DeclaredContainer, ProjectList, Status } from './compose-api'
 import { channelOf } from './model'
@@ -28,6 +29,58 @@ export function updateProvider(
   return providers.length === 1 && providers[0].id
     ? { id: providers[0].id, namespace }
     : null
+}
+
+let nextHandler = 0
+
+/** Observe before the first read. A notification only invalidates the report. */
+export function watchUpdateReport(
+  iii: ExtensionIii,
+  namespace: string,
+  publish: (report: unknown) => void,
+) {
+  let connected = false
+  let revision = 0
+  const refresh = async () => {
+    if (!connected) return
+    const mine = ++revision
+    const value = await iii
+      .call('package-updates::status', {}, { namespace, timeoutMs: 3000 })
+      .catch(() => null)
+    if (mine === revision) publish(value)
+  }
+
+  // Each pane needs its own target, even within the same browser tab.
+  const handler = `iii::console::workers::update-report::${++nextHandler}`
+  const off: (() => void)[] = []
+  try {
+    off.push(iii.on(handler, () => void refresh()))
+    off.push(
+      iii.observe(
+        { function_id: 'package-updates::on-changed', namespace },
+        `${handler}::${iii.browserId}`,
+      ),
+    )
+  } catch {
+    // Without an observer, the initial and reconnect reads still work.
+  }
+  // The SDK immediately delivers the current connection state.
+  off.push(
+    iii.addConnectionStateListener((state) => {
+      connected = state === 'connected'
+      if (connected) void refresh()
+      else {
+        revision++
+        publish(null)
+      }
+    }),
+  )
+
+  return () => {
+    connected = false
+    revision++
+    for (const dispose of off.reverse()) dispose()
+  }
 }
 
 const report = z.object({
