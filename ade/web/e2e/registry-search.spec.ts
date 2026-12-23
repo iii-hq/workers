@@ -1,3 +1,4 @@
+import { WORKERS_REGISTRY_URL } from '../src/lib/workers-registry'
 import { expect, expectPassingResult, openSession, test } from './harness-stack'
 
 test.use({ scenario: 'streamed-text' })
@@ -42,13 +43,16 @@ test('the palette reads registry_search from the running Directory’s renamed e
   })
 
   const requests: string[] = []
-  await page.route('https://api.workers.iii.dev/**', async (route) => {
-    requests.push(route.request().url())
-    await route.fulfill({
-      headers: { 'access-control-allow-origin': '*' },
-      json: { workers: [] },
-    })
-  })
+  await page.route(
+    (url) => url.origin === WORKERS_REGISTRY_URL,
+    async (route) => {
+      requests.push(route.request().url())
+      await route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        json: { workers: [] },
+      })
+    },
+  )
   await openSession(page, stack)
   await page.keyboard.press('ControlOrMeta+k')
   const palette = page.getByRole('dialog')
