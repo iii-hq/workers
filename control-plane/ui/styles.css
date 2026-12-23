@@ -26,6 +26,8 @@
 [data-iii-ui='control-plane'] .cp-ui-segrow { display: flex; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding-block: 4px; margin-block: -4px; }
 
 /* ---- the machine strip ---- */
+/* Holds the pointer of what is in it, and takes no place. */
+[data-iii-ui='control-plane'] .cp-ui-through { display: contents; }
 [data-iii-ui='control-plane'] .cp-ui-strip { gap: 20px; flex-wrap: wrap; height: auto; min-height: 36px; padding-block: 6px; }
 [data-iii-ui='control-plane'] .cp-ui-mi { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
 [data-iii-ui='control-plane'] .cp-ui-k { color: var(--color-ink-faint); font-size: 12px; }

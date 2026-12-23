@@ -47,6 +47,7 @@ import {
   refusalWords,
   threadIdOf,
 } from './model-messages'
+import { useLeaving } from './still'
 import type { ActivitySummary, AttentionItem, ProjectRow, ThreadAnswer } from './types'
 import { Age } from './ui'
 
@@ -219,8 +220,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
   const [phase, setPhase] = useState<Phase>('rest')
   const [problem, setProblem] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  const timers = useRef<number[]>([])
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
+  const after = useLeaving()
   const down = handlers.channelDown?.(row.channel) ?? false
   const run = async (action: string, input?: unknown) => {
     setProblem(null)
@@ -241,7 +241,10 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           return
         }
         setPhase('done')
-        timers.current.push(window.setTimeout(() => setPhase('leaving'), 1500), window.setTimeout(() => handlers.onChanged(), 1720))
+        after(1500, () => {
+          setPhase('leaving')
+          after(220, handlers.onChanged)
+        })
       } else {
         setPhase('rest')
         const code = refusalCode(answer)

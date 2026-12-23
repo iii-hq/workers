@@ -25,6 +25,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, ArrowRight, Bot, CalendarClock, ChevronDown, ChevronRight, CircleStop, Clock, Ellipsis, LoaderCircle, MessageSquare, Pause, Pencil, Play, SearchX, Server, Trash2, User, Workflow, X, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { type Live, useRead } from './live'
+import { useInPlace } from './still'
 import { projectLetter } from './company'
 import {
   agoOf,
@@ -166,6 +167,12 @@ export function SchedulesView(props: SchedulesProps) {
   const now = useMinute()
   const [openInternal, setOpenInternal] = useState(false)
   const all = data.data
+  const q = search.trim().toLowerCase()
+  const keep = (r: ScheduleRow) =>
+    inProject(r, activities, project) &&
+    (!q || (all != null && [scheduleName(r).name, doesOf(r).word, cadenceOf(r, all.clock, now), ownerOf(r).word].some((w) => w.toLowerCase().includes(q))))
+  // The next one to run goes first, so every run moves them: not under a hand. A new one is at the end, where it moves nothing.
+  const sorted = useInPlace(sortSchedules(all?.rows.filter(keep) ?? [], sort), { id: (r) => r.id, left: () => null, asked: JSON.stringify([project, q, sort, all != null]), last: true })
   if (!all)
     return data.error ? (
       <SchedulesError message={data.error} onRetry={data.refresh} />
@@ -180,13 +187,8 @@ export function SchedulesView(props: SchedulesProps) {
         ))}
       </section>
     )
-  const { clock } = all
   const lanes = lanesOf(all, now)
-  const q = search.trim().toLowerCase()
-  const keep = (r: ScheduleRow) =>
-    inProject(r, activities, project) &&
-    (!q || [scheduleName(r).name, doesOf(r).word, cadenceOf(r, clock, now), ownerOf(r).word].some((w) => w.toLowerCase().includes(q)))
-  const { rows, internal } = splitHousekeeping(sortSchedules(all.rows.filter(keep), sort))
+  const { rows, internal } = splitHousekeeping(sorted)
   if (rows.length + internal.length === 0) {
     const none = all.rows.length === 0
     return (

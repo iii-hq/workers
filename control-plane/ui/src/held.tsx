@@ -8,6 +8,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Unplug } from '@iii-workers/icons'
 import { type ComponentProps, createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { SLOW_MS, useLasting } from './starting'
+import { Hand, type HandState, NO_HAND } from './still'
 
 export const HELD = "No connection to this machine: what acts on it is locked until it's back"
 
@@ -26,8 +27,13 @@ export function useDown(host: Host): boolean {
   return useLasting(lost, SLOW_MS)
 }
 
-export function HeldProvider({ held, children }: { held: boolean; children: ReactNode }) {
-  return <Held.Provider value={held}>{children}</Held.Provider>
+/** What a press can count on: `held`, nothing that acts answers it; `hand`, the lists stay where they are under it. */
+export function HeldProvider({ held, hand = NO_HAND, children }: { held: boolean; hand?: HandState; children: ReactNode }) {
+  return (
+    <Held.Provider value={held}>
+      <Hand.Provider value={hand}>{children}</Hand.Provider>
+    </Held.Provider>
+  )
 }
 
 /** Whether what acts is locked, for what isn't a button: a key that sends, a menu that picks. */

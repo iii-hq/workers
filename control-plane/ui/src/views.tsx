@@ -33,7 +33,9 @@ import { Button } from './held'
 import { useRead } from './live'
 import { useIsPhone } from './media'
 import { actionWord, attentionKindWord, glyphOf, kindWord } from './model'
+import { endedRow } from './model-work'
 import { resultText } from './model-messages'
+import { useInPlace } from './still'
 import { MarkerCard, TimelineChart } from './timeline'
 import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, ProjectRow } from './types'
 
@@ -148,6 +150,13 @@ export function ResourcesView({ host, configurationId, active, projects, onOpen,
   const known = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const { edit, settings } = useSettings(configurationId)
+  const used = (a: ActivitySummary) => (measure === 'cpu' ? (a.cpu_percent ?? 0) : (a.rss_bytes ?? 0))
+  const top = live.data?.view.summary.top ?? []
+  const rows = useInPlace([...top].sort((a, b) => used(b) - used(a)).slice(0, 5), {
+    id: (a) => a.id,
+    left: (a) => top.find((t) => t.id === a.id) ?? known.get(a.id) ?? endedRow(a),
+    asked: `${measure} ${live.data != null}`,
+  })
   if (live.loading) return <ResourcesLoading />
   if (live.error && !live.data) return <Failed headline="Couldn't read resources" message={live.error} onRetry={live.refresh} />
   if (!live.data) return null
@@ -164,9 +173,7 @@ export function ResourcesView({ host, configurationId, active, projects, onOpen,
   const memFraction = m?.memory_used != null && m.memory_total ? m.memory_used / m.memory_total : null
   const lanes = queueLanes(leases, config?.budgets.machine.max_concurrent ?? {})
   const ports = summary.ports.map((p) => ({ port: p.port, owner: p.activity_id, id: p.activity_id }))
-  const used = (a: ActivitySummary) => (measure === 'cpu' ? (a.cpu_percent ?? 0) : (a.rss_bytes ?? 0))
   const maxUsed = Math.max(1e-9, ...summary.top.map(used))
-  const rows = [...summary.top].sort((a, b) => used(b) - used(a)).slice(0, 5)
   return (
     <div className="cp-ui-col">
       {m == null ? (

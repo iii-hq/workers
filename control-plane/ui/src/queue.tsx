@@ -26,6 +26,7 @@ import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
+import { useInPlace } from './still'
 import { useSwap } from './swap'
 import { PinMark } from './ui'
 import { previewOf } from './model'
@@ -134,7 +135,7 @@ function AnswerDialog({
   )
 }
 
-export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: boolean; handlers: QueueHandlers }) {
+export function QueueCard({ entry, big, over = false, handlers }: { entry: QueueEntry; big: boolean; /** It closed under a hand: the card keeps its place and offers nothing. */ over?: boolean; handlers: QueueHandlers }) {
   const { item, activity } = entry
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
   const [busy, setBusy] = useState<string | null>(null)
@@ -194,7 +195,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         <div className="cp-ui-li-x">
           <span className="cp-ui-qk">
             {attentionKindWord(item.kind)}
-            {!ask && label ? ` · ${label}` : ''}
+            {over ? ' · no longer waits for you' : !ask && label ? ` · ${label}` : ''}
           </span>
           {ask ? (
             <span className="cp-ui-qn is-ask">
@@ -217,7 +218,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
               key={action.id}
               size="sm"
               variant={big && index === primary ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
-              disabled={busy != null}
+              disabled={over || busy != null}
               onClick={() => void run(action)}
             >
               {listed && action.id === 'see_list' ? 'Show less' : action.label}
@@ -244,12 +245,13 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
 }
 
 /** Everything that waits, whole: what is critical before the messages, and the rest after them. */
-export function AttentionCards({ entries, handlers, children }: { entries: readonly QueueEntry[]; handlers: QueueHandlers; children?: ReactNode }) {
+export function AttentionCards({ entries: open, handlers, children }: { entries: readonly QueueEntry[]; handlers: QueueHandlers; children?: ReactNode }) {
+  const entries = useInPlace(open, { id: (e) => e.item.id, left: (e) => e })
   const cards = (label: string, some: readonly QueueEntry[]) =>
     some.length > 0 && (
       <div className="cp-ui-q is-all" role="list" aria-label={label}>
         {some.map((entry) => (
-          <QueueCard key={entry.item.id} entry={entry} big={entry.pin === 1 && entry.tone === 'fail'} handlers={handlers} />
+          <QueueCard key={entry.item.id} entry={entry} big={entry.pin === 1 && entry.tone === 'fail'} over={!open.some((o) => o.item.id === entry.item.id)} handlers={handlers} />
         ))}
       </div>
     )
