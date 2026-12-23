@@ -1,0 +1,193 @@
+{
+  "description": "Replace the tailnet's whole DNS configuration; every field is required, so start from dns::config::get. Wrong nameservers break name resolution on every device; turning MagicDNS off breaks every device name and Serve link. Answers what is read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only dns::config::get, never the change.",
+  "function_id": "tailscale::dns::config::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "DnsConfig": {
+        "additionalProperties": false,
+        "description": "The whole DNS configuration. Every field is required: `dns::config::set` replaces all of it, so a field left out would turn MagicDNS off or drop split DNS.",
+        "properties": {
+          "magic_dns": {
+            "description": "MagicDNS on.",
+            "type": "boolean"
+          },
+          "nameservers": {
+            "description": "Global nameservers.",
+            "items": {
+              "$ref": "#/definitions/Nameserver"
+            },
+            "type": "array"
+          },
+          "override_local_dns": {
+            "description": "Devices use the global nameservers instead of their local DNS.",
+            "type": "boolean"
+          },
+          "search_paths": {
+            "description": "Search domains.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "split_dns": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/definitions/Nameserver"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "description": "Split DNS: domain -> nameservers for it. The API may answer `null` for a domain; send it back as it is.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "magic_dns",
+          "nameservers",
+          "override_local_dns",
+          "search_paths",
+          "split_dns"
+        ],
+        "type": "object"
+      },
+      "Nameserver": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "IPv4 or IPv6 address of the resolver.",
+            "type": "string"
+          },
+          "use_with_exit_node": {
+            "description": "Also used while an exit node is in use.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "use_with_exit_node"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "config": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/DnsConfig"
+          }
+        ],
+        "description": "The whole new configuration."
+      }
+    },
+    "required": [
+      "config"
+    ],
+    "title": "DnsSetInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "DnsConfig": {
+        "additionalProperties": false,
+        "description": "The whole DNS configuration. Every field is required: `dns::config::set` replaces all of it, so a field left out would turn MagicDNS off or drop split DNS.",
+        "properties": {
+          "magic_dns": {
+            "description": "MagicDNS on.",
+            "type": "boolean"
+          },
+          "nameservers": {
+            "description": "Global nameservers.",
+            "items": {
+              "$ref": "#/definitions/Nameserver"
+            },
+            "type": "array"
+          },
+          "override_local_dns": {
+            "description": "Devices use the global nameservers instead of their local DNS.",
+            "type": "boolean"
+          },
+          "search_paths": {
+            "description": "Search domains.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "split_dns": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/definitions/Nameserver"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "description": "Split DNS: domain -> nameservers for it. The API may answer `null` for a domain; send it back as it is.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "magic_dns",
+          "nameservers",
+          "override_local_dns",
+          "search_paths",
+          "split_dns"
+        ],
+        "type": "object"
+      },
+      "Nameserver": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "IPv4 or IPv6 address of the resolver.",
+            "type": "string"
+          },
+          "use_with_exit_node": {
+            "description": "Also used while an exit node is in use.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "use_with_exit_node"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "What a write that reads its subject back answers once the change has applied.",
+    "properties": {
+      "applied": {
+        "description": "Always true when the call succeeds: the change has taken effect.",
+        "type": "boolean"
+      },
+      "refresh_error": {
+        "description": "Why the read back failed (`<code>: <reason>`); `null` when it worked. The change has applied all the same: retry only the read, never the change.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "refreshed": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DnsConfig"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What was read back after the change; `null` when that read failed."
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Change_for_DnsConfig",
+    "type": "object"
+  }
+}

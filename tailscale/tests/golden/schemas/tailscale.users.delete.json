@@ -1,0 +1,38 @@
+{
+  "description": "Delete a user and remove their devices from the tailnet. It cannot be undone; users::suspend can.",
+  "function_id": "tailscale::users::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "user": {
+        "description": "User id from users::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "user"
+    ],
+    "title": "UserInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The answer of users::delete.",
+    "properties": {
+      "deleted": {
+        "description": "Always true when the call succeeds.",
+        "type": "boolean"
+      },
+      "user": {
+        "description": "User id that was deleted.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "deleted",
+      "user"
+    ],
+    "title": "UserDeleteOutput",
+    "type": "object"
+  }
+}

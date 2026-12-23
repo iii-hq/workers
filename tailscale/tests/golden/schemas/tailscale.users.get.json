@@ -1,0 +1,83 @@
+{
+  "description": "One user of the tailnet by id.",
+  "function_id": "tailscale::users::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "user": {
+        "description": "User id from users::list.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "user"
+    ],
+    "title": "UserInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "created": {
+        "description": "When they joined (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "currently_connected": {
+        "description": "Whether any of their devices is connected now.",
+        "type": "boolean"
+      },
+      "device_count": {
+        "description": "Devices the user owns.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "display_name": {
+        "description": "Display name.",
+        "type": "string"
+      },
+      "id": {
+        "description": "User id; pass it as `user` to the other functions.",
+        "type": "string"
+      },
+      "kind": {
+        "description": "`member` or `shared`.",
+        "type": "string"
+      },
+      "last_seen": {
+        "description": "When last seen (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "login_name": {
+        "description": "Login name.",
+        "type": "string"
+      },
+      "role": {
+        "description": "`owner`, `admin`, `network-admin`, `it-admin`, `billing-admin`, `auditor` or `member`.",
+        "type": "string"
+      },
+      "status": {
+        "description": "`active`, `idle`, `suspended`, `needs-approval` or `over-billing-limit`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "currently_connected",
+      "device_count",
+      "display_name",
+      "id",
+      "kind",
+      "login_name",
+      "role",
+      "status"
+    ],
+    "title": "User",
+    "type": "object"
+  }
+}
