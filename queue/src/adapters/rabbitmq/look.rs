@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use iii_sdk::fx::{Fx, Write};
+use iii_sdk::fx::{Delete, Fx, Write};
 use lapin::{
     BasicProperties, Channel,
     message::Delivery,
@@ -144,7 +144,10 @@ impl Look {
         }
         for tag in there_again {
             let one = BasicAckOptions { multiple: false };
-            self.channel.basic_ack(tag, one).await?;
+            self.channel
+                .basic_ack(tag, one)
+                .fx::<Delete<Jobs>>()
+                .await?;
         }
         Ok(())
     }
@@ -168,7 +171,11 @@ impl Look {
                 multiple: true,
                 requeue: true,
             };
-            self.channel.basic_nack(last, all).await?;
+            // Past the delivery limit of the queue, the broker deletes them.
+            self.channel
+                .basic_nack(last, all)
+                .fx::<Delete<Jobs>>()
+                .await?;
         }
         let (mut most, mut since) = (0, Instant::now());
         let mut pause = Duration::from_millis(5);

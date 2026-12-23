@@ -200,9 +200,9 @@ pub fn register_all(
             let adapter = discard_adapter.clone();
             async move { discard_message(adapter, input).await }
         })
-        .description("Discard (purge) a single DLQ message by ID")
-        .fx::<Idempotent>()
-        .fx::<Commutative>(),
+        // No law: on RabbitMQ a second call removes the copy of the job in the
+        // DLQ of another subscription.
+        .description("Discard (purge) a single DLQ message by ID"),
     );
 
     let list_adapter = adapter.clone();
@@ -248,9 +248,8 @@ pub fn register_all(
             let adapter = dlq_messages_adapter.clone();
             async move { dlq_messages(adapter, input).await }
         })
-        .description("Browse the dead-lettered (DLQ) messages of a queue")
-        .fx::<Idempotent>()
-        .fx::<Commutative>(),
+        // No law: a look at a quorum DLQ puts what it saw behind the others.
+        .description("Browse the dead-lettered (DLQ) messages of a queue"),
     );
 }
 
