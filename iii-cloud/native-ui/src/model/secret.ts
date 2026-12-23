@@ -46,7 +46,11 @@ const wordsOf = (name: string): string[] =>
 const isKey = (w: string, i: number, all: readonly string[]): boolean =>
   (/^keys?$/.test(w) && KEYS.has(all[i - 1])) || KEYS.has(/^(.+)keys?$/.exec(w)?.[1] ?? '')
 /** `cookies` as `cookie`. */
-const may = (w = ''): boolean => PERHAPS.has(w) || PERHAPS.has(w.replace(/s$/, ''))
+const has = (list: ReadonlySet<string>, w: string): boolean => list.has(w) || list.has(w.replace(/s$/, ''))
+const may = (w = ''): boolean => has(PERHAPS, w)
+/** A number under it is how many there are: `max_tokens`, `api_keys`. */
+const isCount = (all: readonly string[]): boolean =>
+  all.includes('tokens') || /^(max|min)$/.test(all[0] ?? '') || /(keys|^secrets|^creds|^credentials)$/.test(lastOf(all))
 /** What is around the last part of a path: `apiKeys` of `apiKeys.acme`. */
 const around = (name: string): string[][] => name.split('.').slice(0, -1).map(wordsOf)
 const lastOf = (words: readonly string[]): string => words[words.length - 1] ?? ''
@@ -64,7 +68,8 @@ export function says(name: string): 'secret' | 'perhaps' | 'nothing' {
   if (/^(url|uri|address|endpoint)$/.test(last) ? /hook/.test(before) : /hook(url|uri)$/.test(last)) return 'secret'
   if (LAST.has(last)) return 'nothing'
   if (last === 'key' && before === 'token') return 'perhaps'
-  if (all.some((w, i) => SECRET.has(w) || ENDS.some((e) => w.endsWith(e)) || isKey(w, i, all))) return 'secret'
+  if (all.some((w, i) => has(SECRET, w) || ENDS.some((e) => w.replace(/s$/, '').endsWith(e)) || isKey(w, i, all)))
+    return 'secret'
   if ((last === 'data' && before === 'key') || name === '_auth') return 'secret'
   return all.some(may) ? 'perhaps' : 'nothing'
 }
@@ -98,7 +103,9 @@ const isCommon = (v: string): boolean =>
 
 /** Whether showing it may show a secret: by its name, or by what is inside. */
 export function isHidden(name: string, value: JsonValue): boolean {
-  if (typeof value === 'number') return says(name) === 'secret' && !isCommon(String(value))
+  // `pin: 4829`: one of fewer digits is how long, or how many.
+  if (typeof value === 'number')
+    return says(name) === 'secret' && !isCount(wordsOf(name)) && /\d{4}/.test(String(value))
   if (Array.isArray(value)) return value.some((v) => isHidden(name, v))
   // `credentials: { value }`: what is inside is under both names.
   if (value && typeof value === 'object') return Object.entries(value).some(([k, v]) => isHidden(`${name}.${k}`, v))
@@ -107,6 +114,7 @@ export function isHidden(name: string, value: JsonValue): boolean {
   if (SWITCH.test(v) || POINTER.test(v)) return false
   if (KNOWN.test(v) || LOOKS.some((x) => x.test(v)) || isLong(v) || holdsOne(v)) return true
   const told = says(name)
+  if (/^\d+$/.test(v) && isCount(wordsOf(name))) return false
   if (told === 'secret') return true
   if (isCommon(v)) return false
   if (told === 'nothing') return isRandom(v.replace(PUBLIC, ''))

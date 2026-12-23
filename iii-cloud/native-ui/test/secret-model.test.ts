@@ -88,7 +88,17 @@ describe('a name', () => {
       'secrets.region',
       'API_KEY_ACME',
     ],
-    ...['SIGNING_KEY_2', 'accessKey.eu', 'mail.password.first', 'authTokens.ana', 'keys.acme'],
+    ...[
+      'API_KEY_OLD',
+      'signingkeys.acme',
+      'apikeys',
+      'dbpasswords.acme',
+      'SIGNING_KEY_2',
+      'accessKey.eu',
+      'mail.password.first',
+      'authTokens.ana',
+      'keys.acme',
+    ],
   ])('is a secret by any part of its path: %s', (name) => {
     expect(isHidden(name, LOCKED)).toBe(true)
     expect(isHidden(name, [LOCKED])).toBe(true)
@@ -102,6 +112,14 @@ describe('a name', () => {
     ['webhooks.enabled', 'true'],
     ['cookies.sameSite', 'lax'],
     ['cache.keys', 50_000],
+    ['tokens.input', 8000],
+    ['tokens.input', '8000'],
+    ['max_tokens', 153_200],
+    ['api_keys', 1200],
+    ['limits.apiKeys', 20],
+    ['token.ttl', '15m'],
+    ['hotkeys.save', 'ctrl-s'],
+    ['trace', '0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b'],
     ['apiKey.header', 'X-Api-Key'],
     ['API_KEY_ID', 'key-2'],
     ['credentials.username', 'ana'],
@@ -111,6 +129,9 @@ describe('a name', () => {
     expect(isHidden(name, value)).toBe(false))
   it('hides a number too, unless it is as short as any setting', () => {
     expect(isHidden('password', 482_913_377)).toBe(true)
+    expect(isHidden('pin', 4829)).toBe(true)
+    expect(isHidden('apiKeys', { pin: 4829 })).toBe(true)
+    expect(isHidden('password', 12)).toBe(false)
     expect(isHidden('token.length', 482_913_377)).toBe(false)
   })
   it('says more than its last word', () => expect(says('tokenKey')).toBe('perhaps'))
