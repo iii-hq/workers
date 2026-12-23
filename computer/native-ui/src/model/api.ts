@@ -211,15 +211,16 @@ export interface Pointer {
   session: string
   x: number
   y: number
-  at: number
+  /** How often it was moved: the greater one is the newer place. */
+  moves: number
 }
 
 export function readPointer(raw: unknown): Pointer | null {
   const p = obj(raw)
   const session = str(p?.session_id)
-  const [x, y, width, height, at] = [num(p?.x), num(p?.y), num(p?.width), num(p?.height), num(p?.timestamp)]
-  if (!session || x === null || y === null || !width || !height || at === null) return null
-  return { session, x: (x + 0.5) / width, y: (y + 0.5) / height, at }
+  const [x, y, width, height, moves] = [num(p?.x), num(p?.y), num(p?.width), num(p?.height), num(p?.moves)]
+  if (!session || x === null || y === null || !width || !height || moves === null) return null
+  return { session, x: (x + 0.5) / width, y: (y + 0.5) / height, moves }
 }
 
 function readPicture(raw: unknown): Picture | null {

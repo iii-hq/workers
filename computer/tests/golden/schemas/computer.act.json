@@ -170,6 +170,12 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "moves": {
+            "description": "How often it was moved: the greater one is the newer place.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "session_id": {
             "type": "string"
           },
@@ -193,6 +199,7 @@
         },
         "required": [
           "height",
+          "moves",
           "session_id",
           "timestamp",
           "width",

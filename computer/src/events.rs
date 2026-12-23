@@ -158,6 +158,8 @@ pub struct PointerEvent {
     pub y: i64,
     pub width: u32,
     pub height: u32,
+    /// How often it was moved: the greater one is the newer place.
+    pub moves: u64,
     pub timestamp: i64,
 }
 

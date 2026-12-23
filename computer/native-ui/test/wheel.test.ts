@@ -612,16 +612,15 @@ describe('the picture as a trackpad', () => {
   const point = () => host.prop('wheel-screen', 'point')
   /** The worker says that the pointer is on this pixel of 1280 × 800. */
   const goes = async (x: number, y: number, more = {}) => {
-    const where = { session_id: 'c2', x, y, width: 1280, height: 800, timestamp: NOW + x, ...more }
+    const where = { session_id: 'c2', x, y, width: 1280, height: 800, moves: x, timestamp: NOW, ...more }
     await host.emitObserved('computer::on-pointer', where)
   }
 
   it('is a press away: a drag moves the pointer, a tap clicks there and a hold right-clicks', async () => {
     await open('wheel', { session: 'c2' })
     expect(wire('scroll')).toMatchObject({ action: 'scroll', scroll_px: [-30, 40] })
-    // Held on the screen itself, nothing is asked for.
-    await host.longPress('wheel-screen', [12, 34])
-    expect(did()).toEqual([])
+    // Nobody asks for a finger held there: the app would make no tap of a slow press then.
+    await expect(host.longPress('wheel-screen', [12, 34])).rejects.toThrow('not subscribed')
 
     await host.press('trackpad')
     expect(host.prop('trackpad', 'active')).toBe(true)
@@ -644,6 +643,20 @@ describe('the picture as a trackpad', () => {
     await host.press('trackpad')
     expect(wire('tap')).toMatchObject({ x: 12, y: 34 })
     expect(host.prop('wheel-screen', 'zoom')).toBe(true)
+    await expect(host.longPress('wheel-screen', [12, 34])).rejects.toThrow('not subscribed')
+  })
+
+  it('taking the wheel with it on starts no live picture anew', async () => {
+    // One that keeps its shape: another shape is a reason of its own.
+    const world = theirs()
+    world.sessions = world.sessions.map((s) => ({ ...s, resizable: false }))
+    await open('wheel', { session: 'c2' }, world, { storage: { trackpad: true } })
+    const before = JSON.stringify(host.prop('wheel-screen', 'wire'))
+    expect(before).toContain('at_pointer')
+    await host.press('take-again')
+    await host.tick(1_000)
+    expect(host.prop('wheel-screen', 'mode')).toBe('interact')
+    expect(JSON.stringify(host.prop('wheel-screen', 'wire'))).toBe(before)
   })
 
   it('shows the pointer where the worker has it, from the start', async () => {
@@ -673,17 +686,17 @@ describe('the picture as a trackpad', () => {
     const [, , w, h] = region()
     await goes(640, 400)
     const middle = region()
-    await goes(600, 410, { timestamp: NOW + 700 })
+    await goes(600, 410, { moves: 700 })
     expect(region()).toEqual(middle)
     await goes(1279, 799)
     expect(region()[0]).toBeCloseTo(1 - w)
     expect(region()[1]).toBeCloseTo(1 - h)
-    await goes(1270, 790, { timestamp: NOW + 5000 })
+    await goes(1270, 790, { moves: 5000 })
     expect(region()[0]).toBeCloseTo(1 - w)
-    await goes(0, 0, { timestamp: NOW + 6000 })
+    await goes(0, 0, { moves: 6000 })
     expect(region()).toEqual([0, 0, w, h])
     await host.press('near')
-    await goes(1279, 799, { timestamp: NOW + 7000 })
+    await goes(1279, 799, { moves: 7000 })
     expect(region()).toBeUndefined()
   })
 

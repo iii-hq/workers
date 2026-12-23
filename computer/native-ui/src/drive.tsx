@@ -213,16 +213,17 @@ function usePointer(of: Accessor<Session>, on: Accessor<boolean>, view: View): A
   const id = createMemo(() => of().session)
   createEffect(() => {
     const session = id()
-    if (!on()) return void setSpot(null)
+    setSpot(null)
+    if (!on()) return
     let [last, gone] = [0, false]
     const heard = (said: unknown) => {
       const pointer = readPointer(said)
-      if (gone || pointer?.session !== session || pointer.at < last) return
-      last = pointer.at
+      if (gone || pointer?.session !== session || pointer.moves < last) return
+      last = pointer.moves
       setSpot({ x: pointer.x, y: pointer.y, hue: 'blue' })
       view.along(pointer.x, pointer.y)
     }
-    const stop = iii.on(FN.onPointer, {}, heard)
+    const stop = iii.on(FN.onPointer, { filters: { 'input.session_id': { $eq: session } } }, heard)
     // A push of nothing: the answer is where it is now. The worker may not know yet that somebody listens.
     void act(untrack(of), { action: 'move', pointer_px: [0, 0] }).then((done) => heard(done?.pointer))
     onCleanup(() => {
@@ -239,7 +240,8 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
   // Not the shape of what a keyboard leaves of this one: it keeps the one it has.
   const shape = createMemo(() => props.mine && fitting(props.of) && !writing())
   const pad = createMemo(() => props.mine && trackpad())
-  const wire = createMemo(() => driveWire(holder.mine(), { fits: shape(), pad: pad() }))
+  // Not only while it is theirs: another wire starts the live picture anew.
+  const wire = createMemo(() => driveWire(holder.mine(), { fits: shape(), pad: trackpad() }))
   // The second tap on "Take control" is not a click on the screen that came under it.
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
@@ -250,6 +252,9 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
     const timer = setTimeout(() => setOpen(true), REACTION_MS)
     onCleanup(() => clearTimeout(timer))
   })
+  const held = () => {
+    if (open()) void act(props.of, { action: 'right_click', ...AT_POINTER })
+  }
   const pointer = usePointer(
     () => props.of,
     () => pad() && open(),
@@ -280,9 +285,8 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
           point={pad() ? pointer() : pointOn(props.of)}
           placeholder="Waiting for its screen"
           onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
-          onLongPress={() => {
-            if (pad() && open()) void act(props.of, { action: 'right_click', ...AT_POINTER })
-          }}
+          // Asked for only then: where it is, a slow press is no tap any more.
+          onLongPress={pad() ? held : undefined}
           onError={(message) => {
             // A lost connection says it again and again.
             if (Date.now() - said < 5000) return

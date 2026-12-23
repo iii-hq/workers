@@ -115,7 +115,7 @@ called.
 | `computer::on-activity` | A `computer::act` call reached a session, or a `computer::run` started on it | `session_id`, `function`, `timestamp` |
 | `computer::on-acted` | An action was made, by `act` or by a step of a run: once as it lands, once the screen settled (same `id`) | an act of `journal::list`; typed text only as `characters` |
 | `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name` \| `screen`), `timestamp` |
-| `computer::on-pointer` | A person who uses the live picture as a trackpad moved the pointer; an agent's observer is refused (`NOT_FOR_AGENTS`) | `session_id`, `x`, `y`, `width`, `height`, `timestamp` |
+| `computer::on-pointer` | A person who uses the live picture as a trackpad moved the pointer; an agent's observer is refused (`NOT_FOR_AGENTS`) | `session_id`, `x`, `y`, `width`, `height`, `moves` (the greater one is the newer place), `timestamp` |
 
 `computer::act`, `computer::run` and `computer::run::status` cannot be observed
 (`NOT_OBSERVABLE`): what they are called with can be a password. Observe

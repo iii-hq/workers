@@ -349,10 +349,16 @@ goes is the web page's rule (0.8 to 2.5 times).
 - The desktop's own pointer follows once the finger rested for 150 ms, so what is
   under it lights up. A tap within 1.5 s of that isn't compared with the picture
   it was made on, which may not show the light yet; the size of the screen still
-  is. After that it is held to it as any other tap.
+  is. After that it is held to it as any other tap. A tap that comes before the
+  pointer followed brings it there itself, and starts no such time.
 - The app goes on by itself after a finger that let go in a hurry (six steps, one
-  every 100 ms, each shorter). A pointer that glides past what one aims at is of
-  no use: those steps are known by their time and their length, and move nothing.
+  every 100 ms, each 0.67 of the one before). A pointer that glides past what one
+  aims at is of no use, so a batch that is such a step moves nothing. If the next
+  one shows that it was the finger after all, it is made up for; only a drag that
+  ends with such a batch falls short of it. On a line that takes up to 50 ms for a
+  call and its answer the pointer goes on for less than half of what a list would,
+  up to 100 ms for about as much, and further on a slower one: there the steps come
+  joined, and nothing tells them from a finger. A finger that comes down ends it.
 - `RemoteScreen` can't tell a second finger, so there is no scroll with two and no
   drag of something held.
 

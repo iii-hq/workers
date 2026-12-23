@@ -392,23 +392,18 @@ async fn push(session: &Arc<Session>, req: &ActInput, moved: [f64; 2]) -> Result
     if req.action != "move" || req.x.is_some() || req.y.is_some() {
         return Err(invalid("pointer_px is for action 'move', without x and y"));
     }
-    if session.held().is_none() {
-        return Err(SemanticError::with_recovery(
-            Code::InvalidInput,
-            "nobody has the wheel of this computer",
-            "take it first, with computer::sessions::hold",
-        )
-        .into_iii());
-    }
+    at_the_wheel(session, req)?;
     let screen = session.screen();
-    let (at, moves) = {
+    let (went, at, moves) = {
         let mut pointer = pointer(session);
-        pointer.push(moved.into(), screen, steady_ms());
-        (pointer.on(screen), pointer.moves())
+        let went = pointer.push(moved.into(), screen, steady_ms());
+        (went, pointer.on(screen), pointer.moves())
     };
     session.touch();
-    let pointer = session.pointed(at, screen).await;
-    tokio::spawn(follow(session.clone(), moves));
+    let pointer = session.pointed(at, screen, moves).await;
+    if went {
+        tokio::spawn(follow(session.clone(), moves));
+    }
     Ok(ActOutput {
         ok: true,
         detail: format!("the pointer is at ({}, {})", at.0, at.1),
@@ -416,16 +411,30 @@ async fn push(session: &Arc<Session>, req: &ActInput, moved: [f64; 2]) -> Result
     })
 }
 
+/// The pointer is for whoever has the wheel.
+fn at_the_wheel(session: &Session, req: &ActInput) -> Result<(), Error> {
+    let hold = session.held();
+    if hold.is_some_and(|hold| req.holder.as_deref() == Some(hold.holder.as_str())) {
+        return Ok(());
+    }
+    Err(SemanticError::with_recovery(
+        Code::InvalidInput,
+        "you don't have the wheel of this computer",
+        "take it first, with computer::sessions::hold",
+    )
+    .into_iii())
+}
+
 /// The desktop's own pointer goes where the finger left it, unless something
-/// moved it since.
+/// moved it since, or a click brought it there.
 async fn follow(session: Arc<Session>, moves: u64) {
     tokio::time::sleep(Duration::from_millis(RESTS_MS as u64)).await;
-    if pointer(&session).moves() != moves {
+    if !pointer(&session).is_awaited(moves) {
         return;
     }
     let _guard = session.desktop.act_lock.lock().await;
     // Again: a click may have been under way, or the person is gone.
-    if pointer(&session).moves() != moves || session.held().is_none() {
+    if !pointer(&session).is_awaited(moves) || session.held().is_none() {
         return;
     }
     let (x, y) = pointer(&session).on(session.screen());
@@ -437,8 +446,8 @@ async fn follow(session: Arc<Session>, moves: u64) {
     session.frame_soon();
 }
 
-/// Put what is done `at_pointer` where the pointer is.
-fn at_pointer(session: &Session, req: &mut ActInput) -> Result<(), Error> {
+/// The pointer as it is now, which what is done `at_pointer` is done at.
+fn at_pointer(session: &Session, req: &ActInput) -> Result<Pointer, Error> {
     let placed = matches!(
         req.action.as_str(),
         "click" | "left_click" | "right_click" | "double_click"
@@ -446,9 +455,8 @@ fn at_pointer(session: &Session, req: &mut ActInput) -> Result<(), Error> {
     if !placed || req.x.is_some() || req.y.is_some() {
         return Err(invalid("at_pointer is for a click, without x and y"));
     }
-    let (x, y) = pointer(session).on(session.screen());
-    (req.x, req.y) = (Some(x), Some(y));
-    Ok(())
+    at_the_wheel(session, req)?;
+    Ok(pointer(session).clone())
 }
 
 pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
@@ -480,9 +488,11 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     if let Some(moved) = req.pointer_px {
         return push(session, &req, moved).await;
     }
-    if req.at_pointer {
-        at_pointer(session, &mut req)?;
-    }
+    // A finger that goes on meanwhile takes it elsewhere: the tap was here.
+    let pressed = match req.at_pointer {
+        true => Some(at_pointer(session, &req)?),
+        false => None,
+    };
     if wheel(session, &mut req)?.is_none() {
         return Ok(ActOutput {
             ok: true,
@@ -490,15 +500,27 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
             pointer: None,
         });
     }
-    let planned = plan(&req, session.screen())?;
-    let told = Act {
-        conversation: who.clone(),
-        ..planned.told()
+    let mut planned = match &pressed {
+        Some(_) => None,
+        None => Some(plan(&req, session.screen())?),
     };
     let _guard = session.desktop.act_lock.lock().await;
     session
         .refuse_if_held(who.as_ref(), req.holder.as_deref())
         .map_err(SemanticError::into_iii)?;
+    if let Some(pressed) = &pressed {
+        // The screen may have taken another shape while this waited.
+        let (x, y) = pressed.on(session.screen());
+        (req.x, req.y) = (Some(x), Some(y));
+    }
+    let planned = match planned.take() {
+        Some(planned) => planned,
+        None => plan(&req, session.screen())?,
+    };
+    let told = Act {
+        conversation: who.clone(),
+        ..planned.told()
+    };
     session.touch();
     // Refused here, nothing was done: there is nothing to tell.
     let tapped = match req.seen_frame.zip(planned.pressed()) {
@@ -543,9 +565,9 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     let _after = InvalidateOnDrop(session.semantic.as_ref());
     let ends = planned.ends();
     let detail = dispatch(session.driver(), planned).await;
-    if req.at_pointer {
+    if let Some(pressed) = &pressed {
         // Where it is stays as it is: the finger may have moved it on.
-        pointer(session).clicked();
+        pointer(session).clicked(pressed.moves());
     } else if let Some(place) = ends {
         pointer(session).put(place, session.screen());
     }
@@ -844,11 +866,64 @@ mod tests {
         );
     }
 
+    /// The person taps before the desktop's own pointer followed: the click
+    /// brings it there, and what follows is no light of the pointer's.
+    #[tokio::test]
+    async fn a_tap_before_the_pointer_rests_leaves_the_next_one_held_to_its_picture() {
+        let phone = Phone::new(&[]).await;
+        let first = phone.next(0).await;
+        let tap = || pad(json!({ "action": "click", "at_pointer": true, "seen_frame": first }));
+        handle(&phone.s, slide(-10.0, 0.0)).await.unwrap();
+        handle(&phone.s, tap()).await.unwrap();
+        // It opened a dialog under the pointer.
+        phone.show(&[(400, 260, 500, 300)]);
+        phone.next(first).await;
+        assert_eq!(phone.clicks(), 1, "nothing goes there a second time");
+        assert_eq!(
+            code(handle(&phone.s, tap()).await.unwrap_err()),
+            "screen_changed"
+        );
+        assert_eq!(phone.clicks(), 1);
+    }
+
+    /// The phone is turned while a finger held on it waits for its turn.
+    #[tokio::test]
+    async fn a_click_goes_where_the_pointer_is_on_a_screen_of_another_shape() {
+        let phone = Phone::new(&[]).await;
+        phone.next(0).await;
+        let middle = pad(json!({ "action": "click", "x": 640, "y": 400 }));
+        handle(&phone.s, middle).await.unwrap();
+        let waits = phone.s.desktop.act_lock.lock().await;
+        let s = phone.s.clone();
+        let click = tokio::spawn(async move {
+            handle(
+                &s,
+                pad(json!({ "action": "right_click", "at_pointer": true })),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // As computer::resize does, which has the lock meanwhile.
+        *phone.desktop.screen.lock().unwrap() = Some(painted_at((800, 1_280), &[]));
+        phone.s.shoot().await.unwrap();
+        assert_eq!(phone.s.screen().width, 800);
+        drop(waits);
+        let detail = click.await.unwrap().unwrap().detail;
+        assert!(detail.ends_with("(400, 640)"), "{detail}");
+    }
+
     #[tokio::test]
     async fn the_pointer_is_only_for_the_person_at_the_wheel() {
         let (s, desktop) = session_with(None);
         let alone = handle(&s, slide(-60.0, 0.0)).await.unwrap_err();
         assert_eq!(code(alone), "invalid_input", "nobody holds it");
+        let click = pad(json!({ "action": "click", "at_pointer": true }));
+        let alone = handle(&s, click).await.unwrap_err();
+        assert_eq!(
+            code(alone),
+            "invalid_input",
+            "nor is there a pointer to click at"
+        );
         let theirs = as_conversation("chat", handle(&s, slide(-60.0, 0.0))).await;
         assert!(theirs.is_err());
         let click = pad(json!({ "action": "click", "at_pointer": true }));

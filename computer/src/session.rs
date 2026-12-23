@@ -737,13 +737,19 @@ impl Session {
     }
 
     /// Tell the app where the pointer is. Awaited: the next place comes after it.
-    pub(crate) async fn pointed(&self, (x, y): (i64, i64), screen: Screen) -> PointerEvent {
+    pub(crate) async fn pointed(
+        &self,
+        (x, y): (i64, i64),
+        screen: Screen,
+        moves: u64,
+    ) -> PointerEvent {
         let event = PointerEvent {
             session_id: self.id.clone(),
             x,
             y,
             width: screen.width,
             height: screen.height,
+            moves,
             timestamp: now_ms(),
         };
         self.journal
