@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
-    ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
+    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
     DeliverResponse, DeliverTo, DestinationRequest, PairRequest, ReplyResponse, StatusRequest,
     StatusResponse, WithdrawRequest,
 };
@@ -494,6 +494,16 @@ fn refused(reason: &str) -> ReplyResponse {
     }
 }
 
+/// The item is over: `standing` is how it was decided, when that is known.
+fn item_closed(standing: Option<&str>) -> ReplyResponse {
+    ReplyResponse {
+        standing: standing
+            .filter(|standing| channel::decided_before(Some(standing)).is_some())
+            .map(str::to_owned),
+        ..refused("item_closed")
+    }
+}
+
 /// An answer about an item the channel was sent. Only the place it sends to now
 /// answers, whatever message is answered (D-81).
 async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, Error> {
@@ -527,10 +537,12 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
     if destination::of(ctx, &request.channel)?.is_none_or(|to| to.sender_id != *given_in) {
         return Ok(refused("not_destination"));
     }
+    let row = read_item(ctx, &item_id);
     if delivery != "sent" || state != "open" {
-        return Ok(refused("item_closed"));
+        let how = row.map(|row| outcome(&row.kind, &row.state, row.resolved_by.as_ref()));
+        return Ok(item_closed(how));
     }
-    let Some(row) = read_item(ctx, &item_id) else {
+    let Some(row) = row else {
         return Ok(refused("unknown_item"));
     };
     let kind = row.channel_kind().unwrap_or(&row.kind).to_owned();
@@ -633,12 +645,6 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         Err(Error::Remote { code, .. }) => Some(code.clone()),
         Err(_) => Some("failed".to_owned()),
     };
-    // What the card shows is over, and this machine was not told yet (the call
-    // can be held again already, for something else): trying again does not help.
-    let refusal = refusal.map(|reason| match reason.as_str() {
-        "not_open" => "item_closed".to_owned(),
-        _ => reason,
-    });
     if refusal.is_some() {
         ctx.channels
             .answers
@@ -652,6 +658,12 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
             reason: None,
             standing: None,
         },
+        // What the card shows is over, and this machine was not told yet (the
+        // call can be held again already, for something else): trying again
+        // does not help.
+        Some(reason) if reason == "not_open" => {
+            item_closed(answered.as_ref().ok().and_then(|a| a["standing"].as_str()))
+        }
         Some(reason) => refused(&reason),
     })
 }

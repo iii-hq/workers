@@ -232,6 +232,8 @@ async fn world_behind(fault: Option<Fault>) -> Option<World> {
         let takes = request.input != Some(json!("not that"));
         // And, like the harness, it tells an answer to a hold that is over.
         let over = request.attention_id.ends_with("@1700");
+        // Which answer came first, when its gate knows it.
+        let ran = request.attention_id.ends_with("@1600");
         // Its own call to the gate failed, or ran out of time; or it never said a thing.
         let failure = match request.attention_id.rsplit(':').next() {
             Some("gate-down") => Some(Ok(RespondResponse::refused("failed", SENTINEL))),
@@ -245,7 +247,12 @@ async fn world_behind(fault: Option<Fault>) -> Option<World> {
             if let Some(failure) = failure {
                 return failure;
             }
-            Ok::<_, Error>(if over {
+            Ok::<_, Error>(if ran {
+                RespondResponse {
+                    standing: Some("ran".into()),
+                    ..RespondResponse::refused("not_open", "It was already approved, and it ran.")
+                }
+            } else if over {
                 RespondResponse::refused("not_open", "The approval is no longer waiting.")
             } else if takes {
                 RespondResponse::completed()
@@ -2076,6 +2083,38 @@ async fn an_answer_its_worker_did_not_take_leaves_the_card_to_try_again() {
             "{error}"
         );
     }
+}
+
+/// Whoever answers second hears which answer stands, as far as this machine
+/// knows it: from the worker, or from who closed the item here.
+#[tokio::test]
+async fn an_answer_that_came_second_is_told_the_one_that_stands() {
+    let Some(w) = world().await else { return };
+    w.put(job("a", None)).await;
+    w.set("slack", json!({ "enabled": true, "kinds": ["approval"] }))
+        .await
+        .unwrap();
+    w.pair("slack", "U1").await;
+    let mut cards = Vec::new();
+    for (at, hold) in ["call@1600", "call@1700", "call@1800"].iter().enumerate() {
+        w.raise(item(hold, "approval", "a")).await;
+        let card = w.delivered("slack", at + 1).await[at].item.item_ref.clone();
+        cards.push(card);
+    }
+    let told = async |card: &str| {
+        let late = w.reply("slack", card, "deny", None, "U1", true).await;
+        assert_eq!(reason(&late), "item_closed", "{late}");
+        late["standing"].clone()
+    };
+    // The worker said it; and one that does not know says nothing of it.
+    assert_eq!(told(&cards[0]).await, "ran");
+    assert_eq!(told(&cards[1]).await, Value::Null);
+    // Approved here: the item is closed, by a person.
+    let applied = w
+        .reply("slack", &cards[2], "approve", None, "U1", true)
+        .await;
+    assert_eq!(applied["result"], "applied", "{applied}");
+    assert_eq!(told(&cards[2]).await, "approved");
 }
 
 /// The same call held again is another item, with a card of its own: a button of

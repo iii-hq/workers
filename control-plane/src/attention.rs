@@ -805,7 +805,7 @@ pub async fn respond_as(
         .store
         .with_conn(|conn| {
             conn.query_row(
-                "SELECT source, kind, state, activity_id FROM attention WHERE id = ?1",
+                "SELECT source, kind, state, activity_id, resolved_by FROM attention WHERE id = ?1",
                 [&request.item_id],
                 |r| {
                     Ok((
@@ -813,6 +813,7 @@ pub async fn respond_as(
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
@@ -826,7 +827,12 @@ pub async fn respond_as(
     );
     if state != "open" {
         let why = crate::channels::destination::closed_by_disconnect(ctx, &request.item_id);
-        let why = why.unwrap_or_else(|| "This item is already closed.".into());
+        let why = why.unwrap_or_else(|| {
+            let by = found.4.and_then(|by| serde_json::from_str(&by).ok());
+            let how = crate::channels::outcome(&kind, &state, by.as_ref());
+            let said = channel::decided_before(Some(how));
+            said.unwrap_or("This item is already closed.").into()
+        });
         return Err(remote("not_open", why));
     }
     // A channel answers what it can be sent: approvals, questions and a
