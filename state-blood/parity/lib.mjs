@@ -32,6 +32,10 @@ export function tempDir() {
   return dir
 }
 
+// Every SDK announces its process under HOME, also the one that the tests use as a client. Not the real one.
+process.env.HOME = tempDir()
+delete process.env.USERPROFILE
+
 /** Retries fn until it returns something other than undefined or false. */
 export async function waitFor(fn, ms) {
   const end = Date.now() + ms

@@ -70,6 +70,7 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     needs { std.sys.Host, http.HostLookup, std.tasks.Tasks }
 {
     let url = cfg.url.clone()
+    let mark = marker.announce(url, cfg.name)
     let link = session.Session.new(move cfg)
     let w = try { boot(mut link, url, seed)? } catch {
         e => {
@@ -100,6 +101,7 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
         let writing = fork { saver.run(jobs, dones, dir) }
         let writer = Writer { jobs, dones }
         let end = serve(mut w, move link, signals, writer)
+        marker.remove(mark)
         // The connection is closed, so no call can change the store after this save. The signals stay
         // ours until it ends: a second Ctrl+C must not cut it.
         let failed = save_rest(mut w, writer)

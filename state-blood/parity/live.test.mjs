@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import {
   chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import {
@@ -1094,4 +1094,50 @@ test('takes a relative III_BIN', () => {
   const env = { ...process.env, III_BIN: './iii' }
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, env, encoding: 'utf8', timeout: 30000 })
   assert.equal(run.status, 0, run.stderr)
+})
+
+test('shows up in iii ps', async () => {
+  assert.notEqual(childEnv().HOME, userInfo().homedir)
+  const run = async (start, home, body) => {
+    const dataDir = join(tempDir(), 'data')
+    const worker = start({ url: engine.url, dataDir, namespace: 'ps', configName: entryOf(dataDir), env: { HOME: home, III_NAMESPACE: 'ps' } })
+    try {
+      await ready(c, 'ps')
+      // The Rust worker listens for signals a moment after it serves.
+      await sleep(200)
+      await body(worker)
+      assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+    } catch (error) {
+      error.message += '\n--- worker log\n' + worker.logs
+      throw error
+    } finally {
+      await worker.stop('SIGKILL')
+    }
+  }
+  const seen = []
+  for (const [start, sdk] of [[startRust, 'rust'], [startBlood, 'blood']]) {
+    const home = tempDir()
+    const dir = join(home, '.iii', 'run')
+    let path
+    const from = Date.now()
+    await run(start, home, (worker) => {
+      path = join(dir, 'worker-' + worker.proc.pid + '-1.json')
+      const { started_at, ...marker } = JSON.parse(readFileSync(path, 'utf8'))
+      assert.deepEqual(marker, { pid: worker.proc.pid, url: engine.url, name: 'state', sdk })
+      assert.ok(Number.isInteger(started_at) && started_at >= from && started_at <= Date.now(), String(started_at))
+      assert.deepEqual(readdirSync(dir), [basename(path)])
+      seen.push([Object.keys({ started_at, ...marker }).sort(), ...[join(home, '.iii'), dir, path].map((p) => statSync(p).mode)])
+    })
+    assert.equal(existsSync(path), false, sdk)
+  }
+  assert.deepEqual(seen[1], seen[0])
+
+  // A HOME where nothing can be written: here a file, which stops also root.
+  const home = join(tempDir(), 'home')
+  writeFileSync(home, '')
+  await run(startBlood, home, async (worker) => {
+    await c.call('state::set', { scope: 's', key: 'k', value: 1 }, 'ps')
+    assert.equal(await c.call('state::get', { scope: 's', key: 'k' }, 'ps'), 1)
+    assert.doesNotMatch(worker.logs, /marker|\.iii/)
+  })
 })
