@@ -1332,7 +1332,9 @@ mod tests {
             let harness = log_snapshot(&stack.harness_calls);
             assert_eq!(harness[0]["action"], json!("deliver"));
             assert_eq!(harness[0]["is_error"], json!(true));
-            assert_eq!(harness[0]["content"][0]["text"], json!("too risky"));
+            let told = harness[0]["content"][0]["text"].as_str().unwrap();
+            assert!(told.starts_with("The person denied this call."), "{told}");
+            assert!(told.ends_with("too risky"), "{told}");
         })
         .await;
     }
@@ -1772,9 +1774,10 @@ mod tests {
 
             let harness = log_snapshot(&stack.harness_calls);
             assert_eq!(harness[0]["action"], json!("deliver"));
-            assert_eq!(
-                harness[0]["content"][0]["text"],
-                json!("user denied filesystem access to /a/b")
+            let told = harness[0]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                told.ends_with("user denied filesystem access to /a/b"),
+                "{told}"
             );
             assert_eq!(harness[0]["details"]["denied_by"], json!("user"));
 
