@@ -325,7 +325,8 @@ export interface Iii {
   /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
   openUrl(url: string): Promise<boolean>
   /**
-   * The system's own sheet for sharing. With a file the worker has (catalogue
+   * The system's own sheet for sharing. It resolves when the sheet is shown,
+   * not when something was sent: don't say "Sent" then. With a file the worker has (catalogue
    * 7) it comes once the app has all of it, and only within 60 s of a touch of
    * the person on a page, as `clipboard.writeFile`: else `forbidden`.
    * `cancelled` when the person stopped it, or left the page meanwhile.
@@ -437,25 +438,28 @@ function args(fields: Record<string, unknown>): JsonObject {
 }
 
 /**
- * Refuses what an older iii app would take for something else: `asked` needs
- * catalogue `since` in the iii app that runs this one, and declared here, or
- * it would fail only on somebody else's.
+ * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
+ * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
+ * somebody else's.
  */
-function needs(asked: string, since: number): void {
-  const draws = Number(hostInfo?.catalog)
-  if (draws >= since && declares(since)) return
-  const both = `this iii app draws ${draws} and defineApp({ catalog }) says ${appCatalog.version}`
-  throw new IiiError('unsupported', `${asked} is catalogue ${since}: ${both}`)
-}
-
-/** A HostFile as a request names it; throws when it isn't one, or is another worker's. */
 function fileOf(asked: string, file: HostFile): JsonObject {
-  if (typeof file?.fn !== 'string' || !file.fn) {
-    throw new IiiError('invalid', `${asked} needs a file of the worker: { fn, payload?, key? }`)
+  if (typeof file?.fn !== 'string' || !file.fn)
+    throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
+  const draws = hostInfo?.catalog
+  if (!(Number(draws) >= 7 && declares(7))) {
+    throw new IiiError(
+      'unsupported',
+      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
+    )
   }
-  needs(asked, 7)
   checkOwn('call', file.fn)
   return args({ fn: file.fn, payload: file.payload, key: file.key })
+}
+
+/** What `share` and `saveFile` send of a file: its bytes, or where the worker has it. */
+function sent(asked: string, { data, file, mime, filename }: Partial<ShareFile & ShareHostFile>): JsonObject {
+  if (data === undefined && file === undefined) throw new IiiError('invalid', `${asked} has nothing to send`)
+  return args({ file: file === undefined ? file : fileOf(asked, file), data, mime, filename })
 }
 
 function enumIndex(name: 'toastKind' | 'keyboardType', value: string | undefined): number | undefined {
@@ -682,7 +686,7 @@ export const iii: Iii = {
     },
     async writeFile(file, as) {
       if (as !== 'image' && as !== 'text') {
-        throw new IiiError('invalid', "iii.clipboard.writeFile puts a file there as 'image' or as 'text'")
+        throw new IiiError('invalid', "iii.clipboard.writeFile: as is 'image' or 'text'")
       }
       await request(METHOD.clipboardWrite, { file: fileOf('iii.clipboard.writeFile', file), as })
     },
@@ -694,18 +698,12 @@ export const iii: Iii = {
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },
   async share(item) {
-    const { text, title, data, file, mime, filename } = (item ?? {}) as Partial<ShareText & ShareFile & ShareHostFile>
-    if (file !== undefined) {
-      await request(METHOD.share, args({ file: fileOf('iii.share of a file', file), data, mime, filename }))
-    } else if (data !== undefined) await request(METHOD.share, args({ data, mime, filename }))
-    else if (text !== undefined) await request(METHOD.share, args({ text, title }))
-    else throw new IiiError('invalid', 'iii.share needs text, data or a file')
+    const it: Partial<ShareText & ShareFile & ShareHostFile> = item ?? {}
+    const words = it.text !== undefined && it.data === undefined && it.file === undefined
+    await request(METHOD.share, words ? args({ text: it.text, title: it.title }) : sent('iii.share', it))
   },
   async saveFile(item) {
-    const { data, file, mime, filename } = (item ?? {}) as Partial<ShareFile & ShareHostFile>
-    if (file === undefined && data === undefined) throw new IiiError('invalid', 'iii.saveFile needs data or a file')
-    const from = file === undefined ? undefined : fileOf('iii.saveFile of a file', file)
-    const saved = await request(METHOD.saveFile, args({ file: from, data, mime, filename }))
+    const saved = await request(METHOD.saveFile, sent('iii.saveFile', item ?? {}))
     return { path: String(field<string>('path', '')(saved)) }
   },
   storage,
