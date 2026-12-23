@@ -253,145 +253,147 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
         </Show>
       }
     >
-      <Column weight={1}>
-        <Scroll weight={1} testTag="thread">
-          <Column gap={18} padding={phone() ? [12, 16, 24, 16] : [18, 24, 32, 24]}>
-            <Column gap={6}>
-              <Text role="title" size={phone() ? 28 : 26} maxLines={4} testTag="activity-title">
-                {head().title}
-              </Text>
-              <Small visible={!!head().text} testTag="activity-text">
-                {head().text ?? ''}
-              </Small>
-              <Show when={newest().error}>
-                {(e) => (
-                  <Row gap={4} wrap testTag="record-old">
-                    <Small tone="warning">{`Couldn’t read it again: ${why(e())}. This is from`}</Small>
-                    <Timestamp at={newest().at} style="relative" role="small" tone="warning" />
-                  </Row>
-                )}
-              </Show>
-            </Column>
-            <Show when={low() && trouble()}>{(t) => <Actions e={t().e as Event} env={t().env} />}</Show>
-            <Show when={people().length > 1 && room() !== 'desk'}>
-              <Row gap={6} wrap testTag="people">
-                <Chip testTag="by:all" text="All" selected={who() === null} onPress={() => setWho(null)} />
-                <For each={people().map((x) => x.id)}>
-                  {(id) => (
-                    <Chip
-                      testTag={`by:${id}`}
-                      text={people().find((x) => x.id === id)?.name ?? ''}
-                      selected={who() === id}
-                      onPress={() => pick(id)}
-                    />
+      <Row weight={1} align="stretch">
+        <Column weight={1}>
+          <Scroll weight={1} testTag="thread">
+            <Column gap={18} padding={phone() ? [12, 16, 24, 16] : [18, 24, 32, 24]}>
+              <Column gap={6}>
+                <Text role="title" size={phone() ? 28 : 26} maxLines={4} testTag="activity-title">
+                  {head().title}
+                </Text>
+                <Small visible={!!head().text} testTag="activity-text">
+                  {head().text ?? ''}
+                </Small>
+                <Show when={newest().error}>
+                  {(e) => (
+                    <Row gap={4} wrap testTag="record-old">
+                      <Small tone="warning">{`Couldn’t read it again: ${why(e())}. This is from`}</Small>
+                      <Timestamp at={newest().at} style="relative" role="small" tone="warning" />
+                    </Row>
                   )}
-                </For>
-              </Row>
-            </Show>
-            <Show when={shown().some((e) => !isOld(e))}>
-              <Column gap={12}>
-                <Heading title="THE LAST 24 HOURS" />
-                <Rows of={shown().filter((e) => !isOld(e))} dated={false} />
+                </Show>
               </Column>
-            </Show>
-            <Show when={shown().some(isOld)}>
-              <Column gap={12}>
-                <Heading title="BEFORE THAT" />
-                <Rows of={shown().filter(isOld)} dated />
-              </Column>
-            </Show>
-            <Show
-              when={read()?.next}
-              fallback={
-                <Small testTag="the-end" visible={shown().length > 0}>
-                  That is all iii cloud keeps of it.
-                </Small>
-              }
-            >
-              <Row gap={12} align="center">
-                <Button
-                  testTag="older"
-                  kind="outline"
-                  small
-                  loading={older().busy}
-                  enabled={iii.env.online}
-                  onPress={() => void more()}
-                >
-                  Show older
-                </Button>
-                <Small weight={1} tone="warning" visible={!!older().error} testTag="older-failed">
-                  {`Couldn’t read them: ${why(older().error)}.`}
-                </Small>
-              </Row>
-            </Show>
-          </Column>
-        </Scroll>
-        <Show when={room() !== 'desk' && !low() && trouble()}>
-          {(t) => (
-            <>
-              <Divider />
-              <Column padding={[10, 16]} testTag="foot">
-                <Actions e={t().e as Event} env={t().env} />
-              </Column>
-            </>
-          )}
-        </Show>
-      </Column>
-      <Show when={room() === 'desk'}>
-        <Divider vertical />
-        <Column width={376} testTag="beside">
-          <Scroll weight={1}>
-            <Column gap={24} padding={20}>
-              <Show when={trouble()}>
-                {(t) => (
-                  <Hours
-                    e={t().e as Event}
-                    env={t().env}
-                    known={known(t().env.id)}
-                    hue={props.hue()}
-                    actions={Actions}
-                  />
-                )}
-              </Show>
-              <Column gap={4} testTag="whose">
-                <Heading title="WHO CHANGED SOMETHING" />
-                <ListRow
-                  testTag="whose:all"
-                  title="Everybody"
-                  trailing={
-                    <Small>
-                      {many(
-                        people().reduce((n, x) => n + x.count, 0),
-                        'change',
-                      )}
-                    </Small>
-                  }
-                  selected={who() === null}
-                  onPress={() => setWho(null)}
-                />
-                <For each={people().map((x) => x.id)}>
-                  {(id) => {
-                    const one = () => people().find((x) => x.id === id)
-                    return (
-                      <ListRow
-                        testTag={`whose:${id}`}
-                        title={one()?.name ?? ''}
-                        leading={
-                          <Avatar name={one()?.name ?? ''} icon={id === KEYS ? 'key-round' : undefined} size={28} />
-                        }
-                        subtitle={many(one()?.count ?? 0, 'change')}
+              <Show when={low() && trouble()}>{(t) => <Actions e={t().e as Event} env={t().env} />}</Show>
+              <Show when={people().length > 1 && room() !== 'desk'}>
+                <Row gap={6} wrap testTag="people">
+                  <Chip testTag="by:all" text="All" selected={who() === null} onPress={() => setWho(null)} />
+                  <For each={people().map((x) => x.id)}>
+                    {(id) => (
+                      <Chip
+                        testTag={`by:${id}`}
+                        text={people().find((x) => x.id === id)?.name ?? ''}
                         selected={who() === id}
-                        trailing={<Timestamp at={one()?.last} style="relative" role="small" tone="muted" />}
                         onPress={() => pick(id)}
                       />
-                    )
-                  }}
-                </For>
-              </Column>
+                    )}
+                  </For>
+                </Row>
+              </Show>
+              <Show when={shown().some((e) => !isOld(e))}>
+                <Column gap={12}>
+                  <Heading title="THE LAST 24 HOURS" />
+                  <Rows of={shown().filter((e) => !isOld(e))} dated={false} />
+                </Column>
+              </Show>
+              <Show when={shown().some(isOld)}>
+                <Column gap={12}>
+                  <Heading title="BEFORE THAT" />
+                  <Rows of={shown().filter(isOld)} dated />
+                </Column>
+              </Show>
+              <Show
+                when={read()?.next}
+                fallback={
+                  <Small testTag="the-end" visible={shown().length > 0}>
+                    That is all iii cloud keeps of it.
+                  </Small>
+                }
+              >
+                <Row gap={12} align="center">
+                  <Button
+                    testTag="older"
+                    kind="outline"
+                    small
+                    loading={older().busy}
+                    enabled={iii.env.online}
+                    onPress={() => void more()}
+                  >
+                    Show older
+                  </Button>
+                  <Small weight={1} tone="warning" visible={!!older().error} testTag="older-failed">
+                    {`Couldn’t read them: ${why(older().error)}.`}
+                  </Small>
+                </Row>
+              </Show>
             </Column>
           </Scroll>
+          <Show when={room() !== 'desk' && !low() && trouble()}>
+            {(t) => (
+              <>
+                <Divider />
+                <Column padding={[10, 16]} testTag="foot">
+                  <Actions e={t().e as Event} env={t().env} />
+                </Column>
+              </>
+            )}
+          </Show>
         </Column>
-      </Show>
+        <Show when={room() === 'desk'}>
+          <Divider vertical />
+          <Column width={376} testTag="beside">
+            <Scroll weight={1}>
+              <Column gap={24} padding={20}>
+                <Show when={trouble()}>
+                  {(t) => (
+                    <Hours
+                      e={t().e as Event}
+                      env={t().env}
+                      known={known(t().env.id)}
+                      hue={props.hue()}
+                      actions={Actions}
+                    />
+                  )}
+                </Show>
+                <Column gap={4} testTag="whose">
+                  <Heading title="WHO CHANGED SOMETHING" />
+                  <ListRow
+                    testTag="whose:all"
+                    title="Everybody"
+                    trailing={
+                      <Small>
+                        {many(
+                          people().reduce((n, x) => n + x.count, 0),
+                          'change',
+                        )}
+                      </Small>
+                    }
+                    selected={who() === null}
+                    onPress={() => setWho(null)}
+                  />
+                  <For each={people().map((x) => x.id)}>
+                    {(id) => {
+                      const one = () => people().find((x) => x.id === id)
+                      return (
+                        <ListRow
+                          testTag={`whose:${id}`}
+                          title={one()?.name ?? ''}
+                          leading={
+                            <Avatar name={one()?.name ?? ''} icon={id === KEYS ? 'key-round' : undefined} size={28} />
+                          }
+                          subtitle={many(one()?.count ?? 0, 'change')}
+                          selected={who() === id}
+                          trailing={<Timestamp at={one()?.last} style="relative" role="small" tone="muted" />}
+                          onPress={() => pick(id)}
+                        />
+                      )
+                    }}
+                  </For>
+                </Column>
+              </Column>
+            </Scroll>
+          </Column>
+        </Show>
+      </Row>
     </Show>
   )
 }
