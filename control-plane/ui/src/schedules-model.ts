@@ -143,7 +143,7 @@ export const isAwaited = ({ sent }: Pick<Schedules, 'sent'>, now: number, within
 export function sentNote(runs: readonly Run[]): string | null {
   const sent = runs.find((run) => run.status === 'sent')
   if (!sent) return null
-  return sent.sessionId ? 'Each run wakes the chat. How its agent did is in the chat.' : 'Not confirmed: it was called, and the engine has no answer from it. It may have failed, or still be running.'
+  return sent.sessionId ? 'Each run notifies the chat. How its agent did is in the chat.' : 'Not confirmed: it was called, and the engine has no answer from it. It may have failed, or still be running.'
 }
 
 // --- the day as a lane -----------------------------------------------------------------------------------

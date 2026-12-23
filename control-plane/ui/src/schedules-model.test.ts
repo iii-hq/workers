@@ -118,15 +118,15 @@ describe('the day as a lane', () => {
     expect(isBehind(all(NOW - 1, { status: 'ok', started_at: NOW - 1000 }), NOW)).toBe(true)
     expect(isBehind(all(NOW + 1, { status: 'sent', started_at: NOW - 60_000 }), NOW)).toBe(true)
     expect(isBehind(all(NOW + 1, { status: 'sent', started_at: NOW - 3_600_000 }), NOW)).toBe(false)
-    // It woke its chat: that is all there is to know of it here.
+    // It notified its chat: that is all there is to know of it here.
     expect(isBehind(all(NOW + 1, { status: 'sent', session_id: 's-1', started_at: NOW - 60_000 }), NOW)).toBe(false)
     // The cron worker tells of its own schedules.
     expect(isBehind({ rows: [one({ next_at: NOW - 1 })], sent: new Map() }, NOW)).toBe(false)
   })
-  it('says what not confirmed means, and where the answer is when it woke a chat', () => {
+  it('says what not confirmed means, and where the answer is when it notified a chat', () => {
     const runs = (run: Wire) => readRuns({ runs: [{ id: '1', status: 'sent', ...run }] }).runs
     expect(sentNote(runs({}))).toContain('may have failed')
-    expect(sentNote(runs({ session_id: 's-1' }))).toBe('Each run wakes the chat. How its agent did is in the chat.')
+    expect(sentNote(runs({ session_id: 's-1' }))).toBe('Each run notifies the chat. How its agent did is in the chat.')
     expect(sentNote(runs({ status: 'ok' }))).toBeNull()
   })
   it('takes the name of the chat that made it, and the way to it', () => {

@@ -227,7 +227,7 @@ each went is read from its trace, where the called worker's SDK records what it
 answered: `ok` or `failed`, as above; `skipped`, with why in `error`, when a
 chat's schedule has a condition that said no; and `sent` while the engine does
 not say, because the target still works, was not there, or its trace is off or no
-longer kept. A schedule that wakes a chat is never `ok`: the message arrived, and
+longer kept. A schedule that notifies a chat is never `ok`: the message arrived, and
 how its agent did is in the chat (`session_id`).
 
 **At most once.** While the computer's clock goes forward, a scheduled time

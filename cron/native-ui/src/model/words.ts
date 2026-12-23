@@ -130,13 +130,7 @@ export const skippedText = (by: Asker | null): string => (by?.agent ? 'Skipped b
  * failed. Only one that passed is drawn as passed: of a call nobody confirmed, that would be a guess.
  */
 export const markOf = (status: RunStatus): MarkState =>
-  isBad(status)
-    ? 'failed'
-    : status === 'running'
-      ? 'running'
-      : status === 'ok'
-        ? 'ok'
-        : 'missed'
+  isBad(status) ? 'failed' : status === 'running' ? 'running' : status === 'ok' ? 'ok' : 'missed'
 
 export const toneOf = (status: RunStatus): Tone =>
   isBad(status) ? 'danger' : status === 'ok' ? 'success' : status === 'running' ? 'accent' : 'muted'
@@ -169,7 +163,9 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'running':
       return 'Waiting for its answer.'
     case 'sent':
-      return run.sessionId ? 'It woke the chat. How the agent did is there.' : 'It was called, and the engine has no answer from it. It may have failed, or still be running.'
+      return run.sessionId
+        ? 'It notified the chat. How the agent did is there.'
+        : 'It was called, and the engine has no answer from it. It may have failed, or still be running.'
     default: {
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null

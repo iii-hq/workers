@@ -27,7 +27,7 @@ pub enum Calls<'a> {
     Function(&'a str),
     /// The harness, which calls a function for a chat.
     ForChat,
-    /// The harness, which wakes the chat: how its agent did is in the chat.
+    /// The harness, which notifies the chat: how its agent did is in the chat.
     WakesChat(Option<&'a str>),
 }
 
@@ -221,7 +221,7 @@ mod tests {
             [RunStatus::Ok, RunStatus::Failed, RunStatus::Skipped]
         );
         assert_eq!(runs[1].error.as_deref(), Some("disk full"));
-        // Woken, the agent may still fail: only its chat says how it did.
+        // Notified, the agent may still fail: only its chat says how it did.
         let runs = told(Ok(spans), Calls::WakesChat(Some("s1")), &ids).await;
         assert_eq!(
             (runs[0].status, runs[1].status),
