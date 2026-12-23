@@ -213,13 +213,16 @@ fn nothing_is_called_later_for_an_agent_in_root_and_worker_permissions() {
             "iii-cloud::secret::generate",
             "engine::queue::enqueue",
             "iii::durable::publish",
-            "iii::queue::redrive",
-            "iii::queue::redrive_message",
         ] {
             for mode in [PermissionMode::Manual, PermissionMode::Full] {
                 let told = permissions.check(id, &json!({}), mode);
                 assert!(matches!(told, Decision::Deny { .. }), "{id}: {told:?}");
             }
+        }
+        // Putting back what gave up asks: no agent put it there.
+        for id in ["iii::queue::redrive", "iii::queue::redrive_message"] {
+            let told = permissions.check(id, &json!({}), PermissionMode::Manual);
+            assert!(matches!(told, Decision::NeedsApproval), "{id}: {told:?}");
         }
     }
 }

@@ -18,11 +18,17 @@ const SECRETS_READS: &[&str] = &[
 /// What calls a function later, or somewhere else, in its own name. A guest's calls carry no mark that says an agent
 /// asked, and what these call carries none either: through them a guest would reach every function refused below. A
 /// schedule made from here would read as the person's.
-const LATER: [&str; 8] = [
+const LATER: [&str; 13] = [
     "engine::queue::enqueue",
     "iii::durable::publish",
     "iii::queue::redrive",
     "iii::queue::redrive_message",
+    // The queue worker's own names for the same.
+    "queue::publish",
+    "queue::redrive",
+    "queue::redrive-message",
+    "queue::redrive-messages",
+    "queue::replace",
     "cron::schedules::create",
     "cron::schedules::update",
     "cron::schedules::resume",

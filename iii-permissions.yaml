@@ -25,8 +25,6 @@ rules:
   # then, so it would reach what is the person's (iii-cloud::secret::generate, iii-cloud::deploy).
   - '!engine::queue::enqueue'
   - '!iii::durable::publish'
-  - '!iii::queue::redrive'
-  - '!iii::queue::redrive_message'
   - '!email::on-config-change'
   - '!email::config-status'
   # Provider credentials live in the `llm-router` configuration entry. Agents
