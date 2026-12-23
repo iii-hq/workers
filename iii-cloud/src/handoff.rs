@@ -566,6 +566,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(h) => crate::kept::is_over(ctx, h).await,
         None => false,
     };
+    Box::pin(crate::kept::merged_elsewhere(ctx, &sel.env.id, true)).await;
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
     if request.kind == HandoffKind::Ready

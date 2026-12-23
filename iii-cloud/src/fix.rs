@@ -140,6 +140,7 @@ pub(crate) async fn start(
         None => false,
     };
     let ready = ready.filter(|_| !over);
+    Box::pin(crate::kept::merged_elsewhere(ctx, &env, true)).await;
     let before = ctx.store.read(|s| {
         let h = s.handoffs.iter().find(|h| h.environment_id == env)?;
         Some((h.workspace_path.clone(), h.branch.clone()))

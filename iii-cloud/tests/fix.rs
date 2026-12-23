@@ -4414,6 +4414,58 @@ async fn it_is_closed_too_when_the_other_was_merged_on_github() {
     assert_eq!(w.nothing_left().await, closes(41, 42));
 }
 
+impl World {
+    /// The person merges it on GitHub.
+    fn merges_on_github(&self, number: u64, method: &str) {
+        let (number, head) = (number.to_string(), self.pull_head(number));
+        let merge = ["pr", "merge", &number, method, "--match-head-commit", &head];
+        let gh = self.h.dir.path().join("gh");
+        assert!(Command::new(gh).args(merge).status().unwrap().success());
+    }
+
+    /// The failed deployments this fix is said to have the fix of when it is deployed.
+    async fn says_it_fixes(&self, id: &str) -> Vec<String> {
+        let mut all = self.puts_up(id).await.unwrap().fixes;
+        all.sort();
+        all
+    }
+}
+
+/// D-172: #41 and #42 went live by the merge of #42 on GitHub, after its agent was done, which no turn
+/// tells the worker. The next fix has nothing of theirs to take along, and #41 is closed for the one it
+/// went live with.
+#[tokio::test]
+async fn what_went_live_by_a_merge_on_github_goes_with_no_later_fix() {
+    let (w, first, second) = two_ready().await;
+    w.merges_on_github(42, "--squash");
+    w.ask(errors(&w, "api")).await;
+    let third = w.may_go_on(6).await;
+    w.finishes("three", "Fix the third").await;
+    let fix = w.fix(&third).await;
+    assert_eq!((fix.state, fix.carries), (FixState::Ready, vec![]));
+    let all = w.fixes().await;
+    let gone = |f: &FixStatus| f.handoff_id == first || f.handoff_id == second;
+    assert!(!all.iter().any(gone), "{all:?}");
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(!opened.contains("Includes"), "{opened}");
+    assert_eq!(w.says_it_fixes(&third).await, Vec::<String>::new());
+    assert_eq!(w.nothing_left().await, closes(41, 42));
+}
+
+/// The same when the ready one is merged on GitHub while the next one works.
+#[tokio::test]
+async fn a_ready_fix_merged_on_github_is_not_taken_along() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.merges_on_github(41, "--squash");
+    w.finishes("two", "Fix the second").await;
+    assert_eq!(w.fix(&second).await.carries, Vec::<String>::new());
+    assert!(!w.asked_gh().contains("Includes"));
+    assert_eq!(w.says_it_fixes(&second).await, [OTHER_FAILED]);
+    assert_eq!(w.fix(&first).await.goes_with, None);
+    assert_eq!(w.nothing_left().await, Vec::<String>::new());
+}
+
 /// One with a commit nobody put up, one merged or closed already, and one the worker did not open are
 /// nobody's to close.
 #[tokio::test]

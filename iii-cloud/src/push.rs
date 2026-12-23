@@ -132,6 +132,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
         let branches = (h.branch.as_str(), env.branch.as_str());
         let over = h.fix.as_ref().and_then(|fix| fix.over.as_deref());
         let mut report = check.report.clone();
+        crate::kept::merged_elsewhere(ctx, &env.id, false).await;
         let with = crate::kept::carried_pulls(ctx, &env.id, ws, &done.commit).await;
         if !with.is_empty() {
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();

@@ -2127,30 +2127,34 @@ async fn refresh_merged_worktree(
     false
 }
 
-/// The pull requests of `branch` with exactly this head: none when `gh` does not say.
+/// The pull requests of `branch` with exactly this head. None: `gh` does not say.
 async fn pulls_at(
     gh_bin: &str,
     dir: &Path,
     branch: &str,
     head: &str,
     (state, fields): (&str, &str),
-) -> Vec<Value> {
+) -> Option<Vec<Value>> {
     let args = [
         "pr", "list", "--head", branch, "--state", state, "--json", fields, "--limit", "20",
     ];
     let out = tool::run(gh_bin, &args, Some(dir), None, "GH_FAILED").await;
-    let out = out.ok().filter(|o| o.ok());
-    let mut pulls = out
-        .and_then(|o| serde_json::from_str::<Vec<Value>>(&o.stdout).ok())
-        .unwrap_or_default();
+    let out = out.ok().filter(|o| o.ok())?;
+    let mut pulls: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
     pulls.retain(|p| p["headRefOid"] == head);
-    pulls
+    Some(pulls)
 }
 
 /// A pull request of `branch` was merged with exactly this head. False when `gh` does not say.
 pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
+    merged_at(gh_bin, dir, branch, head).await == Some(true)
+}
+
+/// The same. None: `gh` does not say.
+pub(crate) async fn merged_at(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> Option<bool> {
     let what = ("merged", "number,headRefOid");
-    !pulls_at(gh_bin, dir, branch, head, what).await.is_empty()
+    let pulls = pulls_at(gh_bin, dir, branch, head, what).await?;
+    Some(!pulls.is_empty())
 }
 
 /// The pull request of `branch` with exactly this head was merged or closed, and none is open with it.
@@ -2158,6 +2162,7 @@ pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &st
 pub(crate) async fn was_closed(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
     let what = ("all", "number,headRefOid,state");
     let pulls = pulls_at(gh_bin, dir, branch, head, what).await;
+    let pulls = pulls.unwrap_or_default();
     let over = |p: &Value| p["state"] == "MERGED" || p["state"] == "CLOSED";
     !pulls.is_empty() && pulls.iter().all(over)
 }
