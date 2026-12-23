@@ -307,9 +307,13 @@ tool. The worker gives it two things:
 
 - **The engine address.** `III_URL` holds the address of the engine this
   worker is connected to, so `iii call` reaches that engine by default. When
-  the worker's own engine URL has a user name, a password or a query string,
-  sessions get no address and no note. The worker then logs one warning at
-  startup that does not show the URL.
+  the worker's own engine URL has a user name, a password, a path, a query
+  string or a fragment, sessions get no address and no note: their `iii` tool
+  then uses an `III_URL` of your own if there is one (your shell profile,
+  your Claude Code settings), else the project's compose file or the local
+  default engine. The
+  worker logs one warning at startup that does not show the URL. A secret in
+  the host name cannot be recognised: set `iii_cli: false` there.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, and what not to run. It is sent only
   when `iii` is on the PATH the worker gives `claude`. Your own
@@ -1120,7 +1124,7 @@ harness:
   claude: ~/.local/bin/claude
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto); a --dangerously-skip-permissions here applies whatever the Chat's setting says
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
-  state_dir: ~/.local/state/provider-claude-code
+  state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
