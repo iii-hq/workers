@@ -142,25 +142,30 @@ describe('a widget', () => {
     await host.tick(500)
     return { host, inst, refused }
   }
-  it.each(['waiting', 'stopped', 'next', 'built', 'repositories', 'release', 'agents'])(
-    '%s asks nothing and opens no address: a touch opens a page',
-    async (id) => {
-      let touched = 0
-      for (const size of Object.keys(SIZES) as (keyof typeof SIZES)[]) {
-        const first = await open(world(), id, size)
-        const count = touches(first.host, first.inst).length
-        first.host.dispose()
-        for (let i = 0; i < count; i++) {
-          const { host, inst, refused } = await open(world(), id, size)
-          await touches(host, inst)[i]()
-          await host.settle()
-          touched++
-          expect(refused).toEqual([])
-          expect([host.opened, host.dialogs, host.shared, host.saved]).toEqual([[], [], [], []])
-          host.dispose()
-        }
+  it.each([
+    'waiting',
+    'stopped',
+    'next',
+    'built',
+    'repositories',
+    'release',
+    'agents',
+  ])('%s asks nothing and opens no address: a touch opens a page', async (id) => {
+    let touched = 0
+    for (const size of Object.keys(SIZES) as (keyof typeof SIZES)[]) {
+      const first = await open(world(), id, size)
+      const count = touches(first.host, first.inst).length
+      first.host.dispose()
+      for (let i = 0; i < count; i++) {
+        const { host, inst, refused } = await open(world(), id, size)
+        await touches(host, inst)[i]()
+        await host.settle()
+        touched++
+        expect(refused).toEqual([])
+        expect([host.opened, host.dialogs, host.shared, host.saved]).toEqual([[], [], [], []])
+        host.dispose()
       }
-      if (['stopped', 'next', 'built', 'repositories'].includes(id)) expect(touched).toBeGreaterThan(0)
-    },
-  )
+    }
+    if (['stopped', 'next', 'built', 'repositories'].includes(id)) expect(touched).toBeGreaterThan(0)
+  })
 })

@@ -132,15 +132,20 @@ describe('the widgets', () => {
     expect(deck(host).at(-1)).toEqual(['item', { repo: 'acme/shop', number: 482 }])
   })
 
-  it.each(['waiting', 'stopped', 'next', 'built', 'repositories', 'release', 'agents'])(
-    '%s says why there is nothing to show',
-    async (id) => {
-      await widget(
-        id,
-        id === 'waiting' || id === 'stopped' ? 'S' : id === 'repositories' ? 'L' : 'M',
-        world({ broken: { 'github::pending': new HostError('not_signed_in', 'x') } }),
-      )
-      expect(read(host, ALL).join(' ')).toMatch(/not signed in/i)
-    },
-  )
+  it.each([
+    'waiting',
+    'stopped',
+    'next',
+    'built',
+    'repositories',
+    'release',
+    'agents',
+  ])('%s says why there is nothing to show', async (id) => {
+    await widget(
+      id,
+      id === 'waiting' || id === 'stopped' ? 'S' : id === 'repositories' ? 'L' : 'M',
+      world({ broken: { 'github::pending': new HostError('not_signed_in', 'x') } }),
+    )
+    expect(read(host, ALL).join(' ')).toMatch(/not signed in/i)
+  })
 })
