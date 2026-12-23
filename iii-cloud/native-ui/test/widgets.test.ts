@@ -223,7 +223,8 @@ describe('every widget', () => {
       if (n.type === 'Button') return 32
       if (n.type === 'Badge') return 24
       if (n.type === 'Row' || n.type === 'Box') return Math.max(0, ...inside)
-      return sum + 2 * Number(p.padding ?? 0)
+      const [top, , foot] = Array.isArray(p.padding) ? p.padding : [p.padding ?? 0, 0, p.padding ?? 0]
+      return sum + Number(top) + Number(foot ?? top)
     }
     const LOW = { S: { size: 'S', w: 126, h: 86 }, M: { size: 'M', w: 290, h: 86 } } as const
     for (const [id, sizes] of ALL)

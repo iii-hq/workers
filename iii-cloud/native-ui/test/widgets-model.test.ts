@@ -13,9 +13,11 @@ import {
   isLow,
   lanesIn,
   marksOf,
+  queueBars,
   readSeen,
   SLOTS,
   seenNow,
+  vesselOf,
 } from '../src/model/widgets'
 import { MINUTE, NOW } from './world'
 
@@ -124,5 +126,32 @@ describe('how much fits', () => {
   it('of the lanes: all of them, or one line less for how many more there are', () => {
     expect([lanesIn(8, 256, 32), lanesIn(8, 246, 32), lanesIn(8, 220, 32), lanesIn(8, 10, 32)]).toEqual([8, 7, 6, 1])
     expect([106, 107.9, 108].map(isLow)).toEqual([true, true, false])
+  })
+  it('of a vessel: neither its number nor its words are crossed by its line, whatever the percent', () => {
+    for (const height of [86, 96, 102, 106, 118])
+      for (let percent = 0; percent <= 100; percent++)
+        for (const lines of [1, 2]) {
+          const level = 2 + Math.max(1, Math.round((percent / 100) * (height - 2)))
+          const at = vesselOf(height, level, lines)
+          const [number, words] = [at.size * 1.1, at.lines * 16]
+          const [over, inside] = [[0, number, number + words][at.over], [number + words, words, 0][at.over]]
+          const what = `${percent}% of ${height} in ${lines}`
+          expect(over, what).toBeLessThanOrEqual(height - level)
+          expect(inside, what).toBeLessThanOrEqual(level)
+          expect(at.size, what).toBeGreaterThanOrEqual(28)
+        }
+    expect([5, 50, 62, 80, 97].map((p) => vesselOf(86, 2 + Math.round(p * 0.84), 2))).toEqual([
+      { size: 40, lines: 2, over: 2 },
+      { size: 36, lines: 2, over: 1 },
+      { size: 28, lines: 2, over: 1 },
+      { size: 28, lines: 2, over: 0 },
+      { size: 40, lines: 2, over: 0 },
+    ])
+  })
+  it('of a queue’s bars: under its number, and none where they would be a line or leave the number no words', () => {
+    expect([86, 96, 118].map((h) => queueBars('128', { w: 126, h }))).toEqual([15, 25, 35])
+    expect(queueBars('12,480', { w: 126, h: 96 })).toBeNull()
+    expect(queueBars('12,480', { w: 220, h: 96 })).toBe(25)
+    expect(queueBars('128', { w: 126, h: 80 })).toBeNull()
   })
 })

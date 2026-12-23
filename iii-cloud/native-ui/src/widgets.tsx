@@ -54,9 +54,11 @@ import {
   isLow,
   lanesIn,
   marksOf,
+  queueBars,
   readSeen,
   type Seen,
   seenNow,
+  vesselOf,
 } from './model/widgets'
 import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
@@ -573,8 +575,22 @@ function MemoryView() {
     return m && of && share !== null ? { m, of, share, left: error ? null : fullIn(of, now()) } : null
   })
   const from = () => (machines().value ? usage() : machines())
-  const level = () => Math.max(1, Math.round((full()?.share ?? 0) * (h.box().h - 2)))
+  /** How high it is full, with the line that says so. */
+  const level = () => 2 + Math.max(1, Math.round((full()?.share ?? 0) * (h.box().h - 2)))
   const color = () => hue()(h.env()?.projectId ?? '') as InkColor
+  /** What is said of it in two lines at most, and in one where there is no room for more. */
+  const words = (f: { m: Parameters<typeof whoIn>[0]; of: { limit: number }; left: number | null }, lines: number) => {
+    const [who, whole] = [whoIn(f.m), `${whoIn(f.m)}, of ${bytes(f.of.limit)}`]
+    if (f.left === null) return lines > 1 || whole.length * 6.4 <= h.box().w - 16 ? whole : who
+    if (lines === 1) return f.left < MINUTE ? 'Full by now' : `Full in ${short(f.left)}`
+    // In little width, when it is full is worth more than of how much.
+    return `${h.box().w < 160 ? who : whole}. ${f.left < MINUTE ? 'Full by now' : `Full in about ${lasting(f.left)}`}`
+  }
+  const at = createMemo(() => {
+    const f = full()
+    const long = f ? words(f, 2).length * 6.4 > h.box().w - 16 : false
+    return vesselOf(h.box().h, level(), long ? 2 : 1)
+  })
   return (
     <Frame
       tag="memory"
@@ -586,33 +602,49 @@ function MemoryView() {
       params={{ id: h.env()?.id ?? '' }}
     >
       <Show when={full()}>
-        {(f) => (
-          // The vessel: as full as its machine, from the ground up.
-          <Box width={-1} weight={1}>
-            <Column width={-1} height={-1} justify="end">
-              <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
-              <Boxes
-                color={color()}
-                tint
-                width={h.box().w}
-                height={level()}
-                of={[{ x: 0, y: 0, w: h.box().w, h: level() }]}
-              />
-            </Column>
-            <Column width={-1} height={-1} padding={8} justify="end">
-              <Big testTag="share">{`${Math.round(f().share * 100)}%`}</Big>
-              <Line lines={2} tone="default" testTag="memory-text">
-                {[
-                  // In little width, when it is full is worth more than of how much.
-                  f().left !== null && h.box().w < 160 ? whoIn(f().m) : `${whoIn(f().m)}, of ${bytes(f().of.limit)}`,
-                  ...(f().left === null
-                    ? []
-                    : [(f().left as number) < MINUTE ? 'Full by now' : `Full in about ${lasting(f().left as number)}`]),
-                ].join('. ')}
-              </Line>
-            </Column>
-          </Box>
-        )}
+        {(f) => {
+          const Share = () => (
+            <Big size={at().size} testTag="share">
+              {`${Math.round(f().share * 100)}%`}
+            </Big>
+          )
+          const Words = () => (
+            <Line lines={at().lines} tone="default" testTag="memory-text">
+              {words(f(), at().lines)}
+            </Line>
+          )
+          return (
+            // The vessel: as full as its machine, from the ground up.
+            <Box width={-1} weight={1}>
+              <Column width={-1} height={-1} justify="end">
+                <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
+                <Boxes
+                  color={color()}
+                  tint
+                  width={h.box().w}
+                  height={level() - 2}
+                  of={[{ x: 0, y: 0, w: h.box().w, h: level() - 2 }]}
+                />
+              </Column>
+              <Column width={-1} height={-1} padding={[0, 8]} justify="end">
+                <Show when={at().over > 0}>
+                  <Share />
+                </Show>
+                <Show when={at().over > 1}>
+                  <Words />
+                </Show>
+                <Column height={level()} padding={[0, 0, at().over > 1 ? 0 : 3, 0]} justify="end" testTag="inside">
+                  <Show when={at().over < 1}>
+                    <Share />
+                  </Show>
+                  <Show when={at().over < 2}>
+                    <Words />
+                  </Show>
+                </Column>
+              </Column>
+            </Box>
+          )
+        }}
       </Show>
     </Frame>
   )
@@ -646,6 +678,11 @@ function QueueView() {
   })
   const grown = createMemo(() => grownOf(seen(), now()))
   const taken = () => queue()?.read?.taken ?? null
+  /** How tall its bars are; null: they aren't drawn. */
+  const bars = () => (grown() ? queueBars(grouped(n()), h.box()) : null)
+  const Words = () => (
+    <Line lines={2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
+  )
   return (
     <Frame
       tag="queue"
@@ -656,36 +693,41 @@ function QueueView() {
       open="data"
       params={{ id: h.env()?.id ?? '' }}
     >
-      <Row gap={10} align="end">
-        <Big size={grown() ? 32 : 40} testTag="waiting">
+      <Row gap={8} align="center">
+        <Big size={bars() ? 32 : 40} testTag="waiting">
           {grouped(n())}
         </Big>
-        <Show when={grown()}>
-          {(all) => (
-            <Column weight={1}>
-              <Chart
-                kind="bar"
-                width={-1}
-                height={34}
-                series={all() as number[]}
-                tones={all().map(() => 'secondary')}
-                zeros
-                a11yLabel="How many waited, over two hours"
-              />
-            </Column>
-          )}
+        <Show when={bars()}>
+          <Column weight={1}>
+            <Words />
+          </Column>
         </Show>
       </Row>
-      <Line lines={grown() ? 1 : 2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
+      <Show when={!bars()}>
+        <Words />
+      </Show>
       <Fill />
+      <Show when={bars()}>
+        {(tall) => (
+          <Column>
+            <Chart
+              kind="bar"
+              width={-1}
+              height={tall() as number}
+              series={grown() as number[]}
+              tones={(grown() ?? []).map(() => 'secondary')}
+              zeros
+              a11yLabel="How many waited, over two hours"
+            />
+            <Text role="small" tone="faint" align="end" maxLines={1} testTag="seen-here">
+              seen from this device
+            </Text>
+          </Column>
+        )}
+      </Show>
       <Line tone={n() && !taken() ? 'danger' : 'muted'} testTag="taken">
         {taken() ? `${grouped(taken() as number)} worked on` : n() ? 'Nobody takes them' : 'Nothing is behind'}
       </Line>
-      <Show when={grown()}>
-        <Line tone="faint" testTag="seen-here">
-          seen from this device
-        </Line>
-      </Show>
     </Frame>
   )
 }
