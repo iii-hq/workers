@@ -336,11 +336,16 @@ queue process and stop together.
 
 ### Agents' permissions
 
-[`iii-permissions.yaml`](iii-permissions.yaml): an agent reads the counts and
-the rules (`queue::overview`, `queue::topics`, `queue::stats`) without asking.
-What shows a message (`queue::dead`, `queue::waiting`) or changes a queue asks
-first. `queue::publish` and `queue::enqueue` are refused: they would call any
-listener, or any function by its name, past that function's own rule.
+[`iii-permissions.yaml`](iii-permissions.yaml): `queue::publish` and
+`queue::enqueue` are refused to an agent, because they would call any listener,
+or any function by its name, past that function's own rule. Everything else asks
+first, as the same calls under `engine::queue::` and `iii::queue::` do. The rules
+an engine goes by are its operator's own copy: add these two lines to one that
+was written before this version. Without them the two ask a person first.
+
+`fp::pipe` and `fp::batch` refuse these two as well, with what puts back,
+changes or throws away messages, and `queue::waiting`. The mesh shares neither
+`queue::enqueue` nor `queue::replace` with another machine.
 
 ## Configuration
 

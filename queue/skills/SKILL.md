@@ -82,6 +82,8 @@ because both serve the same queues.
   Only where `can.replace` is true.
 - `queue::discard`, `queue::discard-messages`: delete one, or up to 300, for
   good.
+- `queue::enqueue`, `queue::publish`: the engine's calls under this worker's own
+  name, for its screens. An agent is refused both.
 - `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
   numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.

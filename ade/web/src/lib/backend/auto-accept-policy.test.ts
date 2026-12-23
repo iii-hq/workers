@@ -75,6 +75,7 @@ describe('isAutoAcceptable (default policy)', () => {
     expect(isAutoAcceptable('mail::send')).toBe(false)
     expect(isAutoAcceptable('http::post')).toBe(false)
     expect(isAutoAcceptable('iii::durable::publish')).toBe(false)
+    expect(isAutoAcceptable('queue::publish')).toBe(false)
     expect(isAutoAcceptable('alerts::notify')).toBe(false)
     expect(isAutoAcceptable('integrations::webhook')).toBe(false)
   })
@@ -88,6 +89,9 @@ describe('isAutoAcceptable (default policy)', () => {
   })
 
   it('rejects recursive-dispatch function ids', () => {
+    // The queue worker calls any function they name.
+    expect(isAutoAcceptable('queue::enqueue')).toBe(false)
+    expect(isAutoAcceptable('queue::replace')).toBe(false)
     expect(isAutoAcceptable('agent::call')).toBe(false)
     expect(isAutoAcceptable('orchestrator::dispatch')).toBe(false)
     expect(isAutoAcceptable('harness::observe')).toBe(false)

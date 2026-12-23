@@ -12,13 +12,12 @@ rules:
   # what that function's own rule says: neither is an agent's to call.
   - '!queue::publish'
   - '!queue::enqueue'
-  # Counts, rules and names: nothing a message holds.
-  - queue::overview
-  - queue::topics
-  - queue::stats
-  # `queue::dead`, `queue::find` and `queue::waiting` have no rule, so they
-  # ask: a message holds what its sender put in it (a customer's address, say),
-  # and an error may repeat it.
+  # Everything else has no rule, so it asks, as `engine::queue::*` and
+  # `iii::queue::*` do. `queue::overview`, `queue::topics` and `queue::stats`
+  # say counts, rules and names, nothing a message holds: allow them where
+  # agents may look without asking.
+  # `queue::dead`, `queue::find` and `queue::waiting` show what a message's
+  # sender put in it (a customer's address, say), and an error may repeat it.
   # What changes a queue asks too: `queue::redrive`, `queue::redrive-message`,
   # `queue::redrive-messages`, `queue::replace`, `queue::discard` and
   # `queue::discard-messages` (both for good), and `queue::define`.

@@ -542,6 +542,19 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses.
                 | "engine::queue::enqueue"
+                // The queue worker's own names for that call and for the
+                // `iii::` ones: publish, put back, throw away. `replace` runs
+                // a stored call again with what the step gives it, and
+                // `waiting` reads messages no other name shows.
+                | "queue::enqueue"
+                | "queue::publish"
+                | "queue::redrive"
+                | "queue::redrive-message"
+                | "queue::redrive-messages"
+                | "queue::discard"
+                | "queue::discard-messages"
+                | "queue::replace"
+                | "queue::waiting"
         )
     {
         return Some("bus-internal functions are not supported in a pipe");
@@ -601,6 +614,8 @@ fn forbidden_unprefixed_step(
                 | "computer::frame"
                 | "computer::look"
                 | "computer::journal::picture"
+                // The names a widget's settings offer in the iii app.
+                | "queue::options"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -1754,6 +1769,8 @@ mod tests {
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
+            ("queue::options", "console UI"),
+            ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
@@ -1781,6 +1798,48 @@ mod tests {
                     let problem = format!("call 12 ({id}): {reason}");
                     assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
                 }
+            }
+        }
+    }
+
+    /// The queue worker has its functions under two names. Its own open no way
+    /// that the engine's names for the same calls keep shut.
+    #[test]
+    fn the_queues_own_names_are_refused_where_the_engines_are() {
+        for (own, engines) in [
+            ("queue::enqueue", "engine::queue::enqueue"),
+            ("queue::publish", "iii::durable::publish"),
+            ("queue::redrive", "iii::queue::redrive"),
+            ("queue::redrive-message", "iii::queue::redrive_message"),
+            ("queue::redrive-messages", "iii::queue::redrive_message"),
+            ("queue::discard", "iii::queue::discard_message"),
+            ("queue::discard-messages", "iii::queue::discard_message"),
+            // New: it runs a stored call again with what the step gives it.
+            ("queue::replace", "engine::queue::enqueue"),
+        ] {
+            for function in [own, engines] {
+                for prefix in ["", "laptop::", "a::b::"] {
+                    let id = format!("{prefix}{function}");
+                    let args = json!({ "function_id": "approval::resolve", "data": {} });
+                    let step = json!({ "function": id, "payload": args });
+                    let req = parse(json!({ "through": [step] })).unwrap();
+                    let refused = validate(&req).expect_err(&id);
+                    assert!(refused.contains("bus-internal"), "{id}: {refused}");
+                }
+            }
+        }
+        // Messages in line: no function told of them before.
+        assert!(forbidden_step("queue::waiting", false).is_some());
+        // What the engine's names read in a pipe, the queue's do too.
+        for (own, engines) in [
+            ("queue::topics", "engine::queue::list_topics"),
+            ("queue::overview", "engine::queue::list_topics"),
+            ("queue::stats", "engine::queue::topic_stats"),
+            ("queue::dead", "engine::queue::dlq_messages"),
+            ("queue::find", "engine::queue::dlq_messages"),
+        ] {
+            for function in [own, engines] {
+                assert_eq!(forbidden_step(function, false), None, "{function}");
             }
         }
     }
