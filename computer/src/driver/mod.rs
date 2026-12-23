@@ -96,6 +96,9 @@ pub struct DisplayInfo {
 pub struct Shot {
     pub bytes: Vec<u8>,
     pub mime: String,
+    /// The picture's own size, as its header says it: what coordinates on it
+    /// are in. `None` when the header can't be read.
+    pub size: Option<Screen>,
 }
 
 impl Shot {
@@ -103,7 +106,8 @@ impl Shot {
     /// back to `application/octet-stream` for anything unrecognized.
     pub fn new(bytes: Vec<u8>) -> Self {
         let mime = detect_mime(&bytes).to_string();
-        Self { bytes, mime }
+        let size = image_size(&bytes);
+        Self { bytes, mime, size }
     }
 
     /// Base64 of the encoded image bytes.
@@ -114,6 +118,16 @@ impl Shot {
     pub fn byte_len(&self) -> usize {
         self.bytes.len()
     }
+}
+
+/// The size of an encoded picture, without decoding it.
+pub(crate) fn image_size(bytes: &[u8]) -> Option<Screen> {
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    Some(Screen { width, height })
 }
 
 pub fn detect_mime(bytes: &[u8]) -> &'static str {
@@ -131,7 +145,8 @@ pub fn detect_mime(bytes: &[u8]) -> &'static str {
 /// through the function envelope.
 #[async_trait]
 pub trait Driver: Send + Sync {
-    /// Current desktop dimensions.
+    /// The desktop's dimensions as the driver last knew them: what a picture
+    /// shows says it better ([`Shot::size`]).
     async fn screen_size(&self) -> Result<Screen, String>;
     /// Capture the desktop; bytes carry their own encoding (see [`Shot`]).
     async fn screenshot(&self) -> Result<Shot, String>;
@@ -153,6 +168,16 @@ pub trait Driver: Send + Sync {
     /// keyboard), or `None` when it does. Only [`SemanticOnly`] says why.
     fn coordinates(&self) -> Option<&str> {
         None
+    }
+
+    /// Whether [`resize`](Self::resize) works on this desktop.
+    fn resizable(&self) -> bool {
+        false
+    }
+
+    /// Give the desktop another size.
+    async fn resize(&self, _: Screen) -> Result<(), String> {
+        Err("this desktop keeps its size".to_string())
     }
 }
 

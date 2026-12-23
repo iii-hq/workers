@@ -14,12 +14,18 @@ use llm_router::types::router::{
 
 use llm_router::check::{CheckReply, CheckRequest};
 
+use crate::live::TranscribeLiveRequest;
 use crate::speech::{SpeakRequest, SpeakResponse, TranscribeRequest, TranscribeResponse};
 use crate::voices::{VoicesRequest, VoicesResponse};
 
 pub const TRANSCRIBE_ID: &str = "provider::elevenlabs::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text on ElevenLabs Scribe behind router::transcribe: base64 audio in, text with \
      timed segments and the detected language out.";
+
+pub const TRANSCRIBE_LIVE_ID: &str = "provider::elevenlabs::transcribe_live";
+pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, on ElevenLabs realtime Scribe behind \
+     router::transcribe_live: a stream of mono pcm16 in, the text so far out as messages, the \
+     final text as the reply. ElevenLabs bills all the sound sent, silence too.";
 
 pub const SPEAK_ID: &str = "provider::elevenlabs::speak";
 pub const SPEAK_DESC: &str = "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name \
@@ -74,6 +80,7 @@ where
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<TranscribeRequest, TranscribeResponse>(TRANSCRIBE_ID, TRANSCRIBE_DESC),
+        spec::<TranscribeLiveRequest, TranscribeResponse>(TRANSCRIBE_LIVE_ID, TRANSCRIBE_LIVE_DESC),
         spec::<SpeakRequest, SpeakResponse>(SPEAK_ID, SPEAK_DESC),
         spec::<VoicesRequest, VoicesResponse>(VOICES_ID, VOICES_DESC),
         spec::<CheckRequest, CheckReply>(CHECK_ID, CHECK_DESC),

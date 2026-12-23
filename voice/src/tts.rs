@@ -151,11 +151,7 @@ pub fn piper_paths(
         })?;
     if !model.is_installed(&cfg.models_path()) {
         let language = model.languages.first().copied().unwrap_or("en");
-        return Err(crate::language_choice::missing(
-            "Piper voice reads",
-            language,
-            model,
-        ));
+        return Err(crate::language_choice::missing(language, model));
     }
     Ok((
         command,

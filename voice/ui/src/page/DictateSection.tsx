@@ -8,8 +8,9 @@
 
 import { type Host, IconButton, ShadcnButton, StatusDot } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Copy, Mic, Send, Square, Trash2 } from '@iii-workers/icons'
+import { Copy, Mic, Send, Square, Trash2, Undo2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
+import type { Said } from '../lib/as-said'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { type DictationKeyId, dictationKeyLabel, parseDictationKey } from '../lib/dictation-key'
@@ -51,6 +52,7 @@ export function DictateSection({
   const { state, start, stop, cancel } = useDictation(controller)
   const [draft, setDraft] = useState<string[]>([])
   const [cleared, setCleared] = useState(false)
+  const [said, setSaid] = useState<Said | null>(null)
   const appliedSignalRef = useRef(0)
   const [dictationKey, setDictationKey] = useDictationKey()
   const mac = isApplePlatform()
@@ -73,12 +75,14 @@ export function DictateSection({
   })()
   const text = [...entries.map((entry) => entry.text), listening ? state.partial : ''].filter(Boolean).join(' ')
   const hasText = text.trim().length > 0
+  const asSaid = said !== null && text === said.raw
   const { state: copyState, copy } = useCopyFlash(text.trim(), COPIED_MS)
 
   const onStop = async () => {
     const result = (await stop()).trim()
     setCleared(false)
     setDraft(result ? [result] : [])
+    setSaid(controller.lastSaid())
   }
 
   const onStart = () => {
@@ -172,6 +176,12 @@ export function DictateSection({
         actions={
           <>
             {copyState === 'copied' ? <StatusBadge tone="ok">Copied</StatusBadge> : null}
+            {said && (asSaid || text === said.text) ? (
+              <ShadcnButton variant="ghost" size="sm" onClick={() => setDraft([asSaid ? said.text : said.raw])}>
+                <Undo2 />
+                {asSaid ? 'Tidied up' : 'As I said it'}
+              </ShadcnButton>
+            ) : null}
             <IconButton label="Copy transcript" variant="ghost" onClick={copy} disabled={!hasText}>
               <Copy />
             </IconButton>

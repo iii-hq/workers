@@ -107,7 +107,7 @@ impl Refiner {
                 REFINE_TIMEOUT_MS,
             )
             .await
-            .map(|transcript| transcript.text),
+            .map(crate::whisper_cpp::words_said),
             Refiner::Remote { iii, cfg, language } => match cfg.stt.backend {
                 SttBackend::Router => crate::router::transcribe_within(
                     iii,
@@ -856,10 +856,9 @@ impl Sessions {
         .flatten()
         .collect::<Vec<_>>()
         .join("+");
-        // A caller that names no language gets the live model alone, as ever.
-        let missed = (refiner.is_some()
-            && (language.is_some() || matches!(output_function_id, Output::Reader(_))))
-        .then(|| Box::new(Missed::new(&cfg)));
+        // Whoever can write what the live model missed gets it, whether the
+        // caller named a language or not.
+        let missed = refiner.is_some().then(|| Box::new(Missed::new(&cfg)));
         let id = format!("d_{}", uuid::Uuid::new_v4().simple());
         tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live || by_service.is_some(), "dictation session started");
         let session = Session {

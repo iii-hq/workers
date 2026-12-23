@@ -9,9 +9,9 @@
  */
 
 import type { ExtensionIii, Host, JsonValue } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { patchConfig, setPath } from './config'
+import { problemOf } from './format'
 
 export type Side = 'listening' | 'reading'
 
@@ -34,6 +34,8 @@ export interface Choice {
   by?: { worker: string; author: string; verified: boolean }
   address?: string
   key_ref?: string
+  /** A key is kept for this address, one the worker does not show when there is no `key_ref`. */
+  key_kept?: true
   types_model?: true
   disk_bytes?: number
   memory_bytes?: number
@@ -61,6 +63,8 @@ export interface SideChoices {
   options: Choice[]
   getting?: { option: string; received_bytes: number; total_bytes: number }
   live_words?: { on: boolean; from?: string; sources: LiveSource[] }
+  /** What becomes of the text after it was heard; absent on a worker that does not say. */
+  cleanup?: { on: boolean; model?: string; says: string }
 }
 
 export interface Choices {
@@ -147,7 +151,7 @@ export const voicesSample = (
 ) => iii.call<Sound>('voice::voices::sample', request, { timeoutMs: 60_000 })
 
 /** A refusal in its own words: the code before them is for programs. */
-export const problemMessage = (err: unknown) => errorMessage(err).replace(/^[a-z_]+(?: \([a-z_]+\))?: /, '')
+export const problemMessage = (err: unknown) => problemOf(err).message
 
 /** The options a side shows, live: another tab, an app or a provider that came or went changes them. */
 export function useChoices(host: Host) {
@@ -210,6 +214,7 @@ export interface Draft {
   /** The source of the live words; empty when they are off. */
   live: string
   address?: string
+  /** Only when the person changed it, '' for none: a kept key may be one this page cannot see. */
   keyRef?: string
 }
 
@@ -223,9 +228,23 @@ export function draftOf(side: SideChoices, option: Choice): Draft {
       ? (side.live_words?.on && side.live_words.from) || ''
       : option.kind === 'engine' ? (liveSourcesOf(side, option).find((source) => !source.charges)?.id ?? '') : '',
     address: option.address,
-    keyRef: option.key_ref,
   }
 }
+
+/** The key that goes with the address typed: the kept one is for the address it was kept with. */
+export function keyOf(option: Choice, draft: Draft): { ref?: string; kept: boolean; left: boolean } {
+  if (draft.keyRef !== undefined) return { ref: draft.keyRef || undefined, kept: false, left: false }
+  const kept = Boolean(option.key_kept || option.key_ref)
+  const at = (address = '') => address.trim().replace(/\/+$/, '')
+  const moved = at(draft.address) !== at(option.address)
+  return moved ? { kept: false, left: kept } : { ref: option.key_ref, kept: kept && !option.key_ref, left: false }
+}
+
+/** What a request about a typed address carries. */
+export const typed = (draft: Draft) => ({
+  address: draft.address?.trim() ?? '',
+  ...(draft.keyRef === undefined ? {} : { key_ref: draft.keyRef }),
+})
 
 /** A size as the worker writes it in its own sentences. */
 export const megabytes = (bytes: number) =>
@@ -256,7 +275,6 @@ export function downloadSize(option: Choice, live: LiveSource | undefined): numb
 }
 
 export function setRequest(side: Side, option: Choice, draft: Draft, live: LiveSource | undefined, size: number): SetChoice {
-  const typed = option.types_model === true
   return {
     for: side,
     option: option.id,
@@ -264,7 +282,7 @@ export function setRequest(side: Side, option: Choice, draft: Draft, live: LiveS
     ...(side === 'reading' && draft.voice !== undefined ? { voice: draft.voice } : {}),
     ...(side === 'listening' ? { live_words: Boolean(live) } : {}),
     ...(live ? { live_words_from: live.id } : {}),
-    ...(typed ? { address: draft.address ?? '', key_ref: draft.keyRef ?? '' } : {}),
+    ...(option.types_model ? typed(draft) : {}),
     ...(size > 0 ? { download: true as const } : {}),
   }
 }
@@ -272,6 +290,7 @@ export function setRequest(side: Side, option: Choice, draft: Draft, live: LiveS
 /** Whether the fields say something else than what works now. */
 export function isChanged(side: SideChoices, option: Choice, draft: Draft): boolean {
   if (side.chosen !== option.id) return true
+  if (draft.keyRef !== undefined && (draft.keyRef !== (option.key_ref ?? '') || option.key_kept)) return true
   const now = draftOf(side, option)
   return (Object.keys(now) as (keyof Draft)[]).some((key) => (now[key] ?? '') !== (draft[key] ?? ''))
 }

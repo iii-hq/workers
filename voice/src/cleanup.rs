@@ -9,17 +9,16 @@
 //!
 //! The pass is best-effort. It runs once, on the whole transcript, when a
 //! dictation stops; a slow or failing model hands the raw text back, never
-//! an empty composer. A reply that does not look like a rewrite of the input
-//! (an answer, a summary, a refusal) is dropped the same way.
+//! an empty composer. So does a reply with a difference that
+//! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
-use std::collections::HashSet;
-
 use crate::config::WorkerConfig;
+use crate::rewrite::accept;
 
 /// What the model is asked to do. The rules are the ones a human editor
 /// applies to a dictation: keep the speaker's words and meaning, fix what
@@ -56,24 +55,6 @@ One thing is not a list. Things named in passing in a sentence that says somethi
 
 In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
 
-/// Longest reasonable rewrite, as a share of the input length. Beyond it the
-/// model did something other than clean up.
-const MAX_LENGTH_RATIO: f64 = 2.5;
-/// A rewrite shorter than this share left most of the words out. A long false
-/// start that was taken back does so rightly ([`took_back`]).
-const MIN_LENGTH_RATIO: f64 = 0.3;
-/// The share of a rewrite's words that were said: an editor keeps most of
-/// them, an answer has its own.
-const MIN_SAID: f64 = 0.4;
-/// The same for a rewrite that left most out.
-const MIN_SAID_OF_A_FEW: f64 = 0.6;
-/// Words at the end of a dictation, two of which the last version has.
-const LAST_WORDS: usize = 5;
-/// Below this many characters a rewrite may legitimately double or halve
-/// ("ok so yes" → "Yes."), so its length says nothing.
-const RATIO_GUARD_MIN_CHARS: usize = 40;
-/// With fewer words than this one misheard word is most of them.
-const FEW_WORDS: usize = 4;
 const PROVIDER_LIST_TIMEOUT_MS: u64 = 5_000;
 /// Names and terms one dictation may bring.
 pub const MAX_HINTS: usize = 40;
@@ -223,87 +204,6 @@ pub fn extract_text(reply: &str) -> String {
     text.to_string()
 }
 
-/// `cleaned` when it is a plausible rewrite of `raw`: non-empty, of a
-/// comparable length and, past a few words, mostly in the words that were said.
-/// `hints` may stand for words that were misheard.
-pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        return None;
-    }
-    let (raw_len, len) = (raw.chars().count(), cleaned.chars().count());
-    let ratio = len as f64 / raw_len.max(1) as f64;
-    if ratio > MAX_LENGTH_RATIO && len >= RATIO_GUARD_MIN_CHARS {
-        return None;
-    }
-    let said = words(raw);
-    if said.len() >= FEW_WORDS {
-        let mut known: HashSet<&str> = said.iter().map(String::as_str).collect();
-        let hinted: Vec<String> = hints.iter().flat_map(|hint| words(hint)).collect();
-        known.extend(hinted.iter().map(String::as_str));
-        let kept = words(cleaned);
-        let share = share_of(&kept, &known);
-        let left_most_out = ratio < MIN_LENGTH_RATIO && raw_len >= RATIO_GUARD_MIN_CHARS;
-        let enough = if left_most_out {
-            share >= MIN_SAID_OF_A_FEW && took_back(&said, &kept)
-        } else {
-            share >= MIN_SAID
-        };
-        if !enough {
-            return None;
-        }
-    }
-    Some(cleaned.to_string())
-}
-
-/// A speaker who takes back all but a few words says the last version last:
-/// a rewrite that stops before the end was cut short.
-fn took_back(said: &[String], kept: &[String]) -> bool {
-    let last = &said[said.len().saturating_sub(LAST_WORDS)..];
-    last.iter().filter(|word| kept.contains(word)).count() >= 2
-}
-
-fn share_of(kept: &[String], known: &HashSet<&str>) -> f64 {
-    let found = kept.iter().filter(|word| known.contains(word.as_str()));
-    found.count() as f64 / kept.len().max(1) as f64
-}
-
-/// The words of a text, in lower case and without accents, so that a fixed
-/// spelling is the same word. A script without spaces gives its characters.
-fn words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        // Han, kana and Thai.
-        let alone = matches!(c as u32, 0x0E00..=0x0E7F | 0x3040..=0x30FF | 0x3400..=0x9FFF);
-        if c.is_alphanumeric() && !alone {
-            word.push(without_accent(c));
-            continue;
-        }
-        if !word.is_empty() {
-            words.push(std::mem::take(&mut word));
-        }
-        if alone {
-            words.push(c.to_string());
-        }
-    }
-    words.extend(Some(word).filter(|word| !word.is_empty()));
-    words
-}
-
-fn without_accent(c: char) -> char {
-    match c {
-        'à'..='å' => 'a',
-        'ç' => 'c',
-        'è'..='ë' => 'e',
-        'ì'..='ï' => 'i',
-        'ñ' => 'n',
-        'ò'..='ö' => 'o',
-        'ù'..='ü' => 'u',
-        _ => c,
-    }
-}
-
 /// The configured model, else the default model of the first provider that
 /// is configured and available, as `provider::model`.
 async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, String> {
@@ -354,12 +254,16 @@ fn failed(err: &Error) -> String {
     }
 }
 
-/// The error a provider answered with, if any, without its message: it may
-/// repeat the transcript too.
+/// Why a reply is not a whole one, if it is not. The provider's message is
+/// left out: it may repeat the transcript too.
 fn provider_error(message: &Value) -> Option<String> {
     let kind = || message["error_kind"].as_str().unwrap_or("unknown");
-    (message["stop_reason"] == "error")
-        .then(|| format!("router::complete: provider error {}", kind()))
+    match message["stop_reason"].as_str()? {
+        "error" => Some(format!("router::complete: provider error {}", kind())),
+        "length" => Some("the model's reply was cut by its limit".into()),
+        "aborted" => Some("the model's reply was stopped".into()),
+        _ => None,
+    }
 }
 
 fn describe(err: &Error) -> String {
@@ -402,6 +306,8 @@ mod tests {
             Some("router::complete: provider error unknown".into())
         );
         assert_eq!(answered(json!({ "stop_reason": "end" })), None);
+        let cut = answered(json!({ "stop_reason": "length", "content": WORDS }));
+        assert!(cut.is_some_and(|why| why.contains("cut") && !why.contains(WORDS)));
     }
 
     #[test]
@@ -442,54 +348,6 @@ mod tests {
             "\"Yes\" and \"no\" were the options."
         );
         assert_eq!(extract_text("  Plain.  "), "Plain.");
-    }
-
-    #[test]
-    fn a_reply_that_is_not_a_rewrite_is_refused() {
-        let raw = "um so I think we should uh ship the expense tracker tomorrow and tell the team";
-        let accept = |raw: &str, cleaned: &str| super::accept(raw, cleaned, &[]);
-        assert!(accept(raw, "").is_none());
-        assert!(accept(raw, "Sure!").is_none(), "an answer, not a rewrite");
-        let padded = format!("{raw} {raw} {raw}");
-        assert!(accept(raw, &padded).is_none());
-        let answer = "Great idea! Shipping early helps everyone; let me know when it is live.";
-        assert!(
-            accept(raw, answer).is_none(),
-            "of a likely length, and not what was said"
-        );
-        assert_eq!(
-            accept(
-                raw,
-                "I think we should ship the expense tracker tomorrow and tell the team."
-            )
-            .as_deref(),
-            Some("I think we should ship the expense tracker tomorrow and tell the team.")
-        );
-        // Short inputs may change length freely.
-        assert_eq!(accept("ok so yes", "Yes.").as_deref(), Some("Yes."));
-    }
-
-    #[test]
-    fn a_long_false_start_leaves_the_few_words_that_replaced_it() {
-        let raw = "write a mail to the norte team saying that yesterday's delivery was late \
-                   because of the rain and that we will make up for it with a discount no \
-                   forget all of that just book a call tomorrow";
-        let accept = |cleaned: &str| super::accept(raw, cleaned, &[]).is_some();
-        assert!(accept("Just book a call tomorrow."));
-        // Cut short: the speaker went on after these words.
-        assert!(!accept("Write a mail to the Norte team."));
-        assert!(!accept("Done! The call is booked."));
-    }
-
-    #[test]
-    fn a_word_is_the_same_with_its_accent_and_a_hint_counts_as_said() {
-        assert_eq!(words("Não, às 10h!"), ["nao", "as", "10h"]);
-        assert_eq!(words("東京へ go"), ["東", "京", "へ", "go"]);
-        let raw = "ask me raw and jaw how about the north delivery ease";
-        let hints = ["Mira".to_string(), "João".into(), "Norte Deliveries".into()];
-        let cleaned = "Ask Mira, João, Norte Deliveries.";
-        assert!(accept(raw, cleaned, &hints).is_some());
-        assert!(accept(raw, cleaned, &[]).is_none());
     }
 
     #[test]

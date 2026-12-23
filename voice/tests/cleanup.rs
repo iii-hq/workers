@@ -67,6 +67,7 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
     let (bus, url) = Bus::start(json!({})).await;
     let iii = register_worker(&url, InitOptions::default());
     let cfg = cfg("demo::scripted");
+    let mut wrong = Vec::new();
     for dictation in table() {
         let replies = |texts: &[String], good: bool| {
             texts
@@ -85,12 +86,9 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
                 json!({ "message": { "stop_reason": "end", "content": [{ "type": "text", "text": reply }] } }),
             );
             let text = polish(&iii, &cfg, &dictation.said, &[]).await;
-            assert_eq!(
-                text.ok().map(|polished| polished.text),
-                good.then(|| reply.clone()),
-                "{}: {reply}",
-                dictation.said
-            );
+            if text.ok().map(|polished| polished.text) != good.then(|| reply.clone()) {
+                wrong.push(format!("{} (good: {good}): {reply}", dictation.said));
+            }
         }
         // The words go as the message, never into the instructions.
         let asked = bus.asked("router::complete").pop().unwrap();
@@ -102,6 +100,7 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
             dictation.said
         );
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list

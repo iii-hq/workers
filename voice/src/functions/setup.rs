@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, catalog};
 use crate::problem::WayOut;
-use crate::{audio, language_choice, models, whisper_cpp};
+use crate::{audio, language_choice, memory, models, whisper_cpp};
 
 pub const ID: &str = "voice::setup::detect_language";
 pub const DESC: &str = "Detect spoken language from a short 16 kHz mono PCM16 sample, with embedded \
@@ -43,11 +43,11 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
     let dir = cfg.models_path();
     if !model.is_installed(&dir) {
         if !req.download {
-            let mut missing = language_choice::missing("model tells", "auto", model);
+            let mut missing = language_choice::missing("auto", model);
             missing.message = format!(
-                "Finding out your language takes {} ({} MB).",
+                "Finding out your language takes {}, a download of {}.",
                 model.name,
-                language_choice::megabytes(model.size_bytes())
+                memory::said(model.size_bytes())
             );
             missing.ways_out = vec![WayOut::Download];
             return Err(missing.into());

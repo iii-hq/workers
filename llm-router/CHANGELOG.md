@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`router::transcribe_live` writes speech while it is said.** It resolves the
+  provider as `router::transcribe` does and passes the caller's two streams on
+  to `provider::<id>::transcribe_live`: the sound to read, and the text so far
+  to write as `{text}` messages. The reply, once the sound ends, is
+  `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
+  the function answers `router/no_speech_provider`.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus

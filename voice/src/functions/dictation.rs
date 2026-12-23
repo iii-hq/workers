@@ -8,6 +8,7 @@ use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::engine::Segment;
 use crate::problem::Problem;
+use crate::rewrite::FEW_WORDS;
 use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
@@ -174,7 +175,9 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let mut cleanup_model = None;
     let mut cleanup_error = None;
     let cleanup = req.cleanup.unwrap_or(cfg.stt.cleanup.enabled);
-    if !req.discard && cleanup && !text.trim().is_empty() {
+    // A few words are written as they were heard: a model has too little to go
+    // by, and one word more or less is another sentence.
+    if !req.discard && cleanup && crate::rewrite::words(&text).len() >= FEW_WORDS {
         let hints = crate::cleanup::hints(&req.hints);
         let started = std::time::Instant::now();
         match crate::cleanup::polish(&state.iii, &cfg, &text, &hints).await {

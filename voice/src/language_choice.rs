@@ -8,6 +8,7 @@
 //! offers `voice::models::download`.
 
 use crate::config::{SttBackend, WorkerConfig};
+use crate::memory;
 use crate::models::{self, ModelKind, ModelSpec};
 use crate::problem::{ModelOffer, Problem, WayOut};
 
@@ -35,29 +36,49 @@ impl From<&ModelSpec> for ModelOffer {
     }
 }
 
-pub(crate) fn megabytes(bytes: u64) -> u64 {
-    bytes.div_ceil(1_000_000)
+/// `Portuguese` of `pt-BR`; a tag nobody here has a name for, as it is.
+fn named(tag: &str) -> String {
+    let id = whisper_rs::get_lang_id(&primary(tag));
+    let Some(name) = id.and_then(whisper_rs::get_lang_str_full) else {
+        return tag.to_string();
+    };
+    let words = name.split(' ').map(|word| {
+        let (first, rest) = word.split_at(1);
+        first.to_uppercase() + rest
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn missing(what: &str, language: &str, spec: &ModelSpec) -> Problem {
+/// Where a person with no button for it goes.
+const WHERE: &str = "Say yes to it, or choose another, in Voice's setup.";
+
+/// The refusal of `spec`, which is not here, in a sentence for a person: the
+/// one who reads it may never have heard of a model. `size_bytes` is in it
+/// once, as `memory::said` writes it.
+pub(crate) fn missing(language: &str, spec: &ModelSpec) -> Problem {
     let model = ModelOffer::from(spec);
-    let message = format!(
-        "no installed {what} `{language}`; download {} ({} MB) with voice::models::download \
-         {{ \"id\": \"{}\" }}",
-        model.name,
-        megabytes(model.size_bytes),
-        model.id
-    );
     Problem {
         language: language.to_string(),
+        message: format!(
+            "{} is not on this engine yet. It takes a download of {}. {WHERE}",
+            model.name,
+            memory::said(model.size_bytes)
+        ),
         size_bytes: Some(model.size_bytes),
         model: Some(model),
-        ..Problem::new(
-            "model_missing",
-            message,
-            &[WayOut::Download, WayOut::Choose],
-        )
+        ..Problem::new("model_missing", "", &[WayOut::Download, WayOut::Choose])
     }
+}
+
+/// The same when nothing here does what is asked, and `spec` would.
+fn nothing_does(what: &str, language: &str, spec: &ModelSpec) -> Problem {
+    let mut problem = missing(language, spec);
+    problem.message = format!(
+        "Nothing on this engine {what} yet. {} would, with a download of {}. {WHERE}",
+        spec.name,
+        memory::said(spec.size_bytes())
+    );
+    problem
 }
 
 fn unsupported(message: String, language: &str) -> Problem {
@@ -163,8 +184,14 @@ pub(crate) fn plan_among(
         Err(mut problem) => {
             let nobody_chose = !listening_is_set(cfg)
                 && (language.is_none() || plan_among(cfg, None, installed).is_err());
-            if nobody_chose {
+            if let Some(spec) = problem.model.as_ref().filter(|_| nobody_chose) {
                 problem.ways_out = vec![WayOut::Choose];
+                problem.message = format!(
+                    "Nobody writes what you say on this engine yet. Choose who does in Voice's setup: \
+                     {}, a download of {}, or another.",
+                    spec.name,
+                    memory::said(spec.size_bytes)
+                );
             }
             Err(problem)
         }
@@ -205,16 +232,18 @@ pub(crate) fn writer_among(
     tag: &str,
     installed: impl Fn(&ModelSpec) -> bool,
 ) -> Result<WorkerConfig, Problem> {
-    const WHAT: &str = "speech model writes";
     match cfg.stt.backend {
         // The service knows its own languages; nobody writes for `off`.
         SttBackend::Router | SttBackend::Openai | SttBackend::Off => Ok(cfg.clone()),
         SttBackend::WhisperCpp => {
             if !whisper_writes(tag) {
-                return Err(unsupported(format!("Whisper does not write `{tag}`"), tag));
+                return Err(unsupported(
+                    format!("Whisper does not write {}.", named(tag)),
+                    tag,
+                ));
             }
             match models::find(&cfg.stt.whisper_cpp.model) {
-                Some(spec) if !installed(spec) => Err(missing(WHAT, tag, spec)),
+                Some(spec) if !installed(spec) => Err(missing(tag, spec)),
                 // A custom file is checked when it loads.
                 _ => Ok(cfg.clone()),
             }
@@ -253,8 +282,14 @@ pub(crate) fn writer_among(
                 .or_else(|| models::find(FINAL_OFFER).filter(writes))
                 .or_else(|| models::find(WHISPER_OFFER).filter(|_| whisper_writes(tag)));
             Err(match offer {
-                Some(spec) => missing(WHAT, tag, spec),
-                None => unsupported(format!("no local speech model writes `{tag}`"), tag),
+                Some(spec) => nothing_does(&format!("writes {}", named(tag)), tag, spec),
+                None => unsupported(
+                    format!(
+                        "No model of the engine writes {}. A service may.",
+                        named(tag)
+                    ),
+                    tag,
+                ),
             })
         }
     }
@@ -281,7 +316,6 @@ fn reader_among(
     language: Option<&str>,
     installed: impl Fn(&ModelSpec) -> bool,
 ) -> Result<WorkerConfig, Problem> {
-    const WHAT: &str = "Piper voice reads";
     let with = |spec: &ModelSpec| {
         let mut cfg = cfg.clone();
         cfg.tts.piper.model = spec.id.to_string();
@@ -293,16 +327,7 @@ fn reader_among(
             return Ok(with(spec));
         }
         let language = language.or(spec.languages.first().copied());
-        return Err(Problem {
-            message: format!(
-                "Piper voice {} is missing; download it ({} MB) with voice::models::download \
-                 {{ \"id\": \"{}\" }}",
-                spec.name,
-                megabytes(spec.size_bytes()),
-                spec.id
-            ),
-            ..missing(WHAT, language.unwrap_or_default(), spec)
-        });
+        return Err(missing(language.unwrap_or_default(), spec));
     }
     let Some(tag) = language else {
         return Ok(cfg.clone());
@@ -338,8 +363,8 @@ fn reader_among(
             .filter(|s| closeness(s.languages, tag) > 0)
             .or_else(|| nearest(false))
         {
-            Some(spec) => missing(WHAT, tag, spec),
-            None => unsupported(format!("no Piper voice reads `{tag}`"), tag),
+            Some(spec) => nothing_does(&format!("reads {}", named(tag)), tag, spec),
+            None => unsupported(format!("No voice of Piper reads {}.", named(tag)), tag),
         },
     )
 }
@@ -483,11 +508,28 @@ mod tests {
         let wire: serde_json::Value = serde_json::from_str(&refusal.to_string()).unwrap();
         assert_eq!(wire["code"], "model_missing");
         assert_eq!(wire["model"]["id"], "parakeet-tdt-0.6b-v3");
-        assert!(wire["message"].as_str().unwrap().contains("671 MB"));
+        assert_eq!(
+            wire["message"],
+            "Nothing on this engine writes Portuguese yet. Parakeet TDT 0.6B v3 would, with a download of 671 MB. \
+             Say yes to it, or choose another, in Voice's setup."
+        );
+        // Nobody chose yet, and nobody said what to do about it.
+        for language in [None, Some("pt-BR")] {
+            let refusal = plan_among(&cfg(), language, &only(&[])).unwrap_err();
+            assert_eq!(refusal.ways_out, [WayOut::Choose]);
+            assert_eq!(
+                refusal.message,
+                "Nobody writes what you say on this engine yet. Choose who does in Voice's setup: Parakeet TDT 0.6B v3, a download of 671 MB, or another."
+            );
+        }
 
         // Japanese is not one of Parakeet's languages.
         let refusal = writer_among(&cfg(), "ja", only(&["parakeet-tdt-0.6b-v3"])).unwrap_err();
         assert_eq!(refusal.model.unwrap().id, "whisper-small");
+        assert_eq!(
+            (named("pt-BR"), named("ht")),
+            ("Portuguese".into(), "Haitian Creole".into())
+        );
         let refusal = writer_among(&cfg(), "tlh", only(&[])).unwrap_err();
         assert_eq!(refusal.code, "language_unsupported");
         assert!(refusal.model.is_none());

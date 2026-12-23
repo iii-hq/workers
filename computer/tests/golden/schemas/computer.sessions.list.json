@@ -3,12 +3,109 @@
   "function_id": "computer::sessions::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "holder": {
+        "default": null,
+        "description": "Who asks, as they say it to computer::sessions::hold: `hold.yours` is told by it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
     "title": "ListInput",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "HoldTold": {
+        "description": "A hold as it is told.",
+        "properties": {
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "It ends then, unless it is renewed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "since_ms",
+          "until_ms",
+          "yours"
+        ],
+        "type": "object"
+      },
+      "RunBrief": {
+        "description": "A run as `computer::sessions::list` tells it: no goal, no inputs.",
+        "properties": {
+          "app": {
+            "description": "The app it drives.",
+            "type": "string"
+          },
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation it works for. Absent when a person started it."
+          },
+          "ended_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "run": {
+            "description": "The run's id (`run` of its acts).",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/definitions/Stage"
+          },
+          "started_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "run",
+          "stage",
+          "started_ms"
+        ],
+        "type": "object"
+      },
       "Screen": {
         "description": "Desktop pixel dimensions. Coordinates handed to pointer actions are in this space: integer pixels, top-left origin, 1:1 with the screenshot.",
         "properties": {
@@ -31,6 +128,10 @@
       },
       "SessionInfo": {
         "properties": {
+          "computer": {
+            "description": "`computer` of this session's acts in computer::journal::list.",
+            "type": "string"
+          },
           "coordinates": {
             "allOf": [
               {
@@ -46,12 +147,45 @@
           "endpoint": {
             "type": "string"
           },
+          "hold": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HoldTold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A person has the wheel of this desktop, on this session or another one: nobody else does anything there until it is given back."
+          },
           "last_used_ms": {
             "format": "int64",
             "type": "integer"
           },
+          "name": {
+            "description": "The name somebody gave it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "os": {
             "type": "string"
+          },
+          "resizable": {
+            "description": "computer::resize works here: the desktop takes the shape of the screen of whoever has the wheel.",
+            "type": "boolean"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RunBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last computer::run on this session."
           },
           "screen": {
             "$ref": "#/definitions/Screen"
@@ -73,17 +207,38 @@
           }
         },
         "required": [
+          "computer",
           "coordinates",
           "created_ms",
           "endpoint",
           "last_used_ms",
           "os",
+          "resizable",
           "screen",
           "screencast_active",
           "semantic",
           "session_id"
         ],
         "type": "object"
+      },
+      "Stage": {
+        "description": "Where a run is.",
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "ended"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It stopped at a field no input was given for: somebody has to say.",
+            "enum": [
+              "asking"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Support": {
         "description": "Whether the session takes one kind of action, and why not.",
@@ -106,6 +261,11 @@
       }
     },
     "properties": {
+      "now_ms": {
+        "description": "This worker's clock as it answers: what every moment here is counted by.",
+        "format": "int64",
+        "type": "integer"
+      },
       "sessions": {
         "items": {
           "$ref": "#/definitions/SessionInfo"
@@ -114,6 +274,7 @@
       }
     },
     "required": [
+      "now_ms",
       "sessions"
     ],
     "title": "ListOutput",

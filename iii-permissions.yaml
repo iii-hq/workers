@@ -37,6 +37,10 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
+  # The same from Voice's page: a check that asks the service, and a voice that
+  # says its sentence, may be paid by the person.
+  - '!voice::choices::check'
+  - '!voice::voices::sample'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -446,7 +450,17 @@ rules:
   - '!computer::screencast::start'
   - '!computer::screencast::stop'
   - '!computer::frame'
+  - '!computer::look'
   - '!computer::on-config-change'
+  # A person's own: the wheel (an agent holding it would lock the others out),
+  # the shape the desktop takes for whoever has it, the kept pictures of a
+  # screen, and how long they are kept. journal::list only reads (counts, never
+  # text), and run::stop ends only the caller's own runs (the worker refuses the
+  # others): both stay at the default.
+  - '!computer::sessions::hold'
+  - '!computer::resize'
+  - '!computer::journal::picture'
+  - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
   # consumer on a shared Mac). The device surface stays at needs_approval.
@@ -564,6 +578,11 @@ rules:
   - router::models::budget
   - router::models::supports
   - router::provider::list
+  # Who writes what the person says and who reads aloud, and what is missing:
+  # reads, with no key. Choosing, bringing and removing are asked.
+  - voice::choices::list
+  - voice::voices::list
+  - voice::doctor
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:

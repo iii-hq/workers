@@ -18,6 +18,7 @@ use whisper_rs::{
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
+use crate::memory::Clock;
 use crate::models::{self, ModelKind};
 
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
@@ -28,7 +29,7 @@ pub(crate) struct Runtime {
     cli_inference: Arc<Semaphore>,
     loaded: Arc<Mutex<Option<LoadedModel>>>,
     /// When a transcription last began or ended.
-    used: Arc<Mutex<Instant>>,
+    used: Arc<Clock>,
 }
 
 struct LoadedModel {
@@ -91,11 +92,11 @@ impl Cancellation {
 }
 
 /// Notes the end of a transcription, however it ends.
-struct Used(Arc<Mutex<Instant>>);
+struct Used(Arc<Clock>);
 
 impl Drop for Used {
     fn drop(&mut self) {
-        Runtime::touch(&self.0);
+        self.0.touch();
     }
 }
 
@@ -112,13 +113,7 @@ impl Runtime {
         Self {
             cli_inference: Arc::new(Semaphore::new(1)),
             loaded: Arc::new(Mutex::new(None)),
-            used: Arc::new(Mutex::new(Instant::now())),
-        }
-    }
-
-    fn touch(used: &Mutex<Instant>) {
-        if let Ok(mut used) = used.lock() {
-            *used = Instant::now();
+            used: Arc::default(),
         }
     }
 
@@ -136,7 +131,7 @@ impl Runtime {
     /// its way holds the slot, and keeps them.
     pub(crate) async fn unload_idle(&self, after: Duration) -> Option<String> {
         let _slot = EMBEDDED_INFERENCE.clone().try_acquire_owned().ok()?;
-        let idle = self.used.lock().ok()?.elapsed() >= after;
+        let idle = self.used.idle(after);
         let model = self.in_memory().filter(|_| idle)?;
         let loaded = self.loaded.lock().ok()?.take();
         // Freeing hundreds of megabytes takes a moment.
@@ -239,7 +234,7 @@ impl Runtime {
             }
             let loaded = self.loaded.clone();
             let used = self.used.clone();
-            Self::touch(&used);
+            used.touch();
             let language = language.to_owned();
             tokio::task::spawn_blocking(move || {
                 // Keep the slot until native code returns, even if the caller times out.
@@ -571,6 +566,28 @@ pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Over this, Whisper itself holds that nobody speaks there, and what it wrote
+/// is made up ("Thank you for watching."). Speech under a louder hiss gives
+/// 0.58 at most, the hiss alone 0.65 at least.
+const NOBODY_SPEAKS: f32 = 0.6;
+
+/// The words of a transcript, without what Whisper writes of a sound that is
+/// none: "[BLANK_AUDIO]", "[Music]", "(door closes)".
+pub fn words_said(transcript: Transcript) -> String {
+    let is_a_sound = |segment: &Segment| {
+        [('[', ']'), ('(', ')')].iter().any(|(opens, closes)| {
+            let text = segment.text.trim().trim_end_matches('.');
+            let inside = text
+                .strip_prefix(*opens)
+                .and_then(|text| text.strip_suffix(*closes));
+            inside.is_some_and(|inside| !inside.contains(*closes))
+        })
+    };
+    let mut segments = transcript.segments;
+    segments.retain(|segment| !is_a_sound(segment));
+    join_segments(&segments)
+}
+
 unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
     // SAFETY: transcribe_embedded passes a shared Cancellation reference
     // that stays live until Whisper returns.
@@ -610,6 +627,9 @@ fn transcribe_embedded(
         .map_err(|e| format!("run Whisper inference: {e}"))?;
     let mut segments = Vec::new();
     for segment in state.as_iter() {
+        if segment.no_speech_probability() > NOBODY_SPEAKS {
+            continue;
+        }
         let text = segment
             .to_str_lossy()
             .map_err(|e| format!("read Whisper segment: {e}"))?;
@@ -1005,6 +1025,30 @@ mod tests {
             detected_language: None,
         };
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_sound_that_is_no_word_is_not_said() {
+        let of = |texts: &[&str]| {
+            let segment = |text: &&str| Segment {
+                segment: 0,
+                text: text.to_string(),
+                start_secs: None,
+                end_secs: None,
+            };
+            words_said(Transcript {
+                text: texts.join(" "),
+                segments: texts.iter().map(segment).collect(),
+                duration_secs: 1.0,
+                detected_language: None,
+            })
+        };
+        assert_eq!(of(&["[BLANK_AUDIO]"]), "");
+        assert_eq!(
+            of(&["[Music]", "Yes, go ahead.", "(music)."]),
+            "Yes, go ahead."
+        );
+        assert_eq!(of(&["[a] and [b]", "f(x)"]), "[a] and [b] f(x)");
     }
 
     #[test]
