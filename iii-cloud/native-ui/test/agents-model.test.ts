@@ -337,7 +337,7 @@ describe('who let it act on production', () => {
     expect(letOf([{ at, by: 'x', screen, reach: 'production' }])).toMatchObject({
       at: Date.parse(at),
       on,
-      stranger: false,
+      stranger: null,
     })
   })
   it('is the last that gave production, and nobody when nothing says so', () => {
@@ -347,8 +347,21 @@ describe('who let it act on production', () => {
       { at: later, by: 'iii-desktop-0a1b2c3d', screen: 'computer', reach: 'production', new_connection: true },
       { at: later, by: 'cron', reach: 'prepare' },
     ]
-    expect(letOf(all)).toMatchObject({ at: Date.parse(later), on: 'on a computer', stranger: true })
+    expect(letOf(all)).toMatchObject({
+      at: Date.parse(later),
+      on: 'on a computer',
+      stranger: expect.stringMatching('connected'),
+    })
     expect([letOf([all[2]]), letOf([]), letOf(null)]).toEqual([null, null, null])
+  })
+  it('is doubted by the device where that is known, and by the connection only where it isn’t', () => {
+    const doubt = (more: Json) => letOf([{ at, screen: 'phone', reach: 'production', ...more }])?.stranger ?? null
+    expect(doubt({ known_device: false, new_connection: false })).toMatch('another device')
+    expect(doubt({ known_device: false, new_connection: true })).toMatch('another device')
+    // A phone connects anew each time it comes back: that alone says nothing of it.
+    expect(doubt({ known_device: true, new_connection: true })).toBeNull()
+    expect(doubt({ new_connection: true })).toMatch('connected after')
+    expect(doubt({})).toBeNull()
   })
   const read = (row: Json) => readHand(row) as Hand
   const told = (row: Json) => each(inProduction([row]), readFree)

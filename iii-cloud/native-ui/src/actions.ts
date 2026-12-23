@@ -5,6 +5,7 @@
  */
 
 import { createSignal, iii, type JsonObject, untrack } from '@iii-dev/native-ui'
+import { thisDevice } from './device'
 import { type Hand, type Numbered, type Reach, sentSoFar } from './model/agents'
 import {
   type Commit,
@@ -456,7 +457,8 @@ export type Handed = Passed | NotPassed | 'no folder'
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
-const sendReach = (payload: Json) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 })
+const sendReach = async (payload: Json) =>
+  iii.call(FN.reach, { ...payload, ...(await thisDevice()) } as JsonObject, { timeoutMs: 30_000 })
 const NOT_THERE =
   'No agent started by itself, and only one that does can act on production. Open a chat with this written in it: it prepares the fix, and production stays yours.'
 const notGiven = (error: unknown): string =>
@@ -480,6 +482,7 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
         await iii.call(
           FN.handoff,
           {
+            ...(await thisDevice()),
             kind: look ? 'ask' : fixes,
             environment_id: env.id,
             ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),

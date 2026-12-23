@@ -156,9 +156,9 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
               <Row gap={4} align="center" wrap>
                 <Small>{l().on ? `Given ${l().on} at` : 'Given at'}</Small>
                 <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
-                {/* A page that was loaded again is one of these too: it is told, and nobody is blamed. */}
-                <Small visible={l().stranger}>by a screen that connected after this began.</Small>
-                <Text role="small" visible={l().stranger && f().now && f().hand.mine}>
+                {/* A hand-off begun on the computer and given production from the phone is one of these too: nobody is blamed. */}
+                <Small visible={!!l().stranger}>{l().stranger ?? ''}</Small>
+                <Text role="small" visible={!!l().stranger && f().now && f().hand.mine}>
                   Not you? Stop it.
                 </Text>
               </Row>
@@ -497,29 +497,27 @@ function Questions(props: {
                   </For>
                 }
               >
-                <>
-                  <Show when={!low()}>
-                    <Lines />
-                  </Show>
-                  {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
-                  <Row gap={8} wrap testTag="dial">
-                    <For each={q.choices}>
-                      {(c, k) => (
-                        <Chip
-                          testTag={`choice:${i()}:${k()}`}
-                          selected={mine()[0] === c.label}
-                          icon={mine()[0] === c.label ? 'check' : undefined}
-                          onPress={() => toggle(i(), c.label, true)}
-                        >
-                          {oneLine(c.label, SHORT)}
-                        </Chip>
-                      )}
-                    </For>
-                  </Row>
-                  <Text tone="secondary" visible={!!said()} testTag="choice-said">
-                    {said() ?? ''}
-                  </Text>
-                </>
+                <Show when={!low()}>
+                  <Lines />
+                </Show>
+                {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
+                <Row gap={8} wrap testTag="dial">
+                  <For each={q.choices}>
+                    {(c, k) => (
+                      <Chip
+                        testTag={`choice:${i()}:${k()}`}
+                        selected={mine()[0] === c.label}
+                        icon={mine()[0] === c.label ? 'check' : undefined}
+                        onPress={() => toggle(i(), c.label, true)}
+                      >
+                        {oneLine(c.label, SHORT)}
+                      </Chip>
+                    )}
+                  </For>
+                </Row>
+                <Text tone="secondary" visible={!!said()} testTag="choice-said">
+                  {said() ?? ''}
+                </Text>
               </Show>
               <Show when={!props.brief || !q.choices.length}>
                 <TextField

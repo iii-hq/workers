@@ -73,8 +73,8 @@ export interface Let {
   at: number
   /** `on Android`; null: it isn't said. */
   on: string | null
-  /** It connected after this was handed over, so it may not be the person's. */
-  stranger: boolean
+  /** What there is to doubt about it, where it may not be the person's; null: nothing. */
+  stranger: string | null
 }
 
 export interface Hand {
@@ -225,6 +225,14 @@ const SCREENS: Record<string, string> = {
   web: 'in a browser',
 }
 
+/** The device says whether it is the one this was started on. Where nobody can tell, a connection made since is all there is to go by. */
+const strangeOf = (g: Json): string | null =>
+  g.known_device === false
+    ? 'on another device than the one that started it.'
+    : typeof g.known_device !== 'boolean' && g.new_connection === true
+      ? 'by a screen that connected after this began.'
+      : null
+
 /** One hand-off: of `iii-cloud::handoffs`, or the little `status` says of it. */
 export function readHand(h: Json): Hand | null {
   const handoff = str(h.id) ?? str(h.handoff_id)
@@ -235,7 +243,7 @@ export function readHand(h: Json): Hand | null {
     at: time(g.at) ?? 0,
     reach: among(g.reach, REACHES) ?? 'production',
     on: SCREENS[str(g.screen) ?? ''] ?? null,
-    stranger: g.new_connection === true,
+    stranger: strangeOf(g),
   }))
   return {
     handoff,

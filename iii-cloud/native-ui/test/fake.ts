@@ -174,10 +174,12 @@ export function read(host: TestHost, target?: string): string[] {
 }
 
 /** The calls of a function, newest last. */
-export const called = (host: TestHost, fn: string): Json[] =>
+export const called = (host: TestHost, fn: string): Json[] => sent(host, fn).map(({ device: _, ...rest }) => rest)
+/** The same, with what the device says of itself. */
+export const sent = (host: TestHost, fn: string): Json[] =>
   host.requests
     .filter((r) => r.method === 'call' && (r.args.fn ?? r.args.functionId) === fn)
-    .map((r) => r.args.payload as Json)
+    .map((r) => (r.args.payload ?? {}) as Json)
 /** The paths read of iii cloud. */
 export const paths = (host: TestHost): string[] => called(host, 'iii-cloud::api').map((p) => String(p.path))
 /** The tags on screen that begin so, in order, without that beginning. */

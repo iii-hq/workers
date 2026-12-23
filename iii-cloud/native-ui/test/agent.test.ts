@@ -10,6 +10,7 @@ import {
   PHONE,
   hold as press,
   read,
+  sent,
   TURNED,
   tagged,
   throughEvery,
@@ -441,6 +442,26 @@ describe('how far it goes', () => {
     ])
     expect([said().slice(-1), there('reach-note')]).toEqual([['It may act on production now'], false])
   })
+  it('says with it which device this is, the same one every time, and shows that to nobody', async () => {
+    await agent(hand({ reach: 'prepare' }))
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    const [first, second] = sent(host, 'iii-cloud::handoff::reach').map((p) => String(p.device))
+    expect(first).toMatch(/^[0-9a-f]{64}$/)
+    expect([second, host.storage.get('device')]).toEqual([first, first])
+    expect(JSON.stringify([host.tree(), host.toasts])).not.toContain(first)
+  })
+  it('says nothing of the device where that can’t be kept, and works the same', async () => {
+    await agent(hand({ reach: 'prepare' }))
+    // Full: whatever is put there is refused.
+    host.storage.set('other', 'x'.repeat(2_000_000))
+    await host.press('reach')
+    await hold('reach:production')
+    await host.tick(100)
+    expect(sent(host, 'iii-cloud::handoff::reach').some((p) => 'device' in p)).toBe(false)
+    expect(said().slice(-1)).toEqual(['It may act on production now'])
+  })
   it('says where the button is that it wasn’t given, and that it goes as far as before', async () => {
     const w = await agent(hand({ reach: 'prepare' }))
     w.more['iii-cloud::handoff::reach'] = confirms(() => {
@@ -519,6 +540,10 @@ describe('how far it goes', () => {
     expect(read(host, 'loose')).toEqual(says)
     await first([hand({ given })])
     expect(read(host, 'loose-ones')).toEqual(['An agent on courier', ...says, 'Stop it'])
+    host.dispose()
+    // The person’s own phone, which connects anew each time it comes back.
+    await agent(hand({ given: [{ ...given[0], known_device: true }] }))
+    expect(read(host, 'loose')).toEqual(says.slice(0, 2))
     host.dispose()
     // Somebody else’s is said as well, with nothing to press.
     await agent(hand({ given, own: false }))
