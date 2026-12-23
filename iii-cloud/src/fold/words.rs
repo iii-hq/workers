@@ -762,6 +762,20 @@ pub fn cased(word: &str) -> bool {
     said || !mute
 }
 
+/// `NotFound`, `LockTimeout`: `cased`, and every part is a word of its own that can be said.
+pub fn named(word: &str) -> bool {
+    let b = word.as_bytes();
+    let capital = |i: &usize| *i == 0 || b[*i].is_ascii_uppercase();
+    let mut parts: Vec<usize> = (0..b.len()).filter(capital).collect();
+    parts.push(b.len());
+    parts.windows(2).all(|p| {
+        let part = &word[p[0]..p[1]];
+        let vowels = part.bytes().filter(|c| b"aeiouyAEIOUY".contains(c)).count();
+        // `cased` knows the short ones: `NoSuchKey`.
+        part.len() == 2 || part.len() > 2 && (1..part.len()).contains(&vowels) && !unspoken(part, 3)
+    })
+}
+
 /// More letters in a row that aren't vowels than a word has.
 pub fn unspoken(word: &str, most: usize) -> bool {
     let vowel = |c: &u8| matches!(*c | 0x20, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
