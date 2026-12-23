@@ -1,0 +1,156 @@
+/**
+ * What a person sees of the surface while the keyboard comes and goes. The host has the camera, so this is one: it does
+ * what `surface` of the catalogue says, with the arithmetic the hosts are checked by, in the box that the page's own
+ * layout leaves, and tells the script no more than a host does.
+ */
+import type { CanvasPin, CanvasView } from '@iii-dev/native-ui'
+import { types } from '@iii-dev/native-ui/catalog.json'
+import {
+  type Camera,
+  drag,
+  freeArea,
+  goTo,
+  hold,
+  type Inset,
+  type Rect,
+  regionOf,
+  resized,
+  type Size,
+  type World,
+} from '@iii-dev/native-ui/surface'
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { boxes, type Node } from './letters'
+
+const SET = 2
+const VIEW = types.find((type) => type.name === 'Canvas')?.props.find((prop) => prop.name === 'view')?.tag
+
+/** What is seen of the world, as a host says it. */
+export interface Region extends Rect {
+  zoom: number
+}
+
+export class Sight {
+  camera: Camera = { x: 0, y: 0, zoom: 0 }
+  /** Every place the script asked for. */
+  readonly asked: CanvasView[] = []
+  /** At how many moments the place that is written about was out of sight. */
+  lost = 0
+  private node = 0
+  private size: Size = [0, 0]
+  private holds: CanvasView | null = null
+  private read = 0
+  private told = ''
+
+  /** The page is `width` dp wide and `height` tall, the app's bar with it. */
+  constructor(
+    private readonly host: TestHost,
+    private width: number,
+    private height: number,
+    private readonly letters = 1,
+  ) {}
+
+  private get world(): World {
+    const [boards, labels] = [this.host.prop('surface', 'boards'), this.host.prop('surface', 'labels')]
+    return { boards: boards ?? [], labels: labels ?? [] } as World
+  }
+  get free(): Rect {
+    return freeArea(this.size, (this.host.prop('surface', 'inset') ?? {}) as Inset)
+  }
+  /** What is said in one message is one place: the last. */
+  private asks(node: number): CanvasView[] {
+    const all = this.host.messages.slice(this.read)
+    this.read = this.host.messages.length
+    return all.flatMap((message) => {
+      const views = (JSON.parse(message) as unknown[][]).filter(
+        ([op, id, prop, value]) => op === SET && id === node && prop === VIEW && value !== null,
+      )
+      return views.slice(-1).map(([, , , value]) => value as CanvasView)
+    })
+  }
+  private go(view: CanvasView): void {
+    this.holds = 'by' in view ? null : view
+    this.camera = goTo(view, { world: this.world, free: this.free, from: this.camera }) ?? this.camera
+  }
+  private layOut(height: number): void {
+    const box = boxes(this.host.tree() as Node, this.width, height, this.letters).get('surface')
+    // Another page is over it.
+    if (!box || `${box}` === `${this.size}`) return
+    const was = this.free
+    this.size = box
+    const { world, free } = this
+    this.camera = (this.holds && goTo(this.holds, { world, free })) || resized(this.camera, was, free, world)
+    if (!this.isSeen()) this.lost++
+  }
+  /** Everything comes to rest, and the script hears where, until it asks for nothing more. */
+  async rest(): Promise<void> {
+    for (let turn = 0; turn < 9; turn++) {
+      const node = this.host.find('surface')?.id as number
+      if (node !== this.node) {
+        // Another surface, as when a fold is closed: it begins at the view it came with, or shows all.
+        this.node = node
+        this.size = boxes(this.host.tree() as Node, this.width, this.height, this.letters).get('surface') as Size
+        const first = this.asks(node).pop() ?? { all: true }
+        this.go('by' in first ? { all: true } : first)
+        if ('by' in first) this.go(first)
+      } else for (const view of this.asks(node)) this.go(this.asked[this.asked.push(view) - 1])
+      this.layOut(this.height)
+      this.camera = hold(this.camera, this.world, this.free)
+      const region = regionOf(this.camera, this.free)
+      if (`${region}` === this.told) return
+      this.told = `${region}`
+      await this.host.region('surface', region)
+      await this.host.settle()
+    }
+    throw new Error('the surface never comes to rest')
+  }
+  /** The keyboard comes or goes, over a few frames: the page is that tall then. */
+  async page(height: number, width = this.width): Promise<void> {
+    const from = this.height
+    if (width === this.width) for (const part of [0.3, 0.7]) this.layOut(from + (height - from) * part)
+    this.width = width
+    this.height = height
+    await this.rest()
+  }
+  /** A finger moves it by (x, y) dp. */
+  async drag(x: number, y: number): Promise<void> {
+    this.holds = null
+    this.camera = drag(this.camera, [x, y], this.world, this.free)
+    await this.rest()
+  }
+  /** Two fingers make it `n` times as large, around the middle. */
+  async enlarge(n: number): Promise<void> {
+    this.go({ by: n })
+    await this.rest()
+  }
+  get region(): Region {
+    const [x, y, w, h, zoom] = regionOf(this.camera, this.free)
+    return { x, y, w, h, zoom }
+  }
+  /** The pin of the note being written: where it is in the world, and its screen. */
+  pin(): { board: Rect; at: { x: number; y: number } } | null {
+    const pin = (this.host.prop('surface', 'pins') as CanvasPin[]).find((one) => one.id === 'writing')
+    const board = this.world.boards.find((b) => b.id === pin?.board)
+    return pin && board ? { board, at: { x: board.x + pin.x * board.w, y: board.y + pin.y * board.h } } : null
+  }
+  isSeen(): boolean {
+    const [at, { x, y, w, h }] = [this.pin()?.at, this.region]
+    return !!at && at.x > x && at.x < x + w && at.y > y && at.y < y + h
+  }
+  /** The place of a screen that is nearest to one of what is seen, in fractions of that. */
+  nearest(x: number, y: number): [board: string, x: number, y: number] {
+    const seen = this.region
+    const [wx, wy] = [seen.x + x * seen.w, seen.y + y * seen.h]
+    const all = this.world.boards.flatMap((b) => {
+      const [left, top] = [Math.max(b.x, seen.x), Math.max(b.y, seen.y)]
+      const [right, end] = [Math.min(b.x + b.w, seen.x + seen.w), Math.min(b.y + b.h, seen.y + seen.h)]
+      // A finger needs some of it.
+      const least = 12 / seen.zoom
+      if (right - left < least || end - top < least) return []
+      const px = Math.max(left + least / 2, Math.min(wx, right - least / 2))
+      const py = Math.max(top + least / 2, Math.min(wy, end - least / 2))
+      return [{ on: b, px, py, far: Math.hypot(px - wx, py - wy) }]
+    })
+    const { on, px, py } = all.sort((a, b) => a.far - b.far)[0]
+    return [on.id, (px - on.x) / on.w, (py - on.y) / on.h]
+  }
+}

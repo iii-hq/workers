@@ -81,9 +81,9 @@ describe('the answers of a round', () => {
       expect(text('question-n2')).toBe(ASKED)
       expect(has('reply-n2')).toBe(true)
       expect(read()).toEqual([])
-      if (wide) expect(host.prop('surface', 'view')).toEqual(view)
+      if (env === DESKTOP) expect(host.prop('surface', 'view')).toEqual(view)
       // The screen of the answer that is read again is over it.
-      else expect(host.prop('surface', 'view')).toMatchObject({ boards: ['pay'] })
+      if (!wide) expect(host.prop('surface', 'view')).toMatchObject({ boards: ['pay'] })
 
       await open(asks(), env)
       expect(text('panel-title')).toBe('2 screens changed')
@@ -352,6 +352,106 @@ describe('what the agent asked', () => {
       await says({ state: 'asked', question: 'And for who has no postcode?' }, first)
       expect(text('asks-words')).toBe('And for who has no postcode?')
     })
+  const LATER = 'Keep the saving beside Pix, with its price?'
+  for (const [where, env] of [...ALL, ['a fold on the table', ON_THE_TABLE]] as const) {
+    const start = async (w: World, storage?: object) => {
+      host = await app(w, { env, ...(storage ? { storage: storage as never } : {}) })
+      const isTable = env === ON_THE_TABLE
+      await host.mount(isTable ? 'play' : 'canvas', { id: 'checkout', ...(isTable ? { board: 'pay' } : {}) } as never)
+      await host.tick(300)
+      if (isTable) await host.emit('words', 'focus', [true])
+    }
+    const says = async (w: World, what: object) => {
+      Object.assign(w.canvases[0].rounds[3].notes[1], what)
+      w.canvases[0].updated += 1_000
+      await changed(host, 'checkout', 'notes')
+    }
+    it(`stands over the answer as the agent puts it by now, on ${where}`, async () => {
+      const w = asks({}, 4)
+      await start(w)
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [false])
+      await host.press('answer-it')
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [true])
+      expect(text('asked')).toBe(ASKED)
+      // Nothing is said yet, then something is: the field and its words are the same.
+      const field = host.find('words').id
+      await says(w, { question: LATER })
+      expect([text('asked'), host.prop('words', 'placeholder')]).toEqual([LATER, 'Your answer'])
+      await host.type('words', 'With its price')
+      await says(w, { question: ASKED })
+      expect([text('asked'), host.find('words').id, host.prop('words', 'value')]).toEqual([
+        ASKED,
+        field,
+        'With its price',
+      ])
+      await host.tick(500)
+      const storage = Object.fromEntries(host.storage)
+      host.dispose()
+
+      // It was put otherwise while the app was closed.
+      const later = asks({ 1: LATER }, 4)
+      await start(later, storage)
+      expect([text('asked'), host.prop('words', 'value')]).toEqual([LATER, 'With its price'])
+      await host.press('add')
+      await settle()
+      // The answer that waits to be sent is changed: it still says to what.
+      if (env === PHONE) await host.press('drafts')
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [false])
+      await host.press({ text: 'With its price' })
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [true])
+      expect([text('asked'), host.prop('words', 'placeholder')]).toEqual([LATER, 'Your answer'])
+      expect(called(host, 'canvas::notes::add')).toEqual([expect.objectContaining({ reply_to: 'n2' })])
+    })
+  }
+  it('goes on with an answer that was put aside, as it is by then', async () => {
+    const w = asks({}, 4)
+    await fresh(w, DESKTOP)
+    await host.press('answer-it')
+    await host.type('words', 'With its price')
+    await host.press('surface', 'cart', 0.5, 0.5)
+    expect(text('asked')).toBe('What should change here?')
+    Object.assign(w.canvases[0].rounds[3].notes[1], { question: LATER })
+    w.canvases[0].updated += 1_000
+    await changed(host, 'checkout', 'notes')
+    await host.press('go-on')
+    expect([text('asked'), host.prop('words', 'value')]).toEqual([LATER, 'With its price'])
+    // The agent needs no answer any more: what is written there is a note.
+    Object.assign(w.canvases[0].rounds[3].notes[1], { state: 'done', question: undefined })
+    w.canvases[0].updated += 1_000
+    await changed(host, 'checkout', 'notes')
+    expect([text('asked'), host.prop('words', 'value')]).toEqual(['What should change here?', 'With its price'])
+  })
+  it('is there as it was while its note isn’t: before the round is read, and in the next one', async () => {
+    const hold = new Held(['canvas::rounds::get'])
+    const w = asks({}, 4)
+    host = await app(w, { env: DESKTOP, hold })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await hold.let(host, 'canvas::rounds::get')
+    await host.press('answer-it')
+    await host.type('words', 'With its price')
+    const last = w.canvases[0].rounds[3]
+    w.canvases[0].rounds.push({ ...last, round: 5, status: 'drawing', notes: [], done_at: undefined, after: null })
+    w.canvases[0].updated += 1_000
+    await changed(host, 'checkout', 'round')
+    expect([text('panel-title'), text('asked'), host.prop('words', 'placeholder')]).toEqual([
+      'Drawing round 5',
+      ASKED,
+      'Your answer',
+    ])
+  })
+  it('stands over the answer to what is asked while the round is drawn, as it is by now', async () => {
+    const w = only(checkout('sent'))
+    const note = w.canvases[0].rounds[3].notes[0]
+    Object.assign(note, { state: 'asked', question: ASKED })
+    await fresh(w, DESKTOP)
+    await host.press(`reply-${note.id}`)
+    expect(text('asked')).toBe(ASKED)
+    Object.assign(note, { question: LATER })
+    w.canvases[0].updated += 1_000
+    await changed(host, 'checkout', 'notes')
+    expect(text('asked')).toBe(LATER)
+  })
   it('is over with the answer, before its round is read again', async () => {
     const hold = new Held(['canvas::rounds::get'])
     host = await app(asks({}, 4), { env: DESKTOP, hold })
@@ -455,6 +555,41 @@ describe('answering on a fold that stands on the table', () => {
     expect(plays()).toMatch(/^co-done/)
     expect(host.focusRequests).toHaveLength(1)
   })
+  it('has the keyboard for a note that is changed, and for words that wait', async () => {
+    const w = asks({}, 4)
+    w.canvases[0].drafts = unsent()
+    await table(w, 'pay')
+    const words = field()
+    await host.press({ text: checkout('draft').drafts[0].words })
+    expect(host.focusRequests).toEqual([{ node: words, focused: true }])
+    host.dispose()
+
+    // Begun on the surface, and left there.
+    host = await app(w, { env: TABLE } as never)
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await host.press('add-note')
+    await host.press('surface', 'cart', 0.5, 0.5)
+    await host.type('words', 'The total first')
+    await host.press('surface', 'addr', 0.5, 0.5)
+    await host.press('cancel')
+    await host.press('stop')
+    await host.mount('play', { id: 'checkout', board: 'pay' } as never)
+    await host.tick(300)
+    // The canvas under it has a field for them too: the one that is seen has the keyboard.
+    const before = host.focusRequests.length
+    await host.press(host.findAll('go-on')[1].id)
+    const [, seen] = host.findAll('words')
+    expect(seen.props?.value).toBe('The total first')
+    expect(host.focusRequests.slice(before)).toEqual([{ node: seen.id, focused: true }])
+    // Also for another place, once both have their fields.
+    const asked = host.focusRequests.length
+    const draft = checkout('draft').drafts[0].words
+    await host.press(host.findAll({ text: draft }).slice(-1)[0].id)
+    const fields = host.findAll('words')
+    expect(fields.map((one) => one.props?.value)).toEqual([draft, draft])
+    expect(host.focusRequests.slice(asked)).toEqual([{ node: fields[1].id, focused: true }])
+  })
   it('has only the end of a long one that asks, whole or with "…"', async () => {
     const LONG = 'I left the saving beside Pix, as it was, since the total stands under it. Should it go there as well?'
     await table(asks({ 1: LONG }, 4), 'pay')
@@ -541,25 +676,23 @@ describe('the way to answer', () => {
     await host.press('surface', 'pay', 0.5, checkout('done').rounds[3].notes[1].y ?? 0)
     expect(host.prop('surface', 'view')).toEqual(view)
   })
-  for (const [where, env] of WIDE)
-    it(`brings the screen into view when it isn’t, on ${where}`, async () => {
-      await fresh(asks({}, 4), env)
-      await host.region('surface', [5000, 5000, 1000, 1500, 0.5])
-      await host.press('answer-it')
-      expect(host.prop('surface', 'view')).toEqual({ boards: ['pay'], pad: 40 })
-      await host.press('cancel')
+  // Where a keyboard comes with the field: keyboard.test.ts.
+  it('brings the screen into view when it isn’t, on a computer', async () => {
+    await fresh(asks({}, 4), DESKTOP)
+    await host.region('surface', [5000, 5000, 1000, 1500, 0.5])
+    await host.press('answer-it')
+    expect(host.prop('surface', 'view')).toEqual({ boards: ['pay'], pad: 40 })
+    await host.press('cancel')
 
-      // One that is seen stays where it is.
-      await host.shortcut('0')
-      await rests(0.5)
+    // One that is seen stays where it is.
+    await host.shortcut('0')
+    for (const at of [0.5, 0.9]) {
+      await rests(at)
       await host.press('answer-it')
       expect(host.prop('surface', 'view')).toEqual({ all: true })
       await host.press('cancel')
-      // Under the keyboard of a fold it wouldn't be seen for long.
-      await rests(0.9)
-      await host.press('answer-it')
-      expect(host.prop('surface', 'view')).toEqual(env === FOLD ? { boards: ['pay'], pad: 40 } : { all: true })
-    })
+    }
+  })
   it('does the same for one that was begun and left', async () => {
     await fresh(asks({}, 4), DESKTOP)
     await host.press('answer-it')

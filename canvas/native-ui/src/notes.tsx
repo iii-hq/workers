@@ -6,6 +6,7 @@ import {
   Button,
   Chip,
   Column,
+  createEffect,
   createSignal,
   Divider,
   For,
@@ -13,6 +14,8 @@ import {
   iii,
   type JSX,
   ListRow,
+  type NodeRef,
+  on,
   Pin,
   Row,
   Scroll,
@@ -20,6 +23,7 @@ import {
   StatusPanel,
   Text,
   TextField,
+  useContext,
 } from '@iii-dev/native-ui'
 import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
@@ -39,7 +43,7 @@ import {
   stuckText,
 } from './model/words'
 import type { Notebook, Unfinished } from './pen'
-import { clock, now } from './store'
+import { clock, now, OnScreen } from './store'
 import { Each, FLUSH, isTight } from './ui'
 
 /** What the agent asks back about a note and, while nobody answered, the way to answer. */
@@ -280,7 +284,7 @@ const keysWidth = () => (grows() ? 36 : 74)
 
 /** What is asked of the person where they write: the agent's question, or what should change; and on which screen. */
 const askedOf = (desk: Desk): [asked: string, where: string] => [
-  desk.writing()?.asked ?? 'What should change here?',
+  desk.asked() ?? 'What should change here?',
   desk.board(desk.writing()?.spot.board ?? null)?.name ?? 'The whole canvas',
 ]
 export const Asked = (props: { desk: Desk }) => (
@@ -317,9 +321,11 @@ export const fieldTall =
  */
 export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low }) {
   const { desk } = props
-  const spot = () => desk.writing()?.spot
-  const asked = () => desk.writing()?.asked
-  const other = () => desk.boards().find((b) => b.id !== spot()?.board && b.state === 'ready')?.name ?? null
+  const shown = useContext(OnScreen)
+  let field: NodeRef | undefined
+  // The keyboard comes with a new field. For another place it is the same one, and the keyboard may be gone by then.
+  createEffect(on(desk.spot, (at) => at && field && shown() && iii.ui.focus(field), { defer: true }))
+  const other = () => desk.boards().find((b) => b.id !== desk.spot()?.board && b.state === 'ready')?.name ?? null
   const begin = (words: string) => {
     const now = desk.words().trim()
     desk.setWords(now ? `${now} ${words}` : words)
@@ -352,14 +358,15 @@ export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low }) {
         <Asked desk={desk} />
       </Show>
       <TextField
+        ref={field}
         testTag="words"
         value={desk.words()}
-        placeholder={asked() ? 'Your answer' : 'What should change here?'}
+        placeholder={desk.asked() ? 'Your answer' : 'What should change here?'}
         lines={props.low?.lines ?? (props.compact ? 2 : 3)}
         autofocus
         onChange={desk.setWords}
       />
-      <Show when={!asked() && props.low?.begins !== false}>
+      <Show when={!desk.asked() && props.low?.begins !== false}>
         <Scroll axis="horizontal" gap={8} testTag="beginnings">
           <For each={beginnings(other())}>
             {(words) => <Chip testTag={`begin-${words}`} text={words} onPress={() => begin(words)} />}

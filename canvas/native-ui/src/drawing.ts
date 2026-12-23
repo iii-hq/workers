@@ -12,7 +12,7 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { type Drawing, type Note, type RoundView, readDrawing, readRoundView } from './model/api'
-import { askingRound, questionsOf, versionOf } from './model/asked'
+import { askedNow, askingRound, questionsOf, versionOf } from './model/asked'
 import { why } from './model/words'
 import { FN, followed, keepClock, OnScreen, onCanvas, read, readTimed, TOGETHER } from './store'
 
@@ -134,13 +134,18 @@ export function useRound(id: string, round: Accessor<number | null>, version: Ac
   )
 }
 
-/** What the agent asked in the last round and nobody answered. */
-export function useQuestions(id: string, drawing: Accessor<Drawing | null>): Accessor<readonly Note[]> {
+/** What the agent asked in the last round: what nobody answered, and what is asked where one `writes` the answer. */
+export function useQuestions(
+  id: string,
+  drawing: Accessor<Drawing | null>,
+  writes: () => Parameters<typeof askedNow>[0],
+): [questions: Accessor<readonly Note[]>, asked: Accessor<string | null>] {
   const drafts = () => drawing()?.drafts ?? []
   const of = createMemo(() => askingRound(drawing()))
   const version = createMemo(() => versionOf(drawing()))
   const round = useRound(id, of, version)
-  return () => questionsOf(round.value()?.notes ?? [], drafts())
+  const notes = () => round.value()?.notes ?? []
+  return [() => questionsOf(notes(), drafts()), () => askedNow(writes(), drawing(), notes())]
 }
 
 /** What `ask` answers, read when the page is shown and again when it comes back. What was there stays when it fails. */

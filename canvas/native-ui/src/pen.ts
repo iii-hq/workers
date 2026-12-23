@@ -24,7 +24,7 @@ export interface Writing {
   before: string
   /** The note whose question it answers. */
   replyTo: string | null
-  /** The words of that question, for whoever writes the answer. */
+  /** The words of that question as it was begun: they are there while the note itself isn't. */
   asked: string | null
   /** Tells it from any other, at the same place too. It stays the same once this is a note. */
   begun: number

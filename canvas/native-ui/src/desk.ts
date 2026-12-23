@@ -18,16 +18,18 @@ import {
   type JsonObject,
   on,
   onCleanup,
+  useContext,
 } from '@iii-dev/native-ui'
 import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { grows, sideWidth } from './fit'
+import { grows, keysTake, keysTook, sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
-import { askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
+import { askedNow, askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
 import {
   doneLook,
   firstLook,
+  inSight,
   inView,
   mapCovers,
   nameZoom,
@@ -38,7 +40,7 @@ import {
 } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { answer, type Unfinished, useNotebook } from './pen'
-import { atHome, keep, keepAtHome, kept, readHome, toast } from './store'
+import { atHome, keep, keepAtHome, kept, OnScreen, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
@@ -51,6 +53,10 @@ const WRITING = 'writing'
 /** Pins that are all told at once, and the most a surface takes with those and the one being written. */
 const MANY = 100
 const MOST_PINS = 390
+/** On a phone, how far from the middle a place may be that is seen over the keyboard, in dp: with large letters there is little. */
+const OFF_MIDDLE = 48
+/** No keyboard comes that isn't there by then. */
+const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
 const STEP = 1_100
 const WATCH = 14_000
@@ -59,6 +65,7 @@ const WATCH = 14_000
 const TOLD = 'home told'
 
 export function useDesk(id: string, params: JsonObject) {
+  const shown = useContext(OnScreen)
   const { drawing, error, gone, reload } = useDrawing(id)
   readHome()
   const [selected, select] = createSignal<string | null>(null)
@@ -107,6 +114,8 @@ export function useDesk(id: string, params: JsonObject) {
     // The names of its screens change with the canvas too.
     createMemo(() => versionOf(drawing())),
   )
+  /** What is asked where one writes the answer. */
+  const asked = createMemo(() => askedNow(writing(), drawing(), round.value()?.notes))
   /** What the agent asked and nobody answered. */
   const questions = createMemo((): readonly Note[] => {
     const read = round.value()
@@ -270,6 +279,8 @@ export function useDesk(id: string, params: JsonObject) {
 
   // ── Where it goes ─────────────────────────────────────────────────────────
 
+  /** What is written about; the same one for as long as it is that place, also once it is a note. */
+  const spot = createMemo(() => writing()?.spot ?? null)
   /** What was asked for the size the surface had, until something else is. */
   let fitted: { to: (box: Size) => CanvasView; box: Size; view: CanvasView } | null = null
   const setView = (to: CanvasView) => {
@@ -282,8 +293,22 @@ export function useDesk(id: string, params: JsonObject) {
     fitted = { to, box, view: to(box) }
     ask(fitted.view)
   }
+  /** How large it is with no keyboard over the page. */
+  let whole: Size = { w: 0, h: 0 }
   const rested = (now: Region) => {
+    const was = region()
     setRegion(now)
+    const [size, had, at] = [sizeOf(now), sizeOf(was), spot()]
+    if (grows()) {
+      if (Math.abs(size.w - whole.w) > 1 || size.h > whole.h) whole = size
+      else if (size.h < whole.h - 1) keysTook(whole.h - size.h)
+    }
+    if (at && grows() && shown()) {
+      if (!was.w) return toSpot(at)
+      // The keyboard came, or a narrower window. Where the person moves it meanwhile, it stays.
+      const to = size.w < had.w - 1 || size.h < had.h - 1 ? keepSpot(at, size.h) : null
+      return to ? setView(to) : undefined
+    }
     if (!fitted) return
     const box = room()
     if (Math.abs(box.w - fitted.box.w) < 1 && Math.abs(box.h - fitted.box.h) < 1) return
@@ -295,34 +320,42 @@ export function useDesk(id: string, params: JsonObject) {
   const goTo = (of: readonly string[], pad = 24) => {
     if (of.length) setView({ boards: [...of], pad })
   }
-  /** A screen as wide as the surface, with the place that is written about in its middle. */
+  /**
+   * A screen as wide as the surface, with the place that is written about in its middle, or near it at the screen's
+   * ends: there it is over the keyboard too, and as large. With no keyboard to come nothing is seen past the ends that
+   * needn't be.
+   */
   const closeTo = (of: BoardView, y: number) => {
     const { w, h } = region()
     const wide = of.w + 32
-    const tall = w && h ? Math.min(of.h + 48, (wide * h) / w) : of.h + 48
-    const top = Math.max(of.y - 24, Math.min(of.y + y * of.h - tall / 2, of.y + of.h + 24 - tall))
-    setView({ x: of.x - 16, y: top, w: wide, h: tall, pad: 0 })
+    const end = grows()
+      ? (OFF_MIDDLE * wide) / (iii.env.width || 390)
+      : Math.min(of.h + 48, w ? (wide * h) / w : Number.POSITIVE_INFINITY) / 2 - 24
+    const middle = of.y + Math.max(end, Math.min(y * of.h, of.h - end))
+    setView({ x: of.x - 16, y: middle - 0.5, w: wide, h: 1, pad: 0 })
   }
   /** The surface's size before the host says it: the window less the bar and what stands around the surface. */
   const room = (): Size => {
-    const { w, h } = region()
     const { width, height, windowClass } = iii.env
-    if (w && h) return { w: w * region().zoom, h: h * region().zoom }
+    if (region().w) return sizeOf(region())
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
     return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - 141 - ZOOM_ROOM.bottom }
   }
-  /**
-   * To what is written about: a phone has it close, over the field. Beside the notes it only comes into view, unless it
-   * is there: on a touch screen in the middle of the height, which is what the keyboard leaves.
-   */
-  const toSpot = ({ board: id, x, y }: Spot) => {
-    const of = board(id)
-    if (!of) return
-    if (compact()) return closeTo(of, y ?? 0.5)
-    const [now, at] = [region(), { x: of.x + (x ?? CORNER.x) * of.w, y: of.y + (y ?? CORNER.y) * of.h }]
-    const free = grows() ? now.h / 4 : 0
-    const isSeen = at.x > now.x && at.x < now.x + now.w && at.y > now.y + free && at.y < now.y + now.h - free
-    if (!isSeen) goTo([of.id], 40)
+  /** To what is written about: a phone has it close, over the field. Beside the notes it only comes into view, unless it is there. */
+  const toSpot = (to: Spot) => {
+    const [of, now] = [board(to.board), region()]
+    if (of && compact()) return closeTo(of, to.y ?? CORNER.y)
+    const isSeen = !of || inView([placeOf(to, of)], now).length > 0
+    if (!grows() || !now.w) return isSeen ? undefined : goTo([of.id], 40)
+    const takes = keysTake()
+    const moved = isSeen && !takes ? null : keepSpot(to, Math.min(sizeOf(now).h, whole.h - takes), true)
+    // Where nothing has to move, no view holds it any more: that one would be another size over the keyboard.
+    setView(moved ?? { by: 1 })
+  }
+  /** What keeps it in the middle `high` dp, if anything has to. */
+  const keepSpot = (at: Spot, high: number, begins = false): CanvasView | null => {
+    const of = board(at.board)
+    return of ? inSight(region(), of, placeOf(at, of), high, begins) : null
   }
   const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
   const compact = () => iii.env.windowClass !== 'wide'
@@ -364,7 +397,7 @@ export function useDesk(id: string, params: JsonObject) {
     on(
       () => (born() ? boards().length : 0),
       (now, was) => {
-        if (was && now > was) all()
+        if (was && now > was && !(grows() && writing())) all()
       },
     ),
   )
@@ -445,6 +478,24 @@ export function useDesk(id: string, params: JsonObject) {
     select(spot.board)
     toSpot(spot)
   }
+  const isThere = createMemo(() => !!drawing() && shown())
+  /** The place that was gone to. */
+  let went: Spot | null = null
+  // On a touch screen the keyboard comes with the field, however it was begun: here, on another page or before the app
+  // was closed. Another surface, as when a fold is closed, says anew where it is.
+  createEffect(
+    on([spot, isThere, compact], ([at, now, small], was) => {
+      if (!at) went = null
+      if (!grows() || !at || !now) return
+      const isOther = was !== undefined && was[2] !== small
+      if (at === went && !isOther) return
+      went = at
+      if (isOther) setRegion({ ...region(), w: 0 })
+      toSpot(at)
+      const timer = setTimeout(keysTook, NO_KEYS)
+      onCleanup(() => clearTimeout(timer))
+    }),
+  )
   /** For something else to be looked at: what is said in the field waits at its place. */
   const stopNoting = () => {
     aim(false)
@@ -619,6 +670,7 @@ export function useDesk(id: string, params: JsonObject) {
     answered,
     newest,
     asking,
+    asked,
     questions,
     underWay,
     round,
@@ -659,6 +711,7 @@ export function useDesk(id: string, params: JsonObject) {
     aside,
     goOn,
     writing,
+    spot,
     write,
     words,
     setWords,
@@ -701,6 +754,17 @@ export function useDesk(id: string, params: JsonObject) {
     openCanvas: () => open(id),
   }
 }
+
+/** What the surface has free, in dp. */
+const sizeOf = ({ w, h, zoom }: Region): Size => ({ w: w * zoom, h: h * zoom })
+
+/** The place itself, on the surface. */
+const placeOf = ({ x, y }: Spot, of: BoardView) => ({
+  x: of.x + (x ?? CORNER.x) * of.w,
+  y: of.y + (y ?? CORNER.y) * of.h,
+  w: 0,
+  h: 0,
+})
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000
 

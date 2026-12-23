@@ -46,7 +46,7 @@ interface Given {
 export function Tabletop(props: Given) {
   const book = useNotebook(props.id, props.canvas.drawing, props.canvas.reload)
   const drawing = () => props.canvas.drawing()
-  const questions = useQuestions(props.id, drawing)
+  const [questions, question] = useQuestions(props.id, drawing, book.writing)
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
   const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
   const beside = () => (iii.env.width || 882) >= TWO_SIDES
@@ -67,14 +67,21 @@ export function Tabletop(props: Given) {
   }
   const whole = () => ({ board: props.board, x: null, y: null })
   let field: NodeRef | undefined
-  /** The screen it was asked about plays above, if it can, and the keyboard is there for the answer. */
-  const reply = (note: Note) => {
+  /** What is begun with a tap has the keyboard with it. */
+  const withKeys =
+    <T,>(begin: (one: T) => void) =>
+    (one: T) => {
+      begin(one)
+      if (field) iii.ui.focus(field)
+    }
+  /** The screen it was asked about plays above, if it can. */
+  const reply = withKeys((note: Note) => {
     answer(props.id, note)
     if (note.board !== props.board && screens().some((b) => b.id === note.board)) props.onPlay(note.board as string)
-    if (field) iii.ui.focus(field)
-  }
+  })
+  const lists = { ...book, change: withKeys(book.change), goOn: withKeys(book.goOn) }
   /** Over the keyboard, in one small line: with the largest letters a fold has room for that, and a phone for none. */
-  const asked = () => (typing() && beside() ? book.writing()?.asked : null)
+  const asked = () => (typing() && beside() ? question() : null)
   // Words that wait for the screen above are in the field as soon as it is free.
   createEffect(() => {
     if (book.writing()) return
@@ -161,7 +168,7 @@ export function Tabletop(props: Given) {
             </Show>
             <Choose>
               <Match when={book.drafts().length}>
-                <Drafts of={book} />
+                <Drafts of={lists} />
               </Match>
               <Match when={underWay()?.notes.length}>
                 <NoteLines notes={underWay()?.notes ?? []}>
@@ -172,7 +179,7 @@ export function Tabletop(props: Given) {
                 <Text tone="muted">Use the screen above, and write here what you would rather see.</Text>
               </Match>
             </Choose>
-            <Waits of={book} boards={drawing()?.boards ?? []} />
+            <Waits of={lists} boards={drawing()?.boards ?? []} />
           </Scroll>
         </Show>
         <Row gap={10} padding={[typing() ? 0 : 12, 0, 0, 0]}>
@@ -181,7 +188,7 @@ export function Tabletop(props: Given) {
             testTag="words"
             weight={1}
             value={book.words()}
-            placeholder={book.writing()?.asked ? 'Your answer' : `Note on ${on()}`}
+            placeholder={question() ? 'Your answer' : `Note on ${on()}`}
             hint={book.words().trim() && on() !== props.name && !asked() ? `On ${on()}` : undefined}
             imeAction="done"
             onChange={type}

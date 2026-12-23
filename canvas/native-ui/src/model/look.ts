@@ -158,6 +158,29 @@ export function doneLook(
   return { x, y: on.y - over / zoom, w, h, pad: 0 }
 }
 
+/** What stays around the place that is written about, in dp: so much of its screen, and past the screen's edge the pin. */
+const [NEAR, PIN] = [72, 14]
+
+/**
+ * The least that brings a place of a screen in sight, with what is around it: across only when it is out of view, and
+ * down into the middle `high` dp of the surface, which are what the keyboard leaves. Null: it is there. `begins`: what
+ * is gone to from somewhere else is large enough to be read. A line of the world is asked for, not all that is seen:
+ * then the keyboard that comes or goes leaves the size alone.
+ */
+export function inSight(now: Region, of: Rect, at: Rect, high: number, begins = false): CanvasView | null {
+  const zoom = begins && !inside(at, now) ? Math.max(now.zoom, READ) : now.zoom
+  const w = (now.w * now.zoom) / zoom
+  const near = (middle: number, size: number, at: number, from: number, to: number) => {
+    const [least, most] = [Math.max(at - NEAR / zoom, from - PIN / zoom), Math.min(at + NEAR / zoom, to + PIN / zoom)]
+    return most - least > size ? at : Math.max(most - size / 2, Math.min(middle, least + size / 2))
+  }
+  const [x, y] = [now.x + now.w / 2, now.y + now.h / 2]
+  const isAcross = Math.abs(at.x - x) <= w / 2 - PIN / zoom
+  const to = { x: isAcross ? x : near(x, w, at.x, of.x, of.x + of.w), y: near(y, high / zoom, at.y, of.y, of.y + of.h) }
+  if (to.x === x && to.y === y && zoom === now.zoom) return null
+  return { x: to.x - w / 2, y: to.y - 0.5, w, h: 1, pad: 0 }
+}
+
 /** Whether the surface came to rest where `view` asks: then nobody moved it since. */
 export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[]): boolean {
   if ('all' in view) return boards.every((b) => inside(b, region))

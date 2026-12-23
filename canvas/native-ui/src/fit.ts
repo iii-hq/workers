@@ -96,6 +96,14 @@ function typingRoom(): number {
   if (w !== page.w || h > page.h) page = { w, h }
   return Math.min(h, page.h * (isRoomy() || (isWide() && page.h > UPRIGHT) ? TYPING.tablet : TYPING.phone))
 }
+/** What the keyboard took of pages that are so wide: nothing where one types on a keyboard of its own. */
+const took = new Map<number, number>()
+/** What it takes: as much as it was seen to, and until then as much as most do. */
+export const keysTake = (): number => took.get(iii.env.width) ?? (iii.env.height || 844) - typingRoom()
+/** Without `by`: none came where none was seen before. */
+export const keysTook = (by?: number): void => {
+  if (by !== undefined || !took.has(iii.env.width)) took.set(iii.env.width, by ?? 0)
+}
 /** What is left for words with the largest letters, over `rest` and the keyboard. */
 export const overKeys = (rest: Tall): number => typingRoom() - bar(largest()) - rest(largest())
 

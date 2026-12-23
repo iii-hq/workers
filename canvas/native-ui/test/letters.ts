@@ -249,12 +249,12 @@ function cutIn(node: Node, room: number, height: number): string[] {
 }
 
 /**
- * How tall each named thing under a page's title is when the page is `height` tall, with letters `times` as large. What
- * scrolls is not looked into: what is in it has all the height it wants.
+ * How wide and how tall each named thing under a page's title is when the page is `height` tall, with letters `times`
+ * as large. What scrolls is not looked into: what is in it has all the height it wants.
  */
-export function heights(page: Node, room: number, height: number, times: number): Map<string, number> {
+export function boxes(page: Node, room: number, height: number, times: number): Map<string, [w: number, h: number]> {
   letters = times
-  const found = new Map<string, number>()
+  const found = new Map<string, [number, number]>()
   const walk = (node: Node, room: number, height: number): void => {
     const rooms = roomsIn(node, room)
     const bar = node.type === 'Page' ? new Set([...(node.slots?.actions ?? []), ...(node.slots?.overlay ?? [])]) : null
@@ -264,14 +264,16 @@ export function heights(page: Node, room: number, height: number, times: number)
       const has = given.get(one) ?? height
       const stands = weight(one) || one.props?.height === -1 || one.type === 'Canvas'
       const h = stands ? has : Math.min(has, tall(one, rooms.get(one) ?? room))
+      const w = Number(one.props?.width) > 0 ? Number(one.props?.width) : (rooms.get(one) ?? room)
       const tag = one.props?.testTag
-      if (tag) found.set(String(tag), Math.round(h))
+      if (tag) found.set(String(tag), [Math.round(w), Math.round(h)])
       // What was left for a button, when that is less than it is tall.
-      if (one.type === 'Button' && has < tall(one, room)) found.set(`cut ${tag}`, Math.round(has))
-      if (one.type !== 'Scroll')
-        walk(one, Number(one.props?.width) > 0 ? Number(one.props?.width) : (rooms.get(one) ?? room), h)
+      if (one.type === 'Button' && has < tall(one, room)) found.set(`cut ${tag}`, [Math.round(w), Math.round(has)])
+      if (one.type !== 'Scroll') walk(one, w, h)
     }
   }
   walk(page, room, height)
   return found
 }
+export const heights = (page: Node, room: number, height: number, times: number): Map<string, number> =>
+  new Map([...boxes(page, room, height, times)].map(([tag, [, h]]) => [tag, h]))

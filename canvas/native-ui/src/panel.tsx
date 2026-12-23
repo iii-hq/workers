@@ -277,7 +277,7 @@ function WriteLow(props: { desk: Desk }) {
     <>
       <Divider />
       <Column testTag="writing-low" gap={8} padding={[10, PAD, 14, PAD]}>
-        <Upto testTag="low-asked" height={place().height} of={desk.writing()?.asked ?? undefined}>
+        <Upto testTag="low-asked" height={place().height} of={desk.asked() ?? undefined}>
           <Asked desk={desk} />
         </Upto>
         <WriteNote desk={desk} low={low()} />
@@ -613,10 +613,9 @@ const Left = (props: { desk: Desk }) => <Waits of={props.desk} boards={props.des
 /** A note being written: over its field, what the agent asked, all of it. */
 function PhoneWrite(props: { desk: Desk }) {
   const { desk } = props
-  const asked = createMemo(() => desk.writing()?.asked ?? null)
   // Once for each question: the keyboard that opens makes the window another one.
   const place = createMemo(
-    on(asked, (question) =>
+    on(desk.asked, (question) =>
       question
         ? placeOf(askedTall(desk, phoneRoom()), (times) => MARGINS + fieldTall()(times) + unsentTall(desk)(times), {
             typing: true,
@@ -625,7 +624,11 @@ function PhoneWrite(props: { desk: Desk }) {
     ),
   )
   return (
-    <Under words={asked() ? () => <Asked desk={desk} /> : undefined} place={place()} of={asked() ?? undefined}>
+    <Under
+      words={desk.asked() ? () => <Asked desk={desk} /> : undefined}
+      place={place()}
+      of={desk.asked() ?? undefined}
+    >
       <WriteNote desk={desk} compact />
       <Left desk={desk} />
     </Under>
