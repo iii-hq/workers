@@ -625,7 +625,14 @@ esac
     /// A worker whose `claude` is `script`, following conversation `c1`
     /// (background session `ab12cd34`, Claude session `u1`).
     pub(crate) fn fake_worker_with(root: &Path, script: &str) -> Arc<Worker> {
-        let engine = crate::accounts::testing::FakeEngine::new(|id, _| panic!("unexpected {id}"));
+        let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
+            // No tmux on this engine: the account a notice names is left
+            // out (`in_use.rs`).
+            crate::accounts::ACCOUNTS_LIST_FN => {
+                Err(crate::accounts::testing::tmux_error("function_not_found"))
+            }
+            other => panic!("unexpected {other}"),
+        });
         fake_worker_on(root, script, engine)
     }
 
@@ -650,6 +657,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(

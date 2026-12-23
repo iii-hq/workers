@@ -115,7 +115,8 @@ as the controller everywhere below.
 - harness: `harness::ask`, `harness::spawn`, `harness::observe`,
   `harness::unobserve`.
 
-**Waking.** The controller arms one standing `kanban::on-change` observer:
+**Observing.** The controller creates one standing `kanban::on-change`
+observer:
 - events `comment.created`, `ticket.moved`, `ticket.updated` and
   `ticket.deleted`;
 - no ticket (`kanban/src/events.rs:76-98`), filtered on the payload's
@@ -127,8 +128,8 @@ as the controller everywhere below.
 - It drops `comment.created` and `ticket.updated` from work sessions (their
   progress lines).
 - It keeps everything from people and dispatch, and every `ticket.moved`.
-- Deliveries are coalesced to at most one wake per
-  `controller.wake_debounce_s`.
+- Deliveries are coalesced to at most one notification per
+  `controller.notify_debounce_s`.
 
 **What the controller learns from the board:**
 - **A run's outcome:** from `ticket.moved`. The card's own tree moves it to
@@ -160,7 +161,7 @@ refuses, as binding targets:
 - `kanban::ticket::create`, `update`, `move`, `delete` and `restore`;
 - `kanban::project::*`.
 
-No kit arms such a binding today.
+No kit creates such a binding today.
 
 #### 2.3 Starting a card
 
@@ -274,7 +275,7 @@ Kits:
 - Runs pins the controller first, with Resume.
 - The Overview has a direction box (§1 Creation).
 
-### 5. Budget and wakes
+### 5. Budget and notifications
 
 The harness's `max_total_tokens` and `max_cost_usd` bound a root's whole
 tree, and the ledger is frozen per root (`harness/src/budget.rs:156-199`).
@@ -284,7 +285,7 @@ They are the controller's budget for its life.
 |---|---|---|
 | `controller.max_total_tokens` | 20,000,000 | the controller's budget for its life |
 | `controller.max_cost_usd` | 200 | the controller's budget for its life |
-| `controller.wake_debounce_s` | 30 | at most one wake per window (§1) |
+| `controller.notify_debounce_s` | 30 | at most one notification per window (§1) |
 | `dispatch.stop_grace_min` | 30 | §2.4 |
 
 - A spent budget does not end the session. Its next turn fails at
@@ -378,9 +379,9 @@ On an isolated stack:
    - deepwork's resume stops the old root and its leads.
    - A lead stops its phases.
    - A chat session with no card keeps today's behavior.
-6. **Waking**
-   - The controller's own comments and updates do not wake it.
-   - A burst of moves wakes it once per window.
+6. **Notifications**
+   - The controller's own comments and updates do not notify it.
+   - A burst of moves notifies it once per window.
 7. **Questions**
    - Work sessions still ask through `harness::ask`, and the questions
      reach the control plane.
@@ -430,7 +431,7 @@ by them.
 - **The page:** a chat button in the header opens the scope's controller in
   the console chat; a failure (no model) shows why.
 
-Phase 3 adds the wakes (§1 Waking), the budget (§5) and kanban's checks on
+Phase 3 adds the observer (§1 Observing), the budget (§5) and kanban's checks on
 the writing session (§2), after the harness primitives below exist.
 
 ## Open problems (review 4, 2026-11-22)
@@ -460,7 +461,7 @@ They all need harness primitives before the controller can be built:
    - Needed: an authenticated, durable stop request that takes precedence
      over ask handling. It must block new waves and be acknowledged after
      the batch is cleaned up. A forced stop must also reach quiescence across
-     the whole tree and retire its wakes.
+     the whole tree and remove its observers.
 4. **Reserved `dispatch-` ids break deepwork.**
    - deepwork spawns `<own>-kan-12`, which starts with `dispatch-` under
      dispatch (`kits/deepwork/agents/deepwork.md:233`).
@@ -470,7 +471,7 @@ Majors from the same review:
 - **Claims:** claim generation and capacity buckets are not persisted
   together with the mutation, and project changes through reparenting or
   `label::convert` are missed.
-- **Wakes:** the wake filter would drop dispatch parks sent as
+- **Observer filter:** the observer's filter would drop dispatch parks sent as
   `ticket.updated`.
 - **Profile:** `kits/workflow` needs `shell`, `state` and `workflow::start`,
   so it does not fit the controller policy.

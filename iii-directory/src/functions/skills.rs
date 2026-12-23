@@ -1141,7 +1141,7 @@ pub fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Common dumb-agent mistake: passing a FUNCTION id (`service::name`, e.g.
+/// Common dumb-agent mistake: passing a FUNCTION id (`worker::name`, e.g.
 /// `database::execute`) to `get`, which takes a SKILL id (`database/index`).
 /// `::` can never appear in a valid skill id, so detect it and return a
 /// targeted, self-correcting message instead of a raw "invalid segment"
@@ -1151,7 +1151,7 @@ pub(crate) fn reject_function_id_shaped(id: &str) -> Result<(), String> {
         return Err(invalid_input_message(
             "D112",
             &format!(
-                "{id:?} looks like a FUNCTION id (service::name), not a skill id. \
+                "{id:?} looks like a FUNCTION id (worker::name), not a skill id. \
                  Skill ids use '/' (e.g. \"database/index\"). To CALL that function pass \
                  the id to agent_call; to READ its skill doc, look up the skill id."
             ),

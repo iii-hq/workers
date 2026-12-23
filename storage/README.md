@@ -63,7 +63,8 @@ in hex; the object's ETag is the MD5 of those digests in part order, in hex,
 then `-` and the number of parts. Compare the listed size and ETag of each part
 against the closed manifest, then require that ETag from Complete and from HEAD
 before publishing. Completion fails with `PreconditionFailed` when the key
-already holds an object. For browser uploads the bucket's CORS policy must allow
+already holds an object (`OBJECT_EXISTS` with
+[`if_none_match`](#create-only-writes-if_none_match-)). For browser uploads the bucket's CORS policy must allow
 the `x-amz-content-sha256` request header and expose `ETag`.
 
 Worker release versions are selected and published by Release Control from a
@@ -302,7 +303,9 @@ buckets:
 The map key (`uploads`) is the worker-facing bucket name handlers
 reference: `[a-z0-9][a-z0-9_-]{0,62}`. The nested `bucket:` is the underlying
 cloud bucket (default: the map key). They can differ. `display` is read only by
-clients (the console, the app) to draw the bucket.
+clients (the console, the app) to draw the bucket. `read_only: true` makes the
+worker refuse every write to the bucket ([read-only
+buckets](#read-only-buckets-read_only-true)).
 
 ### Credentials and the secrets worker
 
@@ -420,7 +423,8 @@ buckets:
 ```
 
 A caller of `storage::*` waits for its own call timeout (30 s by default in
-the SDKs), and a copy through `storage` chains up to four forwarded calls:
+the SDKs), a copy through `storage` chains up to four forwarded calls and a
+move five:
 a bucket whose `timeout_ms` is raised needs callers whose timeout exceeds it,
 or they give up while the write may still land.
 
@@ -441,7 +445,7 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
 |---|---|---|
 | `<worker>::storage::putObject` | `{ bucket, key, body_base64, content_type, cache_control?, metadata }` | `{ etag, size, version_id? }` |
 | `<worker>::storage::getObject` | `{ bucket, key, version_id?, offset?, length?, max_bytes }` | `{ body_base64, content_type, etag, last_modified, size, offset? }` |
-| `<worker>::storage::headObject` | `{ bucket, key, version_id? }` | `{ content_type, etag, last_modified, size, metadata? }` |
+| `<worker>::storage::headObject` | `{ bucket, key, version_id? }` | `{ content_type, etag, last_modified, size, metadata?, cache_control? }` |
 | `<worker>::storage::deleteObject` | `{ bucket, key, version_id? }` | `{ deleted }` |
 | `<worker>::storage::listObjects` | `{ bucket, prefix, delimiter?, cursor?, limit }` | `{ objects: [{ key, etag, size, last_modified, content_type? }], common_prefixes, next_cursor? }` |
 | `<worker>::storage::copyObject` (optional) | `{ bucket, key, source_bucket, source_key, content_type?, cache_control?, metadata? }` | `{ etag, size, version_id? }` |
@@ -457,6 +461,12 @@ rules that deny agents (or hold for approval) `putObject`, `deleteObject` and
   when unset, never `null`. `metadata` is a string-to-string map; `size` and
   `offset` are byte counts as JSON numbers (not strings); `last_modified` is
   RFC 3339; `body_base64` is standard base64 (`+/`, padded, no line breaks).
+- `etag` names one version of the object: `getObject` and `headObject` answer
+  the same one until the object is written again. A copy or move through
+  `storage` whose two reads disagree writes nothing (`SOURCE_CHANGED`).
+- `cache_control` in `headObject`'s reply is what `putObject` was given: a
+  move, or a copy that sets no header, writes it to the new object. Without
+  it the new object has none.
 - `putObject` replaces the object. `content_type` is always set. The reply's
   `size` is the length of the body written; any other size is `INVALID_REPLY`.
 - `getObject` without `offset` and `length` returns the whole object; with
@@ -558,6 +568,16 @@ engine's message limit.
 - `storage::presignUrl` and `storage::presignPost` answer `PRESIGN_UNSUPPORTED`,
   and `storage::listBuckets` reports `direct_downloads: false`: there is no URL
   to sign. Clients read through ranged `storage::getObject`.
+- Create-only writes: the contract has no conditional write, and a provider
+  that ignored the condition would replace the object, so `storage` never
+  forwards one. `if_none_match` on a write into a worker bucket is
+  `PROVIDER_ERROR` with `inner_code: IF_NONE_MATCH_UNSUPPORTED` and nothing is
+  written (`copyObject` and `moveObject` look the key up first: a taken one is
+  `OBJECT_EXISTS`).
+- Relay uploads: `storage::uploadStart` answers `PRESIGN_UNSUPPORTED`.
+  `storage::moveObject` and `storage::deleteObjects` work: a move is a copy
+  through `storage` (at most 10 MiB) and a delete, a batch one `deleteObject`
+  per key.
 - Multipart uploads: `storage::multipartCapabilities` answers `contract: null`
   and the other multipart functions `PRESIGN_UNSUPPORTED`.
 - Object events: a worker bucket has no notifications source, so an observer
@@ -716,9 +736,11 @@ store.
 `name`, `provider`, `bucket` (the provider-side bucket), `region?` (s3),
 `endpoint_url?` (userinfo stripped), `account_id?` (r2: the literal or the
 reference as stored), `worker?` (worker: the serving worker), `display?`,
-`uses_secrets`, `direct_downloads` (whether a presigned GET works for it: false
-for gcs without signing credentials or with an `endpoint_url` override, and for
-worker buckets), and for a bucket that could not be built
+`uses_secrets`, `read_only` (see
+[read-only buckets](#read-only-buckets-read_only-true)), `direct_downloads`
+(whether a presigned GET works for it: false for gcs without signing
+credentials or with an `endpoint_url` override, and for worker buckets), and
+for a bucket that could not be built
 `error` + `error_stage` (`config` | `secrets` | `auth`). Stored entries that do
 not parse are listed too (`error_stage: "config"`).
 
@@ -799,6 +821,356 @@ stored bucket `name`; with both, `name` supplies the `"__redacted__"` values and
 unchanged `${VAR}` templates — and those values, like a reference a stored bucket
 already uses, are only sent to that bucket's endpoint. A local bucket checks
 that its directory can be written.
+
+## Write controls
+
+Create-only writes, moves, batch deletes, relay uploads and read-only buckets.
+A client detects each one from what the engine reports about the running
+worker, never from its version:
+
+| Control | Detect it by |
+|---|---|
+| Create-only writes | the function's request schema declares an `if_none_match` property (`engine::functions::info { function_id }` → `request_schema`): `putObject`, `copyObject`, `presignUrl`, `completeMultipartUpload`, `moveObject`, `uploadStart` |
+| Moves | `storage::moveObject` is registered |
+| Batch deletes | `storage::deleteObjects` is registered |
+| Relay uploads | `storage::uploadStart`, `uploadChunk`, `uploadFinish` and `uploadAbort` are registered |
+| Read-only buckets | each `listBuckets` entry carries `read_only` |
+
+Agents are not given these writes: like every other write, they are left
+unmatched in [`iii-permissions.yaml`](iii-permissions.yaml), so an agent's
+call needs approval (a test parses the file, and the repository's default
+one, and fails if any rule allows a write).
+
+### Create-only writes: `if_none_match: "*"`
+
+Add `"if_none_match": "*"` (the only value) to a `putObject`, `copyObject`,
+`moveObject`, `uploadStart`, `presignUrl` (`PUT`) or `completeMultipartUpload`
+request: the write happens only if the key holds no object. Otherwise nothing
+is written and the call fails with
+
+```json
+{ "code": "OBJECT_EXISTS", "bucket": "uploads", "key": "reports/q1.pdf" }
+```
+
+The condition is checked when the object is committed, so two writers racing
+for one key cannot both succeed:
+
+| Backend | `putObject`, `uploadFinish` | `copyObject`, `moveObject` | `presignUrl` `PUT` | `completeMultipartUpload` |
+|---|---|---|---|---|
+| `local` | checked under the directory's commit lock | same | the signed URL carries the condition; a taken key answers `412` | unsupported |
+| `s3`, `r2` | `If-None-Match: *` | a server-side multipart copy (`UploadPartCopy`) completed with `If-None-Match: *` | a signed `If-None-Match: *` header; the provider answers `412` | `If-None-Match: *` |
+| `gcs` | `ifGenerationMatch=0` | `ifGenerationMatch=0` on every call of the copy | a signed `x-goog-if-generation-match: 0` header; the provider answers `412` | unsupported |
+| `worker` | refused (`PROVIDER_ERROR`, `inner_code: IF_NONE_MATCH_UNSUPPORTED`; `uploadStart` is unsupported) | refused the same way | unsupported | unsupported |
+
+`copyObject`, `moveObject` and `uploadStart` also look the key up first, so a
+taken key is refused before any byte moves. On S3 and R2 a create-only copy
+is a multipart copy because S3-compatible stores differ on `CopyObject`
+(MinIO ignores `If-None-Match` there) while they honour it on
+`CompleteMultipartUpload`; the copy is still server-side, in 1 GiB parts,
+and its ETag is a multipart one (`"…-N"`). A copy without the condition stays
+one `CopyObject` up to 5 GiB and is a multipart copy above. A copy between
+providers is a conditional `putObject`. On a local bucket every name on one
+directory (`bucket:` shared by two bucket names) shares one commit lock. That
+lock is the worker process's: two worker processes must not share a
+`data_dir` (their staging files are protected from each other's cleanup, their
+commits are not serialized).
+
+With `if_none_match`, a signed `PUT` answer lists the headers the upload
+must send unchanged (they are part of the signature):
+
+```json
+{
+  "url": "https://…",
+  "expires_at": "2026-12-17T12:00:00Z",
+  "headers": { "Content-Type": "application/pdf", "If-None-Match": "*" }
+}
+```
+
+Every signed `PUT` answer has `headers` (`Content-Type` alone without
+`if_none_match`); GCS names its condition `x-goog-if-generation-match: 0`.
+GCS signs a `PUT` only with signing credentials and no `endpoint_url`
+override.
+
+S3 and R2 completion always sends `If-None-Match: *`. Without the field a
+taken key still fails as before (`PROVIDER_ERROR`, `PreconditionFailed`);
+with it the error is `OBJECT_EXISTS`.
+
+### Read-only buckets: `read_only: true`
+
+```yaml
+buckets:
+  archive:
+    provider: s3
+    bucket: company-archive
+    region: us-east-1
+    read_only: true
+```
+
+Any provider takes it, and so does `saveBucket`. `listBuckets` answers
+`read_only` for every bucket (`false` when unset). Every write to the bucket
+fails before it reaches the provider with
+
+```json
+{ "code": "BUCKET_READ_ONLY", "bucket": "archive" }
+```
+
+that is `putObject`, `copyObject` and `moveObject` into it, `deleteObject`,
+`deleteObjects`, `presignUrl` `PUT`, `presignPost`, `uploadStart`,
+`uploadChunk` and `uploadFinish` (a relay session open when the flag is set
+ends), `createMultipartUpload`, `presignUploadPart` and
+`completeMultipartUpload`. Reads, signed `GET`s and copies out of the bucket
+work.
+
+The flag comes into force when the configuration that sets it is published,
+for every bucket at once. `uploadFinish` checks it once more after sending
+everything but the request that commits, so only that request can race the
+flag: on S3 and R2 `CompleteMultipartUpload` (or the single `PutObject` of a
+body under one part), on GCS the last piece (at most 256 KiB, or the single
+upload of a body of up to one piece). A local bucket checks it under the
+commit lock, with no window. The same holds for a `completeMultipartUpload` already sent when
+the flag is set.
+
+URLs signed before the flag was set:
+
+- `local`: refused. The worker's listener checks the flag when a signed
+  `PUT` or `POST` arrives (`403`) and again under the commit lock, so an
+  upload already running when the flag is set is not committed either.
+- `s3`, `r2`, `gcs`: a signed URL cannot be revoked; it works until it
+  expires. `presignUrl` and `presignPost` sign for 600 seconds unless the
+  caller asks for longer (at most a day), and `presignUploadPart` for at most
+  600. Give the bucket read-only credentials as well when the provider must
+  refuse too.
+
+A local bucket that shares its directory with a `read_only` one (two bucket
+names, one `bucket:`) must be `read_only` too: otherwise it is unavailable
+(`BUCKET_UNAVAILABLE`, stage `config`, naming both).
+
+### `storage::moveObject`
+
+```json
+{ "bucket": "uploads", "source_key": "inbox/q1.pdf", "key": "reports/q1.pdf", "if_none_match": "*" }
+```
+
+```json
+{
+  "etag": "\"9b2cf535f27731c974343645a3985328\"",
+  "size": 52133,
+  "server_side": true,
+  "source_deleted": true,
+  "source_check": "conditional"
+}
+```
+
+A rename inside one bucket: the object is copied to `key`, then the source is
+deleted if it is still the object that was copied. `version_id` is added
+when the provider versions objects. Once the copy is made the call succeeds:
+when the source stays, `source_deleted` is `false` and `source_error` says
+why, with the code a `deleteObject` would have answered or
+`SOURCE_CHANGED` (the source was replaced after it was copied and is left
+alone):
+
+```json
+{ "…": "…", "source_deleted": false, "source_check": "head",
+  "source_error": { "code": "SOURCE_CHANGED", "message": "…" } }
+```
+
+`source_check` says how "still the object that was copied" was checked:
+
+- `conditional`: by the delete itself, atomically. `local` (under the commit
+  lock), `gcs` (`ifGenerationMatch` of the copied generation) and S3/R2
+  stores that honour `If-Match` on `DeleteObject` (AWS S3). There the
+  condition is the ETag, which an overwrite with the same bytes keeps: on a
+  versioned bucket the version id is compared as well, by a HEAD right before
+  the delete.
+- `head`: the source's ETag is read right before an unconditional delete; a
+  source replaced in between (a window of one round trip) is deleted. S3/R2
+  stores that ignore `If-Match` on `DeleteObject` (MinIO). On a versioned
+  bucket the replaced object is still there as the noncurrent version behind
+  the delete marker.
+
+On S3 and R2 the worker learns which one a bucket is the first time it moves
+an object there (again after the worker restarts or the bucket is
+reconfigured): it writes an object under `.iii-storage/probe/`, deletes it
+with a wrong `If-Match`, expects `412`, and removes the probe. On a
+versioned bucket it removes the probe's version and delete marker by id;
+credentials without `s3:DeleteObjectVersion` leave one probe version (and
+marker) behind each time. When the probe cannot be written (read-only
+credentials) or its delete gets no clear answer (a timeout, a `503`), moves
+use `head` and the probe is tried again after 10 minutes. Deletes never fall back to an unconditional delete without saying
+so.
+
+Keys under `.iii-storage/` are the worker's own: every call naming one is
+`INVALID_KEY`, `listObjects` never shows them, and they raise no object
+events.
+
+Per backend:
+
+- `local`: a hard link and a metadata write under the commit lock, at once
+  whatever the size.
+- `s3`, `r2`: the copy pinned to the source's ETag (`CopyObject` with
+  `x-amz-copy-source-if-match`, or a multipart copy whose parts carry it),
+  then the delete above. Any size.
+- `gcs`: a server-side copy (`objects.rewrite`, as many calls as it needs)
+  while the source's live generation is the one read, then a delete with
+  `ifGenerationMatch` of that generation, at any size.
+
+An empty object is copied to S3 and R2 with `if_none_match` as it was when its
+metadata was read: a source replaced after that is not `SOURCE_CHANGED`, and a
+move leaves it in place.
+
+`server_side: false` means the bytes went through the worker (a backend
+without its own move, up to 64 MiB, or 10 MiB in a worker bucket, like
+`copyObject`): the worker reads the
+body and then the metadata and writes nothing if the source's ETag changed in
+between; the source's removal is then `head`. A missing source is
+`OBJECT_NOT_FOUND` and a source replaced during the copy `SOURCE_CHANGED`
+(nothing written), both naming it; moving a key onto itself is
+`CONFIG_ERROR`.
+
+### `storage::deleteObjects`
+
+```json
+{ "bucket": "uploads", "keys": ["a.txt", "b.txt", "../c.txt"] }
+```
+
+```json
+{
+  "deleted": ["a.txt", "b.txt"],
+  "errors": [{ "key": "../c.txt", "code": "INVALID_KEY", "message": "…" }]
+}
+```
+
+Up to 1000 different keys (more is `CONFIG_ERROR`); a key given twice is
+deleted once.
+`deleted` lists keys in request order, missing ones included (deleting
+nothing is not an error, as with `deleteObject`). Each failed key is in
+`errors` with the code a `deleteObject` of it would have answered. The call
+itself fails only for the bucket (`UNKNOWN_BUCKET`, `BUCKET_READ_ONLY`) or a
+malformed request. S3 and R2 send one `DeleteObjects` request; when that
+request fails as a whole, every key it carried is in `errors` with its code
+and a message saying so (some may be gone: list them to see). The other
+backends delete eight keys at a time.
+
+### Relay uploads
+
+For a client that cannot reach the bucket's endpoint (an app over the engine
+connection, a GCS bucket that cannot sign, a local bucket without `http`), or
+a file over the 10 MiB `putObject` cap, the bytes go through the engine in
+chunks:
+
+| Call | Request | Answer |
+|---|---|---|
+| `storage::uploadStart` | `{ bucket, key, content_type?, size, if_none_match? }` | `{ upload_id, chunk_bytes, expires_at }` |
+| `storage::uploadChunk` | `{ upload_id, offset, body_base64 }` | `{ received, expires_at }` |
+| `storage::uploadFinish` | `{ upload_id, sha256? }` | `{ etag, size, version_id?, uri }` |
+| `storage::uploadAbort` | `{ upload_id }` | `{ aborted }` |
+
+```ts
+const { upload_id, chunk_bytes } = await iii.call({
+  function_id: 'storage::uploadStart',
+  payload: { bucket: 'uploads', key: 'videos/demo.mp4', content_type: 'video/mp4', size: file.length, if_none_match: '*' },
+})
+for (let offset = 0; offset < file.length; offset += chunk_bytes) {
+  const body_base64 = file.subarray(offset, offset + chunk_bytes).toString('base64')
+  await iii.call({ function_id: 'storage::uploadChunk', payload: { upload_id, offset, body_base64 } })
+}
+const sha256 = createHash('sha256').update(file).digest('base64')
+const { etag, uri } = await iii.call({ function_id: 'storage::uploadFinish', payload: { upload_id, sha256 } })
+```
+
+- The `upload_id` is a bearer capability: whoever holds it can send the
+  session's chunks, finish or abort it, whichever caller started it. Keep it
+  as private as the bytes.
+- Chunks go in order: `offset` is the number of bytes sent so far and a
+  chunk holds at most `chunk_bytes` (8 MiB, decoded). Another offset is
+  `UPLOAD_OFFSET_MISMATCH` with `received`, where to resume. The last chunk
+  sent again with the same bytes (an answer lost on the way) is answered
+  again and not written twice; with other bytes it is
+  `UPLOAD_OFFSET_MISMATCH`. Bytes past `size` are `BODY_TOO_LARGE`.
+- Nothing is visible at `key` before the finish. `sha256` (base64 of the
+  whole body's SHA-256) is checked before anything is committed:
+  `CHECKSUM_MISMATCH` with `expected` and `actual` ends the session. A finish
+  with fewer bytes than `size` is `UPLOAD_INCOMPLETE` and keeps the session.
+  A finish sent again gets the same answer for 10 minutes, and waits for it
+  while the first one runs; with another `sha256` than the committed bytes'
+  it is `CHECKSUM_MISMATCH` (the object stays).
+- `uploadAbort` answers `aborted: false` when there was no such session.
+  Any other call naming a session that is gone is `UPLOAD_NOT_FOUND`, or, for
+  10 minutes, why the worker ended it (below).
+- A session ends, and what it staged is removed, when no byte arrived for
+  5 minutes before its first byte or for an hour after it (`expires_at`;
+  empty, repeated or refused chunks do not move it, and a call past it is
+  `UPLOAD_NOT_FOUND`), when its bucket is removed or reconfigured
+  (`UPLOAD_ABORTED` with `reason`) or made read-only (`BUCKET_READ_ONLY`),
+  and when the worker stops (`UPLOAD_ABORTED`; `uploadStart` is then
+  `BUCKET_UNAVAILABLE`). A configuration ends its sessions as it is
+  published: putting the old one back does not revive them. Sessions live in
+  the worker process, which waits up to 10 seconds for them to be removed
+  before it stops. When the provider refuses to remove what a session staged,
+  or does not answer, the session is over all the same and the worker asks
+  again every 30 seconds for an hour (for the last 1024 of them); past that,
+  or once the worker stops, it stays until the provider expires it (below).
+- A bucket configured as before but unusable for now (a secret that did not
+  resolve: `BUCKET_UNAVAILABLE`) is answered as such and its sessions stay:
+  retry the chunk or the finish.
+- At most 32 sessions are open at once (`--relay-max-sessions`,
+  `STORAGE_RELAY_MAX_SESSIONS`, 1 to 10 000): past it `uploadStart` is `TOO_MANY_UPLOADS`
+  with `retry_after_seconds`, when the first idle session can expire. The
+  sessions' buffers share 512 MiB (`--relay-memory-mib`,
+  `STORAGE_RELAY_MEMORY_MIB`, at least 80 so one S3/R2 session with the
+  largest part fits; the worker does not start otherwise): each reserves what
+  its backend buffers at once (below) and the 8 MiB of the one chunk it
+  decodes at a time, and a start past the budget is `UPLOAD_BUSY` with
+  `budget_bytes`, `needed_bytes` and `retry_after_seconds`.
+
+Per backend:
+
+- `local`: a staging file in the store (nothing buffered but the chunk), moved
+  into place at the finish under the commit lock. A staging file is locked
+  while its upload has it open; files left by a stopped worker are removed
+  when the store opens again, after two hours, unless another process still
+  holds them.
+- `s3`, `r2`: a multipart upload with 8 MiB parts, larger when the size needs
+  more than 10 000, up to 64 MiB: a relay upload is at most 10 000 × 64 MiB
+  (625 GiB; larger is `OBJECT_TOO_LARGE` at the start). It buffers one part,
+  and every part but the last has the same size, as R2 requires. The upload
+  is created with the first full part; a body under one part is one
+  `PutObject` at the finish. An abort sends
+  `AbortMultipartUpload`; uploads left by a stopped worker, or that the
+  provider refused to abort, need the bucket's incomplete-multipart lifecycle
+  rule (R2 has one of 7 days by default).
+- `gcs`: a resumable upload session, sent in 8 MiB pieces (one buffered, and
+  up to 256 KiB more at the finish); what GCS says it did not keep of a piece
+  is sent again. A body of up to one piece is one upload at the finish. An
+  abort cancels the session; GCS expires one left behind after a week.
+
+### Guarantees by provider
+
+What holds after these fixes, as the e2e suite checks it (MinIO and
+fake-gcs-server) and as the providers document it (AWS S3, R2, GCS):
+
+| Guarantee | `local` | AWS S3 | R2 | GCS | MinIO | fake-gcs-server |
+|---|---|---|---|---|---|---|
+| Create-only `putObject`, `uploadFinish`, signed `PUT` | atomic | atomic | atomic | atomic | atomic | `putObject` atomic; relay finish: the start-time lookup only (resumable uploads ignore the condition); no signed `PUT` behind an `endpoint_url` |
+| Create-only `copyObject`, `moveObject` | atomic | atomic (completion) | atomic where R2 honours `If-None-Match` on completion | atomic | atomic (completion), e2e races six writers | the lookup only (`rewriteTo` ignores the condition) |
+| Move's source removal | `conditional` | `conditional` (documented; the probe checks) | `conditional` or `head`, as the probe finds | `conditional` | `head` | answers `conditional`, but the emulator ignores `ifGenerationMatch` on delete |
+| A copy through the worker writes nothing when the source changed between its reads | yes | yes | yes | yes | yes | yes |
+| `read_only` against URLs signed before it | refused | valid until expiry | valid until expiry | valid until expiry | valid until expiry | valid until expiry |
+
+### Error codes
+
+| Code | Fields | Meaning |
+|---|---|---|
+| `OBJECT_EXISTS` | `bucket`, `key` | A create-only write found the key taken. |
+| `BUCKET_READ_ONLY` | `bucket` | A write to a `read_only` bucket. |
+| `UPLOAD_NOT_FOUND` | `upload_id` | The relay session never existed, ended, failed or expired. |
+| `UPLOAD_OFFSET_MISMATCH` | `upload_id`, `offset`, `received` | A chunk that does not start at `received` (and is not the last chunk again). |
+| `UPLOAD_INCOMPLETE` | `upload_id`, `received`, `size` | A finish before `size` bytes arrived. |
+| `UPLOAD_ABORTED` | `upload_id`, `reason` | The session's bucket was removed or reconfigured, or the worker is stopping. |
+| `CHECKSUM_MISMATCH` | `upload_id`, `expected`, `actual` | The body's SHA-256 is not the one stated. |
+| `SOURCE_CHANGED` | `bucket`, `key` (the source) | A `copyObject` or `moveObject` source was replaced while it was being copied: nothing was written; retry. In a move's `source_error`, the source was replaced after the copy and was left in place. |
+| `TOO_MANY_UPLOADS` | `limit`, `retry_after_seconds` | The worker's relay sessions are all open. |
+| `UPLOAD_BUSY` | `budget_bytes`, `needed_bytes`, `retry_after_seconds` | The relay sessions' memory budget is held. |
 
 ## RPC reference notes
 
@@ -886,21 +1258,27 @@ const { etag, size, server_side } = await iii.call({
 
 When the provider can reach both buckets with one set of credentials — S3 or
 R2 buckets on the same endpoint, region and access key, or two `local`
-buckets — it copies the object itself (`server_side: true`): the bytes never
-pass through the worker or the engine, whatever their size. S3 and R2 send a
-`CopyObject` pinned to the source's ETag (one request copies up to 5 GiB);
-local storage streams the file to a new one. Two buckets served by the same
-worker copy inside it when it can ([Worker buckets](#worker-buckets)). Any
-other pair, GCS included, is copied through the worker (`server_side: false`):
-the object is read whole into memory and written, up to 64 MiB, or 10 MiB when
-either bucket is a worker bucket (`OBJECT_TOO_LARGE` above that, before
-anything is written).
+buckets, GCS buckets on the same endpoint and credentials — it copies the
+object itself (`server_side: true`): the bytes never pass through the worker
+or the engine, whatever their size. S3 and R2 send a `CopyObject` pinned to
+the source's ETag up to 5 GiB, and a multipart copy (`UploadPartCopy`, each
+part pinned to that ETag) above it or when the copy is create-only; GCS
+copies pinned to the source's generation; local storage streams the file to
+a new one. Two buckets served by the same worker copy inside it when it can
+([Worker buckets](#worker-buckets)). Any other pair is copied through the
+worker (`server_side: false`): the object is read whole into memory and
+written, up to 64 MiB, or 10 MiB when either bucket is a worker bucket
+(`OBJECT_TOO_LARGE` above that, before anything is written); when the
+source's ETag differs between the body and the metadata reads, nothing is
+written (`SOURCE_CHANGED`: retry). `if_none_match: "*"` makes the copy
+[create-only](#create-only-writes-if_none_match-).
 
 Setting any of `content_type`, `cache_control` and `metadata` replaces all
 three on the copy (S3's `REPLACE`): an unset content type or metadata is the
 source's, an unset cache control is dropped. A missing source is
-`OBJECT_NOT_FOUND` naming the source; copying an object onto itself is
-`CONFIG_ERROR`. Both keys follow the rule below.
+`OBJECT_NOT_FOUND` naming the source, a source replaced during the copy
+`SOURCE_CHANGED` naming it (nothing written; retry); copying an object onto
+itself is `CONFIG_ERROR`. Both keys follow the rule below.
 
 ### `storage::presignPost` — multipart upload
 
@@ -967,7 +1345,10 @@ The worker registers its schema with the `configuration` worker (seeding
 `config.yaml` if no stored value exists), fetches the live config, initializes
 the native store and optional direct-transfer HTTP listener, and registers
 `storage::putObject`, `storage::getObject`, `storage::deleteObject`,
-`storage::copyObject`, `storage::presignUrl`, `storage::presignPost`, `storage::headObject`,
+`storage::copyObject`, `storage::moveObject`, `storage::deleteObjects`,
+`storage::presignUrl`, `storage::presignPost`, `storage::headObject`,
+`storage::uploadStart`, `storage::uploadChunk`, `storage::uploadFinish`,
+`storage::uploadAbort`, the multipart controls,
 `storage::listBuckets`, `storage::listObjects`, `storage::getBucket`,
 `storage::saveBucket`, `storage::deleteBucket` and `storage::testBucket`. Files land under
 `data/storage/` under `III_COMPOSE_DIR` (configurable via
@@ -997,6 +1378,17 @@ is env-var-gated — see `tests/e2e/run-tests.sh` for the orchestrator. Its
 harness covers bucket management, ranged reads and HTTP Range against every
 selected provider (`--providers=local` needs nothing; `all` adds MinIO through
 docker compose).
+
+The write controls run against each backend directly in
+`tests/e2e/writes.rs`: local always, S3 and GCS against the compose stack's
+MinIO and fake-gcs-server:
+
+```bash
+cd tests/e2e && docker compose --profile cloud --profile gcs up -d --wait minio fake-gcs
+STORAGE_E2E_S3_ENDPOINT=http://127.0.0.1:9000 STORAGE_E2E_GCS_ENDPOINT=http://127.0.0.1:4443 \
+  cargo test --all-features --test schemas e2e::writes
+docker compose --profile cloud --profile gcs down -v
+```
 
 ### Verification before publishing
 

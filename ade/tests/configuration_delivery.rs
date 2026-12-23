@@ -82,7 +82,7 @@ async fn exercise_delivery() {
     // `configuration::ensure` and must fall back to get/register.
     let unavailable = scenario.starts_with("legacy_") && !legacy_workspace;
     let fixture_scenario = scenario.clone();
-    // A service failure mentioning NOT_FOUND is not permission to use legacy registration.
+    // A configuration worker failure mentioning NOT_FOUND is not permission to use legacy registration.
     let service_error = scenario == "service_error";
     let legacy_layout = json!({
         "tabs": [{ "id": "tab-home", "columns": 2, "screens": ["chat", "traces"] }],

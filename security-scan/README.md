@@ -1,5 +1,7 @@
 # security-scan
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
+
 `security-scan` accepts manual and operator-scheduled review requests for configured repositories and queues a report-only security analysis of an exact Git commit. It creates an isolated checkout of the **full tree at that commit**, constrains Harness to read-only code functions, validates the structured result, and never applies a suggested change. The SHA is not a commit-diff review and not a scan of git history. Omit `target_sha` (or leave the Console SHA field blank) to analyze the entire repository at HEAD.
 
 ## Install
@@ -112,7 +114,7 @@ iii.observe(
 | Function observed | Args, filters | Target | Purpose |
 | --- | --- | --- | --- |
 | `cron::on-tick` | args `{ expression }` of one configured schedule; observer metadata `{ repository }` | `security-scan::on-schedule` | Starts a scheduled scan (one observer per scheduled repository) |
-| `harness::on-turn-completed` | none | `security-scan::on-turn-completed` | Wakes the run or action whose Harness session finished its terminal turn (a later turn than the one it started when the session went on); a recovery sweep every 30 s covers missed events |
+| `harness::on-turn-completed` | none | `security-scan::on-turn-completed` | Resumes the run or action whose Harness session finished its terminal turn (a later turn than the one it started when the session went on); a recovery sweep every 30 s covers missed events |
 
 Both capture the event as output (`capture: ['output']`) and read it at the envelope's `output`. An observer stays `pending` while its function's worker is not running and becomes active when that worker registers it, so start order does not matter.
 

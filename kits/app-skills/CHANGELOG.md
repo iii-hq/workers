@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- **`iii-native-ui`** knows the catalogues past 2: what each one added up to catalogue 5 (time and data: `Countdown`,
+  `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`, `Treemap`,
+  `Flow`), that an app declares the lowest it needs and the worker serves the same number, and that times go to the
+  iii app as instants, which it writes in the person's zone (a day's start comes from the worker, given
+  `iii.env.timeZone`). It said only catalogue 2, so an agent had no word for the newer pieces.
+
 ## 0.3.0
 
 - **`iii-cloud-deploy`**, a new skill: the first deploy of an iii backend to iii cloud, done by the agent with the

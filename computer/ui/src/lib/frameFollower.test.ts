@@ -61,6 +61,44 @@ function follow(worker: ReturnType<typeof fakeWorker>, sessionId = 'c1') {
 }
 
 describe('frame follower', () => {
+  it('a check catches up on a frame whose notification was lost, and costs no image when nothing changed', async () => {
+    const w = fakeWorker()
+    w.store()
+    const { follower, painted } = follow(w)
+    await follower.resync()
+    // Stored, but its notification never arrived.
+    w.store()
+    await follower.check()
+    assert.deepEqual(
+      painted.map((f) => f.frameSeq),
+      [1, 2],
+    )
+    // Nothing new: the read asks since the painted frame, and paints nothing.
+    await follower.check()
+    assert.equal(w.state.reads.at(-1), 2)
+    assert.equal(painted.length, 2)
+  })
+
+  it('a check after a worker restart reads the new epoch whole, even when the frame numbers collide', async () => {
+    const w = fakeWorker(100)
+    w.store()
+    w.store()
+    const { follower, painted } = follow(w)
+    await follower.resync()
+    // The worker restarted: a new epoch, and its frame 2 is another image.
+    w.state.epoch = 200
+    w.state.seq = 2
+    await follower.check()
+    await settle(follower)
+    assert.deepEqual(
+      painted.map((f) => [f.epoch, f.frameSeq]),
+      [
+        [100, 2],
+        [200, 2],
+      ],
+    )
+  })
+
   it('paints the initial frame, then each update', async () => {
     const w = fakeWorker()
     w.store() // a frame exists before the viewer opens

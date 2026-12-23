@@ -122,6 +122,7 @@ async fn endpoint(
                 &headers,
                 proxy::query_to_multi_map(uri.query()),
                 peer.ip().to_string(),
+                crate::rbac::peer_address(&peer),
                 &path,
             )
             .await
@@ -129,7 +130,8 @@ async fn endpoint(
                 tracing::info!(code = %rej.code, reason = %rej.message, "refused /otel");
                 return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
             }
-            ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri))
+            let deadline = proxy::session_deadline(&cfg.rbac, tokio::time::Instant::now());
+            ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri, deadline))
         }
     }
 }

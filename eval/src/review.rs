@@ -1435,13 +1435,13 @@ mod tests {
         register_criterion(
             &mut unplanned,
             &other,
-            Some(" timer_wake "),
+            Some(" timer_observer "),
             false,
             "ana".into(),
             1,
         )
         .unwrap();
-        assert_eq!(unplanned.criterion.unwrap().scenario_id, "timer_wake");
+        assert_eq!(unplanned.criterion.unwrap().scenario_id, "timer_observer");
     }
 
     fn lifecycle(

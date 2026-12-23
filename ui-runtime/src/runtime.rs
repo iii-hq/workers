@@ -37,7 +37,8 @@ pub enum RtError {
     InvalidArgs(String),
     VmExists(String),
     Capacity(usize),
-    UnknownVm(String),
+    /// Says no id: the caller's was never checked, and an error goes to the traces.
+    UnknownVm,
     NoNativeUi(String),
     BundleUnavailable(String),
     BundleTooLarge(usize),
@@ -50,7 +51,7 @@ impl RtError {
             RtError::InvalidArgs(_) => "INVALID_ARGS",
             RtError::VmExists(_) => "VM_EXISTS",
             RtError::Capacity(_) => "CAPACITY",
-            RtError::UnknownVm(_) => "UNKNOWN_VM",
+            RtError::UnknownVm => "UNKNOWN_VM",
             RtError::NoNativeUi(_) => "NO_NATIVE_UI",
             RtError::BundleUnavailable(_) => "BUNDLE_UNAVAILABLE",
             RtError::BundleTooLarge(_) => "BUNDLE_TOO_LARGE",
@@ -63,9 +64,7 @@ impl RtError {
             RtError::InvalidArgs(m) => m.clone(),
             RtError::VmExists(id) => format!("a VM with id '{id}' is already open"),
             RtError::Capacity(n) => format!("the runtime already runs {n} VMs"),
-            RtError::UnknownVm(id) => {
-                format!("no VM with id '{id}' (closed, failed or never opened)")
-            }
+            RtError::UnknownVm => "no VM with that id (closed, failed or never opened)".into(),
             RtError::NoNativeUi(m) => m.clone(),
             RtError::BundleUnavailable(m) => m.clone(),
             RtError::BundleTooLarge(n) => {
@@ -192,7 +191,8 @@ impl VmListener for Outbox {
     }
 
     fn on_log(&self, level: i32, message: &str) {
-        tracing::debug!(vm_id = %self.vm_id, level, message, "vm log");
+        // Not the line: the app gets it, and it may say what the person typed.
+        tracing::debug!(vm_id = %self.vm_id, level, "vm log");
         self.output("log", || json!({ "level": level, "message": message }));
     }
 
@@ -207,7 +207,8 @@ impl VmListener for Outbox {
     }
 
     fn on_failure(&self, failure: VmFailure) {
-        tracing::info!(vm_id = %self.vm_id, kind = failure.kind.wire(), message = %failure.message, "vm failed");
+        // Not the message: it may be the script's own error, with what the person typed.
+        tracing::info!(vm_id = %self.vm_id, kind = failure.kind.wire(), "vm failed");
         let mut fields = json!({ "failure": failure.kind.wire(), "message": failure.message });
         if let (Some(d), Some(f)) = (failure.details, fields.as_object_mut()) {
             f.insert("details".into(), Value::String(d));
@@ -404,7 +405,7 @@ impl Runtime {
             .sessions()
             .get(vm_id)
             .cloned()
-            .ok_or_else(|| RtError::UnknownVm(vm_id.to_string()))
+            .ok_or(RtError::UnknownVm)
     }
 
     /// The host's entries, applied in `seq` order: a duplicate is ignored (applied or still held: the first stays),
@@ -474,7 +475,7 @@ impl Runtime {
             None => {}
         }
         if s.vm.disposed() {
-            return Err(RtError::UnknownVm(vm_id.to_string()));
+            return Err(RtError::UnknownVm);
         }
         Ok(())
     }

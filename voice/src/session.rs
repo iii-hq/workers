@@ -341,7 +341,8 @@ impl Sessions {
 
     async fn get(&self, id: &str) -> Result<Arc<Mutex<Session>>, String> {
         self.inner.lock().await.get(id).cloned().ok_or_else(|| {
-            format!("no dictation session `{id}`; start one with voice::dictation::start")
+            "no dictation session with this session_id; start one with voice::dictation::start"
+                .to_string()
         })
     }
 
@@ -463,7 +464,7 @@ impl Sessions {
             .lock()
             .await
             .remove(id)
-            .ok_or_else(|| format!("no dictation session `{id}`"))?;
+            .ok_or("no dictation session with this session_id")?;
         let mut session = handle.lock().await;
         let mut events = Vec::new();
         if discard {

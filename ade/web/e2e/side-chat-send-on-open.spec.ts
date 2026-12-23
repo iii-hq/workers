@@ -14,7 +14,7 @@ import { expect, openSession, test } from './harness-stack'
  * the Console's engine socket goes through a proxy that holds every side
  * chat's transcript read back, so each iteration types and sends while the
  * side chat is still loading. Each round is one UI-007 stack (its scenario
- * runs 25 s and scripts one side-chat reply): the round's first side chat
+ * scripts one side-chat reply): the round's first side chat
  * is answered, and every later send must still go out, be accepted and
  * show as sent. Leaving one at once, still unread and empty, discards it
  * (`harness::side-chat::close`), where it used to stay behind.

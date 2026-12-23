@@ -15,7 +15,7 @@ use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ pub fn declaration() -> ProviderDeclaration {
         // "Claude", not "Claude Code": in the Chat, Claude Code is a harness
         // (the agent loop that runs a conversation), and this provider only
         // serves Claude models on the subscription's sign-in.
-        display_name: Some("Claude (subscription)".into()),
+        display_name: Some("Claude Code".into()),
         // OAuth-only: credentials come from the auth-credentials vault (or the
         // ~/.claude/.credentials.json dev fallback), never from a router-config
         // api_key or an env var. API keys belong on provider-anthropic.
@@ -43,6 +43,7 @@ pub fn declaration() -> ProviderDeclaration {
         // registration and periodically while the worker is running; a curated
         // fallback covers an OAuth-rejected models endpoint.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Sonnet, then Opus, then Fable, then
         // Haiku), then the newest version within the variant.
@@ -59,6 +60,8 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        // Signed in to an account service, whatever `api_url` says.
+        locality: Some(ProviderLocality::Remote),
         models: None,
         // Self-reported; availability mapping only, never authorization.
         worker_id: Some("provider-claude-code".into()),
@@ -286,6 +289,14 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     }
     // The observer outlives router restarts: it waits `pending` while
     // llm-router is down, and every router start's ready event reaches it.
+    iii.register_function(
+        surface::AUTH_STATUS_ID,
+        RegisterFunction::new_async(|_: crate::profile::AuthStatusRequest| async move {
+            Ok::<_, Error>(crate::profile::read_status())
+        })
+        .description(surface::AUTH_STATUS_DESC)
+        .metadata(json!({ "internal": true })),
+    );
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     // Boot declare, off the boot path (a missing router must not block boot).

@@ -1,9 +1,9 @@
-import { HostTree, type NodeView } from '@iii-dev/native-ui-web/host'
+import { HOST_CATALOG, HostTree, type NodeView } from '@iii-dev/native-ui-web/host'
 import { parseMarkdown } from '@iii-dev/native-ui-web/markdown'
 import { describe, expect, it } from 'vitest'
 import { llmsFullTxt, llmsTxt } from '@/lib/agents'
 import { anchorOf } from '@/lib/anchor'
-import { catalog, GROUPS, SUMMARY, slugOf } from '@/lib/catalog'
+import { catalog, GROUPS, SUMMARY, slugOf, WEB_CATALOG, webDraws } from '@/lib/catalog'
 import { COMPONENT_PAGES, NAV_PAGES, PAGES, pageBody, pageByMdSlug, pageBySlug, pageMarkdown } from '@/lib/docs'
 import { examples, examplesOf } from '@/lib/examples'
 import { SITE_URL } from '@/lib/site'
@@ -61,11 +61,21 @@ describe('catalogue', () => {
       const thumb = thumbOf(t.name)
       expect(thumb, t.name).toBeDefined()
       if (!thumb) continue
-      expect(types(thumb.tree), t.name).toContain(t.name)
+      // A piece the web port doesn't draw yet (catalogue 5 on) has a static card made of pieces it does draw.
+      if (webDraws(t.name)) expect(types(thumb.tree), t.name).toContain(t.name)
+      else expect(types(thumb.tree).every(webDraws), t.name).toBe(true)
       expect(thumb.place, t.name).toBe(thumb.tree.type === 'Page' ? 'page' : 'inline')
       const tree = new HostTree()
       expect(tree.load(thumb.tree), t.name).not.toBeNull()
       expect(tree.violations, t.name).toEqual([])
+    }
+  })
+
+  it("stops the live previews where the web host's catalogue stops", () => {
+    expect(WEB_CATALOG).toBe(HOST_CATALOG)
+    // A piece the web host doesn't draw is shown by examples that declare its catalogue (source, no preview).
+    for (const t of catalog.types.filter((x) => !webDraws(x.name))) {
+      for (const e of examplesOf(t.name)) expect(e.catalog, e.id).toBeGreaterThan(WEB_CATALOG)
     }
   })
 

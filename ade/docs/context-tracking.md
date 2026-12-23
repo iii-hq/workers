@@ -34,7 +34,7 @@ not HTML. Numeric progress is finite and in 0..100.
 
 Conversation scope is keyed by session id. Project scope is keyed by the existing
 session's canonical `metadata.fs_scope.root`, never an arbitrary project path in
-the tool payload. Conversations using the same canonical directory share these
+the function call payload. Conversations using the same canonical directory share these
 snapshots; another directory/worktree does not. Moving a conversation to another
 project does not copy its old project's snapshots. Missing/invalid project
 folders cannot receive new project-scoped tracking. List/edit/remove are limited

@@ -783,7 +783,7 @@ export function activityLabel(reason: string | null): string {
   const phase = (reason ?? '').trim().toLowerCase()
   if (!phase) return 'Working'
   if (phase === 'preparing context') return 'Reading context'
-  if (phase === 'running tools') return 'Calling functions'
+  if (phase === 'running tools' || phase === 'running functions') return 'Calling functions'
   if (phase === 'waiting for pending calls') return 'Waiting on calls'
   if (phase === 'queueing next step') return 'Next step'
   if (phase === 'stopping') return 'Stopping'

@@ -4,7 +4,7 @@ type: how-to
 description: >-
   Hand a whole task to another coding agent on this engine — Claude Code (a
   sub-agent in its harness), pi, or any worker that answers the agent
-  contract — and be WOKEN when it finishes. Read it when you are about to say a model or provider is
+  contract — and be NOTIFIED when it finishes. Read it when you are about to say a model or provider is
   unavailable, or when you are about to hold a call open for the length of
   someone else's agent run.
 ---
@@ -35,7 +35,7 @@ and `harness: "claude-code"`:
 - It works in your folder (or `options.filesystem_root`, a folder inside
   yours) with Claude Code's own tools and sign-in.
 - It returns at once (`child_session_id`, `child_turn_id`, `reused`,
-  `report`), and the child's end wakes you like any sub-agent's:
+  `report`), and the child's end notifies you like any sub-agent's:
   `[notification] child <name> finished: …` with its final reply. End your
   turn after spawning; never poll.
 - Its permission questions go to the person as cards. You never answer them,
@@ -79,7 +79,7 @@ iii call pi::task --json '{
 It returns immediately. The child is a real session: `parent_session_id` links
 it to yours, so the console nests it under your turn the way a sub-agent nests.
 
-### Being woken, instead of waiting
+### Being notified, instead of waiting
 
 Nothing new to learn here: a settled task is an ordinary `state` write, and you
 observe it the way you observe any other event — which the calling rules already
@@ -101,7 +101,7 @@ Take the event's field names from `engine::functions::info function_id=state::on
 The child's turns also arrive as AgentEvent frames on `pi::on-agent-event`:
 `harness::observe { function_id: "pi::on-agent-event",
 args: { "session_id": "<child session_id>" } }`. `session::get` returns the
-child's status and title. Those are for watching; the state write is what wakes
+child's status and title. Those are for watching; the state write is what notifies
 you.
 
 ### When blocking IS right

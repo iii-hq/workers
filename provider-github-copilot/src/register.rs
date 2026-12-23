@@ -15,7 +15,7 @@ use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -52,6 +52,7 @@ pub fn declaration() -> ProviderDeclaration {
         // unless marked write-only).
         config_schema: None,
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (GPT Terra, Sol, Astra, Luna, then Claude
         // Sonnet, Opus, Fable, Haiku), then the newest version within the
@@ -80,6 +81,8 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        // Signed in to an account service, whatever `api_url` says.
+        locality: Some(ProviderLocality::Remote),
         // No static slice: GET /models is the source of truth once a login
         // exists, and a refresh fires right after registration.
         models: None,
@@ -239,6 +242,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             })
             .description(surface::LOGIN_POLL_DESC)
             .observable(false),
+        );
+    }
+
+    {
+        let (iii_status, http_status) = (iii.clone(), http.clone());
+        iii.register_function(
+            surface::AUTH_STATUS_ID,
+            RegisterFunction::new_async(move |_: crate::profile::AuthStatusRequest| {
+                let (iii, http) = (iii_status.clone(), http_status.clone());
+                async move { Ok::<_, Error>(crate::profile::read_status(&iii, &http).await) }
+            })
+            .description(surface::AUTH_STATUS_DESC)
+            .metadata(json!({ "internal": true })),
         );
     }
 

@@ -911,7 +911,7 @@ iii.observe(
 
 **Event functions:** rows 104-110 and `harness::on-timer` (row 117).
 
-**Agent tools.** `harness::observe` and `harness::unobserve` are the agent's
+**Agent functions.** `harness::observe` and `harness::unobserve` are the agent's
 observe surface. The harness intercepts them at the dispatch point and
 creates the observer itself.
 
@@ -922,7 +922,7 @@ creates the observer itself.
   namespace?: string            // default: the session's namespace, then `default`, then Compose's
   args?: object                 // for harness::on-timer: { at } or { in_ms } (turned into `at`)
   filters?: Filter
-  target?: { function_id: string; payload?: object; event_into?: string }  // omitted: wake this session
+  target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   once?: boolean
   conditions?: { function_id: string; config?: object }[]

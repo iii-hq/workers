@@ -20,11 +20,11 @@ export interface AutoFixSeen {
   /** Reviews by others asking for something, at the last read. */
   reviews: number
   conflict: boolean
-  /** How many times it woke the agent: it stops at the cap. */
+  /** How many times it notified the agent: it stops at the cap. */
   reports: number
 }
 
-/** ponytail: a fixed cap, so a check the agent cannot fix stops waking it. */
+/** ponytail: a fixed cap, so a check the agent cannot fix stops notifying it. */
 export const AUTO_FIX_REPORT_CAP = 10
 
 export function autoFixState(
@@ -128,7 +128,7 @@ export function autoFixNews(seen: AutoFixSeen, now: PrActivity): string[] {
   return news
 }
 
-/** The message that wakes the agent. */
+/** The message that starts the agent's next turn. */
 export function autoFixMessage(url: string, news: readonly string[]): string {
   return `Auto-fix for ${url}: ${news.join('; ')}. Fix it and push to the PR's branch; reply on the review threads you address. Ask me before anything beyond the fix (force-push, settings, secrets).`
 }

@@ -447,14 +447,14 @@ function observeResultOf(output: unknown): {
 
 /**
  * Registration detail per message id, for observer-fired notices AND the
- * notification deliveries their notify-wakes produce. Two-tier per
+ * notification deliveries their observers produce. Two-tier per
  * observer: the harness's live/seen observer row when available, else
  * recovered from the transcript — the `harness::observe` call whose result
  * carries the same observer id (its input IS the registration).
  * Notifications correlate by the observer id carried by their trusted origin
  * or recovered from the current/legacy deterministic entry id, with a
  * name-match fallback only for older records. Resolution is order-independent:
- * an idle-session wake appends the notification before its fire record.
+ * notifying an idle session appends the notification before its fire record.
  */
 export function resolveRegistrations(
   messages: MessageType[],
@@ -1628,7 +1628,7 @@ export function MessageList({
     // `data-message-row` is the transcript-row identity (top-level rows,
     // group items, group summaries) — not `data-message-id`, which is the
     // card-level attribute the approval jump uses. A row that absorbed a
-    // wake notification carries both entry ids, space-separated.
+    // observer notification carries both entry ids, space-separated.
     const rowId = foldKeyById.get(focusMessageId) ?? focusMessageId
     const node = Array.from(
       content.querySelectorAll<HTMLElement>('[data-message-row]'),
@@ -2158,7 +2158,7 @@ function useDwelledActivityKeys(
 
 /**
  * A sequence of agent calls reads as one phase: one card whose header counts
- * the tools and whose rows are the calls. A batch seen live opens in full
+ * the functions it called and whose rows are the calls. A batch seen live opens in full
  * until the agent moves past it; a settled batch keeps the latest call plus any
  * rich-display, approval, or live call visible, and the header chevron restores
  * every call in chronological order. The assistant's intermediate prose stays normal prose
@@ -2278,7 +2278,7 @@ function FunctionCallGroup({
   // collapse must have a DOM row in the same render the request resolves, so
   // the reveal happens here, via the render-phase setState pattern. Latched
   // through `expanded` — not derived — so consuming the request doesn't
-  // re-collapse the revealed row. An absorbed wake notification is this
+  // re-collapse the revealed row. An absorbed observer notification is this
   // row's transcript entry too, so it counts as a match.
   const ownsFocusTarget = (item: (typeof row.items)[number]) =>
     item.message.id === focusMessageId ||
@@ -2394,7 +2394,7 @@ function FunctionCallGroup({
       item.kind === 'observer-activity' ? item.notification : undefined
     return (
       <LiveTimelineRow
-        // An item that absorbed its wake notification represents two
+        // An item that absorbed its observer notification represents two
         // transcript entries; the row carries both ids.
         messageRow={
           notification ? `${message.id} ${notification.id}` : message.id
@@ -2607,7 +2607,7 @@ function FunctionCallGroup({
   )
 }
 
-/** The tool count rolls to its next value instead of being replaced. */
+/** The call count rolls to its next value instead of being replaced. */
 function AnimatedCount({
   value,
   reducedMotion,

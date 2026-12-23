@@ -8,23 +8,28 @@
 
 import { createRenderEffect, createSignal, type JSX, onCleanup, untrack } from 'solid-js'
 import { applyProps, applySlots } from './components'
-import { ENUMS, type EnumName, LIMITS, OP } from './generated/catalog'
-import type { ListBaseProps } from './generated/props'
+import { ENUMS, type EnumName, OP, type Tone, type ValueKind } from './generated/catalog'
+import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
+import type { DataGridBaseProps, ListBaseProps } from './generated/props'
 import { insert } from './renderer'
 import { diffItems, sameJson } from './runtime/diff'
 import {
+  boxValue,
   createNode,
   ELEMENT,
   type ElementNode,
   isBinding,
   nodeById,
   propSpecOf,
+  ROW_BINDING,
+  resendProp,
   setNamedProp,
   slotContainer,
   warnOnce,
 } from './runtime/tree'
-import { push } from './runtime/wire'
-import type { Bound } from './types'
+import { isVmStop, push, reportError } from './runtime/wire'
+import type { Bound, GridSummary, JsonValue, Prop, ValueOption } from './types'
 
 export interface ListSource<T extends object> {
   /** The item field holding its key (a string or a number, unique). */
@@ -66,7 +71,11 @@ export function createList<T extends object>(options: {
     if (next.length > LIMITS.maxListItems) warnOnce(`a List has more than ${LIMITS.maxListItems} items`)
     items = next
     index = null
-    for (const node of views) if (node.live) push([OP.listSplice, node.id, start, deleteCount, wireItems(node, added)])
+    for (const node of views) {
+      if (!node.live) continue
+      if (node.list?.splice) node.list.splice(start, deleteCount, added)
+      else push([OP.listSplice, node.id, start, deleteCount, wireItems(node, added)])
+    }
     return removed
   }
   const changed = () => bump((v) => v + 1)
@@ -160,6 +169,7 @@ function binding(path: string): unknown {
       get(_, key) {
         if (key === '$item') return path
         if (key === 'toJSON') return () => ({ $item: path })
+        if (key === ROW_BINDING) return true
         if (typeof key === 'symbol') return undefined
         return binding(`${path}.${key}`)
       },
@@ -179,16 +189,29 @@ function rowProxy<T>(): Bound<T> {
   ) as Bound<T>
 }
 
-/** The item fields the templates of `node` bind to an enum prop: path → the enum. */
-function enumFields(node: ElementNode): Map<string, EnumName> {
-  const fields = new Map<string, EnumName>()
+/** A field bound to a `value` prop, among those bound to an enum. */
+const BOXED = 'value'
+
+/**
+ * The item fields the host reads in another form than the script's: path →
+ * the enum its prop takes, or {@link BOXED} for a ValueView's or a Diff's.
+ */
+function wireFields(node: ElementNode): Map<string, EnumName | typeof BOXED> {
+  const fields = new Map<string, EnumName | typeof BOXED>()
+  const plain = new Set<string>()
   const visit = (n: ElementNode) => {
     for (const [tag, value] of n.props) {
       if (!isBinding(value)) continue
       const spec = propSpecOf(n, tag)
+      if (spec?.[1] === 'value') {
+        fields.set(value.$item, BOXED)
+        continue
+      }
+      plain.add(value.$item)
       if (spec?.[1] !== 'enum') continue
       const enumName = spec[2] as EnumName
       const had = fields.get(value.$item)
+      if (had === BOXED) continue
       if (had && had !== enumName) {
         warnOnce(`List: the item field ${value.$item} is bound to a ${had} and a ${enumName} prop; it goes as a ${had}`)
       } else fields.set(value.$item, enumName)
@@ -200,6 +223,15 @@ function enumFields(node: ElementNode): Map<string, EnumName> {
     if (!template) continue
     for (const c of node.slots[slot]?.children ?? []) if (c.kind === ELEMENT) visit(c)
   }
+  for (const [path, form] of fields) {
+    if (form !== BOXED) continue
+    for (const other of plain) {
+      if (other !== path && !other.startsWith(`${path}.`)) continue
+      warnOnce(
+        `List: the item field ${path} goes to a ValueView or a Diff whole, so ${other} can't be read by another prop: give that one a field of its own`,
+      )
+    }
+  }
   return fields
 }
 
@@ -207,26 +239,30 @@ function enumFields(node: ElementNode): Map<string, EnumName> {
  * The items as the host reads them. A field bound to an enum prop
  * (`hue={row.hue}`) may hold the enum's name, like a plain prop: the host
  * reads an index, so the name goes as its index (an unknown name as null,
- * the prop's default). The script's items keep the names.
+ * the prop's default). One bound to a `value` prop goes in its box. The
+ * script's items stay as they are.
  */
 function wireItems(node: ElementNode, items: readonly unknown[]): unknown[] {
-  const fields = enumFields(node)
+  const fields = wireFields(node)
   if (!fields.size) return items.slice()
   return items.map((item) => {
     let out = item
-    for (const [path, enumName] of fields) out = withEnumIndex(out, path.split('.'), enumName, path)
+    for (const [path, form] of fields) out = withWireForm(out, path.split('.'), form, path)
     return out
   })
 }
 
-function withEnumIndex(value: unknown, keys: string[], enumName: EnumName, path: string): unknown {
+function withWireForm(value: unknown, keys: string[], form: EnumName | typeof BOXED, path: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const [key, ...rest] = keys
   const current = (value as Record<string, unknown>)[key]
   let next: unknown
-  if (rest.length) next = withEnumIndex(current, rest, enumName, path)
-  else if (typeof current === 'string') {
-    const values = ENUMS[enumName] as readonly string[]
+  if (rest.length) next = withWireForm(current, rest, form, path)
+  else if (form === BOXED) {
+    if (current === undefined) return value
+    next = boxValue(current)
+  } else if (typeof current === 'string') {
+    const values = ENUMS[form] as readonly string[]
     const index = values.indexOf(current)
     if (index < 0)
       warnOnce(`List: ${JSON.stringify(current)} in the item field ${path} is not one of ${values.join(', ')}`)
@@ -277,4 +313,175 @@ export function List<T extends object>(props: ListProps<T>): JSX.Element {
   })
   applySlots(node, props as unknown as Record<string, unknown>)
   return node as unknown as JSX.Element
+}
+
+// ── DataGrid ────────────────────────────────────────────────────────────────
+
+/** A column of a DataGrid: what the host draws, and how to get its cell out of a row. */
+export interface GridColumn<T extends object = any> {
+  /** Unique; what `onSort` and `onFilter` give, and the row's field when there is no `value`. */
+  id: string
+  title: string
+  /** A muted word after the title (`number`). */
+  detail?: string
+  /** How its cells are drawn; missing = by each cell's JSON type. */
+  type?: ValueKind
+  /** dp, 48 or more; missing = by type. */
+  width?: number
+  /** For `choice`. */
+  options?: readonly ValueOption[]
+  /** For `number`. */
+  decimals?: number
+  /** What a null cell shows (`not yet`). */
+  empty?: string
+  /** Default true. */
+  sortable?: boolean
+  /** Under the title: how the column's values are spread. */
+  summary?: GridSummary
+  /**
+   * The row's cell, from the row alone (no signals: it runs again only for
+   * the rows that change); missing = the field named `id`. Declare the
+   * columns once, outside the component: a new function makes the grid go
+   * over every row again.
+   */
+  value?: (row: T) => JsonValue | undefined
+  /**
+   * Catalogue 6: the cell's colour in this row, from the row alone as
+   * `value` is; null = its usual ink. For a tone that depends on more (the
+   * time, a limit the person sets) give a new function when that changes.
+   * Never the colour alone: the cell's words say what is wrong.
+   */
+  tone?: (row: T) => Tone | null | undefined
+}
+
+export interface DataGridProps<T extends object> extends DataGridBaseProps {
+  /** The rows, as a List's `source`: sorted and filtered by the script. */
+  source: ListSource<T>
+  /** At most `LIMITS.maxGridColumns`. */
+  columns: Prop<readonly GridColumn<T>[]>
+}
+
+type Cell = string | number | boolean | null
+
+/** A row as the host reads it. */
+interface GridRow {
+  key: unknown
+  cells: Cell[]
+  /** Only when a cell has one. */
+  tones?: (Tone | null)[]
+}
+
+/** A row's value as a cell: a scalar, a list's length, an object's keys in one line. */
+function cellOf(value: unknown): Cell {
+  if (value === undefined || value === null || typeof value === 'function') return null
+  if (typeof value === 'number' || typeof value === 'boolean') return value
+  if (Array.isArray(value)) return value.length
+  let text = String(value)
+  if (typeof value === 'object') {
+    const keys = Object.keys(value)
+    text = keys.length ? `{ ${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', …' : ''} }` : '{ }'
+  }
+  return text.length > LIMITS.maxGridCellChars ? `${text.slice(0, LIMITS.maxGridCellChars)}…` : text
+}
+
+const GRID_OWN = new Set(['source', 'columns'])
+
+/**
+ * A table of many rows (catalogue 5): a header with each column's type and
+ * spread in a wide window, cards in a compact one. The rows come from a
+ * `createList` source, so a change sends only the rows that changed;
+ * `onSort(column)` and `onFilter(column, value)` ask, and the script sorts
+ * and filters the source. With `checked` (catalogue 6) each row has a box:
+ * keep the keys in a signal that `onCheck(keys)` updates, or the boxes go
+ * back to it.
+ */
+export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element {
+  const node = createNode('DataGrid')
+  const source = untrack(() => props.source) as Internal<T>
+  if (!source?.[VIEWS]) throw new Error('DataGrid needs a source made by createList')
+  applyProps(node, props as unknown as Record<string, unknown>, GRID_OWN)
+
+  let columns: readonly GridColumn<T>[] = []
+  /** The columns that every row the host has went out with; null before the first. */
+  let asked: typeof columns | null = null
+  /** The rows the host has: a column's function may see more than the row, so running it again can't tell them. */
+  let rows: GridRow[] = []
+  /** Where a column's function throws the cell is empty, and the first error of the lot is reported: the row and the others still go out. */
+  const project = (items: readonly unknown[]): GridRow[] => {
+    let threw = false
+    const ask = <R>(item: unknown, fn?: (item: T) => R): R | undefined => {
+      try {
+        return fn?.(item as T)
+      } catch (err) {
+        if (isVmStop(err)) throw err
+        if (!threw) reportError(err)
+        threw = true
+      }
+    }
+    return untrack(() =>
+      items.map((item) => {
+        const row: GridRow = {
+          key: (item as Record<string, unknown>)[source.keyField],
+          cells: columns.map((c) => cellOf(c.value ? ask(item, c.value) : (item as Record<string, unknown>)[c.id])),
+        }
+        const tones = columns.map((c) => ask(item, c.tone) ?? null)
+        if (tones.some(Boolean)) row.tones = tones
+        return row
+      }),
+    )
+  }
+  const send = (start: number, deleteCount: number, added: GridRow[]) => {
+    push([OP.listSplice, node.id, start, deleteCount, added])
+  }
+  /** Asks every row again; those that changed go out. */
+  const askAll = () => {
+    const next = project(source[RAW]())
+    for (const splice of diffItems(rows, next, (row) => row.key)) send(...splice)
+    rows = next
+    asked = columns
+  }
+  createRenderEffect(() => {
+    const given = props.columns
+    const next = (Array.isArray(given) ? given : []) as readonly GridColumn<T>[]
+    if (next.length > LIMITS.maxGridColumns) warnOnce(`a DataGrid has more than ${LIMITS.maxGridColumns} columns`)
+    columns = next.slice(0, LIMITS.maxGridColumns)
+    setNamedProp(
+      node,
+      'columns',
+      columns.map(({ value: _, tone: __, ...shown }) => shown),
+    )
+    const same = (c: GridColumn<T>, i: number) =>
+      c.id === columns[i].id && c.value === columns[i].value && c.tone === columns[i].tone
+    if (node.live && !(asked?.length === columns.length && asked.every(same))) askAll()
+  })
+
+  node.list = {
+    snapshot: source[RAW],
+    get: (key) => source.get(key),
+    detach: () => source[VIEWS].delete(node),
+    splice(start, deleteCount, added) {
+      const next = project(added)
+      send(start, deleteCount, next)
+      rows.splice(start, deleteCount, ...next)
+    },
+  }
+  node.onLive = () => {
+    rows = []
+    askAll()
+  }
+  const checked = node.spec.props.checked[0]
+  node.afterEvent = (event, [keys]) => {
+    if (event === EVENTS.check && !sameKeys(node.props.get(checked), keys)) resendProp(node, checked)
+  }
+  source[VIEWS].add(node)
+  onCleanup(() => source[VIEWS].delete(node))
+  applySlots(node, props as unknown as Record<string, unknown>)
+  return node as unknown as JSX.Element
+}
+
+/** The same keys, in any order. */
+function sameKeys(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  const has = new Set(a)
+  return b.every((key) => has.has(key))
 }

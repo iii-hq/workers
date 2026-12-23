@@ -4,7 +4,9 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::writes::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
+use crate::repo::{Head, Repo};
 
 pub const LIST_ID: &str = "github::pr::list";
 pub const LIST_DESC: &str = "List pull requests in a repository. Filter by state, author, labels, base branch, or a search query.";
@@ -23,13 +25,13 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
 
 pub const REVIEW_ID: &str = "github::pr::review";
-pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews.";
+pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.";
 
 pub const DIFF_ID: &str = "github::pr::diff";
 pub const DIFF_DESC: &str = "Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.";
@@ -96,12 +98,21 @@ impl ReviewEvent {
             ReviewEvent::Comment => "--comment",
         }
     }
+
+    /// The same for REST.
+    pub(crate) fn as_event(self) -> &'static str {
+        match self {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Filter by state (gh default: open).
     pub state: Option<PrState>,
     /// Maximum number of results (gh default: 30).
@@ -130,7 +141,7 @@ pub fn list_args(r: &ListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -150,14 +161,14 @@ pub fn view_args(r: &ViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request title.
     pub title: String,
     /// Pull request body (markdown).
     pub body: String,
     /// Head branch the PR ships. Required: the worker runs outside any
     /// checkout, so gh cannot infer a current branch.
-    pub head: String,
+    pub head: Head,
     /// Base branch to merge into (gh default: the repo default branch).
     pub base: Option<String>,
     /// Open as draft.
@@ -185,7 +196,7 @@ pub fn create_args(r: &CreateRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EditRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// New title.
@@ -219,15 +230,22 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MergeRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Merge method.
     pub method: MergeMethod,
-    /// Delete the head branch after merging.
+    /// Delete the head branch after merging. Not for a branch with a merge
+    /// queue, where gh refuses it, and nothing with `auto`.
     pub delete_branch: Option<bool>,
     /// Enable auto-merge: merge automatically once requirements pass.
     pub auto: Option<bool>,
+    /// The newest commit the caller saw, by its whole id: with a newer one the
+    /// call fails with the code `head_moved` and nothing is merged.
+    pub head_sha: Option<String>,
+    /// The branch the caller saw it go into: when it goes into another one by
+    /// now, the call fails with the code `base_moved` and nothing is merged.
+    pub base: Option<String>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -241,13 +259,14 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
     ]);
     push_bool(&mut a, "--delete-branch", r.delete_branch);
     push_bool(&mut a, "--auto", r.auto);
+    push_opt(&mut a, "--match-head-commit", r.head_sha.as_deref());
     a
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CommentRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Comment body (markdown).
@@ -269,13 +288,19 @@ pub fn comment_args(r: &CommentRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReviewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Review event.
     pub event: ReviewEvent,
     /// Review body (gh requires it for request-changes and comment).
     pub body: Option<String>,
+    /// Comments on lines of the diff, sent with the review as one.
+    pub comments: Option<Vec<LineComment>>,
+    /// The commit that was read, by its whole id (default: the newest one). `approve` and
+    /// `request-changes` fail with the code `head_moved` when a newer one
+    /// arrived, and nothing is sent. A `comment` stays on this one.
+    pub commit_sha: Option<String>,
 }
 
 pub fn review_args(r: &ReviewRequest) -> Vec<String> {
@@ -294,7 +319,7 @@ pub fn review_args(r: &ReviewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DiffRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -312,7 +337,7 @@ pub fn diff_args(r: &DiffRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ChecksRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }

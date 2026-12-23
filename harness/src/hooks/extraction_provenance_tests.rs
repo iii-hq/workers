@@ -30,6 +30,8 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             lineage: &crate::functions::send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
+            keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
         },
@@ -94,6 +96,8 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             lineage: &crate::functions::send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
+            keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
         },
@@ -343,6 +347,8 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 lineage: &crate::functions::send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
+                written_at: None,
+                keyed: false,
                 inherits_prompt: false,
                 budget_ledger: None,
             },
@@ -784,7 +790,7 @@ async fn a_stopped_exchange_ending_later_finishes_its_proof_boundary() {
         json!({"memory_extraction":true,"memory_bank":"bank-a","memory_derived":true}),
     )
     .await;
-    // The turn completed while its session still waited on a wake.
+    // The turn completed while its session still waited on an observer.
     record.status = Completed;
     record.exchange_finished = false;
     crate::state::put_turn(&stack.deps.iii, &record, 1000)
@@ -796,7 +802,7 @@ async fn a_stopped_exchange_ending_later_finishes_its_proof_boundary() {
         parked["rows"][0]["attestation"]["terminal"],
         json!({"status":"completed","exchange_finished":false})
     );
-    // A stop reached it, and its last wake went without a delivery.
+    // A stop reached it, and its last observer went without a delivery.
     crate::turn_loop::finish_stopped_exchange(&stack.deps, "s", &record.turn_id).await;
     let closed = stack.record("s").await;
     assert_eq!(closed.status, Cancelled);

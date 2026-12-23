@@ -109,8 +109,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             run.status
         );
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "a stopped parent must expect no wake: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "a stopped parent must not be observing: {}",
             run.status
         );
         anyhow::ensure!(

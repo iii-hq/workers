@@ -125,6 +125,7 @@ fn to_chat_model(r: &Row) -> Model {
         // router::chat reports usage counts without a cost_usd.
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }
@@ -148,10 +149,12 @@ fn to_speech_model(r: &SpeechRow) -> Model {
         thinking_budgets: None,
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: Some(SpeechModel {
             modality: r.modality,
             languages: r.languages.iter().map(|l| l.to_string()).collect(),
             streaming: false,
+            r#trait: None,
         }),
     }
 }

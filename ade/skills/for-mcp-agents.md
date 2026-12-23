@@ -15,7 +15,7 @@ through mcp-server. Follow these unless the user asks for something else.
 
 ## Pages are injectable UI in the ADE
 
-- Build a page for a worker or a service as an injectable page in the ADE: a
+- Build a page for a worker as an injectable page in the ADE: a
   script the worker registers and the ADE loads (`setup(host)`,
   `host.pages.register`). Do not build a separate web server or static site
   for it. Read the `ade/injectable-ui` skill before building, and

@@ -24,7 +24,7 @@ struct RootProgress {
     pending_function_calls: usize,
     children: usize,
     queued_messages: usize,
-    expects_wake: bool,
+    observing: bool,
 }
 
 impl TryFrom<&StatusReport> for RootProgress {
@@ -42,7 +42,7 @@ impl TryFrom<&StatusReport> for RootProgress {
             pending_function_calls: pending_function_calls.len(),
             children: status.children.len(),
             queued_messages: status.queued.as_ref().map_or(0, Vec::len),
-            expects_wake: status.expects_wake,
+            observing: status.observing,
         })
     }
 }
@@ -177,7 +177,7 @@ impl E2eContext {
                         pending_functions = observed.pending_function_calls,
                         children = status.children.len(),
                         queued_messages = observed.queued_messages,
-                        expects_wake = status.expects_wake,
+                        observing = status.observing,
                         "E2E scenario progress"
                     );
                 }
@@ -441,7 +441,7 @@ fn function_ids(listed: &Value) -> impl Iterator<Item = &str> {
 
 fn session_is_terminal(status: &StatusReport) -> Result<bool> {
     match status.status {
-        TurnStatus::Completed => Ok(!status.expects_wake),
+        TurnStatus::Completed => Ok(!status.observing),
         TurnStatus::Failed | TurnStatus::Cancelled => {
             bail!(
                 "turn ended as {:?}: {}",
@@ -460,7 +460,7 @@ fn session_is_terminal(status: &StatusReport) -> Result<bool> {
 mod tests {
     use super::*;
 
-    fn status(turn_id: &str, status: TurnStatus, expects_wake: bool) -> StatusReport {
+    fn status(turn_id: &str, status: TurnStatus, observing: bool) -> StatusReport {
         StatusReport {
             session_id: "session".to_string(),
             turn_id: Some(turn_id.to_string()),
@@ -476,9 +476,12 @@ mod tests {
             depth: Some(0),
             pending_function_calls: Some(Vec::new()),
             account: None,
+            skip_permissions: None,
             children: Vec::new(),
-            expects_wake,
+            observing,
             open_asks: 0,
+            observers: None,
+            expects_wake: observing,
             armed_wakes: None,
             queued: None,
             result: None,
@@ -491,10 +494,10 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_can_advance_the_session_to_a_new_turn() {
+    fn a_notification_can_advance_the_session_to_a_new_turn() {
         let parked = status("turn-initial", TurnStatus::Completed, true);
-        let resumed = status("turn-after-wake", TurnStatus::Running, false);
-        let completed = status("turn-after-wake", TurnStatus::Completed, false);
+        let resumed = status("turn-after-notification", TurnStatus::Running, false);
+        let completed = status("turn-after-notification", TurnStatus::Completed, false);
 
         assert!(!session_is_terminal(&parked).unwrap());
         assert!(!session_is_terminal(&resumed).unwrap());

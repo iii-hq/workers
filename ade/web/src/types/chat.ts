@@ -86,7 +86,7 @@ export const THINKING_LOWEST: ThinkingLevel = 'lowest'
 /**
  * A chat message's role. Roles live only in memory: transcripts are
  * session-manager entries, and lib/sessions/entry-mapper.ts derives each
- * message's role from its entry as it reads them (a tool call reads as
+ * message's role from its entry as it reads them (a function call reads as
  * `function-call`), so no stored conversation carries a chat role.
  */
 export type Role = 'user' | 'assistant' | 'thought' | 'function-call'
@@ -224,7 +224,7 @@ export interface AssistantMessage extends BaseMessage {
   streaming?: boolean
   /**
    * Why the provider ended this assistant entry. `function_call` marks an
-   * intermediate update that continues into tools; `end` marks the turn's
+   * intermediate update that continues into function calls; `end` marks the turn's
    * final prose. Older/local fixtures may omit it.
    */
   stopReason?: 'end' | 'length' | 'function_call' | 'aborted' | 'error'
@@ -334,9 +334,9 @@ export interface FunctionCallMessage extends BaseMessage {
  * it is disposed. Records written before 0.26 (`trigger_fired`) are read
  * into this shape by the transcript mapper.
  */
-/** The live observers that will wake a session, as the chat list shows them. */
+/** The live observers that will notify a session, as the chat list shows them. */
 export interface ObserverWaiting {
-  /** How many live observers will wake it. */
+  /** How many live observers will notify it. */
   observers: number
   /** Their event text or label, oldest first; unnamed ones are only counted. */
   labels: string[]
@@ -346,8 +346,8 @@ export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
   /**
-   * The observer's target function id (`harness::send` for a wake, else the
-   * called function). Records written before the delivery hop carry the
+   * The observer's target function id (`harness::send` for an observer that
+   * notifies the session, else the called function). Records written before the delivery hop carry the
    * legacy words `'notify'` / `'spawn'`; historical spawn records may also
    * carry `model` / `child_session_id`.
    */
@@ -387,8 +387,9 @@ export interface ObserverFiredData {
   /**
    * What the fire delivered: the payload sent to a ƒ-call target (post
    * conditions/projection/stamping; the attempted payload when dispatch
-   * failed), or the post-conditions event of a wake. Absent on skip/expiry/gc
-   * records and on records from before this field existed.
+   * failed), or the post-conditions event of an observer that notifies the
+   * session. Absent on skip/expiry/gc records and on records from before this
+   * field existed.
    */
   payload?: unknown
   fired_at: number
@@ -801,7 +802,7 @@ export interface Conversation {
   status?: ConversationStatus
   statusReason?: string
   /**
-   * Live observers that will wake this session (`harness::observers::waiting`):
+   * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
    * Joined onto the list by the chat panel; absent when none.
    */

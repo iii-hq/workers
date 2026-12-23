@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 
 use crate::clients::session::LoadedEntry;
 use crate::types::content::ContentBlock;
-use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
+use crate::types::message::{
+    AgentMessage, AssistantMessage, FunctionResultMessage, UserMessage, UserRoleTag,
+};
 
 /// Custom entry: text the model was shown at this position (data:
 /// `{kind, text, message}`), replayed as a user message.
@@ -250,7 +252,8 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 /// writes, is not shown while none of its calls has a logged result: on a
 /// redelivered step it holds the dead attempt's stale reply, which this
 /// generation overwrites. A reply whose calls already ran stays, so the model
-/// sees what executed instead of re-issuing it.
+/// sees what executed instead of re-issuing it (the turn loop replays such a
+/// step instead of generating it).
 pub fn build(
     session_id: &str,
     entries: &[LoadedEntry],
@@ -356,14 +359,28 @@ pub fn build(
 
 /// Whether a call in entry `id`'s assistant message has a result logged after
 /// it (call ids can repeat across replies, so an earlier one never counts).
-fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
-    let Some(at) = entries.iter().position(|e| e.entry_id == id) else {
-        return false;
-    };
+pub(crate) fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
+    logged_results(entries, id).is_some_and(|(_, _, results)| !results.is_empty())
+}
+
+/// An assistant entry's log position, its message, and the first result (with
+/// its entry id) logged after it for each of its calls.
+pub(crate) type LoggedResults<'a> = (
+    usize,
+    &'a AssistantMessage,
+    Vec<(&'a str, &'a FunctionResultMessage)>,
+);
+
+/// Entry `id`'s [`LoggedResults`], when it is an assistant message.
+pub(crate) fn logged_results<'a>(
+    entries: &'a [LoadedEntry],
+    id: &str,
+) -> Option<LoggedResults<'a>> {
+    let at = entries.iter().position(|e| e.entry_id == id)?;
     let Some(AgentMessage::Assistant(reply)) = &entries[at].message else {
-        return false;
+        return None;
     };
-    let calls: HashSet<&str> = reply
+    let mut calls: HashSet<&str> = reply
         .content
         .iter()
         .filter_map(|b| match b {
@@ -371,9 +388,16 @@ fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
             _ => None,
         })
         .collect();
-    entries[at + 1..].iter().any(|e| {
-        matches!(&e.message, Some(AgentMessage::FunctionResult(r)) if calls.contains(r.function_call_id.as_str()))
-    })
+    let results = entries[at + 1..]
+        .iter()
+        .filter_map(|e| match &e.message {
+            Some(AgentMessage::FunctionResult(r)) if calls.remove(r.function_call_id.as_str()) => {
+                Some((e.entry_id.as_str(), r))
+            }
+            _ => None,
+        })
+        .collect();
+    Some((at, reply, results))
 }
 
 /// The notices this step still has to send. Once the step's own reply entry

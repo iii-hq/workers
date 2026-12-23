@@ -104,7 +104,8 @@ export function KitDetail({
   }
 
   const agents = info.file_list.filter((f) => f.kind === 'agent')
-  const skills = info.file_list.filter((f) => f.kind === 'skill')
+  // The coding agents' copies are the same skills again: Files lists them.
+  const skills = info.file_list.filter((f) => f.kind === 'skill' && !f.target)
   const update = info.update?.available ? info.update : null
   const detail = info.detail
 

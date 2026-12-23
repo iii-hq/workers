@@ -25512,7 +25512,7 @@
   },
   {
     "description": "Internal: on a harness::on-turn-completed event, wake the owning run with a tick. Best-effort latency optimization; the cron sweep is the durable backstop. Not called directly.",
-    "name": "workflow::wake",
+    "name": "workflow::advance",
     "parameters": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "The `harness::on-turn-completed` event (delivered as output); only `session_id` is read.",

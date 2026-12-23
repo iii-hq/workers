@@ -100,7 +100,10 @@ pub async fn build(
                 inner_code: Some("LOCAL_NO_CTX".into()),
                 message: "local backend requested but no native local context".into(),
             })?;
-            super::local::build(ctx, name.to_string(), bucket)
+            // Only the live configuration sets a directory's read-only flag:
+            // a probe (`storage::testBucket`) of a candidate leaves it alone.
+            let read_only = (purpose == Purpose::Live).then(|| cfg.read_only());
+            super::local::build_bucket(ctx, name.to_string(), bucket, read_only)
         }
         BucketConfig::Worker(w) => {
             let caller = caller.ok_or_else(|| BackendError::Provider {

@@ -1,10 +1,10 @@
 /**
  * The title of a `harness::observe` row, in iii's words: "Observing
  * <function>". The agent's own description of the call is free prose and
- * often borrows harness internals ("Arming the wake for …"), so it never
- * titles the row while the observed function is known. Without it (a paged
- * placeholder, or arguments still streaming) the row reads the intent out of
- * that prose instead: "Arming the observer for sub-agent" → "Observing
+ * may use legacy or invented wording for observing, so it never titles the
+ * row while the observed function is known. Without it (a paged placeholder,
+ * or arguments still streaming) the row normalises the intent out of that
+ * prose instead: "Registering an observer for sub-agent" → "Observing
  * sub-agent".
  */
 
@@ -19,9 +19,13 @@ export type ObserveRowTitle =
   /** The agent's description, as written: it names no observer verb. */
   | { text: string }
 
-/** "Arming the wake for", "Re-arm wakes on", "Arming for" — arm, with or
- * without the thing it arms. */
-const ARM =
+/**
+ * Legacy model prose: older harness docs taught agents an "arm" verb, and
+ * models still write it ("Arming the … for", "Re-arm … on"). Matched only to
+ * normalise that free prose into "Observing <intent>"; the alternatives are
+ * the words a model writes, not iii terminology.
+ */
+const LEGACY_PROSE_VERB =
   /^(?:re-?)?arm(?:ing|ed|s)?\b\s*(?:(?:a|an|the|one|new|another)\s+)*(?:(?:durable|one-shot|once|state|standing)\s+)*(?:(?:wake|observer|watch|subscription|listener|binding|trigger)s?\b)?/i
 
 /** "Registering an observer:", "Setting up a watch until" — a setup verb
@@ -40,7 +44,8 @@ const JOINT =
 function intentOf(description: string): ObserveRowTitle | null {
   const prose = description.trim().replace(/[.…]+$/, '')
   if (!prose) return null
-  const verb = ARM.exec(prose) ?? SETUP.exec(prose) ?? OBSERVE.exec(prose)
+  const verb =
+    LEGACY_PROSE_VERB.exec(prose) ?? SETUP.exec(prose) ?? OBSERVE.exec(prose)
   if (!verb) return { text: prose }
   const intent = prose.slice(verb[0].length).replace(JOINT, '').trim()
   return intent ? { intent } : null

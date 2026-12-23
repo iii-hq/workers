@@ -98,6 +98,13 @@ async fn main() -> Result<()> {
         )
     })?;
 
+    let seed_origins = cfg
+        .allowed_origins
+        .iter()
+        .map(|origin| config::normalize_origin(origin))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| anyhow::anyhow!(error))?;
+
     let engine_url = cli.url;
 
     let iii = register_worker(
@@ -146,6 +153,13 @@ async fn main() -> Result<()> {
     // local seed (`127.0.0.1` unless the seed file says otherwise).
     let bind_host = bind_host_for(host_from_cli, seed_host, runtime_config.http_host);
     server::set_bind_host(bind_host);
+    // The stored list wins, then the local seed; a change applies live.
+    server::set_seed_allowed_origins(seed_origins.clone());
+    let allowed_origins = runtime_config
+        .allowed_origins
+        .clone()
+        .unwrap_or(seed_origins);
+    server::set_allowed_origins(allowed_origins.clone());
     server::set_seed_port_up_to(cfg.http_port_up_to);
     server::set_port_up_to(
         runtime_config
@@ -167,6 +181,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         http_host = %bind_host,
         http_port = cfg.http_port,
+        allowed_origins = ?allowed_origins,
         data_dir = %workspace.dir().await.display(),
         engine_url = %redact_url(&engine_url),
         "starting ade worker"

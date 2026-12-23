@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { defineConfig } from '@playwright/test'
 import { genericConsoleTestIgnore } from './e2e/namespaced-provider-selection'
+import { parallelWorkers } from './e2e/parallel-workers'
 
 const artifactsRoot =
   process.env.CONSOLE_E2E_ARTIFACTS_DIR ??
@@ -18,8 +19,12 @@ export default defineConfig({
     '**/autocompact-settings.spec.ts',
     '**/stress/**',
   ],
-  fullyParallel: false,
-  workers: 1,
+  // Every test boots its own stack (engine, workers, ADE) on free ports, in
+  // its own directory. That is a dozen processes and a browser: with two
+  // tests on four cores the ones that open several chats time out. CI splits
+  // the suite across machines (--shard) as well.
+  fullyParallel: true,
+  workers: parallelWorkers(4),
   retries: 0,
   timeout: 120_000,
   expect: { timeout: 15_000 },

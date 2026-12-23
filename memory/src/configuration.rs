@@ -41,13 +41,14 @@ pub fn config_id() -> &'static str {
     })
     .as_str()
 }
-const CONFIG_FN_ID: &str = "memory::on-config-change";
+pub const CONFIG_FN_ID: &str = "memory::on-config-change";
 const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
-/// Register the schema. The optional seed or built-in default is installed
-/// only when no stored value exists; live configuration always takes precedence.
+/// Register the schema. The optional seed, else [`WorkerConfig::first_run`],
+/// is installed only when no stored value exists; live configuration always
+/// takes precedence, so an upgrade never turns local-only mode on.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
@@ -56,13 +57,13 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
-    // The candidate (seed, else the built-in default) is forwarded
+    // The candidate (seed, else the first-run value) is forwarded
     // unconditionally: `configuration::ensure` installs it atomically ONLY
     // against an absent/null entry, so a stored operator/Compose override is
     // preserved without a client-side read-then-register race.
     payload["initial_value"] = seed
         .map(|value| value.to_json())
-        .unwrap_or_else(|| WorkerConfig::default().to_json());
+        .unwrap_or_else(|| WorkerConfig::first_run().to_json());
     ensure_configuration(iii, payload).await
 }
 
@@ -244,6 +245,41 @@ async fn on_config_change(
     *cfg_guard = Arc::new(cfg);
     tracing::info!("memory configuration reloaded");
     Ok(())
+}
+
+/// Write `local_only` into the stored entry, all else as it is written there
+/// (`raw`: `${VAR}` templates and references unexpanded), and make it live:
+/// once this answers, no later call goes by the old value.
+pub async fn set_local_only(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    store: &StoreCell,
+    on: bool,
+) -> Result<(), String> {
+    static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _write = WRITE_GATE.lock().await;
+    let entry = json!({ "id": config_id(), "raw": true });
+    let reply = call_configuration_with_retry(iii, "configuration::get", entry).await?;
+    let mut value = match reply.get("value") {
+        Some(Value::Null) => json!({}),
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => return Err("the stored configuration is not an object".into()),
+    };
+    if value["local_only"] != json!(on) {
+        value["local_only"] = json!(on);
+        // One attempt: a refused value is told at once.
+        let set = CallRequest {
+            function_id: "configuration::set".to_string(),
+            payload: json!({ "id": config_id(), "value": value }),
+            action: None,
+            timeout_ms: Some(CONFIG_TIMEOUT_MS),
+        };
+        iii.call(set.namespace("default"))
+            .await
+            .map_err(|e| format!("configuration::set: {e}"))?;
+    }
+    // The update's own event reloads too, some time after this answer.
+    on_config_change(iii, cell, store).await
 }
 
 async fn call_configuration_with_retry(

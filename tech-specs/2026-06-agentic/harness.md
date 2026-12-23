@@ -1067,7 +1067,8 @@ type StatusResponse = {
   status: TurnStatus;
   step: number;
   turn_count: number;
-  expects_wake: boolean;
+  observing: boolean;                  // the session has an active observer
+  expects_wake: boolean;               // deprecated alias of `observing`, kept for workers built before the rename
   result_error?: string | null;        // null when absent in lean mode; omitted when absent in verbose mode
   children: Array<{                    // spawned children of the current turn; IDs only
     function_call_id: string;
@@ -1085,7 +1086,8 @@ type StatusResponse = {
   partial_result_available?: boolean;
   depth?: number;                      // 0 for top-level turns; >0 for sub-agents
   pending_function_calls?: string[];   // present even when empty
-  armed_wakes?: ArmedWake[];           // omitted when empty
+  observers?: ActiveObserver[];        // omitted when empty
+  armed_wakes?: ActiveObserver[];      // deprecated alias of `observers`, kept for workers built before the rename
   queued?: QueuedMessage[];            // omitted when empty
 } | null;                              // null for unknown sessions
 ```

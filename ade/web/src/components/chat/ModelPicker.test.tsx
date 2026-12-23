@@ -358,3 +358,39 @@ describe('inEffortOrder', () => {
     ).toEqual(['medium', 'turbo'])
   })
 })
+
+describe('ModelPicker trigger identity', () => {
+  it('marks the provider’s connection on the trigger and spells it in the title', () => {
+    const html = render(
+      <ModelPicker
+        value="openai::gpt-5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('data-connection-kind="api"')
+    expect(html).toContain('title="GPT-5 · OpenAI · API key"')
+  })
+
+  it('keeps naming a model whose provider is missing instead of asking for one', () => {
+    const html = render(
+      <ModelPicker
+        value="openai-codex::gpt-5.5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('GPT-5.5')
+    expect(html).toContain('data-model-unavailable')
+    expect(html).toContain('data-connection-kind="subscription"')
+    expect(html).not.toContain('Choose model')
+  })
+})

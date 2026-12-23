@@ -175,7 +175,7 @@ pub async fn delete_run(iii: &IIIClient, record: &WorkflowRunRecord) -> Result<(
         // Every slot, not only `result_ref`: a node that submitted and then did
         // not settle has a value there and no ref.
         state_delete(iii, SCOPE_RESULT, &node_result_key(&record.run_id, uid)).await?;
-        // Clear the session → run reverse index (used by workflow::wake) so a
+        // Clear the session → run reverse index (used by workflow::advance) so a
         // long-lived worker doesn't accumulate orphaned index rows for every run
         // it GCs. Each attempt indexed its own session.
         if cp.session_id.is_some() {
@@ -310,9 +310,9 @@ pub async fn load_done_results(
 // Session reverse index (session_id -> run_id)
 // ---------------------------------------------------------------------------
 //
-// Written when a node is fired; read by `workflow::wake` to map a harness
+// Written when a node is fired; read by `workflow::advance` to map a harness
 // `turn-completed` event back to its owning run. Only `run_id` is stored —
-// waking re-ticks the whole run, so the node_uid isn't needed.
+// advancing re-ticks the whole run, so the node_uid isn't needed.
 
 pub async fn put_session_index(
     iii: &IIIClient,

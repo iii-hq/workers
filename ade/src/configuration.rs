@@ -50,6 +50,9 @@ pub struct RuntimeConfig {
     pub data_dir: String,
     /// The stored `http_port_up_to`, when set; the seed file's value otherwise.
     pub http_port_up_to: Option<u16>,
+    /// The stored `allowed_origins`, normalized, when set (bad entries
+    /// skipped); the seed file's otherwise. Applies live.
+    pub allowed_origins: Option<Vec<String>>,
     disabled_workers: HashSet<String>,
 }
 
@@ -60,6 +63,7 @@ impl RuntimeConfig {
             http_host: None,
             data_dir: data_dir.to_string(),
             http_port_up_to: None,
+            allowed_origins: None,
             disabled_workers: HashSet::new(),
         }
     }
@@ -81,7 +85,7 @@ pub const DEFAULT_CONFIG_ID: &str = "console";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -126,6 +130,12 @@ fn schema() -> Value {
                 "minLength": 1,
                 "default": "127.0.0.1",
                 "description": "127.0.0.1 keeps the ADE on this machine. 0.0.0.0 exposes it unauthenticated, so put an authenticated TLS proxy in front. Applies at next start."
+            },
+            "allowed_origins": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^https?://[^/?#@\\s]+/?$" },
+                "default": [],
+                "description": "Origins a browser may use the ADE from when it is served under a host name, such as https://console.example behind a TLS proxy. A page opened by IP address or localhost needs no entry. No restart needed."
             },
             "data_dir": {
                 "type": "string",
@@ -389,11 +399,38 @@ fn runtime_config_from(
         }
     };
 
+    // A bad entry is skipped with a warning rather than failing the whole
+    // entry: that would drop the port, host and data_dir along with it.
+    let allowed_origins = match value.and_then(|value| value.get("allowed_origins")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(entries)) => Some(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let parsed = match entry {
+                        Value::String(origin) => crate::config::normalize_origin(origin),
+                        _ => Err("allowed_origins entry is not a string".to_string()),
+                    };
+                    parsed
+                        .map_err(|error| {
+                            tracing::warn!(%error, "skipping a stored `console.allowed_origins` entry")
+                        })
+                        .ok()
+                })
+                .collect(),
+        ),
+        Some(_) => {
+            tracing::warn!("stored `console.allowed_origins` is not a list; ignoring it");
+            None
+        }
+    };
+
     Ok(RuntimeConfig {
         http_port,
         http_host,
         data_dir,
         http_port_up_to,
+        allowed_origins,
         disabled_workers: value.map(disabled_workers_from).unwrap_or_default(),
     })
 }
@@ -560,6 +597,13 @@ pub async fn apply_current_config(
             "ADE workspace store re-pointed after configuration change"
         );
     }
+
+    server::set_allowed_origins(
+        candidate
+            .allowed_origins
+            .clone()
+            .unwrap_or_else(server::seed_allowed_origins),
+    );
 
     apply_runtime_ui(&candidate, ui_control).await;
 }
@@ -762,6 +806,35 @@ mod tests {
         assert_eq!(section["auto_open"]["type"], "boolean");
         assert_eq!(section["auto_open"]["default"], true);
         assert_eq!(section["worker_sources"]["type"], "object");
+    }
+
+    #[test]
+    fn stored_allowed_origins_are_normalized_and_bad_entries_skipped() {
+        let config = runtime_config_from(
+            Some(&json!({ "allowed_origins": ["https://Console.Example:443", "console.example", 1] })),
+            3113,
+            "data/ade",
+        )
+        .unwrap();
+        assert_eq!(
+            config.allowed_origins,
+            Some(vec!["https://console.example".to_string()])
+        );
+        assert_eq!(
+            runtime_config_from(Some(&json!({})), 3113, "data/ade")
+                .unwrap()
+                .allowed_origins,
+            None
+        );
+        // Not a list: ignored, and the rest of the entry still applies.
+        let config = runtime_config_from(
+            Some(&json!({ "allowed_origins": "https://console.example", "http_port": 4000 })),
+            3113,
+            "data/ade",
+        )
+        .unwrap();
+        assert_eq!(config.allowed_origins, None);
+        assert_eq!(config.http_port, 4000);
     }
 
     #[test]

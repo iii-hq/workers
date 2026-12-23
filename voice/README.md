@@ -507,7 +507,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
-| `tts.router.model`, `voice`, `format` | empty, empty, `mp3` | Router model, voice id or name, and container for `voice::speak`. |
+| `tts.router.model`, `voice`, `format` | empty, empty, `mp3` | Router model, voice id or name, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
@@ -521,12 +521,41 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
-| `voice::speak` | Generate audio for the requesting client to play. |
+| `voice::speak` | Generate audio for the requesting client to play. On the `router` backend, `language` (BCP-47) and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
-| `voice::doctor` | Backends, model state, the clean-up model, open sessions. |
+| `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+
+## What the traces keep
+
+iii's workers record what their functions get and answer on their trace spans,
+which the engine keeps on its machine, for 30 days unless `iii-observability`
+says otherwise. This worker never records them, whatever
+`III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
+error names the field it refuses instead of repeating it, and of a speech
+service's error it keeps the status, type, code and field, not the message,
+which may repeat the text.
+
+Other workers still record what this one sends them. `voice::doctor` says what
+that comes to for a dictation, as the worker is configured now:
+
+```json
+"keeps": { "sound": false, "words": true }
+```
+
+| | `sound` is `true` | `words` is `true` |
+| --- | --- | --- |
+| `stt.backend: router` | yes: llm-router gets the audio | yes |
+| `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
+| Neither | no | no |
+
+It speaks of dictations alone. With `tts.backend: router`, llm-router gets the
+text to read aloud and answers its sound. A worker that observes
+`voice::on-transcript` records the words itself, and the harness labels every
+span of an agent's turn with the start of its message. Without `keeps`, the
+worker is older than the field, and its traces keep both.
 
 ## Events
 

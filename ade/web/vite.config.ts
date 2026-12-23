@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
+import { directPageOrNoOrigin } from './dev-origin'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
 // (DEFAULT_ENGINE_URL in src/config.rs).
@@ -100,6 +101,20 @@ export default defineConfig({
         ws: true,
         changeOrigin: false,
         rewrite: (path) => path.replace(/^\/ws/, ''),
+        // Only a direct page of this dev server may open the socket (see
+        // directPageOrNoOrigin); `false` answers 404. The engine refuses a
+        // browser Origin on a listener without rbac, so the header is then
+        // dropped, as the binary's proxy dials without one.
+        bypass: (req) =>
+          directPageOrNoOrigin(
+            req.headers.origin,
+            typeof req.headers.host === 'string' ? req.headers.host : undefined,
+          )
+            ? undefined
+            : false,
+        configure: (proxy) => {
+          proxy.on('proxyReqWs', (proxyReq) => proxyReq.removeHeader('origin'))
+        },
       },
       // Injected UI assets are registered with (and served by) the ADE
       // WORKER, not this dev server — proxy the asset routes to it so the

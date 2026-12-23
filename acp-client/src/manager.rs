@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
+use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
@@ -169,6 +169,8 @@ pub struct Manager {
     pub(crate) sign_ins: SignIns,
     /// The options each chat picked.
     pub(crate) records: Records,
+    /// The order of each conversation's `account_in_use` writes.
+    pub(crate) in_use: crate::account::InUseOrders,
 }
 
 impl Manager {
@@ -195,6 +197,7 @@ impl Manager {
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
             records: Records::default(),
+            in_use: crate::account::InUseOrders::default(),
         })
     }
 
@@ -229,8 +232,8 @@ impl Manager {
     }
 
     /// `from_engine`: `raw` was just read from the engine. A re-apply keeps
-    /// `auto_allow` off when it is off now: a failed reload turned it off,
-    /// and the stored entry says nothing about that failure. Gives the keys
+    /// the stricter `auto_allow` of now and `raw`: a failed reload turned it
+    /// off, and the stored entry says nothing about that failure. Gives the keys
     /// whose probe it started.
     async fn apply(
         self: &Arc<Self>,
@@ -275,7 +278,7 @@ impl Manager {
         if from_engine {
             applying.stored = Some(raw);
         } else {
-            new.auto_allow &= old.auto_allow;
+            new.auto_allow = new.auto_allow.min(old.auto_allow);
         }
         // Else an entry that fails a check just never shows in the Chat.
         if logs_issues(from_engine, &new.issues, &old.issues) {
@@ -491,7 +494,8 @@ impl Manager {
         };
         let Some(stored) = stored else { return };
         match serde_json::from_value::<AgentCache>(stored) {
-            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+            Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
+                cache.drop_thinking_level_modes();
                 // The runtime may have filled it meanwhile, and that is newer.
                 self.lock().caches.entry(entry.key.clone()).or_insert(cache);
             }
@@ -514,20 +518,21 @@ impl Manager {
         previews.entry(key.to_string()).or_default().clone()
     }
 
-    async fn run_probe(&self, key: &str, asked: bool) {
+    async fn run_probe(&self, key: &str, asked: bool) -> bool {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
-        self.probe_held(key, asked).await;
+        self.probe_held(key, asked).await
     }
 
     /// The probe of `key`; the caller holds its probe lock. `asked`: a person
-    /// asked for it, so its result is stored even when a turn stored a newer one.
-    async fn probe_held(&self, key: &str, asked: bool) {
+    /// asked for it, so its result is stored even when a turn stored a newer
+    /// one. True when it found the agent ready, stored or not.
+    async fn probe_held(&self, key: &str, asked: bool) -> bool {
         if self.is_closing() {
-            return;
+            return false;
         }
         let Some(entry) = self.entry(key).await else {
-            return;
+            return false;
         };
         let (file, before) = {
             let inner = self.lock();
@@ -553,19 +558,20 @@ impl Manager {
                 .await
             }
         };
+        let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
-                return;
+                return false;
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
             // this probe's start. A live session's option or mode update is not.
             if !asked && inner.outcomes.get(key).copied() != before {
-                return;
+                return ready;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
             // Only an answer to the probe's offer of 2 tells about v2: a probe
@@ -595,6 +601,7 @@ impl Manager {
             };
         }
         self.persist(key, &cache).await;
+        ready
     }
 
     /// The timed pass: the built-ins follow the agent PATH (the stored entry
@@ -723,6 +730,13 @@ impl Manager {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
         self.probe_row(key).await
+    }
+
+    /// A probe no person asked for, after any already running for the agent:
+    /// what a turn found while it ran stands, as in the timed recheck. True
+    /// when this probe itself found the agent ready.
+    pub(crate) async fn probe_unasked(&self, key: &str) -> bool {
+        self.run_probe(key, false).await
     }
 
     /// The probe of `key` and its row after it; the caller holds its probe lock.
@@ -894,7 +908,7 @@ impl Manager {
     }
 
     /// Read per request, so a change reaches agents that are already running.
-    pub(crate) fn auto_allow(&self) -> bool {
+    pub(crate) fn auto_allow(&self) -> AutoAllow {
         self.lock().settings.auto_allow
     }
 
@@ -902,7 +916,7 @@ impl Manager {
     /// in flight, so an older read cannot turn the switch back on after it.
     pub(crate) async fn turn_auto_allow_off(&self) {
         let _applying = self.applying.lock().await;
-        self.lock().settings.auto_allow = false;
+        self.lock().settings.auto_allow = AutoAllow::Off;
     }
 
     /// True while `key` has an enabled entry.

@@ -3,14 +3,14 @@ import { activityIdPrefix } from '@/lib/sessions/stored-records'
 import type { ObserverFiredData, SystemMessage } from '@/types/chat'
 import type { ObserverActivityMessage } from '@/types/injectable-ui'
 
-/** What a worker's own wake means, for observers armed with no `action`
- * (chats from before the worker passed one). Its `label` names the wake by id
- * for the agent, so it never names it to a person. */
+/** What a worker's own observer means, for observers created with no
+ * `action` (chats from before the worker passed one). Its `label` names the
+ * observer by id for the agent, so it never names it to a person. */
 const OBSERVED_EVENT_TEXT: Readonly<Record<string, string>> = {
   'workflow::on-run-completed': 'Workflow finished',
 }
 
-/** An observer's name for a person: the `action` it was armed with, which
+/** An observer's name for a person: the `action` it was created with, which
  * says what happened in the caller's words; else the known meaning of the
  * observed function; else its `label`; else the function id. */
 export function observerDisplayName(observer: {
@@ -49,7 +49,7 @@ const stringOf = (value: unknown): string | undefined =>
 const numberOf = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
-/** Split the Harness wake envelope into its label and event object. */
+/** Split the Harness notification envelope into its label and event object. */
 export function parseNotification(
   content: string,
 ): { name?: string; payload: unknown } | null {
@@ -215,7 +215,7 @@ function fireCountFromEntryId(
 }
 
 /** A skipped fire whose condition answered "not yet" on an observer that stays
- * armed (a barrier still waiting on keys): nothing failed. The harness puts the
+ * active (a barrier still waiting on keys): nothing failed. The harness puts the
  * skip's gate in the record id, `e_obsskip_<observer>_<gate>_<uuid>`; a failed
  * condition call uses `condition-error`, `condition-policy` or
  * `condition-approval` instead of `condition`. */

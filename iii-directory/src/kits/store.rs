@@ -57,6 +57,11 @@ pub struct PlanRecord {
     pub contents: PlanContents,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ApplyProgress>,
+    /// The journal of what iii-directory applies by itself (see
+    /// [`super::auto`]), on disk only while it runs or after a crash: nobody
+    /// reviews it, so it is never listed and holds nothing up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 fn valid_id(plan_id: &str) -> bool {
@@ -107,8 +112,14 @@ pub fn is_expired(plan: &Plan, now: chrono::DateTime<chrono::Utc>) -> bool {
         .unwrap_or(true)
 }
 
-/// Every pending, unexpired plan (expired ones are deleted on the way).
+/// Every plan waiting for a review (expired ones are deleted on the way).
 pub fn list(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
+    let mut plans = records(dir, now);
+    plans.retain(|r| !r.auto);
+    plans
+}
+
+fn records(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -133,6 +144,17 @@ pub fn list(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
     }
     out.sort_by(|a, b| b.plan.created_at.cmp(&a.plan.created_at));
     out
+}
+
+/// Delete the journals of automatic applies for `kit` that a crash left.
+/// What such an apply already wrote is the kit's own content, so the next
+/// plan adopts it.
+pub fn delete_auto(dir: &Path, kit: &str, now: chrono::DateTime<chrono::Utc>) {
+    for record in records(dir, now) {
+        if record.auto && record.plan.kit == kit {
+            let _ = delete(dir, &record.plan.plan_id);
+        }
+    }
 }
 
 /// Pending plans for one kit.
@@ -175,6 +197,7 @@ mod tests {
             blocking: vec![],
             counts: PlanCounts::default(),
             claude_code: Default::default(),
+            agents_skills: Default::default(),
             created_at: created.to_rfc3339(),
             expires_at: (created + chrono::Duration::hours(24)).to_rfc3339(),
             review: String::new(),
@@ -189,11 +212,13 @@ mod tests {
             plan: plan_at("kp_fresh", "acme/a", now),
             contents: PlanContents::default(),
             progress: None,
+            auto: false,
         };
         let stale = PlanRecord {
             plan: plan_at("kp_stale", "acme/b", now - chrono::Duration::hours(25)),
             contents: PlanContents::default(),
             progress: None,
+            auto: false,
         };
         save(tmp.path(), &fresh).unwrap();
         save(tmp.path(), &stale).unwrap();

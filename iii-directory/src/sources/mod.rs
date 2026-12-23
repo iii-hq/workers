@@ -180,6 +180,36 @@ pub fn is_staging_name(name: &str) -> bool {
 /// [`staging_name`] (created exclusively) and a rename. Creates the parent
 /// directory if missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
+    let tmp = stage(dest, contents)?;
+    // Mark BEFORE the rename, not after: the kernel queues `IN_MOVED_TO`
+    // inside `rename(2)`, so the watcher thread can observe the event
+    // before this one resumes — marking afterwards races, and losing that
+    // race both fires a spurious `external` and leaves an unconsumed mark
+    // that swallows the next genuine edit. A rename that then fails leaves
+    // a stale mark for at most `SELF_WRITE_TTL`, and already returns Err.
+    mark_self_write(dest);
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), dest.display())
+    })?;
+    Ok(())
+}
+
+/// [`write_file_atomic`] for a file that must not exist yet. `Ok(false)`:
+/// something is at `dest` now, and it was left as it is.
+pub fn create_file_atomic(dest: &Path, contents: &[u8]) -> Result<bool, String> {
+    let tmp = stage(dest, contents)?;
+    mark_self_write(dest);
+    let created = crate::kits::claude::publish(&tmp, dest);
+    if !matches!(created, Ok(true)) {
+        take_self_write(dest);
+    }
+    created
+}
+
+/// Write `contents` to a new temporary file next to `dest`, creating the
+/// folder if missing.
+fn stage(dest: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
@@ -199,24 +229,13 @@ pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("write {}: {e}", tmp.display()));
     }
-    // Mark BEFORE the rename, not after: the kernel queues `IN_MOVED_TO`
-    // inside `rename(2)`, so the watcher thread can observe the event
-    // before this one resumes — marking afterwards races, and losing that
-    // race both fires a spurious `external` and leaves an unconsumed mark
-    // that swallows the next genuine edit. A rename that then fails leaves
-    // a stale mark for at most `SELF_WRITE_TTL`, and already returns Err.
-    mark_self_write(dest);
-    std::fs::rename(&tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {} -> {}: {e}", tmp.display(), dest.display())
-    })?;
-    Ok(())
+    Ok(tmp)
 }
 
 /// Paths this worker just wrote, so the fs watcher can tell its own
 /// writes from external ones (worker-mediated writes already fan out a
-/// precise on-change op; re-reporting them as `external` would double-
-/// wake subscribers). TTL bounds the map when no watcher is draining
+/// precise on-change op; re-reporting them as `external` would notify
+/// subscribers twice). TTL bounds the map when no watcher is draining
 /// (tests, watch-init failure). Best-effort: >TTL watcher lag yields a
 /// spurious extra refresh, never a lost one.
 static SELF_WRITES: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();

@@ -14,6 +14,7 @@
 //! folder may sit in only one project; a folder nested inside another
 //! project's folder is allowed.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -71,6 +72,12 @@ pub struct Project {
     #[serde(default = "default_account")]
     #[schemars(with = "Map<String, Value>")]
     pub account: Value,
+    /// Its account in every other family that pins it, by family id, as
+    /// `account` (harness-hub D112): `{codex: {mode: "pinned", account_id}}`.
+    /// Absent while it follows each one's default account.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub accounts: Value,
     /// The project's autocompact setting (phase 3); `{mode: "inherit"}`
     /// until then. Kept whole, whatever fields it carries.
     #[serde(default = "default_autocompact")]
@@ -298,6 +305,41 @@ pub fn validate_account(account: &Value) -> Result<Value, HarnessError> {
     }
 }
 
+/// The accounts of other families, by family id, each as [`validate_account`]
+/// has it. Claude Code's is the project's `account`.
+pub fn validate_accounts(
+    accounts: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, HarnessError> {
+    let checked = |(family, account): (&String, &Value)| {
+        if family == crate::accounts::PROVIDER || !crate::accounts_facade::is_family(family) {
+            return Err(HarnessError::rejected(
+                "invalid_account",
+                "`accounts` goes by account family; Claude Code's account is `account`.",
+                json!({ "family": family }),
+            ));
+        }
+        Ok((family.clone(), validate_account(account)?))
+    };
+    accounts.iter().map(checked).collect()
+}
+
+/// `stored` with the accounts in `patch`: following the default account is
+/// having none.
+fn with_accounts(stored: &Value, patch: BTreeMap<String, Value>) -> Value {
+    let mut accounts = stored.as_object().cloned().unwrap_or_default();
+    for (family, account) in patch {
+        if account == default_account() {
+            accounts.remove(&family);
+        } else {
+            accounts.insert(family, account);
+        }
+    }
+    if accounts.is_empty() {
+        return Value::Null;
+    }
+    Value::Object(accounts)
+}
+
 /// Refuse `name` when another project (not `own_id`) has it, whatever the case.
 pub fn check_name_free(
     name: &str,
@@ -444,6 +486,7 @@ pub struct ProjectPatch {
     pub color: Option<String>,
     pub folders: Option<Vec<String>>,
     pub account: Option<Value>,
+    pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
 }
@@ -510,6 +553,7 @@ impl ProjectsStore {
             color,
             folders: folders.clone(),
             account,
+            accounts: Value::Null,
             autocompact,
             skip_permissions,
             created_at_ms: now,
@@ -544,6 +588,7 @@ impl ProjectsStore {
             .map(|folders| normalize_folders(folders, home))
             .transpose()?;
         let account = patch.account.as_ref().map(validate_account).transpose()?;
+        let accounts = patch.accounts.as_ref().map(validate_accounts).transpose()?;
         let autocompact = patch
             .autocompact
             .as_ref()
@@ -587,6 +632,9 @@ impl ProjectsStore {
         }
         if let Some(account) = account {
             project.account = account;
+        }
+        if let Some(accounts) = accounts {
+            project.accounts = with_accounts(&project.accounts, accounts);
         }
         if let Some(autocompact) = autocompact {
             project.autocompact = autocompact;
@@ -651,6 +699,7 @@ mod tests {
             color: "blue".into(),
             folders: folders.iter().map(|f| f.to_string()).collect(),
             account: default_account(),
+            accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
             created_at_ms: 1,
@@ -800,6 +849,38 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+
+    // Prevents: the pin of one family lost with another's, Claude Code's
+    // written where released clients don't look, or a stored field this
+    // harness can't read taken for a project's end.
+    #[test]
+    fn each_family_keeps_its_own_account() {
+        let patch = |value: Value| {
+            validate_accounts(&serde_json::from_value(value).unwrap()).map_err(|e| e.to_string())
+        };
+        let pinned = |id: &str| json!({ "mode": "pinned", "account_id": id });
+        let two = patch(json!({ "codex": pinned("work"), "acme": pinned("team") })).unwrap();
+        let stored = with_accounts(&Value::Null, two);
+        let one = patch(json!({ "codex": { "mode": "global" } })).unwrap();
+        let stored = with_accounts(&stored, one);
+        assert_eq!(stored, json!({ "acme": pinned("team") }));
+        let last = patch(json!({ "acme": { "mode": "global" } })).unwrap();
+        assert_eq!(with_accounts(&stored, last), Value::Null);
+        for refused in [
+            json!({ "claude-code": pinned("work") }),
+            json!({ "Codex ": pinned("work") }),
+            json!({ "codex": { "mode": "pinned" } }),
+        ] {
+            assert!(patch(refused).unwrap_err().contains("invalid_account"));
+        }
+
+        let mut project = project("p", "p", &["/w"]);
+        assert_eq!(json!(project).get("accounts"), None);
+        project.accounts = json!("later");
+        let read: Project = serde_json::from_value(json!(project)).unwrap();
+        assert_eq!(read, project);
+        assert_eq!(crate::accounts::pinned_in(&read, "codex"), None);
     }
 
     #[test]

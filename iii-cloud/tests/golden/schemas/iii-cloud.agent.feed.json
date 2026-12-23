@@ -88,11 +88,11 @@
         "description": "One compact line of the agent's chat, secrets redacted.",
         "properties": {
           "id": {
-            "description": "The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.",
+            "description": "The chat entry's id (a call line: its call's id); the page keeps the newest it has seen.",
             "type": "string"
           },
           "path": {
-            "description": "A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
+            "description": "A call line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
             "type": [
               "string",
               "null"

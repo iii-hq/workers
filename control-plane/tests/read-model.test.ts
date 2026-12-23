@@ -97,8 +97,8 @@ function fake(
         context: { total: 120 },
         status: options.working ? 'running' : 'completed',
         children: [],
-        expects_wake: true,
-        armed_wakes: [{ expires_at: null }],
+        observing: true,
+        observers: [{ expires_at: null }],
         open_asks: 0,
       }
     if (id === 'session::messages-tail')
@@ -561,8 +561,11 @@ it('projects only run facts from a parked root and classifies it as working', as
         children: [
           { session_id: 'child', function_call_id: 'child call id', turn_id: 'child turn' },
         ],
+        observing: true,
+        // Deprecated mirrors the harness still emits; the projection drops them.
         expects_wake: true,
         open_asks: 0,
+        observers: [{ created_at: at, observer_id: 'observer id', args: { private: true } }],
         armed_wakes: [{ created_at: at, observer_id: 'observer id', args: { private: true } }],
         context: { total: 120, private: true },
       }
@@ -582,12 +585,42 @@ it('projects only run facts from a parked root and classifies it as working', as
     turn_id: 't',
     status: 'awaiting_functions',
     children: [{ session_id: 'child' }],
-    expects_wake: true,
+    observing: true,
     open_asks: 0,
-    armed_wakes: [{ created_at: at }],
+    observers: [{ created_at: at }],
   })
   expect(run).toMatchObject({ state: 'working', context_size: 120, profile: 'builder' })
   expect(data.items).toEqual([])
+})
+
+it('reads a harness built before the observer rename (expects_wake / armed_wakes only)', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(at)
+  const { call, iii } = fake()
+  const original = call.getMockImplementation()
+  assert.ok(original)
+  call.mockImplementation(async (id, input) => {
+    if (id === 'harness::status' && input?.session_id === 'root')
+      return {
+        session_id: 'root',
+        turn_id: 't',
+        status: 'completed',
+        children: [],
+        expects_wake: true,
+        open_asks: 0,
+        armed_wakes: [{ created_at: at, expires_at: null }],
+      }
+    return original(id, input)
+  })
+  const { read } = model(iii)
+  const run = (await read.read('all')).runs[0]
+  expect(run.status).toMatchObject({
+    observing: true,
+    observers: [{ created_at: at, expires_at: null }],
+  })
+  expect(run.status).not.toHaveProperty('expects_wake')
+  expect(run.status).not.toHaveProperty('armed_wakes')
+  expect(run.state).toBe('waiting')
 })
 
 describe('fallback cache', () => {

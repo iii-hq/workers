@@ -1,0 +1,42 @@
+{
+  "description": "Read who the Claude Code sign-in belongs to (email, organization, plan) from Claude Code's local config. Never returns tokens.",
+  "function_id": "provider::claude-code::auth::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AuthStatusRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "organization": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plan": {
+        "description": "`team`, `enterprise`, `max` or `pro`, as `/status` names the account.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "signed_in": {
+        "description": "Claude Code holds a claude.ai sign-in (its config names an account).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "signed_in"
+    ],
+    "title": "AuthStatusResponse",
+    "type": "object"
+  }
+}

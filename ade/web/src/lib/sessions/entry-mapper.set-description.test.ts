@@ -34,7 +34,7 @@ const result = (
   }) as unknown as TranscriptItem
 
 describe('harness::set-description stays out of the transcript (§1.2.3)', () => {
-  it('names the description write in every tool mode', () => {
+  it('names the description write in every function exposure', () => {
     expect(isHiddenFunctionId('harness::set-description')).toBe(true)
     expect(isHiddenFunctionId('harness__set-description')).toBe(true)
     expect(isHiddenFunctionId('shell::exec')).toBe(false)

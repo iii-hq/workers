@@ -74,7 +74,8 @@ pub struct AppState {
     pub namespace: Option<String>,
     pub ui: Option<Arc<UiRegistry>>,
     /// Engine client used by `POST /probe` to resolve the HTTP worker's
-    /// address. `None` in unit tests, which do not mount `/probe`.
+    /// address, and by the `/ws` proxy to find the secrets worker's manager
+    /// token. `None` in unit tests, which do not mount `/probe`.
     pub iii: Option<Arc<IIIClient>>,
 }
 
@@ -100,6 +101,7 @@ impl FromRef<AppState> for proxy::ProxyConfig {
         Self {
             engine_url: state.engine_url.clone(),
             namespace: state.namespace.clone(),
+            iii: state.iii.clone(),
         }
     }
 }
@@ -142,6 +144,11 @@ pub fn router(state: AppState) -> Router {
     router
         .fallback(not_found)
         .with_state(state)
+        // Every route, so a page that re-points its own name at this machine
+        // (DNS rebinding) reaches neither `/probe` nor the sockets.
+        .layer(axum::middleware::from_fn(
+            crate::origin::refuse_unknown_host,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static("frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
@@ -153,6 +160,12 @@ pub fn router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
+        ))
+        // A browser may look up the host of every link on a page before
+        // anyone clicks it; a reply's link could spell out what it knows there.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::HeaderName::from_static("x-dns-prefetch-control"),
+            HeaderValue::from_static("off"),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_FRAME_OPTIONS,
@@ -301,6 +314,40 @@ pub fn bind_host() -> std::net::IpAddr {
         .get()
         .copied()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Origins the ADE answers under besides its direct addresses (see
+/// [`crate::origin`]): the stored `console.allowed_origins`, else the seed
+/// file's. Set at boot and replaced on every configuration change.
+static ALLOWED_ORIGINS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The seed file's list, kept for a configuration change that clears the
+/// stored one.
+static SEED_ALLOWED_ORIGINS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Record the seed file's list (once, at boot).
+pub fn set_seed_allowed_origins(origins: Vec<String>) {
+    let _ = SEED_ALLOWED_ORIGINS.set(origins);
+}
+
+/// The seed file's list, else none.
+pub fn seed_allowed_origins() -> Vec<String> {
+    SEED_ALLOWED_ORIGINS.get().cloned().unwrap_or_default()
+}
+
+/// Replace the list the next request is checked against.
+pub fn set_allowed_origins(origins: Vec<String>) {
+    *ALLOWED_ORIGINS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = origins;
+}
+
+/// The current list.
+pub fn allowed_origins() -> Vec<String> {
+    ALLOWED_ORIGINS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Highest port tried when the requested `http_port` is in use
@@ -509,6 +556,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rebound_host_name_gets_no_route() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        for path in ["/", "/runtime", "/ws", "/probe", "/nope"] {
+            let response = get_response(
+                router(state.clone()),
+                path,
+                &[("host", "attacker.example:3113")],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let response = get_response(
+            router(state.clone()),
+            "/runtime",
+            &[("host", "127.0.0.1:3113")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = get_response(router(state), "/runtime", &[("host", "localhost:3113")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn ui_unknown_asset_404s() {
         let (state, _ui) = state_with_ui();
         let response = get_response(router(state), "/ui/nope/missing.js", &[]).await;
@@ -671,6 +741,10 @@ mod tests {
             assert_eq!(
                 response.headers().get("referrer-policy"),
                 Some(&HeaderValue::from_static("no-referrer"))
+            );
+            assert_eq!(
+                response.headers().get("x-dns-prefetch-control"),
+                Some(&HeaderValue::from_static("off"))
             );
             assert_eq!(
                 response.headers().get("cross-origin-resource-policy"),

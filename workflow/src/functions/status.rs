@@ -147,7 +147,7 @@ pub struct PhaseCounts {
 }
 
 /// One node in `node_details`. Definition fields come from the run's definition;
-/// `harness_status`, `expects_wake`, `last_generate_at`, `usage` and an observed
+/// `harness_status`, `observing` (with `expects_wake`), `last_generate_at`, `usage` and an observed
 /// `model` are read live and omitted when that read fails.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetail {
@@ -188,7 +188,11 @@ pub struct NodeDetail {
     /// while set, `harness_status` reads the failed turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<i64>,
-    /// The session waits on an armed wake; running nodes only.
+    /// The session is observing (waits on an observer's notification); running nodes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observing: Option<bool>,
+    /// Deprecated alias of `observing`, kept for readers built before the rename:
+    /// always the same value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expects_wake: Option<bool>,
     /// Epoch ms of the last model request anywhere in the node's session tree.
@@ -218,7 +222,7 @@ pub struct LiveNode {
     pub last_generate_at: Option<i64>,
     pub usage: Option<Value>,
     pub harness_status: Option<String>,
-    pub expects_wake: Option<bool>,
+    pub observing: Option<bool>,
     pub pending_calls: Vec<PendingCall>,
 }
 
@@ -388,7 +392,8 @@ fn node_detail(
             .and_then(|cp| Some((cp.finished_at.unwrap_or(now) - cp.pending_at?).max(0))),
         harness_status: live.harness_status,
         retry_at: cp.filter(|_| running).and_then(|cp| cp.retry_at),
-        expects_wake: live.expects_wake,
+        observing: live.observing,
+        expects_wake: live.observing,
         last_generate_at: live.last_generate_at,
         usage: live.usage,
         depth,
@@ -539,12 +544,12 @@ fn parse_metrics(resp: &Value, sid: &str) -> LiveNode {
     }
 }
 
-/// `harness::status` → (turn status, expects_wake); both `None` for an unknown
-/// session (`null`). Pure.
+/// `harness::status` → (turn status, observing); both `None` for an unknown
+/// session (`null`). An older harness's `expects_wake` reads as `observing`. Pure.
 fn parse_harness_status(resp: &Value) -> (Option<String>, Option<bool>) {
     (
         resp["status"].as_str().map(str::to_string),
-        resp["expects_wake"].as_bool(),
+        crate::reconcile::observing_flag(resp),
     )
 }
 
@@ -599,7 +604,7 @@ async fn fetch_one(iii: &iii_sdk::IIIClient, sid: &str, running: bool) -> LiveNo
         .map(|resp| parse_metrics(&resp, sid))
         .unwrap_or_default();
     if let Some(resp) = status {
-        (live.harness_status, live.expects_wake) = parse_harness_status(&resp);
+        (live.harness_status, live.observing) = parse_harness_status(&resp);
     }
     live
 }
@@ -1622,6 +1627,11 @@ mod tests {
         assert_eq!(parse_metrics(&Value::Null, "s"), LiveNode::default());
 
         assert_eq!(
+            parse_harness_status(&json!({"status": "completed", "observing": true})),
+            (Some("completed".to_string()), Some(true))
+        );
+        // An older harness reports it only as `expects_wake`.
+        assert_eq!(
             parse_harness_status(&json!({"status": "completed", "expects_wake": true})),
             (Some("completed".to_string()), Some(true))
         );
@@ -1661,7 +1671,7 @@ mod tests {
             LiveNode {
                 model: Some("pinned".into()),
                 harness_status: Some("running".into()),
-                expects_wake: Some(false),
+                observing: Some(false),
                 ..Default::default()
             },
         )]);
@@ -1669,5 +1679,10 @@ mod tests {
         let read = &resp.node_details["read#0"];
         assert_eq!(read.model.as_deref(), Some("pinned"));
         assert_eq!(read.harness_status.as_deref(), Some("running"));
+        // The deprecated mirror carries the same value.
+        assert_eq!(
+            (read.observing, read.expects_wake),
+            (Some(false), Some(false))
+        );
     }
 }

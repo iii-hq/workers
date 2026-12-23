@@ -26,6 +26,8 @@ fn timings() -> SignInTimings {
         whole: Duration::from_secs(30),
         kept: Duration::from_secs(30),
         status_wait: Duration::from_millis(500),
+        // Longer than a test: only a test of its own has an open command probed.
+        ready_every: Duration::from_secs(30),
     }
 }
 
@@ -997,6 +999,70 @@ async fn a_command_that_fails_says_so_and_keeps_its_output() {
     // It signed in before it failed: the probe after it tells.
     assert_eq!(s.manager.sign_in_count("fake"), 1);
     eventually("the probe ran", || async { row_state(&s).await == "ready" }).await;
+}
+
+/// `timings` with a command that is still open probed every `ms`.
+#[cfg(unix)]
+fn probed_every(ms: u64) -> SignInTimings {
+    SignInTimings {
+        ready_every: Duration::from_millis(ms),
+        ..timings()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_stays_open_after_it_signed_in_ends_signed_in() {
+    // As pi's terminal does after `/login`.
+    let command = r#"printf 'Name? '; read -r name; : > "$ACCOUNT"; echo "in $name"; sleep 30"#;
+    let OnAccount { s, account, _dir } =
+        boot_login(command, json!({}), false, probed_every(100)).await;
+    let terminal = terminal(&s).await;
+    printed(&s, &terminal.id, |t| t.contains("Name? ")).await;
+    type_in(&s, &terminal.id, "ada\r").await;
+    let end = until(&s, terminal, ended).await;
+    assert_eq!(end.state, Phase::Done, "{end:?}");
+    assert!(account.exists());
+    assert_eq!(row_state(&s).await, "ready");
+    assert_eq!(s.manager.sign_in_count("fake"), 1);
+    #[cfg(target_os = "linux")]
+    eventually("the command stopped", || async { !agent_running(&s.agent) }).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_open_command_is_probed_once_per_change_of_its_screen() {
+    let OnAccount { s, _dir, .. } =
+        boot_login("echo up; sleep 30", json!({}), false, probed_every(100)).await;
+    let before = logged(&s, "initialize").len();
+    let terminal = terminal(&s).await;
+    printed(&s, &terminal.id, |t| t.contains("up")).await;
+    // The sign-in's own start of the agent, then the one probe of "up".
+    let probes = || async { logged(&s, "initialize").len() == before + 2 };
+    eventually("the open command was probed", probes).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(logged(&s, "initialize").len(), before + 2);
+    let status = s.manager.sign_in_status(&terminal.id, 0, None).await;
+    assert_eq!(status.unwrap().state, Phase::Terminal);
+    s.manager.sign_in_cancel(&terminal.id).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_of_an_agent_that_was_ready_runs_until_it_exits() {
+    let OnAccount { s, account, _dir } =
+        boot_login("echo up; sleep 30", json!({}), false, probed_every(100)).await;
+    std::fs::write(&account, "").unwrap();
+    assert_eq!(s.manager.probe("fake").await.unwrap().state, "ready");
+    let before = logged(&s, "initialize").len();
+    let terminal = terminal(&s).await;
+    printed(&s, &terminal.id, |t| t.contains("up")).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Only the sign-in's own start of the agent: no probe ended it.
+    assert_eq!(logged(&s, "initialize").len(), before + 1);
+    let status = s.manager.sign_in_status(&terminal.id, 0, None).await;
+    assert_eq!(status.unwrap().state, Phase::Terminal);
+    s.manager.sign_in_cancel(&terminal.id).await.unwrap();
 }
 
 #[cfg(unix)]

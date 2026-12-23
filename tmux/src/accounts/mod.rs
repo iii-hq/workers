@@ -16,6 +16,7 @@
 
 pub mod background;
 pub mod codex;
+pub mod codex_home;
 pub mod credentials;
 pub mod daemon;
 pub mod launch;
@@ -27,6 +28,7 @@ pub mod oauth;
 pub mod outside;
 pub mod panes;
 pub mod paths;
+pub mod project;
 pub mod registry;
 pub mod renew;
 pub mod rules;
@@ -1255,6 +1257,10 @@ impl Accounts {
                         .or_else(|| profile.as_ref().and_then(|p| p.rate_limit_tier.clone())),
                     signed_in,
                     token_expired: signed_in && token_expired,
+                    sign_in_refused: signed
+                        .as_ref()
+                        .and_then(|c| c.refresh.as_ref())
+                        .is_some_and(|refresh| self.renewals.is_dead(refresh)),
                     shared: entry.shared.clone(),
                     panes: panes.per_account.get(&entry.id).copied().unwrap_or(0),
                     usage,

@@ -1,4 +1,6 @@
+pub mod account;
 pub mod agent_path;
+mod allow;
 mod between;
 pub mod builtin;
 pub mod cache;
@@ -10,6 +12,7 @@ pub mod functions;
 pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod launch;
 pub mod manager;
 pub mod media;
 pub mod options;

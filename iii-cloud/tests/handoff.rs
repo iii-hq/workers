@@ -207,7 +207,7 @@ fn install(fake: &Fake, marker: &str, w: &World, ours_created: i64) {
             {"entry_id": "a3", "message": {"role": "assistant", "content": [{"type": "function_call", "id": "c3", "function_id": "shell::exec", "arguments": {"description": "Upgrading the iii-sdk to 0.27 (token hunter2hunter2)", "command": BODY}}], "timestamp": *last2.lock().unwrap()}},
         ], "has_more": true}))
     });
-    // No wake armed unless a test says so.
+    // No active observer unless a test says so.
     fake.on("harness::observers::list", |_| Ok(json!({"observers": []})));
     let q = w.question.clone();
     fake.on("harness::ask::list", move |_| {
@@ -1182,7 +1182,7 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
 }
 
 #[tokio::test]
-async fn no_continue_while_the_agent_works_waits_on_a_wake_or_asks_or_after_a_stop() {
+async fn no_continue_while_the_agent_works_is_observing_or_asks_or_after_a_stop() {
     let (h, _s, _r, _ws) = setup().await;
     accept_sends(&h);
     h.fake
@@ -1201,8 +1201,8 @@ async fn no_continue_while_the_agent_works_waits_on_a_wake_or_asks_or_after_a_st
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(sent(&h).is_empty(), "an ask is open");
     *w.question.lock().unwrap() = None;
-    // A wake is armed.
-    let rows = Arc::new(Mutex::new(vec![wake_row(0, NOW_FN() + 3_600_000)]));
+    // The session is observing.
+    let rows = Arc::new(Mutex::new(vec![observer_row(0, NOW_FN() + 3_600_000)]));
     let r = rows.clone();
     h.fake.on("harness::observers::list", move |_| {
         Ok(json!({"observers": r.lock().unwrap().clone()}))
@@ -1212,7 +1212,7 @@ async fn no_continue_while_the_agent_works_waits_on_a_wake_or_asks_or_after_a_st
     idle_for(&w, 0).await;
     until(&h, "waiting", |a| a.state == AgentPhase::Waiting).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(sent(&h).is_empty(), "a wake is armed");
+    assert!(sent(&h).is_empty(), "the session is observing");
     // The person stopped it.
     *rows.lock().unwrap() = vec![];
     *w.status.lock().unwrap() = "working".into();
@@ -2122,8 +2122,8 @@ async fn done_also_needs_a_run_here_that_passed_for_the_commit() {
 }
 
 /// An observer row as `harness::observers::list` returns it (live shape): a
-/// wake on the run here ending, no `target`.
-fn wake_row(fires: u64, expires_at: i64) -> Value {
+/// observer on the run here ending, no `target`.
+fn observer_row(fires: u64, expires_at: i64) -> Value {
     json!({
         "observer_id": "sub_db901f",
         "function_id": "iii-cloud::on-change",
@@ -2137,14 +2137,14 @@ fn wake_row(fires: u64, expires_at: i64) -> Value {
 }
 
 #[tokio::test]
-async fn a_turn_that_ended_on_an_armed_wake_waits_for_the_event_not_the_person() {
+async fn a_turn_that_ended_while_observing_waits_for_the_event_not_the_person() {
     let (h, _s, _r, ws) = setup().await;
-    // Nothing left to fix and no run here yet: without the wake this is "waiting for you".
+    // Nothing left to fix and no run here yet: without the observer this is "waiting for you".
     clean_manifest(&ws);
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
-    let rows = Arc::new(Mutex::new(vec![wake_row(0, NOW_FN() + 3_600_000)]));
+    let rows = Arc::new(Mutex::new(vec![observer_row(0, NOW_FN() + 3_600_000)]));
     let r = rows.clone();
     h.fake.on("harness::observers::list", move |req| {
         assert_eq!(req["session_id"], "s-ours");
@@ -2168,16 +2168,16 @@ async fn a_turn_that_ended_on_an_armed_wake_waits_for_the_event_not_the_person()
                 && e.record["state"] == "waiting"
                 && !e.terminal)
     );
-    // Quiet for longer than the stall time while the wake is armed: still waiting.
+    // Quiet for longer than the stall time while the session is observing: still waiting.
     *w.status.lock().unwrap() = "working".into();
     *w.last_ms.lock().unwrap() = NOW_FN() - 3_600_000;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let a = until(&h, "still waiting", |a| a.state == AgentPhase::Waiting).await;
     assert_eq!(a.waiting_for.as_deref(), Some("the run here to end"));
-    // The wake fired: today's rules again.
+    // The observer fired: today's rules again.
     *w.status.lock().unwrap() = "idle".into();
     *w.last_ms.lock().unwrap() = NOW_FN();
-    *rows.lock().unwrap() = vec![wake_row(1, NOW_FN() + 3_600_000)];
+    *rows.lock().unwrap() = vec![observer_row(1, NOW_FN() + 3_600_000)];
     let a = until(&h, "waiting for you", |a| {
         a.state == AgentPhase::WaitingForYou
     })
@@ -2202,13 +2202,13 @@ async fn a_turn_that_ended_on_an_armed_wake_waits_for_the_event_not_the_person()
 }
 
 #[tokio::test]
-async fn an_expired_wake_keeps_waiting_for_you() {
+async fn an_expired_observer_keeps_waiting_for_you() {
     let (h, _s, _r, ws) = setup().await;
     clean_manifest(&ws);
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
-    let row = wake_row(0, NOW_FN() - 1);
+    let row = observer_row(0, NOW_FN() - 1);
     h.fake.on("harness::observers::list", move |_| {
         Ok(json!({"observers": [row.clone()]}))
     });
@@ -2228,7 +2228,7 @@ async fn an_expired_wake_keeps_waiting_for_you() {
 }
 
 #[test]
-fn what_a_wake_waits_for_reads_from_its_observer() {
+fn what_an_observer_waits_for_reads_from_it() {
     use iii_cloud::handoff::waiting_for;
     let now = 1_000;
     let on = |kind: Value| json!({"observers": [{"function_id": "iii-cloud::on-change", "filters": {"input.kind": kind}, "once": true, "fires": 0}]});
@@ -2263,7 +2263,7 @@ fn what_a_wake_waits_for_reads_from_its_observer() {
         waiting_for(&row(json!({})), now).as_deref(),
         Some("state::on-change to fire")
     );
-    // Not a wake on this session: a target, fired, past its deadline, or out of fires.
+    // Not an active observer on this session: a target, fired, past its deadline, or out of fires.
     assert_eq!(waiting_for(&row(json!({"target": "my::fn"})), now), None);
     assert_eq!(waiting_for(&row(json!({"fires": 1})), now), None);
     assert_eq!(waiting_for(&row(json!({"expires_at": now})), now), None);
@@ -3347,7 +3347,7 @@ async fn a_hand_off_and_the_lists_follow_the_environment_as_iii_cloud_has_it_now
     );
 }
 
-/// A hand-off whose agent ended its turn on an armed wake (so it is `Waiting`).
+/// A hand-off whose agent ended its turn while observing (so it is `Waiting`).
 async fn waiting_agent() -> (Harness, std::path::PathBuf, World) {
     let (h, _s, _r, ws) = setup().await;
     clean_manifest(&ws);
@@ -3356,7 +3356,7 @@ async fn waiting_agent() -> (Harness, std::path::PathBuf, World) {
     let created = create(&h.ctx, ready_req()).await.unwrap();
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
     h.fake.on("harness::observers::list", |_| {
-        Ok(json!({"observers": [wake_row(0, NOW_FN() + 3_600_000)]}))
+        Ok(json!({"observers": [observer_row(0, NOW_FN() + 3_600_000)]}))
     });
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
     *w.status.lock().unwrap() = "idle".into();
@@ -3401,7 +3401,7 @@ async fn person_check_while_waiting(
 }
 
 #[tokio::test]
-async fn a_check_the_person_started_with_a_failed_run_wakes_an_agent_waiting_on_a_wake_once() {
+async fn a_check_the_person_started_with_a_failed_run_notifies_an_observing_agent_once() {
     let (h, told) =
         person_check_while_waiting(vec![], Some(failed_run("person-check", "abc")), false, 2).await;
     assert_eq!(told.len(), 1, "{told:?}");
@@ -3410,14 +3410,14 @@ async fn a_check_the_person_started_with_a_failed_run_wakes_an_agent_waiting_on_
         "{}",
         told[0]
     );
-    // The agent is going on: not waiting on the wake any more, and not stuck "working".
+    // The agent is going on: not waiting on the observer any more, and not stuck "working".
     let a = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap()
         .agent
         .unwrap();
     assert_ne!(a.state, AgentPhase::Stalled);
-    // "Working" lasts only as long as the grace of a queued continue: the wake still stands after it.
+    // "Working" lasts only as long as the grace of a queued continue: the observer still stands after it.
     tokio::time::sleep(Duration::from_millis(2_200)).await;
     let a = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
@@ -3482,7 +3482,7 @@ async fn a_run_still_going_when_the_check_returned_is_judged_when_it_ends() {
 }
 
 #[tokio::test]
-async fn a_pending_person_check_is_dropped_when_the_agent_wakes_by_itself() {
+async fn a_pending_person_check_is_dropped_when_the_agent_goes_on_by_itself() {
     let (h, ws, w) = waiting_agent().await;
     // Its run still goes, so the check stays pending.
     let mut run = failed_run("person-check", "abc");
@@ -3539,7 +3539,7 @@ async fn a_page_check_while_the_waiting_agent_is_stalled_by_a_refusal_is_still_r
         .update(|s| s.handoffs[0].agent.state = AgentPhase::Stalled);
     let check = person_check(&h, vec![], Some(failed_run("person-check", "abc")), false);
     iii_cloud::handoff::person_check_ended(&h.ctx, &check, &ws);
-    // (The wake is armed: `waiting_for` is still set on the stored state.)
+    // (The session is observing: `waiting_for` is still set on the stored state.)
     assert_eq!(
         h.ctx
             .store
@@ -3585,7 +3585,7 @@ fn what_waits_for_the_person_is_said_in_their_voice_without_codes_or_repeats() {
     );
 }
 
-/// A hand-off whose agent ended its turn with no wake and no run here: "waiting for you", in the
+/// A hand-off whose agent ended its turn with no active observer and no run here: "waiting for you", in the
 /// worker's own words (`question_source: check`).
 async fn ended_agent() -> (Harness, std::path::PathBuf, World, (MockServer, Repo)) {
     let (h, s, r, ws) = setup().await;
@@ -4148,9 +4148,9 @@ async fn a_run_that_failed_for_the_persons_missing_value_is_not_sent_to_the_agen
 }
 
 #[tokio::test]
-async fn when_the_armed_wake_is_on_that_run_the_wake_tells_the_agent_not_the_worker() {
+async fn when_the_active_observer_is_on_that_run_it_notifies_the_agent_not_the_worker() {
     let (h, ws, _w) = waiting_agent().await;
-    // `wake_row` is an on-change wake on run 0c87581a.
+    // `observer_row` is an on-change observer on run 0c87581a.
     let mut run = failed_run("person-check", "abc");
     run.id = "0c87581a".into();
     let check = person_check(&h, vec![], Some(run), false);
@@ -4615,7 +4615,7 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
         ]
     );
     // Only a one-question ask is listed; the pick the agent prefers is flagged.
-    // A tool line carries the file its call names, for the page to open in the IDE; the others carry none.
+    // A call line carries the file its call names, for the page to open in the IDE; the others carry none.
     assert_eq!(
         out.lines
             .iter()

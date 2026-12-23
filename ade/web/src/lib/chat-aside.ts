@@ -336,7 +336,7 @@ export function isDisplayedHere(id: string): boolean {
 /**
  * Keys the harness writes on a spawned session. A fork copies them, and a
  * side chat must not keep them: deleting it would then notify the parent
- * (waking the orchestrator), and its approvals would route to the parent.
+ * (starting a turn of the orchestrator), and its approvals would route to the parent.
  */
 const SPAWN_LINK_KEYS = [
   'parent_session_id',
@@ -1373,7 +1373,7 @@ const imagesByMessage = new WeakMap<Message, Attachment[]>()
 const IMAGE_SCAN_NODES = 400
 
 /**
- * Image blocks a tool returned (`{ type: 'image', data, mime }`, any
+ * Image blocks a call returned (`{ type: 'image', data, mime }`, any
  * `mimeType`/`media_type` spelling) and `data:image/…` strings, as
  * attachments the viewer can show. A bounded walk: outputs can be large.
  */
@@ -1420,7 +1420,7 @@ function outputImages(message: FunctionCallMessage): Attachment[] {
   return found
 }
 
-/** Pictures in the conversation, newest first: attached ones and tool output. */
+/** Pictures in the conversation, newest first: attached ones and function output. */
 export function collectChatImages(messages: readonly Message[]): Attachment[] {
   const images: Attachment[] = []
   for (let index = messages.length - 1; index >= 0; index -= 1) {

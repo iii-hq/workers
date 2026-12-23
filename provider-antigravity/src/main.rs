@@ -7,8 +7,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use iii_harness_accounts::Accounts;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use provider_antigravity::accounts::{self, ACCOUNTS_PREFIX, AgyAccount};
 use provider_antigravity::antigravity::Antigravity;
 use provider_antigravity::provider::Provider;
 use provider_antigravity::{WORKER_ID, configuration, mcp_stub, ui};
@@ -123,6 +125,9 @@ async fn run(url: String) -> Result<(), Box<dyn std::error::Error>> {
     if read_bin() != bin_at_register {
         provider.redeclare();
     }
+    let account = Accounts::new(AgyAccount::new(provider.clone()));
+    iii_harness_accounts::register(&iii, ACCOUNTS_PREFIX, &account);
+    accounts::follow(&account);
     tracing::info!("provider-antigravity connected to {url}");
 
     tokio::select! {
@@ -133,7 +138,9 @@ async fn run(url: String) -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::sleep(SHUTDOWN_WATCHDOG).await;
         std::process::exit(1);
     });
-    provider.close().await;
+    account.harness().close();
+    // Together: each may take a few seconds of the watchdog's eight.
+    tokio::join!(account.shutdown(), provider.close());
     iii.shutdown_async().await;
     Ok(())
 }

@@ -174,7 +174,7 @@ async fn main() -> Result<()> {
     ui::register(&iii);
 
     // The one-shot deadline: `harness::on-timer`, whose observers replay to
-    // its added hook after a restart (re-armed at the same absolute `at` —
+    // its added hook after a restart (set again at the same absolute `at` —
     // the `harness::observe` intercept resolves `in_ms` before observing).
     let _timer = harness::timer::TimerBus::register(&iii);
 
@@ -229,8 +229,8 @@ async fn main() -> Result<()> {
     // session may have been deleted while this harness was down), the replay
     // that re-creates every surviving binding's observer, then the binding
     // pass: it
-    // retires lifecycle-spent bindings (an unfired wake past its deadline
-    // wakes its owner) and arms every other deadline as its own timer — the
+    // retires lifecycle-spent bindings (an unfired observer past its deadline
+    // notifies its owner) and sets every other deadline as its own timer — the
     // timer, not a sweep, is what turns `expires_at` into that notice. The
     // pass re-runs on each engine worker change. Non-blocking — never delays
     // ready.
@@ -263,7 +263,7 @@ async fn main() -> Result<()> {
     // or observes its stop instead of wedging the session. One pass after
     // boot, then one per engine worker change plus known-due follow-ups.
     tokio::spawn(harness::inflight::run(deps.clone()));
-    // Compose wakes whose operation finished inside their activation window.
+    // Compose observers whose operation finished inside their activation window.
     harness::bindings::compose::observe_terminal_operations(&deps);
     // The engine's worker connect/disconnect/announce events: kick the
     // binding pass, the orphaned-turn pass, and (on announce) the catalog

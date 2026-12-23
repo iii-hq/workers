@@ -5,6 +5,7 @@ import {
   collectSubagentDescendants,
   deriveSubagentVisualStatus,
   resolveSubagentAppearance,
+  subagentName,
 } from './active-subagents'
 
 function conversation(
@@ -248,6 +249,26 @@ describe('resolveSubagentAppearance', () => {
       icon: 'agent',
       color: 'neutral',
     })
+  })
+})
+
+describe('subagentName', () => {
+  const spawned = { subagentAppearance: { name: 'Explore' } }
+
+  it('is the title given since the sub-agent started', () => {
+    const title = 'Auth review'
+    const name = (overrides: Partial<Conversation>) =>
+      subagentName(conversation('child', { title, ...overrides }))
+    expect(name({ ...spawned, titleBy: 'agent' })).toBe('Auth review')
+    expect(name({ ...spawned, titleManual: true })).toBe('Auth review')
+    expect(name(spawned)).toBe('Explore')
+    expect(name({})).toBe('Auth review')
+  })
+
+  it('is never the session id', () => {
+    const named = conversation('child', { ...spawned, titleBy: 'agent' })
+    expect(subagentName(named)).toBe('Explore')
+    expect(subagentName(conversation('child'))).toBeNull()
   })
 })
 

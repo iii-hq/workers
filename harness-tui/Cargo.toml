@@ -13,6 +13,8 @@ name = "harness-tui"
 path = "src/main.rs"
 
 [dependencies]
+# The token that lets the terminal client store a provider key.
+iii-secrets-manager = { path = "../crates/secrets-manager" }
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

@@ -396,7 +396,8 @@ pub async fn resolve(
                 &trusted_roots,
                 crate::filesystem_scope::release_boundary(
                     checkpoint.held_arguments.as_ref(),
-                    deps.filesystem_boundary(&function_id).await,
+                    deps.filesystem_boundary(&function_id, Some(&record.options))
+                        .await,
                 ),
             );
             if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
@@ -793,7 +794,7 @@ fn not_resolved() -> FunctionResolveResponse {
 /// external pending call as unconfirmed: dropping its late result would leave
 /// a subtree that can neither run nor be deleted. Consume the result WITHOUT
 /// a transcript entry or a step, and once no unconfirmed external call is
-/// left, finalize the parked turn as cancelled and wake the deletion waiter.
+/// left, finalize the parked turn as cancelled and signal the deletion waiter.
 /// Every other tombstoned resolve stays a no-op. Caller holds the session lock.
 async fn settle_tombstoned(
     deps: &Deps,

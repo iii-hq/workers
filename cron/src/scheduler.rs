@@ -8,12 +8,13 @@
 //! to the observers of that expression. The job stops when its last observer
 //! releases it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 
-use chrono::{DateTime, Utc};
-use cron::Schedule;
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use cron::{Schedule, TimeUnitSpec};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -21,22 +22,45 @@ use crate::on_tick::CronTick;
 
 /// Where each fire goes: the worker calls `cron::on-tick` with it
 /// ([`crate::on_tick::OnTickCaller`]), tests record it. Called on the job's
-/// task, so it returns at once.
+/// task, so it returns at once. Answers whether the tick went out.
 pub trait Ticker: Send + Sync + 'static {
-    fn tick(&self, tick: CronTick);
+    fn tick(&self, tick: CronTick) -> bool;
 }
+
+/// Ticks remembered for each expression, since this worker started.
+const REMEMBERED_TICKS: usize = 200;
+
+/// One tick sent: its scheduled time and when it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    pub scheduled: DateTime<Utc>,
+    pub at: DateTime<Utc>,
+}
+
+/// The latest ticks of an expression, the newest first, each with when it went
+/// on the clock that is never put back.
+type SentTicks = Arc<std::sync::Mutex<VecDeque<(Instant, Sent)>>>;
 
 /// One running job and the observers that retain it.
 struct Job {
     observers: HashSet<String>,
     handle: JoinHandle<()>,
+    sent: SentTicks,
 }
 
 #[derive(Default)]
 struct Jobs {
     by_expression: HashMap<String, Job>,
-    /// The expression each observer retains, by observer id.
-    expression_of: HashMap<String, String>,
+    /// What each observer retains, by observer id.
+    held: HashMap<String, Held>,
+}
+
+struct Held {
+    expression: String,
+    /// When this worker began to run it for the observer.
+    since: DateTime<Utc>,
+    /// The same, on the clock that is never put back.
+    began: Instant,
 }
 
 pub struct Scheduler {
@@ -44,17 +68,39 @@ pub struct Scheduler {
     jobs: Mutex<Jobs>,
 }
 
-/// Parses an observer's expression; the message is the rejection's.
-pub fn parse_expression(expression: &str) -> anyhow::Result<Schedule> {
+/// Parses the fields of an expression, whether or not it still has a fire to
+/// come.
+pub fn parse_fields(expression: &str) -> anyhow::Result<Schedule> {
     if expression.trim().is_empty() {
         anyhow::bail!("Cron expression is required");
     }
-    let schedule = Schedule::from_str(expression)
-        .map_err(|e| anyhow::anyhow!("invalid cron expression '{expression}': {e}"))?;
-    if schedule.upcoming(Utc).next().is_none() {
+    Schedule::from_str(expression)
+        .map_err(|e| anyhow::anyhow!("invalid cron expression '{expression}': {e}"))
+}
+
+/// Parses an observer's expression; the message is the rejection's.
+pub fn parse_expression(expression: &str) -> anyhow::Result<Schedule> {
+    let schedule = parse_fields(expression)?;
+    if next_match(&schedule, Utc::now()).is_none() {
         anyhow::bail!("cron expression '{expression}' has no future fire");
     }
     Ok(schedule)
+}
+
+/// The first time `schedule` matches after `after`.
+///
+/// The crate searches the first year it tries from `after`'s month and day,
+/// also when that year is a later one: asked in December 2026,
+/// `0 0 9 5 1 * 2027` has no match for it. So from a year the expression
+/// leaves out, the search starts with the next year it names.
+pub fn next_match(schedule: &Schedule, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let year = u32::try_from((after + Duration::seconds(1)).year()).unwrap_or(0);
+    if schedule.years().includes(year) {
+        return schedule.after(&after).next();
+    }
+    let named = i32::try_from(schedule.years().range(year..).next()?).ok()?;
+    let start = Utc.with_ymd_and_hms(named, 1, 1, 0, 0, 0).single()?;
+    schedule.after(&(start - Duration::seconds(1))).next()
 }
 
 impl Scheduler {
@@ -71,24 +117,37 @@ impl Scheduler {
     pub async fn retain(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
         let schedule = parse_expression(expression)?;
         let mut jobs = self.jobs.lock().await;
-        if let Some(held) = jobs.expression_of.get(observer_id) {
-            if held == expression {
+        if let Some(held) = jobs.held.get(observer_id) {
+            if held.expression == expression {
                 return Ok(());
             }
             Self::take(&mut jobs, observer_id);
         }
-        jobs.expression_of
-            .insert(observer_id.to_string(), expression.to_string());
+        jobs.held.insert(
+            observer_id.to_string(),
+            Held {
+                expression: expression.to_string(),
+                since: Utc::now(),
+                began: Instant::now(),
+            },
+        );
         if let Some(job) = jobs.by_expression.get_mut(expression) {
             job.observers.insert(observer_id.to_string());
             return Ok(());
         }
-        let handle = spawn_job(schedule, expression.to_string(), self.ticker.clone());
+        let sent = SentTicks::default();
+        let handle = spawn_job(
+            schedule,
+            expression.to_string(),
+            self.ticker.clone(),
+            sent.clone(),
+        );
         jobs.by_expression.insert(
             expression.to_string(),
             Job {
                 observers: HashSet::from([observer_id.to_string()]),
                 handle,
+                sent,
             },
         );
         Ok(())
@@ -98,7 +157,7 @@ impl Scheduler {
     /// observer. `false` when the observer retained nothing.
     pub async fn release(&self, observer_id: &str) -> bool {
         let mut jobs = self.jobs.lock().await;
-        if !jobs.expression_of.contains_key(observer_id) {
+        if !jobs.held.contains_key(observer_id) {
             return false;
         }
         Self::take(&mut jobs, observer_id);
@@ -108,7 +167,7 @@ impl Scheduler {
     /// Takes `observer_id` out of its job, and stops the job when it was the
     /// last.
     fn take(jobs: &mut Jobs, observer_id: &str) {
-        let Some(expression) = jobs.expression_of.remove(observer_id) else {
+        let Some(Held { expression, .. }) = jobs.held.remove(observer_id) else {
             return;
         };
         let now_empty = jobs.by_expression.get_mut(&expression).is_some_and(|job| {
@@ -127,11 +186,31 @@ impl Scheduler {
 
     /// Whether `observer_id` retains a job.
     pub async fn retains(&self, observer_id: &str) -> bool {
-        self.jobs
-            .lock()
-            .await
-            .expression_of
-            .contains_key(observer_id)
+        self.jobs.lock().await.held.contains_key(observer_id)
+    }
+
+    /// Every observer that retains a job, with when it began to.
+    pub async fn running(&self) -> HashMap<String, DateTime<Utc>> {
+        let jobs = self.jobs.lock().await;
+        jobs.held
+            .iter()
+            .map(|(observer_id, held)| (observer_id.clone(), held.since))
+            .collect()
+    }
+
+    /// The latest ticks sent to `observer_id`, the newest first. `None` when
+    /// it retains nothing.
+    pub async fn sent(&self, observer_id: &str) -> Option<Vec<Sent>> {
+        let jobs = self.jobs.lock().await;
+        let held = jobs.held.get(observer_id)?;
+        let sent = &jobs.by_expression.get(&held.expression)?.sent;
+        let sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(
+            sent.iter()
+                .take_while(|(went, _)| *went >= held.began)
+                .map(|(_, tick)| *tick)
+                .collect(),
+        )
     }
 
     /// Stops every job and forgets every observer.
@@ -140,7 +219,7 @@ impl Scheduler {
         for (_, job) in jobs.by_expression.drain() {
             job.handle.abort();
         }
-        jobs.expression_of.clear();
+        jobs.held.clear();
     }
 }
 
@@ -156,10 +235,15 @@ fn next_fire(
     previous: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     let from = previous.map_or(current, |previous| previous.max(current));
-    schedule.after(&from).next()
+    next_match(schedule, from)
 }
 
-fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) -> JoinHandle<()> {
+fn spawn_job(
+    schedule: Schedule,
+    expression: String,
+    ticker: Arc<dyn Ticker>,
+    sent: SentTicks,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut previous = None;
         loop {
@@ -174,11 +258,21 @@ fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) ->
             tokio::time::sleep(wait).await;
             previous = Some(next);
 
-            ticker.tick(CronTick {
+            let at = Utc::now();
+            let went = ticker.tick(CronTick {
                 expression: expression.clone(),
                 scheduled_time: next.to_rfc3339(),
-                actual_time: Utc::now().to_rfc3339(),
+                actual_time: at.to_rfc3339(),
             });
+            if went {
+                let mut sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let tick = Sent {
+                    scheduled: next,
+                    at,
+                };
+                sent.push_front((Instant::now(), tick));
+                sent.truncate(REMEMBERED_TICKS);
+            }
         }
     })
 }
@@ -215,8 +309,9 @@ pub(crate) mod tests {
     }
 
     impl Ticker for RecordingTicker {
-        fn tick(&self, tick: CronTick) {
+        fn tick(&self, tick: CronTick) -> bool {
             self.ticks.lock().unwrap().push(tick);
+            true
         }
     }
 
@@ -245,7 +340,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_job_that_wakes_before_its_fire_on_the_wall_clock_fires_the_next_one() {
-        use chrono::TimeZone;
         let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
         let fire = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
         let early = fire - chrono::Duration::microseconds(500);
@@ -259,7 +353,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_job_skips_the_fires_it_missed() {
-        use chrono::TimeZone;
         let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
         let previous = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
         let late = previous + chrono::Duration::milliseconds(5_300);
@@ -268,6 +361,33 @@ pub(crate) mod tests {
             Some(previous + chrono::Duration::seconds(6)),
             "the next fire after the current time, with no catch-up"
         );
+    }
+
+    #[test]
+    fn a_year_still_to_come_has_its_fires() {
+        let after = Utc.with_ymd_and_hms(2026, 12, 20, 14, 0, 0).unwrap();
+        for (expression, fires) in [
+            ("0 0 9 5 1 * 2027", vec!["2027-01-05T09:00:00+00:00"]),
+            ("0 0 9 10 12 * 2027", vec!["2027-12-10T09:00:00+00:00"]),
+            (
+                "0 0 9 5 1 * 2028,2030",
+                vec!["2028-01-05T09:00:00+00:00", "2030-01-05T09:00:00+00:00"],
+            ),
+            ("0 0 9 5 1 * 2025", vec![]),
+            (
+                "30 59 23 31 12 * 2026-2027",
+                vec!["2026-12-31T23:59:30+00:00", "2027-12-31T23:59:30+00:00"],
+            ),
+        ] {
+            let schedule = Schedule::from_str(expression).unwrap();
+            let mut at = after;
+            let mut found = Vec::new();
+            while let Some(fire) = next_match(&schedule, at) {
+                found.push(fire.to_rfc3339());
+                at = fire;
+            }
+            assert_eq!(found, fires, "{expression}");
+        }
     }
 
     #[tokio::test]
@@ -368,6 +488,27 @@ pub(crate) mod tests {
         let fires: std::collections::BTreeSet<_> =
             ticks.iter().map(|t| t.scheduled_time.clone()).collect();
         assert_eq!(fires.len(), ticks.len(), "one tick per fire: {ticks:?}");
+    }
+
+    #[tokio::test]
+    async fn an_observer_has_its_ticks_also_when_the_clock_is_put_back() {
+        let (s, _) = recording_scheduler();
+        s.retain("before", EVERY_SECOND).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        s.retain("after", EVERY_SECOND).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        // It began while the clock was an hour ahead.
+        let ahead = Utc::now() + Duration::hours(1);
+        s.jobs.lock().await.held.get_mut("after").unwrap().since = ahead;
+        let (all, own) = (
+            s.sent("before").await.unwrap(),
+            s.sent("after").await.unwrap(),
+        );
+        assert!(
+            !own.is_empty() && own.len() < all.len(),
+            "{own:?} of {all:?}"
+        );
+        s.shutdown().await;
     }
 
     #[tokio::test]

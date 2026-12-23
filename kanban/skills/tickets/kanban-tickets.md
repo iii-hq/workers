@@ -3,7 +3,7 @@ name: kanban-tickets
 description: >-
   Work tickets on the kanban board from an agent session: find and claim a
   ticket, comment, and observe kanban::on-comment as a feedback loop without
-  waking on your own comments. Finish by moving the ticket to in
+  being notified about your own comments. Finish by moving the ticket to in
   review or done — deleting a ticket is a human action.
 type: how-to
 ---
@@ -50,8 +50,8 @@ human reads.
    kanban::ticket::list { "status": "done", "updated_since": "2026-09-10T00:00:00.000Z", "compact": true }
    ```
 
-   Read the board once per planning pass. A wake already carries its ticket,
-   so reading the board on every wake only inflates your context.
+   Read the board once per planning pass. An observer's notification already carries its ticket,
+   so reading the board on every notification only inflates your context.
 2. **Claim it** — assign yourself and move it:
    `kanban::ticket::update { "id": "KAN-7", "assignee": "<your-profile-id>", "status": "in_progress", "actor": "<your-profile-id>" }`
 3. **Report** — `kanban::comment::create { "ticket_id": "KAN-7", "body": "…", "author": "<your-profile-id>" }`
@@ -123,7 +123,7 @@ counts).
 iii-directory. A ticket stores the profile **id** (for example
 `senior-software-engineer`), never the display name.
 
-## Feedback loop: wake on comments
+## Feedback loop: be notified of comments
 
 Observe `kanban::on-comment`; the worker calls it once per comment created,
 and an observer gets the comments its args select.
@@ -135,7 +135,7 @@ and an observer gets the comments its args select.
 | `author` | Only comments by exactly this author. |
 | `exclude_author` | Every author **except** this one. |
 | `root_only` | Ignore replies; only top-level comments. |
-| `ticket` | `full` (default) delivers the whole ticket, comments and activity inline; `summary` delivers only the board-card fields. Agents that re-read the ticket on a wake should pass `summary`. |
+| `ticket` | `full` (default) delivers the whole ticket, comments and activity inline; `summary` delivers only the board-card fields. Agents that re-read the ticket on a notification should pass `summary`. |
 
 The event carries the ticket plus the new comment — the whole ticket by
 default, or its summary when the args say `"ticket": "summary"` (the
@@ -159,7 +159,7 @@ default, or its summary when the args say `"ticket": "summary"` (the
 }
 ```
 
-### Keep your own comments from waking you
+### Keep your own comments from notifying you
 
 Author your comments with your profile id, and exclude that same id in the
 observer's args:
@@ -192,16 +192,16 @@ your own handler.
 
 Two details of that observer:
 
-- A **wake** (no `target`) defaults to firing **once**. `once: false` makes
+- An observer that notifies your session (no `target`) defaults to firing **once**. `once: false` makes
 it standing; give it a `lifecycle` so a forgotten observer cannot run
-forever. Omit `target` to be woken in your session, or name a function in
+forever. Omit `target` to be notified in your session, or name a function in
 `target` to have the event call it instead — that second shape runs
 token-free but its result is discarded and it cannot reach you.
 - `harness::observe` answers `{ observer_id, once }`. Teardown is
 `harness::unobserve { "id": "<observer_id>" }`; `harness::observers::list`
-audits what is armed.
+audits what is active.
 
-### Avoid a wake that can never fire
+### Avoid an observer that can never fire
 
 An `observer_id` means the engine holds the observer; args the kanban worker
 refuses (an unknown arg, neither `ticket_id` nor `parent_id`) come back from
@@ -211,7 +211,7 @@ observer is pending; it becomes active when the worker registers
 dropped delivery or an expired observer reports nothing at all. Build the loop
 so that cannot leave you parked:
 
-- **Never let the wake be your only way back.** Pair it with a check-in you own:
+- **Never let the observer be your only way back.** Pair it with a check-in you own:
 a `cron::on-tick` observer that reads the same filtered list. It goes through
 the board file rather than the worker's event calls, so it cannot fall silent
 with them.
@@ -238,10 +238,10 @@ kanban::comment::list {
 }
 ```
 
-- **Arm an observer for a hand-off, not for the ages.** Bound its life so it
+- **Create an observer for a hand-off, not for the ages.** Bound its life so it
 cannot outlive its usefulness: `{ "max_fires": 20, "expires_in_ms": 3600000 }`
-stops it after a fixed window and wakes you with an expiry notice instead of
-leaving you parked. Re-arm it at your next hand-off if the work is still
+stops it after a fixed window and notifies you with an expiry notice instead of
+leaving you parked. Observe again at your next hand-off if the work is still
 open; a bare `once: false` with no bound is the shape that fails silently.
 
 - An observer of a function that is not registered in its namespace stays
@@ -254,14 +254,14 @@ to `harness::observe`.
 
 - **Only the human.** `"author": "user"` keeps only comments the console
   UI writes, and is the strictest loop guard available.
-- **Whole ticket.** Drop `exclude_author` and you are woken by every comment
+- **Whole ticket.** Drop `exclude_author` and you are notified of every comment
   on that ticket, your own included — do that only when your handler never
   comments back on the same ticket.
 - **Top-level only.** Add `"root_only": true` to ignore thread replies.
 
 `kanban::comment::list` accepts the same `ticket_id` and author filters (not
 `parent_id`; list each ticket of a feature), which is how you catch up after a
-wake without re-reading everything:
+notification without re-reading everything:
 
 ```json
 kanban::comment::list {
@@ -337,9 +337,9 @@ ids from `kanban::config::info` if the board has been reconfigured.
   and `"ticket": "summary"`, and `once: false`, and never let the handler
   comment back on the same ticket unconditionally.
 - Read the board once per planning pass, narrowed (`statuses`, `compact`),
-  never on a wake; catch up with `updated_since`.
+  never on a notification; catch up with `updated_since`.
 - Catch up with `kanban::comment::list` using the same filters.
-- Never make a wake your only way back: pair it with a `cron::on-tick`
+- Never make an observer your only way back: pair it with a `cron::on-tick`
   check-in reading `kanban::comment::list`, and bound the observer's life
   (`max_fires` + `expires_in_ms`) so an observer that stays pending cannot park
   you.

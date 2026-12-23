@@ -41,6 +41,13 @@ describe('decision side chat page mapping', () => {
       picked: [],
       text: 'A different answer',
     })
+    // A question that takes only its options keeps no text nobody can see.
+    const fixed: AskQuestion = { ...single, free_text: false }
+    expect(selectionFromSideChat(fixed, 'A different answer')).toEqual({ picked: [], text: '' })
+    expect(selectionFromSideChat(fixed, single.options[0].label).picked).toEqual([single.options[0].label])
+    // A label stored with space around it is picked as stored.
+    const padded: AskQuestion = { ...fixed, options: [{ label: ' Yes ' }, { label: 'No' }] }
+    expect(selectionFromSideChat(padded, 'Yes')).toEqual({ picked: [' Yes '], text: '' })
     const multi: AskQuestion = { ...single, multi_select: true }
     expect(selectionFromSideChat(multi, multi.options[0].label)).toEqual({
       picked: [multi.options[0].label],

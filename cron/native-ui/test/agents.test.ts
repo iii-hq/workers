@@ -1,0 +1,78 @@
+/** A schedule that runs an agent runs as a profile or a model, which the worker wants for a chat of its own. */
+import { readFileSync } from 'node:fs'
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { AGENTS, app, called, cron, read } from './fake'
+
+let host: TestHost
+afterEach(() => host?.dispose())
+
+async function page(params: object, agents: object = AGENTS) {
+  host = await app(cron({ agents: agents as never }))
+  await host.mount('new', params as never)
+  await host.tick(250)
+  return host
+}
+
+describe('waking an agent', () => {
+  it('runs as what was used last, or as the one picked', async () => {
+    await page({ line: 'weekdays at 9, summarise open PRs' }, { ...AGENTS, last: { model: 'm-1' } })
+    expect(host.prop('does', 'selected') ?? 0).toBe(0)
+    expect(host.prop('as:model:m-1', 'selected')).toBe(true)
+    await host.press('as:profile:ops')
+    await host.press('save')
+    expect(called(host, 'cron::schedules::create')[0].target).toEqual({
+      agent: { prompt: 'Summarise open PRs', profile: 'ops' },
+    })
+  })
+
+  it('is not the first choice when no agent can run, and the page says why', async () => {
+    for (const [agents, said] of [
+      [
+        { profiles: [], models: [], harness: true },
+        'No agent profile here names a model, and no model can call functions: add one to run an agent',
+      ],
+      [{ ...AGENTS, harness: false }, 'This engine has no harness to run an agent with'],
+    ] as const) {
+      await page({}, agents)
+      expect(host.prop('does', 'selected')).toBe(1)
+      expect(read(host, 'no-agent')).toEqual([said])
+      await host.select('does', 0)
+      await host.type('prompt', 'Summarise open PRs')
+      await host.tick(250)
+      expect(read(host, 'missing')).toEqual([said])
+      expect(host.prop('save', 'enabled')).toBe(false)
+      host.dispose()
+    }
+  })
+})
+
+/**
+ * What the app sends is what the worker takes: these requests are checked
+ * here against the app, and by cron's tests/app_requests.rs against the
+ * worker's own parser and checks.
+ */
+describe('the requests of the app', () => {
+  const golden = JSON.parse(readFileSync(new URL('../../tests/fixtures/app-requests.json', import.meta.url), 'utf8'))
+  const strip = (r: Record<string, unknown>) => {
+    const { id: _, viewer_timezone: __, ...rest } = r
+    return rest
+  }
+
+  it('are the ones the worker is checked with', async () => {
+    const sent: Record<string, unknown> = {}
+    await page({ line: 'weekdays at 9, summarise open PRs' })
+    await host.press('save')
+    sent.create_agent = strip(called(host, 'cron::schedules::create')[0])
+    host.dispose()
+    await page({ line: 'every 20 minutes, billing::run' })
+    await host.press('save')
+    sent.create_function = strip(called(host, 'cron::schedules::create')[0])
+    host.dispose()
+    await page({ id: 'digest' })
+    await host.type('prompt', 'Summarise open and stale PRs')
+    await host.press('save')
+    sent.update_agent = strip(called(host, 'cron::schedules::update')[0])
+    expect(sent).toEqual(golden)
+  })
+})

@@ -379,6 +379,42 @@ async fn boot_answers_from_a_stored_cache_with_the_same_fingerprint() {
 }
 
 #[tokio::test]
+async fn a_cache_an_earlier_version_stored_lists_no_thinking_levels_as_a_mode() {
+    let (host, manager) = start();
+    let agent = Scripted::new(hang());
+    // A model change left other effort values than the levels the modes hold.
+    let values: Vec<Value> = (["off", "minimal", "low"].iter())
+        .map(|id| json!({"value": id, "name": id}))
+        .collect();
+    let modes: Vec<Value> = (["off", "low", "xhigh", "max"].iter())
+        .map(|id| json!({"id": id, "name": id}))
+        .collect();
+    let mut cache = AgentCache::new(&fingerprint(&agent));
+    cache.protocol_version = Some(1);
+    cache.absorb_session(&json!({"sessionId": "s", "configOptions": [{
+        "id": "thought_level", "name": "Thinking", "category": "thought_level",
+        "type": "select", "currentValue": "off", "options": values,
+    }]}));
+    // As that version kept them: the modes, and no word that they are thinking levels.
+    cache.legacy_modes = Some(json!({"currentModeId": "off", "availableModes": modes}));
+    let mut stored = serde_json::to_value(cache).unwrap();
+    stored
+        .as_object_mut()
+        .unwrap()
+        .remove("modes_were_thinking_levels");
+    host.set_state_value(SCOPE, "fake", stored);
+    apply(&manager, json!({"fake": agent.entry()})).await;
+    // The probe hangs, so this is the stored cache.
+    let cache = manager.cache("fake").await.unwrap();
+    assert!(
+        cache.chat_options().is_empty(),
+        "{:?}",
+        cache.chat_options()
+    );
+    assert!(cache.modes_were_thinking_levels);
+}
+
+#[tokio::test]
 async fn a_probe_that_hears_no_commands_keeps_the_stored_ones() {
     let (host, manager) = start();
     let agent = Scripted::new(json!({}));

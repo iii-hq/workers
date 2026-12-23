@@ -226,8 +226,25 @@ export function deriveSubagentVisualStatus(
   if (conversation.status === 'working') return 'working'
 
   // New child sessions exist briefly before their first message is accepted.
-  // An idle child with transcript history is instead available for a wake.
+  // An idle child with transcript history is instead available for a notification.
   return conversation.messages.length === 0 ? 'queued' : 'waiting'
+}
+
+/**
+ * A sub-agent's name: the title it was given since it started, by itself or
+ * by a person, else the name it was spawned with, else its title.
+ */
+export function subagentName(conversation: Conversation): string | null {
+  const title =
+    conversation.title !== conversation.id
+      ? normalizedName(conversation.title)
+      : null
+  const renamed = conversation.titleManual || conversation.titleBy === 'agent'
+  return (
+    (renamed ? title : null) ??
+    normalizedName(conversation.subagentAppearance?.name) ??
+    title
+  )
 }
 
 export function resolveSubagentAppearance(
@@ -236,11 +253,7 @@ export function resolveSubagentAppearance(
   const appearance = conversation.subagentAppearance as
     | SubagentAppearance
     | undefined
-  const fallbackName =
-    conversation.title && conversation.title !== conversation.id
-      ? conversation.title
-      : 'Sub-agent'
-  const name = normalizedName(appearance?.name) ?? normalizedName(fallbackName)
+  const name = subagentName(conversation)
 
   return {
     name: name ?? 'Sub-agent',

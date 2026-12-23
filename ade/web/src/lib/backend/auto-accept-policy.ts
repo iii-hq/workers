@@ -8,7 +8,7 @@
  *
  * Auto-accept exists because tight agent loops are painful when every
  * read needs a click. The threat model the policy addresses: a
- * prompt-injection payload smuggled through tool output, web content,
+ * prompt-injection payload smuggled through function output, web content,
  * or a malicious local model server flips the model into emitting a
  * destructive `agent_call` that auto-accept would otherwise resolve
  * without a human in the loop.

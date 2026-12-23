@@ -38,6 +38,18 @@ struct Cli {
     #[arg(long)]
     url: Option<String>,
 
+    /// Serve only authenticated, policy-checked reads on loopback. Requires RBAC.
+    #[arg(long, value_name = "POLICY", requires = "bundle_sha256")]
+    restricted: Option<std::path::PathBuf>,
+
+    /// Expected digest of the restricted worker bundle, supplied outside that bundle.
+    #[arg(long, requires = "restricted")]
+    bundle_sha256: Option<String>,
+
+    /// Verify the restricted bundle and exit without connecting to an engine.
+    #[arg(long, requires = "restricted", conflicts_with = "manifest")]
+    check_bundle: bool,
+
     #[arg(long)]
     manifest: bool,
 }
@@ -81,6 +93,17 @@ async fn run() -> Result<()> {
         }
     };
     let cfg = Arc::new(cfg);
+
+    let bundle = match (&cli.restricted, &cli.bundle_sha256) {
+        (Some(path), Some(digest)) => Some(iii_mcp_server::restricted::verify_bundle(
+            &cfg, path, digest,
+        )?),
+        (None, None) => None,
+        _ => anyhow::bail!("restricted mode requires a bundle checksum"),
+    };
+    if cli.check_bundle {
+        return Ok(());
+    }
 
     let iii = register_worker(
         &url,
@@ -162,6 +185,16 @@ async fn run() -> Result<()> {
         }
     };
     tracing::info!(rbac = ?mode, "rbac check passed");
+
+    if let Some(bundle) = bundle {
+        anyhow::ensure!(
+            matches!(mode, rbac_guard::RbacMode::Proxied { .. }),
+            "restricted mode requires rbac-proxy"
+        );
+        let result = iii_mcp_server::restricted::serve(iii.clone(), &cfg, bundle).await;
+        iii.shutdown_async().await;
+        return result;
+    }
 
     // Then where the endpoint is reachable from: the http worker's bind.
     let status = Bus::call(

@@ -7,7 +7,7 @@ function entry(id: string): FunctionEntry {
 }
 
 describe('filterAllowlistCandidates', () => {
-  it('keeps tool-like functions (Tier 0)', () => {
+  it('keeps the functions agents call (Tier 0)', () => {
     const input = [
       entry('shell::fs::ls'),
       entry('shell::fs::write'),
@@ -36,7 +36,7 @@ describe('filterAllowlistCandidates', () => {
     expect(filterAllowlistCandidates(input)).toEqual([])
   })
 
-  it('hides Tier 2 runtime services + provider workers', () => {
+  it('hides Tier 2 runtime workers + provider workers', () => {
     const input = [
       entry('engine::echo'),
       entry('functions::list'),

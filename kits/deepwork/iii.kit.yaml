@@ -1,6 +1,6 @@
 iii: v1
 name: iii/deepwork
-version: 0.10.2
+version: 0.10.3
 iii_engine_version: ">=0.26.0"
 description: "Multi-agent workflows on iii with the kanban board as the task list: parallel implementation tickets, tests and independent verification/review once per integrated wave, and bounded rounds. Code goals get a dev flow: autonomous reversible decisions with optional design/plan approval, tickets in isolated git worktrees, batch validation, a branch review and a kept branch unless you explicitly choose another finish."
 license: Apache-2.0
@@ -11,7 +11,8 @@ workers:
   # harness::observe, shell::on-job-finished and state::on-changed (`scripts/pin-iii-sdk.sh kit`).
   # 1.10.0: durable asks, ask withdrawal and root-session card linking.
   # 1.11.4: the `Composer args:` runtime-context line, read from the session's profile_args.
-  harness: ^1.11.4
+  # 1.23.6, the first release after 1.23.5: `observing` and `observers` on harness::status and the `[notification] observer …` notices (an older harness says `expects_wake` and `wake …`).
+  harness: ^1.23.6
   # 1.2.40 reads skills_index from profiles (#1406); directory::agents::get checks judges.
   # 1.3.14: profile `options` in directory::agents::get and the composer gear that stores
   # picks in profile_args; an older iii-directory ignores `options` and shows no gear.

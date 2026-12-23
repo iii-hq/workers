@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ade"
-version = "1.16.3"
+version = "1.18.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15,6 +15,7 @@ dependencies = [
  "futures-util",
  "iii-console-ui",
  "iii-sdk",
+ "iii-secrets-manager",
  "iii-worker-paths",
  "mention-contract",
  "mime_guess",
@@ -905,6 +906,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-secrets-manager"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

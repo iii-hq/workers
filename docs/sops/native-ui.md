@@ -24,6 +24,8 @@ functions (`<ns>::…`).
 | The crate: defaults, overrides, what `register` does | `crates/native-ui/README.md`, `crates/native-ui/src/lib.rs` |
 | A small complete app | `packages/native-ui/examples/hello` |
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
+| Catalogue 5 (time and data: `Countdown`, `Timeline`, `ValueView`, `DataGrid`, …), a page per piece | `packages/native-ui/examples/catalog5`; the rules they share: `catalog.json` › `timeAndData` |
+| Catalogue 6 (`Video`, `HtmlView`, pictures by file and region, held buttons, the Chat, the microphone, …), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog6`; the rules they share: `catalog.json` › `media` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -124,7 +126,13 @@ first line:
   `defineApp({ catalog: 2, … })`, and `.catalog(2)` on the crate's builder
   (§4). Both say the same number; the SDK warns when an app uses a newer
   piece than it declared. An app that needs none of it stays on 1 (the
-  browser) and keeps running on older iii apps.
+  browser) and keeps running on older iii apps. The later catalogues work
+  the same way (the SDK's README, "The catalogue an app needs", lists what
+  each one added).
+- The script sends moments (epoch ms) and the host writes them, in the
+  person's locale and zone. The VM has no time zones: a day's start, the
+  next run of a schedule or a schedule in words come from the worker, which
+  takes the zone as an argument (`iii.env.timeZone` is the device's).
 - The script decides **what** appears; the host decides **how**: no layout
   per device. The only adaptive input is `iii.env.windowClass`
   (`compact`/`wide`), for choices like where a toolbar sits. `Lanes` and
@@ -142,8 +150,9 @@ first line:
   and `createStore` from `solid-js/store`, come from `@iii-dev/native-ui`.
 - Stop what costs only while visible when `iii.env.visible` turns false
   (`useObserve` takes `enabled`).
-- Frames, video and anything streaming never go through the script: a
-  high-level component (`RemoteScreen`) takes them natively.
+- Frames, pictures, video, sound and anything streaming never go through
+  the script: a component (`RemoteScreen`, `Image` with `file`, `Video`,
+  `HtmlView`) or `iii.mic` moves them between the app and the worker (§8).
 
 ### Pitfalls
 
@@ -278,8 +287,10 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
 - `.catalog(n)` is the lowest catalogue the bundle needs (default 1), the
   same number as the app's `defineApp({ catalog })`, which goes in its
   `ready`. Raise both only when the bundle uses what that version added
-  (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`); an iii
-  app with an older catalogue then shows "Needs a newer iii app" in the hub
+  (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`;
+  catalogue 5: the time and data pieces; catalogue 6: media, held buttons,
+  marked rows, `iii.chat`, `iii.mic`); an iii app with an older catalogue
+  then shows "Needs a newer iii app" in the hub
   (from the descriptor) and on opening (from `ready`).
 
 ### Workers in TypeScript or Python
@@ -415,6 +426,83 @@ Keep a widget cheap: it is mounted whenever its cell is on screen, and
 several can be on Home at once. Observe what it shows rather than polling,
 and send at most one update a second.
 
+## 8. Files and sound
+
+With catalogue 6 the iii app itself calls two kinds of functions of the
+worker, that the script only names. Both are plain functions of its
+namespace; register them `internal`, as nobody else should be offered them.
+
+- **A file** (`Image`, `Video`, `HtmlView`, a `Markdown`'s pictures:
+  `{ fn, payload?, key? }`) is asked for in parts: `payload`'s fields plus
+  `offset` and `length` (at most 768 KiB), answered with
+  `{ data, size, mime }`: `data` the base64 of at most `length` bytes from
+  `offset`, `size` the whole file's, `mime` its type.
+  - Parts come in any order, two at a time for a file and four for the whole
+    worker, and one that failed again: keep nothing between calls. Seek and
+    read the part; don't load a recording of 80 MB for each.
+  - `size` is the same in every answer. A file that may change is named by
+    its version in `payload` (a commit, an artifact's id).
+  - `payload` comes from a device: look the file up by an id the worker
+    gave, or resolve the path and check that it is still inside its folder.
+  - `key` (a hash, a commit) promises that the same `fn`, `payload` and `key`
+    are the same bytes for ever: the app keeps them on the device for up to
+    7 days and doesn't ask again. Leave it out for a picture that shows
+    private things: then nothing is kept.
+  - The limits are the app's: 8 MiB for a picture, 100 MiB for a file,
+    2,000,000 characters for a page.
+- **A page** (`HtmlView`, by `src` or `html`) is somebody else's script, so
+  the app shows it in a sealed box: it opens no connection, keeps nothing and
+  sees neither the app nor the engine. What it needs has to be in it.
+  - Sealed is the app's work (`media.sealed` in `catalog.json`), and not only
+    a Content-Security-Policy, which stops no bare connection. A worker adds
+    nothing to it, and serves the page as it is.
+  - It isn't the same everywhere. On Android a page can still have a name
+    looked up, and with it say that it was opened, what was tapped or what it
+    already held; so there it takes no text from the person.
+  - Never ask for typing in it, on any device. Buttons, sliders and filters
+    by taps work; a field goes in the worker's own page, a `TextField`.
+  - Don't put in it what whoever wrote the page shouldn't have.
+  - Out of sight it is silent, and what sounded goes on when it is back. No
+    page has `speechSynthesis`, and on an iPhone or an iPad a frame inside it
+    has no Web Audio.
+  - A report with tabs may use its own history (`pushState`, back). On an
+    iPhone or an iPad `location` stays `about:blank`: it reads where it is
+    from `history.state`.
+- **Sound** (`iii.mic`) arrives at the function in `to`, with `args` filled
+  in: 16-bit little endian mono PCM at 16,000 samples a second, in base64.
+  - One call at a time, in order, `$seq` from 0 numbering the calls; what
+    waited while the network was slow comes joined in one, up to 2 s. A call
+    that failed is sent once more: drop a `$seq` already taken.
+  - `$last` is true in the last one, which may be empty. When a device goes
+    away it never comes: drop a session that has been quiet for a while.
+  - Answer when the chunk is stored or queued, not when it is transcribed.
+
+Test the first with the harness's `host.readFile(target)`, which asks as the
+app does and throws at an answer it could not use, and the second with
+`host.speak(ms)` and `host.recordings`. `packages/native-ui/examples/catalog6/fixtures.mjs`
+has both sides without an engine.
+
+The functions of a `RemoteScreen`'s `input` (in any catalogue, from the iii app
+that draws catalogue 6 on) get what the person did in the order it was done,
+and the app waits for their answers: keys and text for the answer of
+everything before them, a press or a scroll for that of the keys and text
+before it.
+
+- Answer as soon as the act is done, not when the page it opened has loaded:
+  until then what is typed after a press stays on the device.
+- Answer with an error only when the act didn't happen (the press was
+  refused, the tab is gone), never for what came of it: an error throws away
+  everything that already waits behind it, or what was typed after a press on
+  a field would land in another one.
+- The same goes for an act that never left: nothing is sent more than 15 s
+  after the person did it. The app says so once, and what the person does
+  from then on comes as ever.
+- An error is one that the function itself answers, its own `timeout` too. A
+  call that got no answer in 15 s, lost its connection once it had left or was
+  ended by the engine may have happened: the app says that once, and it counts
+  as answered and drops nothing. What had already left on a connection that
+  died may still come later.
+
 ## Checklist
 
 - `<worker>/native-ui/` builds clean (`pnpm build`: types, size, smoke run),
@@ -422,7 +510,8 @@ and send at most one update a second.
   `pnpm-workspace.yaml`.
 - The app's tests run in the harness with `calls` for every function it uses.
 - `defineApp({ catalog })` and the builder's `.catalog(n)` say the same
-  version (both 1 unless the app uses catalogue 2).
+  version: the lowest that has every piece the app uses (1 when it uses
+  nothing a later one added).
 - `Cargo.toml` links `iii-native-ui` by path; `build.rs` builds
   `native-ui/` with `ui_build::ensure_built`, `packages/native-ui` among
   its packages.
@@ -433,3 +522,5 @@ and send at most one update a second.
   app within a few seconds.
 - With widgets: `build.rs` lists `dist/native.widgets.json`, the builder
   calls `.widgets(…)`, and each `param.from` function answers `{ options }`.
+- With files (§8): the function answers any part alone, and refuses a
+  `payload` that leaves its folder.

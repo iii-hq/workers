@@ -45,6 +45,10 @@ pub const LOGIN_POLL_DESC: &str = "Complete the device-flow sign-in: exchanges t
      has entered the user_code; on success the GitHub credential is stored and \
      discovery runs. Returns ok | pending | expired | denied.";
 
+pub const AUTH_STATUS_ID: &str = "provider::github-copilot::auth::status";
+pub const AUTH_STATUS_DESC: &str = "Who is signed in to GitHub Copilot: signed_in, the GitHub login, its public \
+     email and the Copilot plan. Never returns a token.";
+
 /// One function's complete agent-facing wire surface: id, registration
 /// description, and the schemars-derived request/response schemas.
 pub struct FunctionSpec {
@@ -83,5 +87,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
         spec::<LoginStartRequest, LoginStartResponse>(LOGIN_START_ID, LOGIN_START_DESC),
         spec::<LoginPollRequest, LoginPollResponse>(LOGIN_POLL_ID, LOGIN_POLL_DESC),
+        spec::<crate::profile::AuthStatusRequest, crate::profile::AuthStatusResponse>(
+            AUTH_STATUS_ID,
+            AUTH_STATUS_DESC,
+        ),
     ]
 }

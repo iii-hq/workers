@@ -19,6 +19,7 @@ import {
   type TypeSpec,
   tsDefault,
   tsType,
+  WEB_CATALOG,
 } from './catalog'
 import { API_MD, EXAMPLES_MD, OVERVIEW_MD } from './content'
 import { exampleById, examplesOf } from './examples'
@@ -56,7 +57,8 @@ const GUIDES: DocPage[] = [
     slug: 'api',
     mdSlug: 'api',
     title: 'The iii API',
-    description: 'Calls and observers, navigation, toasts and dialogs, storage, the environment, links and files.',
+    description:
+      'Calls and observers, navigation, toasts and dialogs, the Chat, the microphone, storage, the environment, links and files.',
     kind: 'api',
   },
   {
@@ -70,7 +72,7 @@ const GUIDES: DocPage[] = [
     slug: 'icons',
     mdSlug: 'icons',
     title: 'Icons',
-    description: `The ${catalog.icons.names.length} icons (Iconly Bold) every catalogue 3 host bundles.`,
+    description: `The ${catalog.icons.names.length} icons (Iconly Bold) a host of catalogue ${catalog.catalogVersion} bundles.`,
     kind: 'icons',
   },
   {
@@ -351,7 +353,7 @@ export function iconsBody(): string {
 
 /** What the catalogue page says above its cards. */
 export function catalogIntro(): string {
-  return `Every component of catalogue ${catalog.catalogVersion}, drawn by the web port of the app's components. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone, iPad and the Mac. Pick one for its page: every prop, event and slot, and live examples.`
+  return `Every component of catalogue ${catalog.catalogVersion}. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone and iPad, GPUI on the desktop. The cards up to catalogue ${WEB_CATALOG} are drawn by the web port of the app's components; catalogue ${catalog.catalogVersion}'s pieces are drawn by the iii app, and the web preview doesn't draw them yet. Pick one for its page: every prop, event and slot, and its examples.`
 }
 
 /** The catalogue as Markdown: by group, each component with its tag, the catalogue that added it and what it is for. */

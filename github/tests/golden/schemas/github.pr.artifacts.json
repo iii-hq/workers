@@ -1,0 +1,274 @@
+{
+  "description": "Read-only. The artifacts of a pull request (its Artifacts tab on GitHub: reports with pictures and videos, or HTML pages), the last updated first, each with the commit it was made for and how many commits came after. `available: false` says why there is no such tab.",
+  "function_id": "github::pr::artifacts",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "fresh": {
+        "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "ArtifactsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ArtifactCard": {
+        "description": "What a list says about an artifact.",
+        "properties": {
+          "behind": {
+            "description": "How many commits came after that one: 0 for the newest. Null when it names none, or one that is no longer in the pull request.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "by": {
+            "$ref": "#/definitions/Person"
+          },
+          "commit": {
+            "description": "The commit its last version was made for; null when it names none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "description": "The start of its text, 200 characters at most.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/ArtifactKind"
+          },
+          "media": {
+            "description": "The first 12 of those that github::pr::artifact-media can read.",
+            "items": {
+              "$ref": "#/definitions/Media"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "number": {
+            "description": "Its number in the pull request, for github::pr::artifact.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "pictures": {
+            "description": "How many pictures and videos it has, without the ones of how it was.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "url": {
+            "description": "Its page on GitHub.",
+            "type": "string"
+          },
+          "videos": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "by",
+          "excerpt",
+          "kind",
+          "media",
+          "name",
+          "number",
+          "pictures",
+          "updated_at",
+          "url",
+          "videos"
+        ],
+        "type": "object"
+      },
+      "ArtifactKind": {
+        "description": "What an artifact is made of.",
+        "oneOf": [
+          {
+            "description": "Markdown, with pictures and videos.",
+            "enum": [
+              "report"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A page of its own.",
+            "enum": [
+              "html"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Media": {
+        "description": "A picture or a video in a Markdown text.",
+        "properties": {
+          "alt": {
+            "description": "What its author says it shows.",
+            "type": "string"
+          },
+          "before": {
+            "description": "True when it stands under \"Before\" in a table: how it was.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/definitions/MediaKind"
+          },
+          "readable": {
+            "description": "True when github::pr::artifact-media can read it: it is on GitHub's own hosts. Any other address is shown as a link, never fetched.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "Its address, as written.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alt",
+          "before",
+          "kind",
+          "readable",
+          "url"
+        ],
+        "type": "object"
+      },
+      "MediaKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "picture"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "GitHub writes a video as its bare address on a line.",
+            "enum": [
+              "video"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Person": {
+        "description": "Somebody on GitHub.",
+        "properties": {
+          "bot": {
+            "description": "True for an app's account, such as an agent's.",
+            "type": "boolean"
+          },
+          "login": {
+            "description": "Login; `ghost` for a deleted account.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name on the profile, when it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bot",
+          "login"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "Something GitHub kept from an answer that still came.",
+        "properties": {
+          "code": {
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "type": "string"
+          },
+          "message": {
+            "description": "GitHub's own words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::pr::artifacts` response.",
+    "properties": {
+      "artifacts": {
+        "description": "The first 100, the last updated first.",
+        "items": {
+          "$ref": "#/definitions/ArtifactCard"
+        },
+        "type": "array"
+      },
+      "available": {
+        "description": "False when GitHub does not serve artifacts here: the preview is not on for this account or this repository.",
+        "type": "boolean"
+      },
+      "head_sha": {
+        "description": "The newest commit.",
+        "type": "string"
+      },
+      "late": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Problem"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why this is an older answer, when GitHub did not give a new one."
+      },
+      "read_at": {
+        "description": "When GitHub was read (RFC 3339).",
+        "type": "string"
+      },
+      "why": {
+        "description": "GitHub's own words when it is not available.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "artifacts",
+      "available",
+      "head_sha",
+      "read_at"
+    ],
+    "title": "ArtifactsResponse",
+    "type": "object"
+  }
+}

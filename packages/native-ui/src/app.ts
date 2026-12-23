@@ -15,10 +15,23 @@ import {
   createSignal,
   type JSX,
 } from 'solid-js'
-import { CATALOG_VERSION, FEATURES, IN, LIMITS, OP, ROOT_PAGE } from './generated/catalog'
-import { appCatalog, clearPage, ElementNode, hasPageRoot, nodeById, setPageRoot, warnOnce } from './runtime/tree'
+import { CATALOG_VERSION, COMMON_PROPS, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
+import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
+import {
+  appCatalog,
+  clearPage,
+  ElementNode,
+  hasPageRoot,
+  isBinding,
+  nodeById,
+  ownerOf,
+  type SlotNode,
+  setPageRoot,
+  warnOnce,
+} from './runtime/tree'
 import { widgetSupport } from './runtime/widget-support'
-import { isVmStop, onEntry, push, reportError, run } from './runtime/wire'
+import { isVmStop, onEntry, onFlush, push, reportError, run } from './runtime/wire'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
@@ -252,23 +265,79 @@ onEntry(IN.params, ([, page, params]) => instances.get(page as number)?.widget?.
 
 onEntry(IN.unmount, ([, page]) => unmount(page as number))
 
+type Handler = (...args: any[]) => void
+
+/** The row of a List an event is of. */
+interface Row {
+  list: ElementNode
+  key: unknown
+}
+
+/** The buttons held now (media.hold): the same one of a template can be held in two rows. */
+let holds: { node: ElementNode; handler: Handler; row?: Row; item: unknown[] }[] = []
+
+/** What the handlers of `row` get first: its item, as it is now. */
+const itemOf = (row?: Row): unknown[] => (row ? [row.list.list?.get(row.key)] : [])
+
+/** Whether the host draws `node`: neither it nor what holds it is hidden and, in a List, its row is there and of its template. */
+function drawn(node: ElementNode, row?: Row): boolean {
+  const [item] = itemOf(row) as any[]
+  if (!node.live || (row && item === undefined)) return false
+  for (let n = node; ; ) {
+    let visible = n.props.get(COMMON_PROPS.visible[0])
+    if (isBinding(visible)) visible = visible.$item.split('.').reduce((value, key) => value?.[key], item)
+    if (visible === false) return false
+    const up = n.parent
+    if (!up) return true
+    n = ownerOf(up)
+    if (n === row?.list) {
+      const kind = n.props.get(n.spec.props.kindField[0]) as string
+      if ((up as SlotNode).slot !== 1 + Number((kind && item[kind]) || 0)) return false
+    }
+  }
+}
+
+/** Runs the handler of an event of `node`; the item comes first when it is of a List's row. */
+function tell(node: ElementNode, event: unknown, args: unknown[], row?: Row): void {
+  const handler = node.handlers?.get(event as number)
+  if (!handler) return
+  const item = itemOf(row)
+  if (event === EVENTS.hold) {
+    const [phase] = args
+    const others = holds.filter((h) => h.node !== node || h.row?.key !== row?.key)
+    // The touch goes on after the end that the SDK said by itself, below.
+    if (phase !== 'start' && others.length === holds.length) return
+    holds = others
+    if (phase !== 'release' && phase !== 'cancel') holds.push({ node, handler, row, item })
+  }
+  run(() => handler(...item, ...args))
+}
+
+// Every start of a hold has an end: no touch says it when the button is not there any more, or doesn't listen.
+onFlush(() => {
+  holds = holds.filter(({ node, handler, row, item }) => {
+    const now = node.handlers?.get(EVENTS.hold)
+    if (now && drawn(node, row)) return true
+    const [last] = itemOf(row)
+    // After this batch: what the script does with it goes in the next one.
+    queueMicrotask(() => run(() => (now ?? handler)(...(last === undefined ? item : [last]), 'cancel')))
+    return false
+  })
+})
+
 onEntry(IN.event, ([, id, event, args]) => {
   const node = nodeById(id)
   if (!node) return // destroyed meanwhile (design §5.6)
   const list = Array.isArray(args) ? args : []
-  const handler = node.handlers?.get(event as number)
-  if (handler) run(() => handler(...list))
+  tell(node, event, list)
   node.afterEvent?.(event as number, list)
 })
 
 onEntry(IN.itemEvent, ([, listId, key, id, event, args]) => {
   const list = nodeById(listId)
-  const handler = nodeById(id)?.handlers?.get(event as number)
-  if (!list?.list || !handler) return
-  const item = list.list.get(key)
-  if (item === undefined) return
-  const rest = Array.isArray(args) ? args : []
-  run(() => handler(item, ...rest))
+  const node = nodeById(id)
+  if (!list || !node || list.list?.get(key) === undefined) return
+  tell(node, event, Array.isArray(args) ? args : [], { list, key })
 })
 
 onEntry(IN.text, ([, id, count, text]) => {

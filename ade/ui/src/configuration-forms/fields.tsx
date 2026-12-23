@@ -50,6 +50,9 @@ import {
   isRawTypedValue,
   type JsonObject,
   joinPath,
+  jsonChoice,
+  jsonChoiceValue,
+  jsonSelectLiteralForRawValue,
   numberLiteralForRawValue,
   pointerFor,
   selectLiteralForRawValue,
@@ -191,28 +194,32 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
       )
     }
   } else if (field.kind === 'select') {
+    // A `json` select shows the stored value's JSON text and stores a choice's parsed value.
+    const shown = field.json ? jsonChoice(value, field.defaultValue) : value
+    const store = (next: string) => setFieldValue(context, path, field.json ? jsonChoiceValue(next) : next)
     // An optional select stored as "" is unset, not an unknown literal.
-    const selected = typeof value === 'string' && !(field.optional && value === '') ? value : undefined
+    const selected = typeof shown === 'string' && !(field.optional && shown === '') ? shown : undefined
     const choices = field.optionsFrom ? mergeChoices(field.options, remote, selected) : field.options
     const knownSelection = choices.some((option) => option.value === selected)
     if (selected !== undefined && !knownSelection) {
-      const fallback = choices[0]?.value ?? ''
-      const replacement = selectLiteralForRawValue(
-        selected,
-        choices.map((option) => option.value),
-        fallback,
-      )
+      const fallback = field.rawFallback ?? choices[0]?.value ?? ''
+      const values = choices.map((option) => option.value)
+      // A `json` select's raw value is the stored string, not its JSON text.
+      const replacement =
+        field.json && typeof value === 'string'
+          ? jsonSelectLiteralForRawValue(value, values, fallback)
+          : selectLiteralForRawValue(selected, values, fallback)
       const replacementLabel = choices.find((option) => option.value === replacement)?.label ?? replacement
       control = (
         <RawScalarControl
           id={id}
           label={field.label}
-          value={selected}
+          value={field.json && typeof value === 'string' ? value : selected}
           replacementLabel={replacementLabel}
           error={error}
           errorId={errorId}
           onChange={(next) => setFieldValue(context, path, next)}
-          onUseLiteral={() => setFieldValue(context, path, replacement)}
+          onUseLiteral={() => store(replacement)}
         />
       )
     } else {
@@ -224,9 +231,9 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
             label,
             title: description,
           }))}
-          onChange={(next) => setFieldValue(context, path, next)}
+          onChange={store}
           allowEmpty={field.optional}
-          emptyLabel="Not set"
+          emptyLabel={field.emptyLabel ?? 'Not set'}
           onClear={field.optional ? () => context.onChange(deleteAtPath(context.root, path)) : undefined}
           placeholder={field.placeholder}
           aria-label={field.label}
@@ -343,7 +350,11 @@ function ModelField({
   const stored = atPath(context.root, path)
   const model = typeof stored === 'string' && stored !== '' ? stored : null
   const automatic = field.automatic === true
-  const state = modelFieldState({ ...catalog, stored: model, automatic })
+  const localOnly = field.localOnlyKey
+    ? atPath(context.root, [...path.slice(0, -1), field.localOnlyKey]) === true
+    : false
+  const providers = localOnly ? catalog.providers.filter((provider) => provider.local) : catalog.providers
+  const state = modelFieldState({ ...catalog, providers, stored: model, automatic })
   const storedLevel = thinkingPath ? atPath(context.root, thinkingPath) : undefined
   const thinkingLevel =
     typeof storedLevel === 'string' && storedLevel !== '' ? storedLevel : (field.thinkingDefault ?? 'default')
@@ -401,8 +412,10 @@ function ModelField({
       <StatusPanel
         id={noticeId}
         variant="warn"
-        headline="No provider can serve this call"
-        detail="Sign in to a provider or choose a model."
+        headline={localOnly ? 'No chat model runs on this machine' : 'No provider can serve this call'}
+        detail={
+          localOnly ? 'Start a local provider or turn Local only off.' : 'Sign in to a provider or choose a model.'
+        }
       />
     ) : null
 

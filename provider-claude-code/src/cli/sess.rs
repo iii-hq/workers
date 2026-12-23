@@ -77,7 +77,7 @@ impl Launch {
 }
 
 /// What a Chat turn wants `claude` to run with.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Want {
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -122,6 +122,16 @@ pub struct Turn {
     pub recovering: bool,
     /// The account whose sign-in the turn runs again on, for its words.
     pub sign_in_label: Option<String>,
+    /// A card opened before the turn typed its message, which waits behind
+    /// it (`behind.rs`): only an agent's sub-agent's turn goes on then.
+    pub behind: bool,
+    /// The message it types waited behind a card, and is not the one the
+    /// harness has for this turn: a failure before it is typed is not
+    /// `undelivered`, and a retry types it (`unsent`).
+    pub borrowed: bool,
+    /// The message it types waited behind a card: how many turns failed
+    /// before they typed it.
+    pub waited: Option<u8>,
 }
 
 impl Turn {
@@ -142,7 +152,16 @@ impl Turn {
             sign_in_retried: false,
             recovering: false,
             sign_in_label: None,
+            behind: false,
+            borrowed: false,
+            waited: None,
         }
+    }
+
+    /// Whether the turn is still at a message or a command of its own:
+    /// nothing else goes into it.
+    pub fn at_its_own(&self) -> bool {
+        !self.behind && !self.held && (!self.prompt_seen || self.slash)
     }
 }
 
@@ -191,6 +210,9 @@ pub struct CardAnswer {
     pub cancelled: bool,
     /// Cancelled because the person stopped the turn.
     pub stopped: bool,
+    /// Cancelled because Claude Code went away: its card is withdrawn as
+    /// `hook_gone`, any other cancelled one as `turn_stopped`.
+    pub gone: bool,
     /// Who answered (`by.user` of `<ns>::harness::answer`, the device label).
     pub by: Option<String>,
 }
@@ -218,6 +240,27 @@ pub struct FailedRelay {
     /// Reports of `closed` the harness did not take, and when the next goes.
     pub reports: u32,
     pub next_report_ms: u64,
+}
+
+/// A permission Claude Code asked for with a card in the Chat, kept until
+/// its terminal shows no dialog any more (`permit.rs`).
+#[derive(Debug, Clone)]
+pub struct Asked {
+    pub question: String,
+    pub tool: String,
+    pub input: Value,
+    pub label: String,
+    /// What the person answered, and when; None while the card waits (or
+    /// when it went without an answer).
+    pub answer: Option<(crate::cli::permission::Decision, u64)>,
+}
+
+/// An MCP call Claude Code made, and which has not ended.
+#[derive(Debug, Clone)]
+pub struct OpenCall {
+    pub id: String,
+    pub tool: String,
+    pub input: Value,
 }
 
 pub struct Pending {
@@ -375,10 +418,20 @@ pub struct Sess {
     pub background: crate::cli::background::Tracker,
     /// Permission answers left in the terminal, newest last (at most 8).
     pub failed_relays: Vec<FailedRelay>,
+    /// The permissions asked for whose dialog may still show, oldest first.
+    pub asked: Vec<Asked>,
+    /// The MCP calls that have not ended, its sub-agents' included, as the
+    /// transcripts tell them.
+    pub open_calls: Vec<OpenCall>,
+    /// The open calls (tool and input) whose dialog got its answer here.
+    pub given: Vec<(String, Value)>,
     /// PermissionRequest hooks waiting for an answer (no terminal card meanwhile).
     pub hooks_in_flight: u32,
     /// The open terminal card (`cc_term_…`) and the dialog it is about.
     pub term_card: Option<(String, String)>,
+    /// The dialog (its identity) whose options the Chat could not choose, or
+    /// the person turned down there: its next card is for the terminal.
+    pub term_by_hand: Option<String>,
     /// Looks in a row that did not find the terminal card's dialog: one
     /// may miss a dialog that still waits (a redraw drawn halfway, a hint
     /// in place of its footer for a moment), so it went on the second.
@@ -394,9 +447,60 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
+    /// Messages typed once Claude Code's question is answered (`behind.rs`).
+    pub behind: Vec<crate::cli::behind::Behind>,
+    /// A turn failed before it typed the first of them: they wait for the
+    /// next turn, which starts Claude Code if it does not run.
+    pub behind_failed: bool,
+    /// That next turn came.
+    pub behind_starts: bool,
+    /// The launch under way is for the message a folder's card held back
+    /// (`unsent`), whatever turn runs, and what that one wanted.
+    pub owes_unsent: Option<Want>,
+    /// Looks in a row that found the prompt free for them.
+    pub behind_looks: u8,
+    /// Since when neither the prompt nor a dialog showed.
+    pub behind_blind: Option<u64>,
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// A move to another account waits (D392), and the Chat was told so:
+    /// the account in use it was to move to (`in_use.rs`). Told again for
+    /// another account.
+    pub move_held_told: Option<String>,
+    /// The account Claude Code runs on, and whether the conversation's
+    /// metadata says so yet (D390, `in_use.rs`).
+    pub in_use: crate::cli::in_use::InUse,
+    /// "Switch now" stops what holds a move (`switch.rs`), as many as run:
+    /// what the stop causes opens no Chat turn meanwhile, and any other
+    /// wake waits in [`Self::wake_after_switch`].
+    pub switching: u32,
+    /// The tasks a stop for a switch ends (sub-agents' ids, background
+    /// commands'), each until when (ms): what Claude Code says of them opens
+    /// no turn, also after the switch, until their end is told or the time
+    /// is over.
+    pub stop_tasks: std::collections::HashMap<String, u64>,
+    /// The stop of a switch typed into Claude Code (Escape for its answer,
+    /// its stop of sub-agents): its output until the switch ends is what
+    /// the stop caused.
+    pub stop_output: bool,
+    /// The wakes that came during a switch, each reason once: their turn
+    /// opens once the switch ends.
+    pub wake_after_switch: Vec<String>,
+    /// One "Switch now" at a time; a second one waits for the first.
+    pub switch: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The account a "Switch now" stopped Claude Code for and has not
+    /// started it on yet: the worker's next start finishes it.
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
+    /// The last "Switch now" that answered: to which account, how many had
+    /// answered then, and its answer, for one that waited for it.
+    pub last_switch: Option<(String, u64, Value)>,
+    /// What a "Switch now" stopped before Claude Code starts on the new
+    /// account: the start's notice names it (D391).
+    pub switch_ended: Option<crate::cli::in_use::Ended>,
+    /// Claude Code's sign-in error in a wake whose Chat turn had not come
+    /// yet: that turn fails on it when it comes (D396).
+    pub early_failure: Option<crate::cli::accounts::Failure>,
 }
 
 impl Sess {
@@ -456,12 +560,33 @@ impl Sess {
             copy_pending: false,
             background: Default::default(),
             failed_relays: Vec::new(),
+            asked: Vec::new(),
+            open_calls: Vec::new(),
+            given: Vec::new(),
             hooks_in_flight: 0,
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
+            behind: Vec::new(),
+            owes_unsent: None,
+            behind_failed: false,
+            behind_starts: false,
+            behind_looks: 0,
+            behind_blind: None,
             restart_held_told: false,
+            move_held_told: None,
+            in_use: Default::default(),
+            switching: 0,
+            stop_tasks: Default::default(),
+            stop_output: false,
+            wake_after_switch: Vec::new(),
+            switch: Default::default(),
+            switch_to: None,
+            last_switch: None,
+            switch_ended: None,
+            early_failure: None,
             term_card: None,
+            term_by_hand: None,
             term_missed: 0,
             dialog_since: None,
         }
@@ -526,6 +651,17 @@ pub struct SavedSession {
         skip_serializing_if = "crate::cli::background::Tracker::is_empty"
     )]
     pub background: crate::cli::background::Tracker,
+    /// The account its Claude Code runs on, and whether its metadata says
+    /// so yet (D390).
+    #[serde(default, skip_serializing_if = "crate::cli::in_use::InUse::is_empty")]
+    pub in_use: crate::cli::in_use::InUse,
+    /// A "Switch now" stopped Claude Code for this account and had not
+    /// started it there yet (`switch.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
+    /// Messages that wait for Claude Code's question (`behind.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<crate::cli::behind::Behind>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils'
 import type { SystemMessage } from '@/types/chat'
 
 /**
- * What a fire delivers, from the row's data alone: a wake into this chat, or
+ * What a fire delivers, from the row's data alone: a notification into this chat, or
  * a plain function call. No observed function or target is special-cased —
  * a function that does not exist yet renders exactly like the known ones.
  */

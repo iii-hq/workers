@@ -244,7 +244,7 @@ export type Problem = {
   variable?: string | null
 }
 
-/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker wakes a waiting agent only for such a check). */
+/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker notifies a waiting agent only for such a check). */
 export type CheckRequest = {
   /** Refuse the check if the selected environment changed since the caller read it. */
   expected_environment_id?: string
@@ -503,7 +503,7 @@ export type AgentRun = {
   kind?: HandoffKind
   /** A short plain line about what it is doing. */
   note?: string | null
-  /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
+  /** What it waits for when `state` is `waiting` (it is observing): "the run here to end". */
   waiting_for?: string | null
   /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
   problem_ids?: string[]

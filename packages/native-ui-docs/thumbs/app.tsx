@@ -26,10 +26,12 @@ import {
   defineWidget,
   EmptyState,
   Gauge,
+  type Hue,
   Icon,
   IconButton,
   Image,
   type JSX,
+  type KnownIcon,
   Lanes,
   List,
   ListDetail,
@@ -725,6 +727,44 @@ const ClockThumb = () => (
   </Column>
 )
 
+// ── Catalogues 5 and 6 ──────────────────────────────────────────────────────
+
+/**
+ * The pieces newer than what the web port draws (catalogue 4): each has a static card (its icon, what it does,
+ * and who draws it) in place of a scene, made of pieces the web port draws.
+ */
+function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: string; catalog: number }) {
+  return (
+    <Thumb name={props.name} align="center" gap={10}>
+      <Icon name={props.icon} size={28} hue={props.hue} />
+      <Text role="small" tone="secondary" align="center" maxLines={2}>
+        {props.caption}
+      </Text>
+      <Badge variant="accent">{`Catalogue ${props.catalog} · drawn by the iii app`}</Badge>
+    </Thumb>
+  )
+}
+
+const CATALOG5: [string, KnownIcon, Hue, string][] = [
+  ['Slider', 'sliders-horizontal', 'blue', 'A number on a track, with steps and marks'],
+  ['TimePicker', 'calendar-clock', 'teal', "The platform's time and date picker, in place"],
+  ['Sentence', 'text-cursor-input', 'purple', 'A schedule in words, with gaps to tap'],
+  ['DataGrid', 'table-2', 'blue', 'A table of many rows that sorts and filters'],
+  ['Countdown', 'timer', 'amber', "The time left, counted by the host's clock"],
+  ['Timeline', 'rows-3', 'teal', 'Lanes of runs over the hours, and now'],
+  ['Dial', 'clock', 'purple', 'A day on a 24-hour face, with a hand to turn'],
+  ['HeatGrid', 'layout-grid', 'green', 'What starts when: rows by columns of colour'],
+  ['ValueView', 'braces', 'blue', 'Any JSON value as a form, edited in place'],
+  ['Diff', 'file-diff', 'rose', 'What changed between two values'],
+  ['Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
+  ['Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
+]
+
+const CATALOG6: [string, KnownIcon, Hue, string][] = [
+  ['Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
+  ['HtmlView', 'app-window', 'teal', 'A published page, in a sealed box'],
+]
+
 const INLINE = {
   Column: ColumnThumb,
   Row: RowThumb,
@@ -764,6 +804,14 @@ const INLINE = {
   Waveform: WaveformThumb,
   RemoteScreen: RemoteScreenThumb,
   Widget: WidgetThumb,
+  ...Object.fromEntries(
+    [...CATALOG5.map((piece) => [5, ...piece] as const), ...CATALOG6.map((piece) => [6, ...piece] as const)].map(
+      ([catalog, name, icon, hue, caption]) => [
+        name,
+        () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
+      ],
+    ),
+  ),
   clock: ClockThumb,
 }
 

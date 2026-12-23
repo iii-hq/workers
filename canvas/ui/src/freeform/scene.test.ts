@@ -38,12 +38,12 @@ describe('parseSceneSource', () => {
       type: 'excalidraw',
       version: 2,
       elements: [{ id: 'e1', type: 'rectangle' }],
-      appState: { viewBackgroundColor: '#ffffff', zenModeEnabled: true },
+      appState: { viewBackgroundColor: '#ffffff', gridModeEnabled: true },
       files: { f1: { mimeType: 'image/png' } },
     }
     expect(parseSceneSource(JSON.stringify(scene))).toEqual({
       elements: [{ id: 'e1', type: 'rectangle' }],
-      appState: { viewBackgroundColor: '#ffffff', zenModeEnabled: true },
+      appState: { viewBackgroundColor: '#ffffff', gridModeEnabled: true },
       files: { f1: { mimeType: 'image/png' } },
     })
   })
@@ -59,32 +59,32 @@ describe('parseSceneSource', () => {
     ).toEqual({ elements: [{ id: 'e1' }], appState: {}, files: {} })
   })
 
-  it('drops the appState keys that break a fresh mount', () => {
+  it("keeps the board's appState, never the editor's", () => {
+    const board = {
+      gridSize: 20,
+      gridStep: 5,
+      gridModeEnabled: true,
+      viewBackgroundColor: '#ffffff',
+    }
     const parsed = parseSceneSource(
       JSON.stringify({
         elements: [],
         appState: {
+          ...board,
           collaborators: {},
           width: 1440,
-          height: 900,
-          offsetTop: 12,
-          offsetLeft: 8,
-          gridSize: 20,
+          viewModeEnabled: true,
+          openDialog: { name: 'help' },
+          openSidebar: { name: 'default', tab: 'library' },
+          selectedElementIds: { e1: true },
         },
       }),
     )
-    expect(parsed.appState).toEqual({ gridSize: 20 })
+    expect(parsed.appState).toEqual(board)
   })
 })
 
 describe('sanitizeAppState', () => {
-  it('is a no-op on already-clean state', () => {
-    expect(sanitizeAppState({ theme: 'dark', zoom: { value: 1 } })).toEqual({
-      theme: 'dark',
-      zoom: { value: 1 },
-    })
-  })
-
   it('never mutates its input', () => {
     const input = { collaborators: {}, gridSize: 20 }
     sanitizeAppState(input)

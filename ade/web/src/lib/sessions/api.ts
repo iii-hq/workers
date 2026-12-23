@@ -7,7 +7,7 @@
  * an export or a compaction hands the whole conversation on and needs every
  * byte. `fetchTranscriptTail` is one page of `session::messages-tail`, the
  * newest blocks first and then backwards from an anchor: what a chat opens
- * on and what scrolling up asks for, with the inside of long tool-call runs
+ * on and what scrolling up asks for, with the inside of long function-call runs
  * left out (`elided`). `fetchTranscriptRange` is `session::messages-range`,
  * whole entries by id or span, and brings those elided parts back when a
  * reader expands a group.
@@ -385,7 +385,7 @@ export interface TranscriptTailPage {
 
 /**
  * One page of the active path counted in BLOCKS (a plain entry, or one whole
- * activity run with its results and wake entries), newest first and then
+ * activity run with its results and observer notification entries), newest first and then
  * backwards from `beforeEntryId` (exclusive — pass the oldest entry held).
  * A page never splits a run, so a call and its result always land together.
  *
@@ -396,7 +396,7 @@ export interface TranscriptTailPage {
  * top.
  *
  * Inside a run, only the last function-calling assistant entry, the results
- * answering its calls, and wake entries arrive whole; every other entry is
+ * answering its calls, and observer notification entries arrive whole; every other entry is
  * `elided` (see `TranscriptItem`). Image bytes are always left out here, as
  * `fetchTranscript` does for the chat: the chips fetch them on view.
  */

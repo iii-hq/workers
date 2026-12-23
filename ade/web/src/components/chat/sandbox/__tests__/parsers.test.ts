@@ -40,7 +40,7 @@ import {
 const SB = '00000000-0000-0000-0000-000000000000'
 
 /** Build a `{ content, details, terminate }` envelope identical to
-    the one the harness wraps around every tool result. */
+    the one the harness wraps around every function result. */
 function wrap<T>(details: T) {
   return {
     content: [{ type: 'text', text: JSON.stringify(details) }],

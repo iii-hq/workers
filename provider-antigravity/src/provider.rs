@@ -14,12 +14,13 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
+use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::{call, observe_router_ready, register};
 use llm_router::types::events::{ErrorKind, StopReason};
 use llm_router::types::model::{AgentFunction, Model, ReasoningEffort, ThinkingLevel};
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, ProviderStreamInput,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, ProviderStreamInput,
     ProviderStreamOutput, RefreshModelsRequest, RouterReadyEvent,
 };
 use schemars::JsonSchema;
@@ -119,6 +120,9 @@ pub struct QuotaReading {
     /// Empty when the read failed.
     pub groups: Vec<QuotaGroup>,
     pub error: Option<String>,
+    /// The kind of `error`, for the account's usage; not part of `status`.
+    #[serde(skip)]
+    pub error_kind: Option<ErrorKind>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -147,8 +151,11 @@ pub struct RefreshResponse {
 #[derive(Default)]
 struct Quota {
     reading: Option<QuotaReading>,
+    running: Option<Shared<BoxFuture<'static, ()>>>,
     /// Stopped on shutdown, so an `agy usage` in flight goes with it.
     task: Option<AbortHandle>,
+    /// Counts the accounts read for: a reading of the one before is dropped.
+    account: u64,
 }
 
 #[derive(Default)]
@@ -320,10 +327,52 @@ impl Provider {
         }
     }
 
+    /// What agy is and where it is, for the account it is signed in with.
+    pub fn agent(&self) -> &Antigravity {
+        &self.agent
+    }
+
+    /// What `bin` last proved about its sign-in, for one that can't be asked.
+    pub fn proof(&self, bin: &str) -> Option<bool> {
+        let current = |outcome: &Mutex<Option<Outcome>>| {
+            lock(outcome).clone().filter(|outcome| outcome.bin == bin)
+        };
+        signed_in(
+            current(&self.listing).as_ref(),
+            current(&self.last_turn_error).as_ref(),
+        )
+    }
+
+    /// The current binary's quota, for the account's usage: the reading
+    /// `status` shows, read again first when it is a minute old.
+    pub async fn quota(self: &Arc<Self>) -> Option<QuotaReading> {
+        if let Some(running) = self.read_quota(QUOTA_MIN_AGE) {
+            running.await;
+        }
+        let bin = self.agent.binary().path;
+        lock(&self.quota)
+            .reading
+            .clone()
+            .filter(|reading| reading.bin == bin)
+    }
+
+    /// agy is signed in as somebody else now, or as nobody: the quota read
+    /// for the account before is nobody's.
+    pub fn forget_quota(&self) {
+        let mut quota = lock(&self.quota);
+        if let Some(task) = quota.task.take() {
+            task.abort();
+        }
+        quota.running = None;
+        quota.reading = None;
+        quota.account += 1;
+    }
+
     /// Reads the quota in the background, unless a read is in flight or the
     /// current binary's last reading is younger than `max_age`. A failed
-    /// reading holds off only `status` (agy may be signed in since).
-    fn read_quota(self: &Arc<Self>, max_age: Duration) {
+    /// reading holds off only `status` (agy may be signed in since). Answers
+    /// the read in flight, to wait for.
+    fn read_quota(self: &Arc<Self>, max_age: Duration) -> Option<Shared<BoxFuture<'static, ()>>> {
         let bin = self.agent.binary().path;
         let mut quota = lock(&self.quota);
         let fresh = quota.reading.as_ref().is_some_and(|reading| {
@@ -331,25 +380,40 @@ impl Provider {
                 && (reading.error.is_none() || max_age == QUOTA_MAX_AGE)
                 && now_ms() - reading.read_at_ms < max_age.as_millis() as i64
         });
-        let reading = quota.task.as_ref().is_some_and(|task| !task.is_finished());
+        if quota.task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return quota.running.clone();
+        }
         // Checked under the lock close() takes: a read started after it would outlive the worker.
-        if fresh || reading || self.closed() {
-            return;
+        if fresh || self.closed() {
+            return None;
         }
         let provider = self.clone();
+        let account = quota.account;
         let task = tokio::spawn(async move {
             let (groups, error) = match provider.agent.usage(&bin).await {
                 Ok(groups) => (groups, None),
-                Err(error) => (Vec::new(), Some(error.message)),
+                Err(error) => (Vec::new(), Some(error)),
             };
-            lock(&provider.quota).reading = Some(QuotaReading {
+            let mut quota = lock(&provider.quota);
+            if quota.account != account {
+                return;
+            }
+            quota.reading = Some(QuotaReading {
                 read_at_ms: now_ms(),
                 bin,
                 groups,
-                error,
+                error_kind: error.as_ref().map(|error| error.kind),
+                error: error.map(|error| error.message),
             });
         });
         quota.task = Some(task.abort_handle());
+        let running = async move {
+            let _ = task.await;
+        }
+        .boxed()
+        .shared();
+        quota.running = Some(running.clone());
+        Some(running)
     }
 
     /// Aborts every turn and the registration loop, then waits briefly for the turns to report.
@@ -587,6 +651,10 @@ impl Provider {
             lock(frames).error(&shutting_down(), ErrorKind::Transient, None);
             return;
         }
+        if let Err(refused) = refuse_local_only(input.local_only) {
+            lock(frames).error(&refused, ErrorKind::Permanent, None);
+            return;
+        }
         let tools: Vec<AgentFunction> = input
             .tools
             .unwrap_or_default()
@@ -786,6 +854,7 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         }),
         config_schema: None,
         supports_model_listing: Some(false),
+        supports_voice_listing: None,
         models: Some(catalog_models(models)),
         worker_id: Some(WORKER_ID.into()),
         icon_svg: Some(ICON_SVG.into()),
@@ -794,6 +863,8 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         context_overflow_hint: None,
         // agy owns its login; there is no key for the router to hold.
         credential_optional: Some(true),
+        // Signed in to an account service, whatever `api_url` says.
+        locality: Some(ProviderLocality::Remote),
     }
 }
 
@@ -848,6 +919,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
         thinking_budgets: None,
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }

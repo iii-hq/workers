@@ -38,6 +38,12 @@ describe('buildMessageInput', () => {
     })
   })
 
+  it('sends a picture alone without a blank text block', () => {
+    const message = buildMessageInput('', [], [image], [file])
+    expect(message).toMatchObject({ content: [file, image] })
+    expect((message as { content: unknown[] }).content).toHaveLength(2)
+  })
+
   it('lays a reference whose chip sat inside the words between them', () => {
     const message = buildMessageInput(
       'see  now',

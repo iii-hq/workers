@@ -7,6 +7,85 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **pi without its adapter installed.** With `pi` and `npx` on the agent PATH
+  and no `pi-acp`, the worker runs the adapter through `npx`, as it does for
+  Codex: `npx --prefix=<prefix> -y pi-acp@0.0.36`. npm downloads that
+  community package at the first start, with no question asked. With `pi`
+  and neither `pi-acp` nor `npx`, pi shows as `soon`, with a `detail` that
+  says to install the adapter. pi did not show without `pi-acp` before.
+  Through `npx` the adapter is told which `pi` to run: the file the worker
+  found. An entry that runs a fork of the adapter under a scope, such as
+  `@you/pi-acp@1.0.0`, hides the built-in as `pi-acp` does. To
+  avoid the download, install `pi-acp`, set
+  `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`.
+- **Codex runs on its accounts** (harness-hub W8). The built-in `codex`
+  describes `account_family: "codex"`; a turn's `account` (as the harness
+  resolved it: the conversation's choice, its project's pin, else the
+  default) is placed in the folder provider-openai-codex names
+  (`provider::openai-codex::accounts::home`), and `codex-acp` starts with
+  that `CODEX_HOME`. Another account is another process; a conversation that
+  moves account starts a new agent session there with the earlier messages
+  as text, as Codex finds no session of another folder. The account in use
+  goes to `metadata.account_in_use`: on Codex's own folder, the built-in
+  account (`default`), never `global`. A chosen account that can't be placed
+  fails the turn in words, never runs on `~/.codex`; one that isn't signed in
+  says so by name and leaves Codex's state alone. The default account runs
+  on Codex's own folder, with a notice, when the harness found no owner
+  (`source: "fallback"`) or provider-openai-codex names no folders; an owner
+  that doesn't answer fails the turn as retryable
+  (`failure {code: "harness.accounts_unavailable", retryable: true}`). A
+  turn that ran on another account than its own says which in its reports
+  (`account {id, why}`). A turn on an added account leaves Codex's own
+  sign-in state alone; `account_in_use` writes land in order, and your own
+  `codex` entry in the built-in's place clears it. Turns with no `account`
+  run as before.
+- **A question card for a form with a text, a number, a yes or no, or a long list.** An
+  agent's form (an ACP form elicitation) of up to four fields now shows as a question card
+  when its fields are choices of 2 to 12 options (it was 4), yes or no boxes, texts and
+  numbers; before, any field but a choice of 2 to 4 options left the question unanswered, and
+  an agent such as omp ended its turn there. The person types the answer to a text or a
+  number. What a field does not take (not a number, outside its bounds, a text outside its
+  length limits) opens the card again with a line that says so, and the agent's question
+  waits on. A text or number field and a list of more than four options need a harness
+  worker that takes them; an older one refuses the card and the question is answered
+  `cancel` with its notice, as before.
+
+- **A level between allowing everything and asking for everything.**
+  `"auto_allow": "edits"` allows an agent's reads, and its file changes
+  inside the chat's folder, with no card, and shows a card for each command
+  and for everything else. The worker decides from the request: the tool
+  call's kind, and the paths it names, with those the agent named for the
+  same call before, resolved on disk so that `..` and symbolic links count. A change of the folder itself, with a path
+  outside it, with no path, or inside `.git` or a repository's own folder
+  under another name gets a card, and so does a change of a file with a
+  second name (a hard link, on Linux and macOS), of a link outside the
+  folder that leads into it, and a request that offers no `allow_once`
+  option. The folder is the one the agent's process started in: while it is
+  renamed away or another folder has its path (seen on Linux and macOS;
+  elsewhere only a missing folder is), each file change gets a card. At this
+  level a turn starts the agent again when the chat's folder leads elsewhere
+  than where its process started. A chat where a mode was picked still asks for every request.
+  `true` and `false` keep their meaning, and any other value still reads as
+  `false`. The options view has a new `auto_allow_level`: `true`, `"edits"`
+  or `false`. Its `auto_allow` stays a boolean, true for `"edits"` too, so
+  an older ADE never shows that level as asking for every request.
+- **omp (oh-my-pi) is a built-in agent.** With `omp` on the agent PATH the
+  worker makes the Chat harness `acp-omp`, which runs `omp acp`. After this
+  update a computer that has `omp` there gets the new harness, and omp is
+  started once for its probe. See the README's omp section for sign-in,
+  approvals and what its questions can show.
+- **A name for a delegated task.** `acp-<agent>::task` takes `display`
+  (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
+  child session is named by the start of its task; it had no title before.
+- **The sub-agents of agents without the capability.** An agent that shows a
+  sub-agent only as a tool call, OpenCode's `task` or Antigravity's
+  `invoke_subagent`, gets the same session and `agent::subagent` card as one
+  that reports its sub-agents, with the sub-agent's name and task. It was an
+  ordinary tool call before, and no sub-agent showed in the sidebar or the
+  context pane. OpenCode sends the reply too, and nothing of what the
+  sub-agent does meanwhile. Antigravity sends no reply, and some of the
+  sub-agent's own calls, which go to its transcript when no other sub-agent
+  could have made them.
 - **Sign in to an agent, and out of it, from the app.** The rows of
   `acp-client::agents::list` carry `can_sign_in` and `can_sign_out`, and the
   internal functions `acp-client::sign_in::start`, `::choose`, `::status`,
@@ -67,6 +146,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   chat's options and tells the windows, and a message sent into a running
   Codex turn after a change of them waits for the next turn. See "Options in
   a chat" in the README.
+- **pi as a built-in agent.** With `pi-acp`, the community ACP adapter for
+  the pi coding agent, on the agent PATH, the worker adds the agent `pi`
+  (harness `acp-pi`) with no entry. It needs `pi` on the agent PATH too, and
+  it signs in from Settings ›
+  Harnesses through pi's own `/login`. pi runs its tools without asking; the
+  README's "pi" section shows a pi extension that asks first, with the
+  top-level `auto_allow` off. An entry with the key `pi` replaces it. An entry
+  under another key whose command is `pi-acp` hides it. A run through `npx`
+  is not recognized.
 
 ### Removed
 
@@ -118,6 +206,81 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **An engine URL with a path or a fragment is no longer passed to agents.** It
+  may hold a secret, and `iii call` refuses it. As with a user name, a password
+  or a query string, agents get no `III_URL` and no note: their `iii` tool then
+  uses the entry's own `env.III_URL` if it has one, else the project's compose
+  file or the local default engine.
+- **Text typed for a choice with no free text is no longer dropped.** A choice the agent
+  gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
+  what the person typed there never reached the agent. Such a question now takes only its
+  options (`free_text: false` on the card), and the row is gone, with a harness worker that
+  knows the field. A text field that is not one choice's own free text (required, extending
+  no choice, or one of several that extend the same choice) is a question of its own; before,
+  the whole form was not shown.
+- **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
+  prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
+  left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
+  itself."; the turn still ends as cancelled.
+- **A command's output is shown once.** An agent that sends a tool call's result text and
+  the same text again as the next content item (omp, for its shell tool) had the output
+  twice in the call's card. A text that only repeats the item before it, give or take the
+  space around it, is left out.
+- **omp's "Fill in the form" is no longer a card's question or its reason.** omp sends that
+  message for a form with no text of its own; a lone dropdown showed it in place of the
+  question.
+- **An agent's error that is only a text reads as that text.** A failed turn showed an
+  agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
+  it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
+  It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A whole number is checked and sent as typed.** In a question card's number field, digits
+  past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
+  whole-number field now takes only what can be sent as an integer, and a bound is the
+  number the agent's schema wrote, not its nearest float. A number written with a point or
+  an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
+  no longer passes for a whole number.
+- **A choice's own free text is held to its length.** The text typed in a choice's "Other"
+  row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
+  text. It now opens the card again with the reason, as a text field of its own does.
+- A sign-in or a sign-out of an agent found without its adapter (Codex or
+  pi with neither the adapter nor `npx`) starts nothing and says what to
+  install. It tried to start the adapter by its name before.
+- A question whose free text is named `<key>__other`, as omp's are, has its
+  question in the title: the card shows the title in full as the question
+  and the description, when there is one, as the header. The title was the
+  header before, cut at 80 characters, over the question "Fill in the form".
+  A title that is only the field's name is not taken as the question.
+  An answer typed for such a question now counts when the question is
+  required: it was sent as a decline, which stopped omp's run.
+- A sign-in command that stays open after it signed the agent in, as pi's
+  terminal does after `/login`, no longer keeps the sign-in waiting until
+  the person quits it or 15 minutes pass. While the command runs, the worker
+  probes the agent after each change of its screen, and stops the command
+  once the agent is ready.
+- **A tool call's late details are kept.** The kind and the files an agent
+  gives only in a `tool_call_update` reach the call's card, also once its
+  message is closed. They were dropped, so an edit announced bare stayed an
+  `agent::other` with no file.
+- A sub-agent whose session could not be created at first keeps its name and
+  its task when a later update creates it. It was named "Sub-agent" and its
+  transcript had no task.
+- **A sub-agent the agent starts on iii has a name.** The note the agent gets
+  now tells it to give `harness::spawn` a `display` name.
+- Thinking levels that an agent sends as its older `modes`, as pi does
+  through pi-acp, are no longer offered as a Mode: the effort picker sets
+  them. A chat that had picked one as its Mode keeps working instead of
+  failing every message with "has no mode".
+- A command run by an ACP version 1 agent that reports its output only in
+  `_meta.terminal_output`, as pi-acp does, shows that output in its card and
+  its result, also in a session's earlier messages, instead of "(no output)".
+- A finished tool call whose result was its raw output or "(no output)" now
+  shows the text a later update brings. A session pi-acp loads showed pi's
+  raw message as JSON in every read, edit and write card.
+- A chat that moves to another folder runs its agent there: the next message
+  opens a new agent session in the new folder, which gets the earlier
+  messages as text, and the transcript says so. The worker used to resume the
+  old session with the new folder, which pi and Antigravity kept running in
+  the first folder. The built-in Codex moves its session and keeps it.
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
 - A turn no longer fails as `agent_exited` when the agent exits right after

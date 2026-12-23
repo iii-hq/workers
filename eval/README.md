@@ -34,7 +34,7 @@ behavior is specified in
    transcript page with `include_custom: true`, failing on malformed pages
    instead of skipping evidence. The window is the observed turn plus earlier
    root turns no analysis covered that started while the monitor was already
-   observing (a wake continuation); history from before it is never reported
+   observing (turns an observer's notification started); history from before it is never reported
    as new. Descendants
    linked to other turns are listed but not read. Status and tree membership
    are checked again at the end; a changed session fails the analysis rather
@@ -286,7 +286,7 @@ iii call eval::configure --json '{
   16 MiB (a reference to one is rejected), on a blocking thread, because the
   LLM chooses the file (a traces database or a build output lives in a
   workers checkout).
-- Tool calls and tokens of the investigation are the session's own metrics
+- Function calls and tokens of the investigation are the session's own metrics
   (`harness::metrics`), counted as before.
 
 **Residual risk.** The investigating LLM can no longer change anything or

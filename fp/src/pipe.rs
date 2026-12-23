@@ -325,6 +325,39 @@ fn forbidden_unprefixed_step(
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
+    // From a turn, an agent's schedule is made or run only once the harness
+    // has asked or checked; a step would skip that, and the schedule would run
+    // with the cron worker's authority.
+    if matches!(
+        function_id,
+        "cron::schedules::create"
+            | "cron::schedules::update"
+            | "cron::schedules::resume"
+            | "cron::schedules::run"
+    ) {
+        return Some(
+            "a step would skip the check of what the schedule calls against what the session may \
+             call itself — call it from the turn",
+        );
+    }
+    // cron's own records, and the list its widget picks from.
+    if function_id.starts_with("cron::state::") || function_id == "cron::schedules::options" {
+        return Some(
+            "the cron worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // The rest answer with schedules, and cron tells an agent what its
+    // conversation may read: a turn's call says whose it is, a step's does not.
+    // `delete` answers with the id alone.
+    if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
+        && function_id != "cron::schedules::delete"
+    {
+        return Some(
+            "a step would get what other conversations' schedules are called with — call it from \
+             the turn",
+        );
+    }
     if function_id.starts_with("mcp-client::") {
         return Some(
             "operator-only MCP client functions are not supported in a pipe — steps run with \
@@ -389,7 +422,7 @@ fn forbidden_unprefixed_step(
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
-    // NOT session tools: config-status is agent-policy hard-denied (it can
+    // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
     // (it reaps any session's jobs) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
@@ -436,12 +469,13 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
+        // An account's token, whoever holds the account (chat-projects phase
+        // 4, harness-hub).
+        || function_id.ends_with("::accounts::credential")
         || matches!(
             function_id,
             "email::config-status"
                 | "claude::auth::status"
-                // A Claude Code account's access token (chat-projects phase 4).
-                | "tmux::accounts::credential"
                 | "pi::auth::status"
                 | "storage::getBucket"
                 | "storage::saveBucket"
@@ -550,6 +584,7 @@ fn forbidden_unprefixed_step(
         || matches!(
             function_id,
             "stories::ui-file"
+                | "canvas::ui-file"
                 | "browser::pick::start"
                 | "browser::pick::resolve"
                 | "browser::pick::stop"
@@ -564,6 +599,8 @@ fn forbidden_unprefixed_step(
                 | "computer::screencast::start"
                 | "computer::screencast::stop"
                 | "computer::frame"
+                | "computer::look"
+                | "computer::journal::picture"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -571,6 +608,8 @@ fn forbidden_unprefixed_step(
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
                 | "slack::interactions"
+                // The names that a widget's form offers.
+                | "github::repo::options"
         )
     {
         return Some(
@@ -597,6 +636,13 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // A person's own: who has the wheel and what shape the desktop
+                // takes for them, ending a run, and how long pictures of their
+                // screen are kept.
+                | "computer::sessions::hold"
+                | "computer::resize"
+                | "computer::run::stop"
+                | "computer::journal::keep"
         )
     {
         return Some(
@@ -1285,6 +1331,24 @@ mod tests {
             ("claude-code::sessions::list", "operator-only"),
             ("claude-code::on-session-deleted", "operator-only"),
             ("laptop::claude-code::sessions::list", "operator-only"),
+            ("cron::schedules::create", "call it from the turn"),
+            ("cron::schedules::update", "call it from the turn"),
+            ("cron::schedules::resume", "call it from the turn"),
+            ("cron::schedules::run", "call it from the turn"),
+            ("laptop::cron::schedules::create", "call it from the turn"),
+            ("cron::schedules::list", "call it from the turn"),
+            ("cron::schedules::get", "call it from the turn"),
+            ("cron::schedules::preview", "call it from the turn"),
+            ("cron::schedules::pause", "call it from the turn"),
+            ("cron::schedules::skip", "call it from the turn"),
+            ("cron::schedules::fires", "call it from the turn"),
+            ("cron::schedules::agents", "call it from the turn"),
+            ("cron::runs::list", "call it from the turn"),
+            ("laptop::cron::runs::list", "call it from the turn"),
+            ("cron::schedules::options", "private functions"),
+            ("cron::state::get", "private functions"),
+            ("cron::state::compare-and-set", "private functions"),
+            ("laptop::cron::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");
@@ -1297,7 +1361,7 @@ mod tests {
         .unwrap();
         assert!(validate(&ok).is_ok());
 
-        // Only the operator namespace is refused: the tools are ordinary steps,
+        // Only the operator namespace is refused: the mcp::* functions are ordinary steps,
         // approved together with the pipe call that carries them.
         let mcp = parse(json!({ "through": [
             { "function": "mcp::linear::list_issues", "payload": {} },
@@ -1670,6 +1734,7 @@ mod tests {
             ("email::config-status", "credential"),
             ("claude::auth::status", "credential"),
             ("tmux::accounts::credential", "credential"),
+            ("acme::accounts::credential", "credential"),
             ("context::compact", "turn-control"),
             ("judge-openai::on-secret-change", "lifecycle"),
             ("telegram-bot::on-message-added", "lifecycle"),
@@ -1686,10 +1751,14 @@ mod tests {
             ("ui-runtime::post", "console UI"),
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
+            ("canvas::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
+            ("computer::look", "console UI"),
+            ("computer::journal::picture", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
+            ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
@@ -1701,6 +1770,10 @@ mod tests {
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
+            ("computer::sessions::hold", "policy denies"),
+            ("computer::resize", "policy denies"),
+            ("computer::run::stop", "policy denies"),
+            ("computer::journal::keep", "policy denies"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");

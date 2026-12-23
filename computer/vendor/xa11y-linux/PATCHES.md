@@ -5,8 +5,8 @@ upstream `v0.15.2` tag; the crates.io tarball lacks it).
 
 Re-applying on an upgrade: start from the new pristine crate, hand-copy this
 `Cargo.toml`, redo every item below, then run the checks at the end. Patch
-sites in the source are marked `[P1]` … `[P5]`; the new tests sit under
-`// ── Vendored patches P1-P5` at the end of `src/atspi.rs`.
+sites in the source are marked `[P1]` … `[P6]`; the new tests sit under
+`// ── Vendored patches P1-P6` at the end of `src/atspi.rs`.
 
 ## Goals
 
@@ -110,12 +110,22 @@ walk's `rayon::join`/`par_iter` could park every pool thread with it. A call
 past the limit now fails like any other D-Bus error. `events.rs` subscriptions
 use the same function.
 
+### P6: a field whose text can be set advertises `set_value`
+
+`set_value` is no AT-SPI Action, so upstream never lists it and a consumer
+that reads `actions` finds no field to type into: `computer::run` was never
+offered a text field on Linux. A `TextField` or `TextArea` whose
+`Accessible.GetInterfaces` names `EditableText` now has it among its
+actions. That is one more call per text field and none for anything else. A
+read-only field may have the interface too: `states.editable` tells it apart.
+
 ## New tests (`src/atspi.rs`, hermetic zbus p2p peers)
 
 - `p1_failed_action_probes_get_role_by_error_name`
 - `p2_select_without_an_action_uses_the_parents_selection`
 - `p3_set_value_is_one_call_and_honours_the_reply`
 - `p4_password_text_is_never_read` (includes a field whose role cannot be read)
+- `p6_a_field_whose_text_can_be_set_says_so`
 - `p5_a_peer_that_never_replies_is_cut_off` (the test client is built through `bounded()` too)
 
 ## Checks after re-applying

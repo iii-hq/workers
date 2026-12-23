@@ -184,9 +184,9 @@ describe('refusals', () => {
       busy: true,
       text: 'the E2E did not start the execution: busy',
     })
-    expect(classifyStartFailure('e2e_unavailable: the E2E service could not list its stacks')).toEqual({
+    expect(classifyStartFailure('e2e_unavailable: the E2E worker could not list its stacks')).toEqual({
       field: 'e2e',
-      text: 'the E2E service could not list its stacks',
+      text: 'the E2E worker could not list its stacks',
     })
   })
 

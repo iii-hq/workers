@@ -482,8 +482,8 @@ The args choose which calls reach an observer:
   replies.
 - `ticket` is `full` (default: the ticket with comments and activity inline)
   or `summary` (the board-card fields only). An agent that re-reads the
-  ticket when it wakes passes `summary`, so each wake costs a card, not a
-  thread.
+  ticket when its observer fires passes `summary`, so each notification costs a
+  card, not a thread.
 
 Both functions deliver themselves: for each call the worker picks the
 observers whose args keep it, applies their filters (on the event as
@@ -513,9 +513,9 @@ iii.observe(
 )
 ```
 
-`kanban::on-change` has no author arg, so a feedback loop that must not wake
-on its own comments observes `kanban::on-comment` with `exclude_author`. An
-agent arms the wake through the harness:
+`kanban::on-change` has no author arg, so a feedback loop that must not be
+notified of its own comments observes `kanban::on-comment` with `exclude_author`. An
+agent observes it through the harness:
 
 ```json
 harness::observe {
@@ -540,7 +540,7 @@ harness::observe {
 
 Observers live in the engine: while the worker is down they are pending, and
 they are active again once it registers the functions. `kanban::config::info`
-reports how many each function has under `observers`. Pair a standing wake
+reports how many each function has under `observers`. Pair a standing observer
 with a `cron::on-tick` check-in over `kanban::comment::list`, which takes
 `ticket_id`, the author filters and `since` (no `parent_id`; list the parent
 and each child).
@@ -660,7 +660,7 @@ profile editor, or `directory::agents::update { id, content }`).
 | Profile id | Role | Preloaded skills |
 |---|---|---|
 | `product-manager` | Interviews the user, writes tickets whose descriptions carry observable acceptance criteria, and gates `in_review` → `done` (any caveat goes back to `in_progress`). | `kanban/tickets/feature-planning`, `kanban/tickets/acceptance-review`, `kanban/tickets/kanban-tickets` |
-| `tech-lead` | Splits one feature on the seam between backend and frontend, dispatches each ticket with `harness::spawn`, stays reachable on comment wakes, verifies the seam. | `kanban/tickets/ticket-orchestration`, `kanban/tickets/kanban-tickets`, `kanban/tickets/acceptance-review` |
+| `tech-lead` | Splits one feature on the seam between backend and frontend, dispatches each ticket with `harness::spawn`, stays reachable through comment observers, verifies the seam. | `kanban/tickets/ticket-orchestration`, `kanban/tickets/kanban-tickets`, `kanban/tickets/acceptance-review` |
 | `backend-engineer` | Builds workers, functions, observers and configuration; verifies with a real call; reports on the ticket. | `kanban/iii-node/index`, `kanban/iii-node/configuration`, `kanban/tickets/ticket-worker` |
 | `frontend-engineer` | Builds the browser app (Vite, React, TanStack, iii-browser-sdk); verifies in a real browser; reports with screenshots on the ticket. | `kanban/frontend/iii-browser-sdk`, `kanban/frontend/react`, `kanban/frontend/vite`, `kanban/frontend/tanstack-router`, `kanban/frontend/tanstack-query`, `kanban/frontend/web-accessibility`, `kanban/frontend/web-performance`, `kanban/frontend/frontend-testing`, `kanban/tickets/ticket-worker` |
 | `ade-worker-designer` | Designs and builds the UI a worker injects into the ADE console — pages, renderers, configuration forms, scoped styles — against `@iii-dev/console-ui` and the iii Schematic design system; verifies in the running console. | `kanban/ade-worker-design/index`, `kanban/ade-worker-design/console-injectable-ui`, `kanban/ade-worker-design/patterns`, `kanban/ade-worker-design/console-design`, `kanban/iii-node/configuration`, `kanban/tickets/ticket-worker` |
@@ -708,7 +708,7 @@ pins every child. A useful split, from most to least demanding:
 |---|---|---|
 | `tech-lead` | Decomposition, contract design, judging a seam that "passes" but does not work; the costliest mistakes happen here. | The strongest model you run: `claude-code::claude-fable-5-1` (or `claude-code::claude-opus-5`) with `reasoning_effort: high`. |
 | `product-manager` | Interviewing, writing precise acceptance criteria, refusing caveats at the gate. Long context, careful language, few calls. | `claude-code::claude-opus-5` at medium effort; `claude-code::claude-sonnet-5` is the economy choice. |
-| `backend-engineer` | Many tool calls, real verification, Rust/Node code. Gains more from a strong coder than from deep deliberation. | `claude-code::claude-sonnet-5` (or an `openai-codex::…` model if Codex is your coding provider); raise to Opus for protocol or migration work. |
+| `backend-engineer` | Many function calls, real verification, Rust/Node code. Gains more from a strong coder than from deep deliberation. | `claude-code::claude-sonnet-5` (or an `openai-codex::…` model if Codex is your coding provider); raise to Opus for protocol or migration work. |
 | `frontend-engineer` | Same shape as backend plus browser verification and screenshots; visual judgement matters. | `claude-code::claude-sonnet-5`; Opus when the ticket is a design pass. |
 | `ade-worker-designer` | Long design-system and contract skills preloaded (about 40k tokens), visual judgement against screenshots, strict adherence to `index.d.ts`. | `claude-code::claude-opus-5`; Sonnet for small renderer or form tickets. |
 
@@ -723,7 +723,7 @@ working doctrine the profiles preload, one folder per concern (each folder's
 `index.md` maps its files):
 
 - `tickets/` — how work moves through the board: `kanban-tickets` (the
-  shared loop, the comment wake, subtasks, review vs done, never delete),
+  shared loop, the comment observer, subtasks, review vs done, never delete),
   `feature-planning` and `acceptance-review` (the Product Manager's halves),
   `ticket-orchestration` and `ticket-worker` (the dispatcher's and the
   dispatched engineer's halves; the feature ticket is the parent of the

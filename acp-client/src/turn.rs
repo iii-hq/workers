@@ -13,11 +13,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::AgentEntry;
+use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
+use crate::launch::TurnEnd;
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::options::{AgentOption, OptionValue};
@@ -92,8 +94,8 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
-- Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so arm the observe below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the wake.
-- To be woken when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `expects_wake` is false; otherwise observe the same way again, then read it once more. When a read right after arming is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
+- Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so observe it as below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the observer's notification.
+- To be notified when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `observing` is false; otherwise observe the same way again, then read it once more. When a read right after observing is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
@@ -199,6 +201,13 @@ struct Turn {
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
+    /// The account and folder the turn's agent runs on (harness-hub W8).
+    placed: crate::account::Placed,
+    /// Why the turn runs on the built-in account, still to be said (D479).
+    fallback_notice: Option<String>,
+    /// The failure the turn's report carries, when its words alone don't
+    /// say it may be tried again.
+    failure: Option<crate::report::Failure>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -254,6 +263,9 @@ pub(crate) async fn run(
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
+        placed: Default::default(),
+        fallback_notice: None,
+        failure: None,
         manager,
         entry,
         req,
@@ -272,6 +284,20 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    if let Some(live) = live.as_mut() {
+        let end = match &result {
+            Ok(StopReason::Aborted) => TurnEnd::Stopped,
+            Ok(StopReason::Error) | Err(_) => TurnEnd::Failed,
+            Ok(_) => TurnEnd::Finished,
+        };
+        let mapper = &mut turn.mapper;
+        let writes = live
+            .subagents
+            .turn_over(end, &turn.req.turn_id, mapper)
+            .await;
+        turn.write(writes).await;
+        live.subagents.settled();
+    }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
     // abort this one.
@@ -321,6 +347,8 @@ impl Turn {
             return Err(Failure::Other(missing.to_string()));
         }
         let cwd = self.folder()?;
+        self.placed = self.place().await?;
+        self.fallback_notice = self.placed.fell_back.clone();
         // The process the task hands back stays in `conv.live` until it is
         // in `slot`, so a shutdown finds it in one or the other.
         let answered = lock(&conv.live).as_mut().map(Parked::wake);
@@ -341,6 +369,32 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
+        if let Some(family) = crate::builtin::account_family(builtins, &self.entry) {
+            let host = self.manager.host().clone();
+            let own_folder = crate::builtin::account_home(family)
+                .is_some_and(|variable| self.entry.env.contains_key(variable));
+            let account = crate::account::in_use(&live.placed, family, own_folder);
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                account.as_deref(),
+                due,
+            );
+        } else if crate::builtin::replaces_family(builtins, &self.entry) {
+            // A person's own entry runs on what its `env` says: nobody knows
+            // its account, so the built-in's is no longer said to be in use.
+            let host = self.manager.host().clone();
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                None,
+                due,
+            );
+        }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
                 self.lose(live).await;
@@ -353,6 +407,47 @@ impl Turn {
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
+    }
+
+    /// The account the turn's agent runs on, when its row runs on an
+    /// account family; the words the turn fails with when it can't, and a
+    /// failure that may be tried again when its owner didn't answer.
+    async fn place(&mut self) -> Result<crate::account::Placed, Failure> {
+        let family = crate::builtin::account_family(self.manager.options.builtins, &self.entry);
+        let host = self.manager.host().as_ref();
+        let account = self.req.account.as_ref();
+        let placed = crate::account::place(host, family, account, &self.entry.name).await;
+        placed.map_err(|unplaced| {
+            if unplaced.retryable {
+                self.failure = Some(crate::report::Failure {
+                    code: crate::account::UNAVAILABLE_CODE.to_string(),
+                    retryable: true,
+                });
+            }
+            Failure::Other(unplaced.words)
+        })
+    }
+
+    /// The account the turn runs on, for its reports, when it fell back from
+    /// the one it was given to the built-in one (D479).
+    fn ran_on(&self) -> Option<crate::report::RanOn> {
+        let why = self.placed.fell_back.clone()?;
+        let id = self.placed.account_id()?;
+        let given = self.req.account.as_ref().map(|account| account.id.as_str());
+        (given != Some(id)).then(|| crate::report::RanOn {
+            id: id.to_string(),
+            why: Some(why),
+        })
+    }
+
+    /// Says the turn runs on the built-in account, once (D479).
+    async fn write_fallback(&mut self) {
+        let Some(message) = self.fallback_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("account_fallback", data);
+        self.writer.apply(writes).await;
     }
 
     /// A stale turn writes and saves nothing more.
@@ -382,15 +477,35 @@ impl Turn {
         Ok(cwd)
     }
 
+    /// True when the agent session last ran in another folder than `cwd`
+    /// and the agent would not move it there. Never for a session still
+    /// marked adopted: the person asked for that one.
+    fn moved(&self, cwd: &str) -> bool {
+        let (was, now) = (Path::new(&self.row.cwd), Path::new(cwd));
+        let same = || matches!((was.canonicalize(), now.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        !self.row.cwd.is_empty()
+            && !self.row.adopted
+            && was != now
+            && !same()
+            && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
+    }
+
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
         let fits = slot.as_ref().is_some_and(|left| {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
+                // Another account is another agent process (harness-hub
+                // W8, D466); how the account was chosen changes nothing.
+                && left.placed.home == self.placed.home
+                && left.placed.account_id() == self.placed.account_id()
+                // At `edits` that folder decides: `cwd` still leads to it.
+                && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
@@ -430,18 +545,32 @@ impl Turn {
         let refused = self.manager.v2_refused(&self.entry.key);
         let mut offer = wire::offer(self.entry.protocol, refused);
         self.sign_ins = self.manager.sign_in_count(&self.entry.key);
-        let (process, inbound, opened) = loop {
+        // The account's folder over the entry's own: the person chose it (D465).
+        let mut env = self.entry.env.clone();
+        if let Some((variable, folder)) = &self.placed.home {
+            env.insert(variable.to_string(), folder.clone());
+        }
+        let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
+            // Before the process starts: `cwd` can lead elsewhere later. The
+            // process starts in that same folder.
+            // shortcut: off Unix a resolved path is a verbatim one, which programs
+            // refuse as their folder; `cwd` as given there.
+            let folder = ChatFolder::at(Path::new(cwd));
+            let start = match &folder {
+                Some(folder) if cfg!(unix) => folder.path(),
+                _ => Path::new(cwd),
+            };
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
-                env: &entry.env,
+                env: &env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
-                cwd: Path::new(cwd),
+                cwd: start,
                 also: &[],
             };
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
@@ -470,7 +599,7 @@ impl Turn {
                 offer = Wire::V1;
                 continue;
             }
-            break (process, inbound, opened);
+            break (process, inbound, opened, folder);
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -507,10 +636,14 @@ impl Turn {
                     builtin: self.entry.builtin,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
+                    placed: self.placed.clone(),
+                    in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    folder,
                     note_owed,
                     iii_note,
                     subagents,
                     between,
+                    named: Named::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -578,6 +711,42 @@ impl Turn {
                 );
                 None
             }
+            // Another account's agent keeps its sessions in another folder
+            // and finds none of this one's (harness-hub W8, measured with
+            // Codex): a new session there gets the earlier messages, and no
+            // account's history or usage is copied into another's (D467).
+            Some(_) if self.row.home.as_deref() != self.placed.folder() => {
+                let (name, account) = (&self.entry.name, self.placed.account.as_ref());
+                // A fallen-back turn's built-in account may have no name.
+                let account = account.filter(|account| account.name.is_some());
+                let why = match account {
+                    Some(account) => format!(
+                        "This conversation now runs on the {name} account {}, so {name} starts a new agent session there",
+                        account.named()
+                    ),
+                    None => format!(
+                        "This conversation now runs on {name}'s own account, so {name} starts a new agent session there"
+                    ),
+                };
+                self.no_resume(
+                    format!("{why}, which does not remember the earlier messages."),
+                    format!("{why}, which gets the earlier messages as text."),
+                );
+                None
+            }
+            // Resumed in another folder, an agent may keep the session in
+            // its first one, or refuse.
+            Some(_) if self.moved(cwd) => {
+                let why = format!(
+                    "This chat's folder changed, so {} starts a new agent session there",
+                    self.entry.name
+                );
+                self.no_resume(
+                    format!("{why}, which does not remember the earlier messages."),
+                    format!("{why}, which gets the earlier messages as text."),
+                );
+                None
+            }
             Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
         };
         let (id, new) = match reopened {
@@ -595,6 +764,9 @@ impl Turn {
                 (id.to_string(), Some(session))
             }
         };
+        // On an added account the agent's own sign-in stays as it was found
+        // (D470).
+        let own = !self.placed.added();
         self.manager
             .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
@@ -604,8 +776,10 @@ impl Turn {
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
-                c.status = ProbeStatus::Ready;
-                c.detail = None;
+                if own {
+                    c.status = ProbeStatus::Ready;
+                    c.detail = None;
+                }
             })
             .await;
         if new.is_some() {
@@ -616,6 +790,11 @@ impl Turn {
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
+            self.row.home = self.placed.folder().map(str::to_string);
+            self.save().await;
+        } else if self.row.cwd != cwd {
+            // Resumed in another folder: the next turn compares with this one.
+            self.row.cwd = cwd.to_string();
             self.save().await;
         }
         Ok((id, values, new.is_some()))
@@ -818,6 +997,11 @@ impl Turn {
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        // A Mode picked while the agent's thinking levels were offered as one was never a mode.
+        let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
+        let never_a_mode = |values: &AgentCache, id: &str| {
+            levels && id == "mode" && values.reported(id).is_none() && shared.reported(id).is_none()
+        };
         let mut ids: Vec<String> = Vec::new();
         let listed = [live.values.chat_options(), shared.chat_options()];
         let listed = listed.into_iter().flatten().map(|o| o.id);
@@ -888,7 +1072,7 @@ impl Turn {
                             ..option
                         }
                     }
-                    None if person => {
+                    None if person && !never_a_mode(&live.values, &id) => {
                         let value = json!(value);
                         return Err(Failure::Other(format!(
                             "{name} has no {id} {value}.{again}"
@@ -948,7 +1132,11 @@ impl Turn {
             }
         }
         // Also when the answer to a set left a picked option with one value, or none.
-        for id in &record.picks {
+        for id in record
+            .picks
+            .iter()
+            .filter(|id| !never_a_mode(&live.values, id))
+        {
             let Some(wanted) = record.values.get(id) else {
                 continue;
             };
@@ -1098,6 +1286,7 @@ impl Turn {
             None => (None, None),
         };
         self.write_no_resume(earlier.is_some()).await;
+        self.write_fallback().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1543,7 +1732,11 @@ impl Turn {
             Inbound::Request { id, method, params } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
-                    false => self.permission(&live.process.rpc, id, params).await,
+                    false => {
+                        let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
+                        self.permission(rpc, folder, &mut live.named, id, params)
+                            .await
+                    }
                 }
                 return None;
             }
@@ -1561,6 +1754,7 @@ impl Turn {
             | Inbound::State { .. }
             | Inbound::ReplayComplete { .. } => return None,
         };
+        live.named.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -1568,6 +1762,20 @@ impl Turn {
                 .await;
             return None;
         }
+        let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
+        let mut writes = Vec::new();
+        let update = live.subagents.launched(
+            update,
+            (written, self.cancelling),
+            turn,
+            &mut self.mapper,
+            &mut writes,
+        );
+        let Some(update) = update.await else {
+            self.write(writes).await;
+            live.subagents.settled();
+            return None;
+        };
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
                 live.values.absorb_update(&update);
@@ -1647,11 +1855,19 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// The agent asks before a tool call. With `auto_allow` on, a request
-    /// with an allow option is allowed at once, with no card. Otherwise the
-    /// person answers on a card; a request that cannot be one, or that comes
+    /// The agent asks before a tool call. A request the chat's `auto_allow`
+    /// level allows (`"edits"`: a read, or a file change in the chat's
+    /// folder) is answered with its allow option at once, with no card.
+    /// Otherwise the person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
-    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, mut params: Value) {
+    async fn permission(
+        &mut self,
+        rpc: &RpcClient,
+        folder: Option<&ChatFolder>,
+        named: &mut Named,
+        mut id: Value,
+        mut params: Value,
+    ) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
         if rpc.wire() != Wire::V2
             && let Some(map) = params.as_object_mut()
@@ -1667,9 +1883,11 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key)
-            && let Some(allow) = permission::allow_option(&params)
-        {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        // The folder the agent was started in: the stored row's can be an older one.
+        let allow = allow::answer(level, &params, folder, named);
+        named.note(params["sessionId"].as_str(), &params["toolCall"]);
+        if let Some(allow) = allow {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
@@ -1722,6 +1940,13 @@ impl Turn {
                 Err(back) => id = back,
             }
         }
+        self.unshown(rpc, id, n, params["message"].as_str().unwrap_or_default())
+            .await;
+    }
+
+    /// Answers the agent's question `id` `cancel` and says so in the chat,
+    /// for the first few of a turn: the person does not see it.
+    async fn unshown(&mut self, rpc: &RpcClient, id: Value, n: u32, message: &str) {
         let _ = rpc.respond(id, Ok(elicitation::cancel()));
         if self.unshown_questions >= MAX_UNSHOWN_QUESTION_NOTICES {
             tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, n, "a question the card could not show was cancelled");
@@ -1729,7 +1954,6 @@ impl Turn {
         }
         self.unshown_questions += 1;
         let name = &self.entry.name;
-        let message = params["message"].as_str().unwrap_or_default();
         let message = single_line(message, MAX_NOTICE_MESSAGE_CHARS);
         let message = match message.is_empty() {
             true => format!(
@@ -1817,12 +2041,36 @@ impl Turn {
             Asked::Permission { card, reject } => {
                 permission::outcome_for(card, reject.as_deref(), req)
             }
-            Asked::Form(form) => elicitation::outcome(form, req),
+            Asked::Form(form) => match elicitation::mistyped(form, req) {
+                None => elicitation::outcome(form, req),
+                Some(slip) => return self.ask_again(q, slip).await,
+            },
         };
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;
         delivered
+    }
+
+    /// The person typed what a field does not take: the form opens again as
+    /// a new card that says so, and the agent's request waits on.
+    async fn ask_again(&mut self, q: OpenQuestion, slip: String) -> bool {
+        let OpenQuestion { id, asked, rpc, .. } = q;
+        let Asked::Form(mut form) = asked else {
+            return false;
+        };
+        // The line on what the field takes comes before the form's own.
+        let why = form.request["about"]["why"].as_str().unwrap_or_default();
+        let why = single_line(&format!("{slip} {why}"), elicitation::MAX_WHY_CHARS);
+        form.request["about"] = json!({"why": why});
+        self.requests += 1;
+        let n = self.requests;
+        self.row.question_id = None;
+        if let Err(id) = self.show(&rpc, id, n, Asked::Form(form)).await {
+            self.save().await;
+            self.unshown(&rpc, id, n, "").await;
+        }
+        true
     }
 
     /// The turn ends, or the agent takes its request back, with the card
@@ -1875,7 +2123,8 @@ impl Turn {
         }
         self.last_progress = Some(Instant::now());
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context);
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
+            .ran_on(self.ran_on());
         let events = self.events.clone();
         tokio::spawn(async move {
             match report::send_once(host.as_ref(), &report).await {
@@ -1894,6 +2143,7 @@ impl Turn {
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
+        self.write_fallback().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -1905,6 +2155,17 @@ impl Turn {
         let (end, status, reason, error_kind) = match result {
             Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
             Ok(stop) => (End::Stop(stop), Completed, None, None),
+            // An added account that isn't signed in says nothing of the
+            // agent's own sign-in, which the harness's state shows (D470).
+            Err(Failure::SignIn) if self.placed.added() => {
+                let name = &self.entry.name;
+                let account = self.placed.account.as_ref().map_or("", |a| a.named());
+                let text = format!(
+                    "The {name} account {account} isn't signed in: sign in to it in Agents › Harnesses, or choose another account for this conversation."
+                );
+                let kind = Some(ErrorKind::AuthRequired);
+                (End::Error(text.clone()), Failed, Some(text), kind)
+            }
             Err(Failure::SignIn) => {
                 let key = &self.entry.key;
                 let cache = self.manager.cache(key).await;
@@ -1932,13 +2193,17 @@ impl Turn {
         };
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;
+        // Set only when the agent ended its prompt with no stop sent to it,
+        // and never with `empty`: an early stop is not `StopReason::End`.
+        let early_stop = self.early_stop.take();
         if status == Cancelled {
-            let notice = self.mapper.notice("stopped", stopped_notice());
+            // A turn the agent stopped itself was not stopped by the person.
+            // Both notices go under one id: the harness writes "stopped by
+            // user." there for every cancelled turn, and the first one stays.
+            let data = early_stop.unwrap_or_else(stopped_notice);
+            let notice = self.mapper.notice("stopped", data);
             self.writer.apply(notice).await;
-        }
-        // Set only for a completed turn, and never with `empty`: an early
-        // stop is not `StopReason::End`.
-        if let Some(data) = self.early_stop.take() {
+        } else if let Some(data) = early_stop {
             let notice = self.mapper.notice("stopped_early", data);
             self.writer.apply(notice).await;
         }
@@ -1952,6 +2217,7 @@ impl Turn {
         self.writer.flush().await;
         self.delete_unused_pictures();
         let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
+        let failure = self.failure.take().filter(|_| status == Failed);
         Report::completed(
             session_id,
             turn_id,
@@ -1960,6 +2226,8 @@ impl Turn {
             error_kind,
             self.context,
         )
+        .failing(failure)
+        .ran_on(self.ran_on())
     }
 
     /// The pictures parked this turn that no write holds go, in the

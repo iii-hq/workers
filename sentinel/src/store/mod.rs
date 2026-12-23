@@ -106,6 +106,10 @@ pub trait Db: Send + Sync {
     /// Atomic and ordered; rolls back on the first failure.
     async fn transaction(&self, statements: &[Statement])
     -> Result<Vec<StepResult>, SentinelError>;
+    /// Whether it is SQLite, for what only that one takes.
+    async fn is_sqlite(&self) -> Result<bool, SentinelError> {
+        Ok(false)
+    }
 }
 
 /// Who moved a group.
@@ -115,7 +119,7 @@ pub trait Db: Send + Sync {
 /// would read as an identity without being one. What a reader actually wants
 /// to know is whether a state came from the pipeline, from the agent, or from
 /// somebody clicking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     /// A new occurrence moved it: a regression, or an ignore running out.
     Ingest,
@@ -125,15 +129,42 @@ pub enum Actor {
     Investigation,
     /// A person decided.
     Console,
+    /// An agent asked for it, from its own chat, and whether a person approved
+    /// that very call. They need not be asked: they may have said so before.
+    Asked { session_id: String, by_person: bool },
 }
 
+/// Behind the chat of an [`Actor::Asked`] a person approved.
+const BY_PERSON: &str = "+person";
+
 impl Actor {
-    pub fn as_str(self) -> &'static str {
+    /// As the history keeps it.
+    fn stored(&self) -> String {
         match self {
-            Self::Ingest => "ingest",
-            Self::Agent => "agent",
-            Self::Investigation => "investigation",
-            Self::Console => "console",
+            Self::Ingest => "ingest".into(),
+            Self::Agent => "agent".into(),
+            Self::Investigation => "investigation".into(),
+            Self::Console => "console".into(),
+            Self::Asked {
+                session_id,
+                by_person,
+            } => {
+                let approved = if *by_person { BY_PERSON } else { "" };
+                format!("{}{session_id}{approved}", crate::asker::AGENT_MARK)
+            }
+        }
+    }
+
+    /// The role of a stored one, and of an agent's decision its chat and
+    /// whether a person approved it.
+    pub(crate) fn read(stored: &str) -> (&str, Option<(&str, bool)>) {
+        match stored.strip_prefix(crate::asker::AGENT_MARK) {
+            Some(asked) => {
+                let session_id = asked.strip_suffix(BY_PERSON);
+                let by_person = session_id.is_some();
+                ("agent", Some((session_id.unwrap_or(asked), by_person)))
+            }
+            None => (stored, None),
         }
     }
 }
@@ -165,7 +196,7 @@ pub fn transition_statement(
                     .and_then(|reason| serde_json::to_value(reason).ok())
                     .and_then(|value| value.as_str().map(str::to_string))
             ),
-            json!(actor.as_str()),
+            json!(actor.stored()),
             json!(at_ms),
         ],
     )
@@ -214,12 +245,87 @@ pub struct OccurrenceWrite {
     pub session_id: Option<String>,
     pub turn_id: Option<String>,
     pub worker_version: Option<String>,
+    /// No failure of this worker will ever carry another version: see
+    /// [`crate::lifecycle::Seen::never_versioned`].
+    pub never_versioned: bool,
     pub evidence: Option<String>,
     pub namespace_ambiguous: bool,
     /// Set when this write promotes a log that was already waiting: the row
     /// exists, so the transaction attaches it to the group instead of
     /// inserting a second one.
     pub pending_occurrence_id: Option<String>,
+}
+
+/// A group as it was read, held for a transaction that writes more than the
+/// group. The other statements ask whether it still is what was read, and the
+/// group's own UPDATE goes last: nothing is written when somebody moved it in
+/// between, and a retry does not write twice.
+///
+/// `updated_ms` only grows ([`Held::next_ms`]), so it never comes back to what
+/// a slow writer read.
+pub(crate) struct Held<'a> {
+    pub group_id: &'a str,
+    pub updated_ms: i64,
+}
+
+impl Held<'_> {
+    /// The condition of every statement between the first and the group's own.
+    pub const STILL: &'static str =
+        "EXISTS (SELECT 1 FROM sentinel_groups WHERE id = ? AND updated_ms = ?)";
+
+    pub fn params(&self) -> [Value; 2] {
+        [json!(self.group_id), json!(self.updated_ms)]
+    }
+
+    /// Takes the row, so that Postgres lets nobody move it before the
+    /// transaction ends. Goes first; [`Held::is_held`] reads its answer.
+    pub fn take(&self) -> Statement {
+        Statement::new(
+            "UPDATE sentinel_groups SET updated_ms = updated_ms WHERE id = ? AND updated_ms = ? \
+             RETURNING id",
+            self.params().to_vec(),
+        )
+    }
+
+    pub fn is_held(steps: &[StepResult]) -> bool {
+        steps
+            .first()
+            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty())
+    }
+
+    /// When the group changes now: later than what is there, whatever the clock says.
+    pub fn next_ms(&self, now_ms: i64) -> i64 {
+        now_ms.max(self.updated_ms + 1)
+    }
+
+    /// The move in the group's history.
+    pub fn transition(
+        &self,
+        from: GroupStatusV1,
+        to: &crate::Transition,
+        actor: Actor,
+        at_ms: i64,
+    ) -> Statement {
+        let mut params = vec![
+            json!(ids::transition_id()),
+            json!(self.group_id),
+            json!(from.as_str()),
+            json!(to.status.as_str()),
+            json!(to.reason),
+            json!(actor.stored()),
+            json!(at_ms),
+        ];
+        params.extend(self.params());
+        Statement::new(
+            format!(
+                "INSERT INTO sentinel_transitions \
+                 (id, group_id, from_status, to_status, reason, actor, at_ms) \
+                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE {}",
+                Self::STILL
+            ),
+            params,
+        )
+    }
 }
 
 /// Typed access to the store. Generic over [`Db`] so the same statements run
@@ -229,7 +335,12 @@ pub struct Store<D: Db> {
     db: D,
     /// Rung when a log parks, so the sweep can sleep until there is one.
     parked: Arc<Notify>,
+    /// One occurrence of a group is written at a time: twenty at once would
+    /// each read the group, and nineteen would read it again.
+    recording: Arc<[tokio::sync::Mutex<()>; RECORDING_LANES]>,
 }
+
+const RECORDING_LANES: usize = 16;
 
 /// How many times a compare-and-set is retried before giving up. A miss means
 /// another writer moved the row; five rounds is far past any real contention
@@ -252,6 +363,7 @@ impl<D: Db> Store<D> {
         Self {
             db,
             parked: Arc::new(Notify::new()),
+            recording: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
         }
     }
 
@@ -284,6 +396,16 @@ impl<D: Db> Store<D> {
             self.db.transaction(&batch).await?;
             applied = version;
         }
+        // The first start writes it, before ingest opens; the later ones leave it.
+        self.db
+            .execute(
+                "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                vec![
+                    json!(schema::WHOLE_VALUES_SINCE_KEY),
+                    json!(crate::ids::now_ms().to_string()),
+                ],
+            )
+            .await?;
         Ok(applied)
     }
 
@@ -311,7 +433,7 @@ impl<D: Db> Store<D> {
             .db
             .query(
                 "SELECT id, updated_ms, status, previous_status, occurrence_count, \
-                 resolved_version, resolve_until_version_change, ignore_rule, ignore_baseline, \
+                 resolved_at_ms, resolved_version, resolve_until_version_change, ignore_rule, ignore_baseline, \
                  diagnosis_id FROM sentinel_groups WHERE fingerprint = ?",
                 vec![json!(fingerprint)],
             )
@@ -324,7 +446,7 @@ impl<D: Db> Store<D> {
             .db
             .query(
                 "SELECT id, updated_ms, status, previous_status, occurrence_count, \
-                 resolved_version, resolve_until_version_change, ignore_rule, ignore_baseline, \
+                 resolved_at_ms, resolved_version, resolve_until_version_change, ignore_rule, ignore_baseline, \
                  diagnosis_id FROM sentinel_groups WHERE id = ?",
                 vec![json!(group_id)],
             )
@@ -356,20 +478,33 @@ impl<D: Db> Store<D> {
     /// The state change is decided by [`crate::lifecycle`] from the row read
     /// here and written under compare-and-set in the same transaction, so a
     /// person resolving the group mid-flight wins rather than being silently
-    /// reverted.
+    /// reverted. The occurrence, its hour and its session are written with the
+    /// group's own update or not at all.
     pub async fn record_occurrence(
         &self,
         write: &OccurrenceWrite,
     ) -> Result<RecordOutcome, SentinelError> {
-        // A promotion is not a duplicate of itself: the row it attaches was
-        // inserted under this very key when the log arrived.
-        if write.pending_occurrence_id.is_none()
-            && let Some(group_id) = self.occurrence_group(&write.dedupe_key).await?
-        {
-            return Ok(RecordOutcome::Deduped { group_id });
-        }
+        let lane = write
+            .fingerprint
+            .bytes()
+            .fold(0usize, |sum, byte| sum.wrapping_mul(31) + byte as usize);
+        let _one_at_a_time = self.recording[lane % RECORDING_LANES].lock().await;
 
         for _ in 0..CAS_ATTEMPTS {
+            match (
+                self.occurrence_group(&write.dedupe_key).await?,
+                &write.pending_occurrence_id,
+            ) {
+                // A promotion is not a duplicate of itself: the row it
+                // attaches was inserted under this very key when the log
+                // arrived, and has no group until this gives it one.
+                (Some(None), Some(_)) | (None, None) => {}
+                (seen, _) => {
+                    return Ok(RecordOutcome::Deduped {
+                        group_id: seen.flatten(),
+                    });
+                }
+            }
             let Some(existing) = self.group_by_fingerprint(&write.fingerprint).await? else {
                 match self.create_group(write).await {
                     Ok(group_id) => return Ok(RecordOutcome::Created { group_id }),
@@ -380,14 +515,21 @@ impl<D: Db> Store<D> {
                 }
             };
 
-            let transition =
-                crate::lifecycle::on_occurrence(&existing.state, write.worker_version.as_deref());
+            let transition = crate::lifecycle::on_occurrence(
+                &existing.state,
+                crate::lifecycle::Seen {
+                    at_ms: write.at_ms,
+                    worker_version: write.worker_version.as_deref(),
+                    never_versioned: write.never_versioned,
+                },
+            );
             let statements = self.count_statements(write, &existing, &transition);
             let results = self.db.transaction(&statements).await?;
-            let changed_group = results
-                .first()
+            // The group's own update is the last one.
+            let counted = results
+                .last()
                 .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty());
-            if !changed_group {
+            if !counted {
                 // Someone moved the group between the read and the write.
                 continue;
             }
@@ -404,8 +546,12 @@ impl<D: Db> Store<D> {
 
     async fn create_group(&self, write: &OccurrenceWrite) -> Result<String, SentinelError> {
         let group_id = ids::group_id();
-        let occurrence_id = ids::occurrence_id();
+        let occurrence_id = write
+            .pending_occurrence_id
+            .clone()
+            .unwrap_or_else(ids::occurrence_id);
         let bucket = ids::hour_bucket_ms(write.at_ms);
+        let occurrence = occurrence_statement(&occurrence_id, &group_id, write);
         let mut statements = vec![
             Statement::new(
                 "INSERT INTO sentinel_groups (id, fingerprint, source, namespace, service_name, \
@@ -429,14 +575,24 @@ impl<D: Db> Store<D> {
                     json!(write.at_ms),
                 ],
             ),
-            self.insert_occurrence(&occurrence_id, &group_id, write),
+            Statement::new(occurrence.0, occurrence.1),
             Statement::new(
-                "INSERT INTO sentinel_buckets (group_id, hour_ms, count) VALUES (?, ?, 1) \
-                 ON CONFLICT (group_id, hour_ms) DO UPDATE SET count = sentinel_buckets.count + 1",
+                "INSERT INTO sentinel_buckets (group_id, hour_ms, count) VALUES (?, ?, 1)",
                 vec![json!(group_id), json!(bucket)],
             ),
         ];
-        statements.extend(self.session_statement(&group_id, write));
+        if let Some(session_id) = &write.session_id {
+            statements.push(Statement::new(
+                "INSERT INTO sentinel_group_sessions (group_id, session_id, first_ms, last_ms) \
+                 VALUES (?, ?, ?, ?)",
+                vec![
+                    json!(group_id),
+                    json!(session_id),
+                    json!(write.at_ms),
+                    json!(write.at_ms),
+                ],
+            ));
+        }
         statements.extend(self.fold_pending_statement(write));
         // The beginning is a transition too: without it the history starts
         // mid-sentence.
@@ -452,27 +608,107 @@ impl<D: Db> Store<D> {
         Ok(group_id)
     }
 
+    /// One more of a group there is, as [`Held`] has it: every statement asks
+    /// for the group as it was read and, after the first two, for the
+    /// occurrence they belong to.
     fn count_statements(
         &self,
         write: &OccurrenceWrite,
         existing: &GroupRow,
         transition: &crate::Transition,
     ) -> Vec<Statement> {
-        let occurrence_id = ids::occurrence_id();
-        let bucket = ids::hour_bucket_ms(write.at_ms);
+        let held = Held {
+            group_id: &existing.id,
+            updated_ms: existing.updated_ms,
+        };
+        let occurrence_id = write
+            .pending_occurrence_id
+            .clone()
+            .unwrap_or_else(ids::occurrence_id);
+        let is_in = format!(
+            "{} AND EXISTS (SELECT 1 FROM sentinel_occurrences WHERE id = ? AND group_id = ?)",
+            Held::STILL
+        );
+        let with_it = |mut params: Vec<Value>| {
+            params.extend(held.params());
+            params.extend([json!(occurrence_id), json!(existing.id)]);
+            params
+        };
+
+        let mut statements = vec![held.take()];
+        let (mut sql, mut params) = occurrence_statement(&occurrence_id, &existing.id, write);
+        if write.pending_occurrence_id.is_some() {
+            sql.push_str(&format!(" AND {}", Held::STILL));
+        } else {
+            sql.push_str(&format!(
+                " WHERE {} ON CONFLICT (dedupe_key) DO NOTHING",
+                Held::STILL
+            ));
+        }
+        params.extend(held.params());
+        statements.push(Statement::new(sql, params));
+        statements.push(Statement::new(
+            format!(
+                "INSERT INTO sentinel_buckets (group_id, hour_ms, count) SELECT ?, ?, 1 \
+                 WHERE {is_in} \
+                 ON CONFLICT (group_id, hour_ms) DO UPDATE SET count = sentinel_buckets.count + 1"
+            ),
+            with_it(vec![
+                json!(existing.id),
+                json!(ids::hour_bucket_ms(write.at_ms)),
+            ]),
+        ));
+        // One row per distinct session, never pruned with the occurrences: it
+        // is what keeps "sessions affected" true once the row cap starts
+        // cutting.
+        if let Some(session_id) = &write.session_id {
+            statements.push(Statement::new(
+                format!(
+                    "INSERT INTO sentinel_group_sessions (group_id, session_id, first_ms, last_ms) \
+                     SELECT ?, ?, ?, ? WHERE {is_in} {LATER_SESSION}"
+                ),
+                with_it(vec![
+                    json!(existing.id),
+                    json!(session_id),
+                    json!(write.at_ms),
+                    json!(write.at_ms),
+                ]),
+            ));
+        }
+        if let Some(mut fold) = self.fold_pending_statement(write) {
+            fold.sql.push_str(&format!(" AND {is_in}"));
+            fold.params = with_it(fold.params);
+            statements.push(fold);
+        }
+        if transition.moved(existing.state.status) {
+            statements.push(held.transition(
+                existing.state.status,
+                transition,
+                Actor::Ingest,
+                write.at_ms,
+            ));
+        }
+
+        // A late one, read after others that failed after it, says nothing
+        // about what runs now.
         let moved = transition.moved(existing.state.status);
-        let mut statements = vec![Statement::new(
+        statements.push(Statement::new(
             "UPDATE sentinel_groups SET occurrence_count = occurrence_count + 1, \
              last_seen_ms = CASE WHEN last_seen_ms > ? THEN last_seen_ms ELSE ? END, \
-             last_version = COALESCE(?, last_version), \
+             last_version = CASE WHEN last_seen_ms > ? THEN last_version \
+                 WHEN ? = 1 THEN NULL ELSE COALESCE(?, last_version) END, \
              status = ?, previous_status = CASE WHEN ? THEN status ELSE previous_status END, \
              regressed_at_ms = CASE WHEN ? THEN ? ELSE regressed_at_ms END, \
              ignore_rule = CASE WHEN ? THEN NULL ELSE ignore_rule END, \
              ignore_baseline = CASE WHEN ? THEN NULL ELSE ignore_baseline END, \
-             updated_ms = ? WHERE id = ? AND updated_ms = ? RETURNING id",
+             archived = 0, updated_ms = ? WHERE id = ? AND updated_ms = ? AND \
+             EXISTS (SELECT 1 FROM sentinel_occurrences WHERE id = ? AND group_id = ?) \
+             RETURNING id",
             vec![
                 json!(write.at_ms),
                 json!(write.at_ms),
+                json!(write.at_ms),
+                json!(i64::from(write.never_versioned)),
                 json!(write.worker_version),
                 json!(transition.status.as_str()),
                 json!(moved),
@@ -480,95 +716,14 @@ impl<D: Db> Store<D> {
                 json!(write.at_ms),
                 json!(transition.clear_ignore),
                 json!(transition.clear_ignore),
-                json!(write.at_ms),
+                json!(held.next_ms(write.at_ms)),
                 json!(existing.id),
                 json!(existing.updated_ms),
-            ],
-        )];
-        statements.push(self.insert_occurrence(&occurrence_id, &existing.id, write));
-        statements.push(Statement::new(
-            "INSERT INTO sentinel_buckets (group_id, hour_ms, count) VALUES (?, ?, 1) \
-             ON CONFLICT (group_id, hour_ms) DO UPDATE SET count = sentinel_buckets.count + 1",
-            vec![json!(existing.id), json!(bucket)],
-        ));
-        statements.extend(self.session_statement(&existing.id, write));
-        statements.extend(self.fold_pending_statement(write));
-        if moved {
-            statements.push(transition_statement(
-                &existing.id,
-                Some(existing.state.status),
-                transition.status,
-                transition.reason,
-                Actor::Ingest,
-                write.at_ms,
-            ));
-        }
-        statements
-    }
-
-    fn insert_occurrence(
-        &self,
-        occurrence_id: &str,
-        group_id: &str,
-        write: &OccurrenceWrite,
-    ) -> Statement {
-        // Promotion: the row has been waiting for its span since the log
-        // arrived. Attaching it and clearing the wait is one statement, so
-        // the row can never be visible as settled-but-groupless.
-        if let Some(pending_id) = &write.pending_occurrence_id {
-            return Statement::new(
-                "UPDATE sentinel_occurrences SET group_id = ?, pending_join = 0, \
-                 join_deadline_ms = NULL, message = ?, evidence = ?, evidence_bytes = ? \
-                 WHERE id = ? AND pending_join = 1",
-                vec![
-                    json!(group_id),
-                    json!(write.message),
-                    json!(write.evidence),
-                    json!(write.evidence.as_ref().map(String::len).unwrap_or(0)),
-                    json!(pending_id),
-                ],
-            );
-        }
-        Statement::new(
-            "INSERT INTO sentinel_occurrences (id, group_id, dedupe_key, source, at_ms, trace_id, \
-             span_id, session_id, turn_id, worker_version, message, evidence, evidence_bytes, \
-             namespace_ambiguous) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (dedupe_key) DO NOTHING",
-            vec![
                 json!(occurrence_id),
-                json!(group_id),
-                json!(write.dedupe_key),
-                json!(write.source.as_str()),
-                json!(write.at_ms),
-                json!(write.trace_id),
-                json!(write.span_id),
-                json!(write.session_id),
-                json!(write.turn_id),
-                json!(write.worker_version),
-                json!(write.message),
-                json!(write.evidence),
-                json!(write.evidence.as_ref().map(String::len).unwrap_or(0)),
-                json!(i64::from(write.namespace_ambiguous)),
+                json!(existing.id),
             ],
-        )
-    }
-
-    /// One row per distinct session, never pruned with the occurrences — it
-    /// is what keeps "sessions affected" true once the row cap starts cutting.
-    fn session_statement(&self, group_id: &str, write: &OccurrenceWrite) -> Option<Statement> {
-        let session_id = write.session_id.as_ref()?;
-        Some(Statement::new(
-            "INSERT INTO sentinel_group_sessions (group_id, session_id, first_ms, last_ms) \
-             VALUES (?, ?, ?, ?) ON CONFLICT (group_id, session_id) \
-             DO UPDATE SET last_ms = CASE WHEN excluded.last_ms > sentinel_group_sessions.last_ms \
-             THEN excluded.last_ms ELSE sentinel_group_sessions.last_ms END",
-            vec![
-                json!(group_id),
-                json!(session_id),
-                json!(write.at_ms),
-                json!(write.at_ms),
-            ],
-        ))
+        ));
+        statements
     }
 
     /// A span arriving for a trace that has ERROR logs waiting: the logs
@@ -697,6 +852,20 @@ impl<D: Db> Store<D> {
         Ok(due)
     }
 
+    /// How many groups read the same as another one now, which counts their
+    /// failures (`rescan`).
+    pub async fn same_as_count(&self) -> Result<u64, SentinelError> {
+        let rows = self
+            .db
+            .query(
+                "SELECT COUNT(*) AS total FROM sentinel_meta WHERE key LIKE ?",
+                vec![json!(format!("{}%", crate::rescan::SAME_AS_KEY))],
+            )
+            .await?;
+        let total = rows.first().and_then(|row| integer(row.get("total")?));
+        Ok(total.unwrap_or(0) as u64)
+    }
+
     /// How many logs are holding right now — a gauge for `sentinel::status`.
     pub async fn pending_log_count(&self) -> Result<u64, SentinelError> {
         let rows = self
@@ -753,18 +922,46 @@ impl<D: Db> Store<D> {
         }))
     }
 
+    /// The last failure of a trace that still has its evidence: which one, its
+    /// span, and what is kept.
+    pub async fn trace_evidence(
+        &self,
+        trace_id: &str,
+    ) -> Result<Option<(String, Option<String>, String)>, SentinelError> {
+        let rows = self
+            .db
+            .query(
+                "SELECT id, span_id, evidence FROM sentinel_occurrences \
+                 WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 \
+                 AND evidence IS NOT NULL ORDER BY at_ms DESC, id DESC LIMIT 1",
+                vec![json!(trace_id)],
+            )
+            .await?;
+        Ok(rows.first().and_then(|row| {
+            Some((
+                text(row, "id")?,
+                text(row, "span_id"),
+                text(row, "evidence")?,
+            ))
+        }))
+    }
+
     /// Replace one occurrence's frozen evidence — the settle pass, and a log
-    /// folding into the span that explains it.
+    /// folding into the span that explains it. Never where there is none: it
+    /// was pruned, or the day had no room for it. False when nothing was
+    /// written.
     pub async fn replace_evidence(
         &self,
         occurrence_id: &str,
         evidence: &str,
         settled: bool,
-    ) -> Result<(), SentinelError> {
-        self.db
+    ) -> Result<bool, SentinelError> {
+        let written = self
+            .db
             .execute(
                 "UPDATE sentinel_occurrences SET evidence = ?, evidence_bytes = ?, \
-                 settled = CASE WHEN ? = 1 THEN 1 ELSE settled END WHERE id = ?",
+                 settled = CASE WHEN ? = 1 THEN 1 ELSE settled END \
+                 WHERE id = ? AND evidence IS NOT NULL",
                 vec![
                     json!(evidence),
                     json!(evidence.len()),
@@ -773,7 +970,7 @@ impl<D: Db> Store<D> {
                 ],
             )
             .await?;
-        Ok(())
+        Ok(written > 0)
     }
 
     /// Groups first seen before `seen_before_ms` that nobody has triaged
@@ -871,6 +1068,61 @@ impl<D: Db> Store<D> {
     }
 }
 
+const LATER_SESSION: &str = "ON CONFLICT (group_id, session_id) \
+     DO UPDATE SET last_ms = CASE WHEN excluded.last_ms > sentinel_group_sessions.last_ms \
+     THEN excluded.last_ms ELSE sentinel_group_sessions.last_ms END";
+
+/// The row of an occurrence, without the end of the statement: an INSERT ...
+/// SELECT that takes a WHERE, or the UPDATE of the log that was waiting, which
+/// takes an AND.
+///
+/// Attaching a waiting log and clearing its wait is one statement, so the row
+/// can never be visible as settled but groupless.
+fn occurrence_statement(
+    occurrence_id: &str,
+    group_id: &str,
+    write: &OccurrenceWrite,
+) -> (String, Vec<Value>) {
+    let evidence_bytes = write.evidence.as_ref().map(String::len).unwrap_or(0);
+    if write.pending_occurrence_id.is_some() {
+        return (
+            "UPDATE sentinel_occurrences SET group_id = ?, pending_join = 0, \
+             join_deadline_ms = NULL, message = ?, evidence = ?, evidence_bytes = ? \
+             WHERE id = ? AND pending_join = 1"
+                .into(),
+            vec![
+                json!(group_id),
+                json!(write.message),
+                json!(write.evidence),
+                json!(evidence_bytes),
+                json!(occurrence_id),
+            ],
+        );
+    }
+    (
+        "INSERT INTO sentinel_occurrences (id, group_id, dedupe_key, source, at_ms, trace_id, \
+         span_id, session_id, turn_id, worker_version, message, evidence, evidence_bytes, \
+         namespace_ambiguous) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+            .into(),
+        vec![
+            json!(occurrence_id),
+            json!(group_id),
+            json!(write.dedupe_key),
+            json!(write.source.as_str()),
+            json!(write.at_ms),
+            json!(write.trace_id),
+            json!(write.span_id),
+            json!(write.session_id),
+            json!(write.turn_id),
+            json!(write.worker_version),
+            json!(write.message),
+            json!(write.evidence),
+            json!(evidence_bytes),
+            json!(i64::from(write.namespace_ambiguous)),
+        ],
+    )
+}
+
 /// What triage reads about a group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UntriagedGroup {
@@ -947,6 +1199,7 @@ fn group_row(row: &NamedRow) -> Result<GroupRow, SentinelError> {
             status,
             occurrence_count: number(row, "occurrence_count").unwrap_or_default() as u64,
             previous_status: text(row, "previous_status").and_then(|v| status_from_str(&v)),
+            resolved_at_ms: number(row, "resolved_at_ms"),
             resolved_version: text(row, "resolved_version"),
             resolve_until_version_change: flag(row, "resolve_until_version_change"),
             ignore_rule: text(row, "ignore_rule")

@@ -11,7 +11,8 @@
 //! calls the function from the writing handler's own future, fire-and-forget,
 //! so the call runs in-process and its `caller` is that handler
 //! (`caller.function_id`) with the worker that called it as
-//! `caller.parent`. With nobody observing, nothing is built or called
+//! `caller.parent`. The event's `writer` repeats that parent for an observer
+//! that gets the output alone, as the iii app's native UI does. With nobody observing, nothing is built or called
 //! ([`ChangeEmitter::is_observed`], one atomic load). Being private, only
 //! this worker may call it: the engine refuses any other caller with
 //! `FORBIDDEN`.
@@ -23,15 +24,16 @@ use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde_json::Value;
 
+use crate::functions::titled;
 use crate::structs::{StateEventData, StateEventType};
 
 pub const ON_CHANGED_FN: &str = "state::on-changed";
 
 pub const ON_CHANGED_DESCRIPTION: &str = "One call per committed state change (state::set, state::update, state::delete, a \
      swapped state::compare-and-set). The handler returns the change event it is called \
-     with, { type, event_type, scope, key, old_value, new_value }, so observers observe it \
-     as input and output. Observe it with no args and filter on input.scope / input.key / \
-     input.event_type; caller.function_id is the state function that wrote, and \
+     with, { type, event_type, scope, key, old_value, new_value, writer, order }, so \
+     observers observe it as input and output. Observe it with no args and filter on \
+     input.scope / input.key / input.event_type; caller.function_id is the state function that wrote, and \
      caller.parent the worker that called it. Private: only the state worker calls it. \
      Private namespaces never emit, and `events_enabled: false` silences it.";
 
@@ -89,6 +91,7 @@ pub fn register(iii: &IIIClient) -> FunctionRef {
         ON_CHANGED_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(ON_CHANGED_DESCRIPTION)
+            .metadata(titled("A value was added, changed or deleted"))
             .request_format(event_format())
             .response_format(event_format())
             .private(),
@@ -123,12 +126,19 @@ pub(crate) fn event_json(event: StateEventData) -> Value {
     object.insert("key".into(), Value::String(event.key));
     object.insert("old_value".into(), event.old_value.unwrap_or(Value::Null));
     object.insert("new_value".into(), event.new_value);
+    if let Some(writer) = event.writer {
+        object.insert("writer".into(), serde_json::json!(writer));
+    }
+    if let Some(order) = event.order {
+        object.insert("order".into(), order.into());
+    }
     Value::Object(object)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structs::StateWriter;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Default)]
@@ -155,6 +165,8 @@ mod tests {
             key: "o1".to_string(),
             old_value: Some(serde_json::json!({"status": "pending"})),
             new_value: serde_json::json!({"status": "shipped"}),
+            writer: None,
+            order: None,
         }
     }
 
@@ -194,10 +206,20 @@ mod tests {
 
     #[test]
     fn moved_event_matches_the_serialized_shape() {
-        for kind in [
-            StateEventType::Created,
-            StateEventType::Updated,
-            StateEventType::Deleted,
+        let writer = |function_id: Option<&str>| {
+            Some(StateWriter {
+                function_id: function_id.map(str::to_owned),
+                worker_name: Some("checkout".into()),
+            })
+        };
+        for (kind, writer, order) in [
+            (
+                StateEventType::Created,
+                writer(Some("checkout::confirm")),
+                Some(1_767_225_600_000_001),
+            ),
+            (StateEventType::Updated, writer(None), None),
+            (StateEventType::Deleted, None, Some(0)),
         ] {
             let e = StateEventData {
                 message_type: "state".into(),
@@ -206,6 +228,8 @@ mod tests {
                 key: "k".into(),
                 old_value: Some(serde_json::json!({"a":[null,true,"中文"]})),
                 new_value: Value::Null,
+                writer,
+                order,
             };
             let expected = serde_json::to_value(&e).unwrap();
             assert_eq!(event_json(e), expected);
@@ -223,6 +247,7 @@ mod tests {
             "key",
             "old_value",
             "new_value",
+            "writer",
         ] {
             assert!(properties.contains_key(field), "missing {field}");
         }

@@ -19,7 +19,7 @@ connection that created it: a harness or engine restart loses it.
 An agent observer needs more: an owner session, a lifecycle counted in
 *delivered* calls (a condition that answers "not yet" must not spend a `once`),
 the capability frozen when the agent observed, conditions, a payload template,
-deadlines that tell the owner when a wake dies unfired, and durability across
+deadlines that tell the owner when an observer expires without firing, and durability across
 restarts. The harness keeps all of it in a binding record, and the engine
 observer carries only a pointer to it.
 
@@ -37,12 +37,12 @@ harness::observer::deliver         ← the ONE target of every agent observer
       ├── declared conditions (typed decision)
       ├── claim               (once / max_fires, CAS, before dispatch)
       ├── project             (payload template + event_into)
-      └── dispatch            (harness::send for a wake, or the bound function)
+      └── dispatch            (harness::send for a notification, or the bound function)
                                          │
                                   observer_fired record
 ```
 
-- **A wake** is `target: harness::send` into the owner session.
+- **An observer that notifies** is `target: harness::send` into the owner session.
 - **A mechanical reaction** is `target: <any allowed non-harness function>`.
 
 There is no spawn shape: an observer never starts an agent.
@@ -150,7 +150,7 @@ listing that never returns metadata.
 `harness::observe` validates the request (`args` and `filters` must be objects;
 an absolute `lifecycle.expires_at` is refused by name), applies the per-shape
 `once` default, resolves `harness::on-timer`'s `in_ms` to `at`, gives a one-shot
-wake with no `expires_in_ms` a 10-minute deadline (not a timer or
+observer that notifies, with no `expires_in_ms`, a 10-minute deadline (not a timer or
 `cron::on-tick`, which fire by themselves), refuses an already-settled Compose
 operation, resolves and authorizes the target and the conditions, and resolves the source namespace home-first (the harness's own,
 then `default`, then Compose's), probing `engine::functions::info`. Then, under
@@ -160,7 +160,7 @@ the topology lock:
    standing observer.
 2. **Reserve** — the record is written (CAS-backed, with the 64-per-session
    cap) BEFORE the observer exists, so a call that arrives early still resolves
-   its record. Its deadline timer is armed.
+   its record. Its deadline timer is scheduled.
 3. **Observe** — `iii.observe_with(source, harness::observer::deliver,
    id(binding id) + metadata({__binding}) + expires_in(deadline + 60 s))`.
    The handle is kept in `Deps::observer_handles`. The engine's expiry is a
@@ -181,17 +181,17 @@ worker, and the response note says so.
 `compose::add`, `compose::update`, and `compose::remove` accept work before the
 mutation finishes. A caller that needs the final result creates a fresh
 operation id, observes `compose::on-operation-progress` (in Compose's namespace)
-with a one-shot wake filtered on
+once, notifying itself, filtered on
 
 ```jsonc
 { "input.operation_id": { "$eq": "<operation-id>" }, "input.terminal": { "$eq": true } }
 ```
 
 before it calls the mutation with the same `operation_id`. The terminal filter
-lets only the success or failure event reach the wake. After the mutation, one
+lets only the success or failure event reach the observer. After the mutation, one
 `compose::operation` read closes the activation race; a terminal snapshot is
 delivered through the ordinary hop by recovery (below), so the caller removes
-the still-armed wake only when it reads the result itself.
+the still-active observer only when it reads the result itself.
 
 ## Delivery
 
@@ -203,7 +203,7 @@ the still-armed wake only when it reads the result itself.
    `harness::spawn` is retired loudly.
 3. **Spent** — a binding whose budget is spent is a silent duplicate (the same
    event by a second path); one past its deadline is retired and, for an
-   unfired wake, its owner is told.
+   unfired observer that notifies, its owner is told.
 4. **Declared conditions**, in order, short-circuiting on the first `skip`.
 5. **Claim** — compare-and-set the fire count *before* dispatching: a
    redelivered event finds the budget spent, and two simultaneous calls cannot
@@ -232,7 +232,7 @@ and returns
 ```
 
 - `allow` — continue; a returned `payload` replaces the event for later steps.
-- `skip` — do not deliver; a standing binding stays armed.
+- `skip` — do not deliver; a standing binding stays active.
 - An **error** or an unparseable result → `skip`, with the reason recorded on
   the delivery and one notice to the owner per binding.
 
@@ -250,42 +250,47 @@ before 0.26 carry the same record as `trigger_fired`, which readers accept.
 `harness::on-observers-changed` rings whenever a session's observers or their
 fire counts change; consumers then read `harness::observers::list`.
 
-Entry ids are distinct by construction: `e_fire_<id>_<n>` (the wake message),
+Entry ids are distinct by construction: `e_fire_<id>_<n>` (the notification message),
 `e_obsfired_<id>_<n>` (its record), `e_obsskip_*`, `e_obsexpired_<id>`,
 `e_expire_<id>`, `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
 idempotent on entry ids, so a shared id would swallow one of two appends.
 
-### Wake expiry — a wake's death wakes its owner
+### Observer expiry — an observer that expires without firing notifies its owner
 
-A session that arms a one-shot wake parks (`terminal: false`) until the wake
-delivers. Every binding with an `expires_at` has its own one-shot deadline timer
-(no periodic sweep): armed when the binding is reserved, re-armed from the
-store by the binding pass, and cancelled whenever the record is deleted. When it
-fires it retires the binding and, for a **never-delivered wake**, injects a
-final `[notification]` into its destination session plus an `observer_fired`
-record (`note: "expired unfired …"`). Retirement deletes the record FIRST: the
+A session that observes once, with no target, parks (`terminal: false`) until
+the observer delivers. Every binding with an `expires_at` has its own one-shot deadline timer
+(no periodic sweep): scheduled when the binding is reserved, scheduled again
+from the store by the binding pass, and cancelled whenever the record is deleted. When it
+fires it retires the binding and, for a **never-delivered observer that notifies**,
+injects a final `[notification] observer expired without firing: …` (or, on a
+removal, `[notification] observer removed: …`; older transcripts carry `wake
+expired unfired:` / `wake removed:`) into its destination session plus an `observer_fired`
+record (`note: "expired without firing …"`). Retirement deletes the record FIRST: the
 delete is the atomic claim against a concurrent delivery (`claim_fire`'s CAS
 resolves to `Gone` once the record is missing). `harness::status` exposes the
-armed set as `armed_wakes`.
+active set as `observers` (with `observing`), and as the deprecated mirrors
+`armed_wakes` (with `expects_wake`) for workers built before the rename. A turn
+record lists the observers its own queue drain delivered under
+`fired_observers` (read from `took_wakes` on records stored before the rename).
 
 A stopped owner gets only the record, for a deadline and for a
 `harness::observers::dispose` alike: the notification would start the turn the
 stop asked not to have. Stopped means the session's last turn is `cancelled`, or
 carries the `abort` flag `harness::stop { quiet_deadlines: true }` sets on a
 parked session's ended turn; the next turn starts a new record, so a later send
-undoes it. When the last wake is gone, `finish_stopped_exchange` ends the
+undoes it. When the last observer is gone, `finish_stopped_exchange` ends the
 exchange as cancelled (a failed turn stays failed) with `terminal: true`, because
 no later turn will. The turn record's `exchange_finished` marks that completion, so
-of the turn's finalizer and its wakes going, only the first to reach it emits it.
-The wake that led here is gone and no sweep comes back, so a store failure is
+of the turn's finalizer and its observers going, only the first to reach it emits it.
+The observer that led here is gone and no sweep comes back, so a store failure is
 retried in the background for about 15 seconds; past that the session stays as it
 was, logged. The event goes before the record is written, so a failure can repeat
 the completion but never lose it.
 
-### Child reports: harness-owned wakes
+### Child reports: harness-owned observers
 
-Each spawn from a turn arms one once wake for the parent (none when the parent
-already holds `MAX_BINDINGS_PER_SESSION` bindings: `Armed::Capacity`, and the
+Each spawn from a turn creates one once observer that notifies the parent (none when the parent
+already holds `MAX_BINDINGS_PER_SESSION` bindings: `AddedReport::Capacity`, and the
 spawn result says no report will come), id
 `cr_<turn>_<call>`, source `harness::child-report` with args
 `{ session_id, name, report }` (`session_id` is the child). A harness-owned
@@ -299,17 +304,17 @@ rules below, so a forged call cannot change what the parent reads. The report
 carries the child's final reply, or `[notification] child ended: …` for a
 failed or `max_turns` end. After the claim it ends with what is still pending:
 the parent's other unfired reports (a failures-only one named as coming
-through the parent's wake), and, with none of them left,
-any once wake of its own (timers included) that is still armed. An observer added later (at arm, at boot or after an
+through the parent's own observer), and, with none of them left,
+any once observer of its own (timers included) that is still active. An observer added later (at spawn, at boot or after an
 engine restart) catches up from the child's record, and a store error during
 delivery is retried the same way after 1, 2 and 4 s. A cancelled
 child or a stopped parent retires it silently. If a store error blocks that
-retirement, the report stays armed, and its 6 h deadline notice reaches a parent
+retirement, the report stays active, and its 6 h deadline notice reaches a parent
 that is not stopped. `report: "failures"` (the parent
-armed its own wake in the same turn; a timer, a cron tick, a workflow run's end
+observed for itself in the same turn; a timer, a cron tick, a workflow run's end
 and a shell job's end do not count) does not park the parent and
 speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
-own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
+own expiry notice; a failures-only one expires silently. It is listed and disposable like any observer, and agents cannot observe its
 source.
 
 ## Restarts, the binding pass, and stored records
@@ -332,15 +337,15 @@ boot (`bindings/gc.rs`):
    When the id is held some other way (`OBSERVER_ID_CONFLICT`), the harness
    disposes that observer through `engine::observers::dispose` and observes
    again.
-4. **Catch up** — a one-shot `state::on-changed` wake that never delivered reads
+4. **Catch up** — a one-shot `state::on-changed` observer that never delivered reads
    its watched key and delivers the value it missed.
 
 Within one process the SDK replays observers across reconnects. Every
 `engine::on-workers-changed` call reruns the binding pass: orphan disposal,
-Compose recovery and re-arming every deadline. The harness also keeps one
+Compose recovery and scheduling every deadline again. The harness also keeps one
 standing observer of `compose::on-operation-progress` (terminal events, every
-operation), so an operation that finishes inside a wake's activation window
-still recovers its wake from Compose's persisted terminal event.
+operation), so an operation that finishes inside an observer's activation window
+still recovers its notification from Compose's persisted terminal event.
 
 ## What stays out of scope
 
@@ -351,8 +356,8 @@ still recovers its wake from Compose's persisted terminal event.
 - **Exactly-once.** iii's delivery is at-most-once. A harness crash between an
   activation and the claim loses the event; what this design achieves is
   at-most-once with durable retirement and no duplicate work.
-- **Wake cycles.** The loop guard stops call-observer cycles; a wake starts a
-  new turn whose calls begin at depth 0.
+- **Notification cycles.** The loop guard stops call-observer cycles; a
+  notification starts a new turn whose calls begin at depth 0.
 
 ## File map
 
@@ -361,12 +366,12 @@ still recovers its wake from Compose's persisted terminal event.
 | `functions/observe.rs` | the `harness::observe` / `harness::unobserve` intercept and the dispatch chokepoint |
 | `functions/observer_deliver.rs` | `harness::observer::deliver`, the one delivery hop |
 | `functions/observers_list.rs` | `harness::observers::list` / `harness::observers::dispose` |
-| `bindings/mod.rs` | the record, observer creation and disposal, armed wakes |
+| `bindings/mod.rs` | the record, observer creation and disposal, active observers |
 | `bindings/store.rs` | CAS storage, the per-owner capacity index |
 | `bindings/gc.rs` | the boot sweep, replay and orphan disposal |
 | `bindings/migrate.rs` | stored records from before 0.26 |
-| `bindings/expiry.rs` | deadline timers, retirement, wake-lost notices |
-| `bindings/compose.rs` | Compose wake recovery and the standing terminal watch |
-| `child_report.rs` | child reports: arm, gate, catch-up and their texts |
+| `bindings/expiry.rs` | deadline timers, retirement, observer-lost notices |
+| `bindings/compose.rs` | Compose notification recovery and the standing terminal watch |
+| `child_report.rs` | child reports: creation, gate, catch-up and their texts |
 | `conditions.rs` | the condition contract |
 | `subscriptions/fired.rs` | `observer_fired` records |

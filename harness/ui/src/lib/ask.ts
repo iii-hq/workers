@@ -31,7 +31,11 @@ export interface AskQuestionView {
   header: string
   question: string
   multiSelect: boolean
+  /** None on a free-text question: the person types the answer. */
   options: AskOptionView[]
+  /** `false` on a question that takes only its options. Both come only on a
+   *  harness worker's card (`harness::ask::open`). */
+  freeText?: false
 }
 
 export interface AskView {
@@ -74,14 +78,21 @@ function parseQuestion(value: unknown): AskQuestionView | null {
   // Always present in `details`; `false` is the schema default.
   const multiSelect = value.multi_select ?? false
   if (typeof multiSelect !== 'boolean') return null
-  if (!Array.isArray(value.options) || value.options.length === 0) return null
+  const freeText = value.free_text !== false
+  if (!Array.isArray(value.options) || (value.options.length === 0 && !freeText)) return null
   const options: AskOptionView[] = []
   for (const raw of value.options) {
     const option = parseOption(raw)
     if (!option) return null
     options.push(option)
   }
-  return { header: value.header, question: value.question, multiSelect, options }
+  return {
+    header: value.header,
+    question: value.question,
+    multiSelect,
+    options,
+    ...(freeText ? {} : { freeText: false as const }),
+  }
 }
 
 /**
@@ -265,7 +276,7 @@ export function structuredAnswers(view: AskView, selections: readonly AskSelecti
       answers.push({ header, skipped: true })
       continue
     }
-    const other = selection.other?.trim() ?? ''
+    const other = question.freeText === false ? '' : (selection.other?.trim() ?? '')
     const picked = question.options.map((option) => option.label).filter((label) => selection.picked.includes(label))
     if (!other && picked.length === 0) return null
     answers.push(

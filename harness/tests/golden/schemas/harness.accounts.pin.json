@@ -1,0 +1,163 @@
+{
+  "function_id": "harness::accounts::pin",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PinTarget": {
+        "description": "One of `conversation`, `project` or `window`.",
+        "properties": {
+          "conversation": {
+            "description": "A session id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "A chat project id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "window": {
+            "description": "A tmux pane id, e.g. `%5`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "account": {
+        "description": "An account id pins the target to it; `\"global\"` pins it to the default account, even inside a pinned project; `null` removes the pin (the target inherits).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "type": "string"
+      },
+      "target": {
+        "$ref": "#/definitions/PinTarget"
+      }
+    },
+    "required": [
+      "account",
+      "harness",
+      "target"
+    ],
+    "title": "PinRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Effective": {
+        "properties": {
+          "account": {
+            "description": "An account id, or `global` when the default account cannot be read.",
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/definitions/EffectiveSource"
+          }
+        },
+        "required": [
+          "account",
+          "source"
+        ],
+        "type": "object"
+      },
+      "EffectiveSource": {
+        "description": "Why a target runs on its account.",
+        "enum": [
+          "conversation",
+          "window",
+          "project",
+          "default"
+        ],
+        "type": "string"
+      },
+      "PinState": {
+        "description": "A window's move, as `tmux::panes::account` answers it.",
+        "enum": [
+          "following",
+          "pinned",
+          "moved",
+          "after_turn",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "PinTarget": {
+        "description": "One of `conversation`, `project` or `window`.",
+        "properties": {
+          "conversation": {
+            "description": "A session id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "A chat project id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "window": {
+            "description": "A tmux pane id, e.g. `%5`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "account": {
+        "description": "The pin now: an id, `global`, or `null` (inherits).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "effective": {
+        "$ref": "#/definitions/Effective"
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PinState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target": {
+        "$ref": "#/definitions/PinTarget"
+      }
+    },
+    "required": [
+      "effective",
+      "target"
+    ],
+    "title": "PinResponse",
+    "type": "object"
+  }
+}

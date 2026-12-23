@@ -5,7 +5,7 @@
  * harness calls with its host functions; it returns the hooks the harness
  * drives the timers with, so nothing of the harness is left on the global.
  */
-export const PRELUDE = `(function (hostLog, hostNow, hostFail, hostSend, maxDepth) {
+export const PRELUDE = `(function (hostLog, hostNow, hostFail, hostSend, maxDepth, dates) {
   'use strict'
   const g = globalThis
   const stringify = JSON.stringify
@@ -29,6 +29,24 @@ export const PRELUDE = `(function (hostLog, hostNow, hostFail, hostSend, maxDept
   const logger = (level) => (...args) => { hostLog(level, args.map(show).join(' ')) }
   define(g, 'console', { debug: logger(0), log: logger(1), info: logger(1), warn: logger(2), error: logger(3) })
   define(g, 'performance', { now: () => hostNow() })
+
+  // A test that says what time it is: Date tells the fake clock too, so the
+  // script and the pieces the host times (Countdown, Chart.live) agree.
+  if (dates) {
+    const Real = Date
+    const now = () => Math.floor(hostNow())
+    const Fake = function Date(...args) {
+      if (!new.target) return new Real(now()).toString()
+      return Reflect.construct(Real, args.length ? args : [now()], new.target)
+    }
+    Object.defineProperty(Fake, 'length', { value: 7 })
+    Fake.prototype = Real.prototype
+    define(Real.prototype, 'constructor', Fake)
+    define(Fake, 'now', now)
+    define(Fake, 'parse', Real.parse)
+    define(Fake, 'UTC', Real.UTC)
+    define(g, 'Date', Fake)
+  }
 
   // Timers: ms truncated to [0, 2^31 - 1], intervals at least 4 ms, ids from 1.
   let nextId = 1

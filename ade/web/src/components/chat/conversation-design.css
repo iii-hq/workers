@@ -67,6 +67,8 @@
 
 .chat-agent-model {
   display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 1.5);
   min-width: 0;
   max-width: 50%;
 }
@@ -446,6 +448,15 @@
   color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Never cut short: the end of a host is the part that says whose it is. Set
+   off by a rule, which the name and the text beside it can't write. */
+.chat-prose-image-chip__host {
+  padding-left: 8px;
+  border-left: 2px solid var(--color-ink);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
 }
 
 .chat-prose-image-chip-trigger {
@@ -874,7 +885,7 @@
    choice stays in each trigger's accessible name. Order: memory, the ACP
    agent's mode and permissions first, then the judge (the judge worker
    folds its own picker at the same width, judge/ui/styles.css), then the
-   agent. */
+   agent and the harness. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
@@ -911,6 +922,12 @@
   .composer-fold[data-fold="agent"] .composer-agent-trigger {
     justify-content: center;
     min-width: 32px;
+  }
+
+  /* The harness keeps its mark: its name took the room of the model's. */
+  .composer-desktop-toolbar [data-harness-trigger]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+    display: none;
   }
 }
 

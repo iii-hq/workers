@@ -11,8 +11,8 @@ webhooks:
   max_watch_days: 30
   # A watch left without any listening observer is stopped (freeing its tunnel
   # lease and, when it was the last one, the repository hook) only after this
-  # many minutes. One-shot agent wakes observe again at the end of a turn, so
-  # keep it longer than a turn. 0 stops immediately.
+  # many minutes. A one-shot agent observer is disposed when it fires and the
+  # agent observes again at the end of its turn, so keep it longer than a turn. 0 stops immediately.
   orphan_grace_minutes: 60
   # Default delivery policy for every agent (hot-reloaded). An observer of
   # github::pr::on-event can override it with its own `notifications` arg;
@@ -20,7 +20,7 @@ webhooks:
   notifications:
     # Only CI failures on the current head, new comments/reviews from others and
     # merge/close, coalesced into one digest per watch. CI success, progress,
-    # cancellations, pushes and edits never wake the agent.
+    # cancellations, pushes and edits never notify the agent.
     profile: agent_actionable
     # Ignore the agent's own comments; its gh login is discovered automatically.
     ignore_self: true
@@ -29,6 +29,13 @@ webhooks:
     max_wait_ms: 120000
     max_items: 30
     max_comment_chars: 2000
+
+# Pictures and videos of pull requests, kept once read (github::pr::artifact-media).
+media:
+  # A folder of its own, readable by the worker's user alone.
+  path: ./data/github-media
+  # The most it holds, in MB (200 at most); the files read longest ago leave first.
+  max_mb: 200
 
 # Seed installed as `initial_value` with the configuration worker on first
 # registration; the live value is authoritative thereafter. The engine URL is
@@ -47,6 +54,12 @@ gh_executable: ""
 # back to the worker's inherited environment (ambient `gh auth login` state or
 # an already-exported GH_TOKEN).
 token: "${GH_TOKEN}"
+
+# Other hosts that a call may name, as in "ghe.example.com/owner/name": each as
+# gh takes it, with its port when it has one. Empty = `repo` is "owner/name"
+# only, on the host gh itself uses (github.com, or GH_HOST of this worker's
+# environment). gh sends GH_ENTERPRISE_TOKEN to every host listed here.
+allowed_hosts: []
 
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000

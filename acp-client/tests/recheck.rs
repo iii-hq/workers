@@ -30,6 +30,8 @@ const TABLE: &[Builtin] = &[Builtin {
     fallback: None,
     iii_cli_env: &[],
     protocol: 1,
+    moves_sessions: false,
+    account_family: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -279,6 +281,7 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
         earlier: &[],
         env: "FAKE_AGENT_EXECUTABLE",
         missing: "Install fake-cli.",
+        runs_needs: false,
     }),
     ..TABLE[0]
 }];
@@ -295,6 +298,63 @@ async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
     let raw = RawConfig::from_value(&json!({"agents": {}}));
     lab.manager.apply_config(raw).await;
     lab
+}
+
+const MOVES: &[Builtin] = &[Builtin {
+    moves_sessions: true,
+    ..TABLE[0]
+}];
+
+/// The `session/load` frames and the count of `session/new` frames a
+/// built-in on `table` got for the turn after its chat moved to another folder.
+async fn moved_turn(table: &'static [Builtin]) -> (Vec<Value>, usize, Lab) {
+    let can_load =
+        json!({"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}});
+    let mut script = says_ok();
+    script["answers"] = json!({"initialize": can_load});
+    let agent = Scripted::new(script);
+    let lab = Lab::unconfigured(Some(&agent), |dir| ManagerOptions {
+        builtins: table,
+        ..options(dir, fast_run())
+    });
+    let raw = RawConfig::from_value(&json!({"agents": {}}));
+    lab.manager.apply_config(raw).await;
+    lab.probed().await;
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t1").await;
+    let opened = |agent: &Scripted| {
+        methods(agent)
+            .iter()
+            .filter(|m| *m == "session/new")
+            .count()
+    };
+    let before = opened(&agent);
+
+    let other = tempfile::tempdir().unwrap();
+    run_turn(&lab.host, "found", other.path(), "s1", "t2").await;
+    let log = agent.log().into_iter();
+    let loads: Vec<Value> = log.filter(|f| f["method"] == "session/load").collect();
+    let there = json!(other.path());
+    assert!(loads.iter().all(|f| f["params"]["cwd"] == there));
+    (loads, opened(&agent) - before, lab)
+}
+
+fn has_no_resume_notice(lab: &Lab) -> bool {
+    let entries = lab.host.transcript("s1");
+    entries.iter().any(|e| e["id"] == "e_t2_no_resume")
+}
+
+#[tokio::test]
+async fn a_built_in_that_moves_its_sessions_keeps_the_session_in_the_chats_new_folder() {
+    let (loads, opened, lab) = moved_turn(MOVES).await;
+    assert_eq!((loads.len(), opened), (1, 0));
+    assert!(!has_no_resume_notice(&lab));
+}
+
+#[tokio::test]
+async fn a_built_in_that_does_not_move_its_sessions_starts_a_new_one() {
+    let (loads, opened, lab) = moved_turn(TABLE).await;
+    assert_eq!((loads.len(), opened), (0, 1));
+    assert!(has_no_resume_notice(&lab));
 }
 
 fn append(file: &Path, line: &str) {

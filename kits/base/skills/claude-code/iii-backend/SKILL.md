@@ -25,7 +25,7 @@ functions and imports no infrastructure library.
 
 ## 1. How iii works
 
-- A **function** is the only primitive. It has an id `service::name` (`orders::create`, `database::query`), takes a
+- A **function** is the only primitive. It has an id `namespace::name` (`orders::create`, `database::query`), takes a
   JSON payload and returns a JSON result. The caller does not know which language or machine it runs on.
 - A **worker** is any process that connects to the engine over WebSocket and registers functions: a registry
   binary, your own service in Rust, TypeScript, Python or Go, a browser tab.

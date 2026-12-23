@@ -71,6 +71,26 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     }
 }
 
+/// With `spend: true` it pays from the person's account: in manual and auto an
+/// agent is never one "approve always" away from it. This reads the rule; in
+/// full mode the gate allows every function before it looks at any rule.
+#[test]
+fn a_providers_key_is_checked_by_the_person() {
+    for id in ["router::provider::check", "provider::elevenlabs::check"] {
+        assert!(
+            matches!(
+                repository_permissions().check(
+                    id,
+                    &json!({ "spend": true }),
+                    PermissionMode::Manual
+                ),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}
+
 /// iii-cloud (owner decision, 26/11): the agent may do anything but deploy,
 /// approve, merge, roll back or write to iii cloud. Those are the page's.
 #[test]
@@ -626,4 +646,68 @@ fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {
         ),
         Decision::NeedsApproval
     );
+}
+
+/// Agents read the harnesses' accounts; a sign-in, the default account and
+/// every other change wait for the person, on the harness's functions as on
+/// tmux's. A token is never theirs, whatever the person would approve
+/// (harness-hub D105).
+#[test]
+fn agents_read_accounts_and_ask_the_person_to_change_them() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in [
+        "harness::accounts::list",
+        "harness::accounts::usage::read",
+        "harness::accounts::pins",
+    ] {
+        assert!(
+            matches!(check(id), Decision::Allow { .. }),
+            "{id} should be allowed"
+        );
+    }
+    for id in [
+        "harness::accounts::resolve",
+        "harness::accounts::on-changed",
+        "harness::accounts::on-tmux-changed",
+        "harness::accounts::on-owner-changed",
+        "acme::accounts::credential",
+        "claude-code::accounts::credential",
+        // What a "Switch now" asks of the Chat harness: the harness's own
+        // call, never an agent's (D393, D394).
+        "claude-code::accounts::switch-now",
+        "claude-code::accounts::stop-holders",
+        "provider::openai-codex::accounts::list",
+        "provider::antigravity::accounts::list",
+        "tmux::accounts::credential",
+    ] {
+        assert!(
+            matches!(check(id), Decision::Deny { .. }),
+            "{id} should be denied"
+        );
+    }
+    for id in [
+        "harness::accounts::sign_in::start",
+        "harness::accounts::sign_in::status",
+        "harness::accounts::sign_in::input",
+        "harness::accounts::sign_in::cancel",
+        "harness::accounts::set_default",
+        "harness::accounts::switch_now",
+        "harness::accounts::pin",
+        "harness::accounts::update",
+        "harness::accounts::remove",
+        "harness::accounts::rules",
+        "harness::accounts::dismiss",
+        "tmux::accounts::login_start",
+        "tmux::accounts::login_code",
+        "tmux::accounts::login_cancel",
+        "tmux::accounts::global",
+        "tmux::accounts::switch",
+    ] {
+        assert_eq!(
+            check(id),
+            Decision::NeedsApproval,
+            "{id} should wait for a person"
+        );
+    }
 }

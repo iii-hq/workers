@@ -87,6 +87,14 @@
       "HarnessEntry": {
         "description": "One harness in the catalogue.",
         "properties": {
+          "account_family": {
+            "default": null,
+            "description": "The account family its turns run on (harness-hub D101): a family id of `harness::accounts::list`, `null` for none. Always written.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capabilities": {
             "$ref": "#/definitions/HarnessCapabilities"
           },

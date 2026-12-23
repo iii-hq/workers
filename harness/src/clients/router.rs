@@ -37,16 +37,34 @@ use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel}
 /// becomes, in place, its `<attachment>` text block naming
 /// `session::read-attachment` for `session_id`, and `{"type":"image"}` blocks
 /// lose their `attachment_id` link (the inline bytes stay), recursing into
-/// `function_result` blocks. The `Value` twin of
-/// [`crate::types::content::ContentBlock::strip_files`]: both produce the same
-/// blocks, file for file.
+/// `function_result` blocks. What a person sent also loses its blank text.
+/// The `Value` twin of
+/// [`crate::types::message::AgentMessage::strip_file_blocks`]: both produce
+/// the same blocks, file for file.
 pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
+        let sent = matches!(message["role"].as_str(), Some("user" | "custom"));
         if let Some(content) = message.get_mut("content") {
+            if sent {
+                drop_blank_text(content);
+            }
             let mut twins = std::collections::HashSet::new();
             collect_image_twins(content, &mut twins);
             strip_file_blocks_in_content(content, session_id, &twins);
         }
+    }
+}
+
+/// The `Value` twin of
+/// [`crate::types::content::ContentBlock::drop_blank_text`].
+fn drop_blank_text(content: &mut Value) {
+    let Some(blocks) = content.as_array_mut() else {
+        return;
+    };
+    let blank =
+        |b: &Value| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.trim().is_empty());
+    if blocks.iter().any(|b| !blank(b)) {
+        blocks.retain(|b| !blank(b));
     }
 }
 
@@ -1555,6 +1573,40 @@ mod attachment_strip_tests {
         let mut again = wire.clone();
         strip_file_blocks(&mut again, Some("s_1"));
         assert_eq!(again, wire);
+    }
+
+    #[test]
+    fn a_picture_sent_with_no_words_reaches_the_model_without_its_blank_text() {
+        let image = ContentBlock::Image {
+            mime: "image/png".into(),
+            data: "iVBORw0KGgo=".into(),
+            attachment_id: None,
+        };
+        let sent = |content: Vec<ContentBlock>| {
+            AgentMessage::User(UserMessage {
+                role: UserRoleTag::User,
+                content,
+                timestamp: 1,
+            })
+        };
+        // As a transcript written before the harness dropped it holds it.
+        let stored = sent(vec![ContentBlock::text(""), image.clone()]);
+        let expected = serde_json::to_value(sent(vec![image])).unwrap();
+        let mut wire = vec![serde_json::to_value(&stored).unwrap()];
+        strip_file_blocks(&mut wire, Some("s_1"));
+        assert_eq!(wire[0], expected);
+        let mut typed = stored;
+        typed.strip_file_blocks(Some("s_1"));
+        assert_eq!(serde_json::to_value(&typed).unwrap(), expected);
+
+        // A message of nothing but blank text keeps it, and an assistant's
+        // blocks are not touched.
+        let blank =
+            json!({"role": "user", "content": [{"type": "text", "text": " "}], "timestamp": 1});
+        let reply = json!({"role": "assistant", "content": [{"type": "text", "text": ""}, {"type": "function_call", "id": "c", "function_id": "a::b", "arguments": {}}]});
+        let mut kept = vec![blank.clone(), reply.clone()];
+        strip_file_blocks(&mut kept, Some("s_1"));
+        assert_eq!(kept, [blank, reply]);
     }
 }
 

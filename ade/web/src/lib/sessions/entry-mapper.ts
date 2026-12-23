@@ -15,7 +15,7 @@
  *   re-derives the segment list wholesale and replaces the entry's range.
  * - `function_result` entries render no row of their own; they fill the
  *   `output` of the function-call row with the matching `functionCallId`.
- * - An `elided` item (a paged read left the inside of a long tool-call run
+ * - An `elided` item (a paged read left the inside of a long function-call run
  *   out) produces the same rows with `unloaded: true` and no arguments or
  *   output; the whole entry from `session::messages-range` later replaces
  *   them in place through the same identity scheme, so the swap is invisible.
@@ -143,7 +143,7 @@ const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 /**
  * Calls the transcript never shows, nor their results (chat-projects
  * §1.2.3): the agent's `harness::set-description`, whichever name the
- * harness's tool mode gave it (the function id, the native `__` wire name,
+ * harness's function exposure gave it (the function id, the native `__` wire name,
  * or an `agent_call` naming it).
  */
 export const HIDDEN_FUNCTION_IDS: ReadonlySet<string> = new Set([
@@ -317,8 +317,8 @@ export function observerFiredEventText(t: ObserverFiredData): string {
 
 /**
  * Plain one-liner for the fired notice (also the a11y/fallback content).
- * Generic over the delivery target: a wake reads "notified this chat", any
- * function target reads "called <fn>". The legacy branch keeps historical
+ * Generic over the delivery target: an observer that notifies the session
+ * reads "notified this chat", any function target reads "called <fn>". The legacy branch keeps historical
  * `'spawn'` records (written before spawn stopped being a binding target)
  * rendering as they did.
  */
@@ -530,7 +530,7 @@ function lifecycleNotice(
   return null
 }
 
-/** The harness wraps every tool call in agent_call; unwrap for display. */
+/** The harness wraps every function call in agent_call; unwrap for display. */
 function unwrapFunctionCall(
   block: Extract<ContentBlock, { type: 'function_call' }>,
 ): {
@@ -1421,7 +1421,7 @@ export function applyEntryUpsert(
       functionId: result.function_id,
       input: undefined,
       ...(elided
-        ? { unloaded: true }
+        ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
       functionCallId: result.function_call_id,
@@ -1474,6 +1474,7 @@ export function applyEntryUpsert(
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
+      ...(existing.failed ? { failed: true } : {}),
       // A re-read placeholder keeps the label its result already resolved
       // when the page itself only knows the wrapper name.
       ...(segment.unloaded && !isAgentCall(existing.functionId)

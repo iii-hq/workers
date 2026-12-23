@@ -37,6 +37,10 @@ the last one reuses that fit, so an idle desktop costs no decode or encode
 (1080p: ~64 ms refitted, ~7 ms reused, in release). The sandbox driver encodes at
 `screenshot_quality` in the guest (`import`) and never downscales: its frame is
 the Xvfb display, sized by `sandbox_width`/`sandbox_height`, 1:1 with input.
+Where the image has `xrandr`, Xvfb starts at 2048 × 2048, the most it can take
+later, and a mode of that size is set before the desktop starts
+(`Driver::resize` sets others). Without it, or when it fails, Xvfb starts at the
+size itself and the session is not `resizable`.
 
 The native driver does the work no guest does for it:
 
@@ -190,33 +194,173 @@ never displaces a session that started while it was running. Callers should be
 ready to start a new session rather than assume an id survives.
 
 The screencast pump is one task per session. It captures at `screencast_fps`
-and stores each frame in the session's single `latest_frame` slot, replacing
-(and freeing) the previous one: resident frame memory is at most one frame per
-live session (`max_sessions` caps sessions), and there is no frame history.
+and stores each frame that differs from the stored one (by a hash of the
+encoded bytes; the same pixels encode to the same bytes) in the session's
+single `latest_frame` slot, replacing (and freeing) the previous one. A
+capture equal to the stored frame is dropped unannounced, so a still screen
+costs viewers nothing. The pump keeps capturing at the fps while the screen
+is still, so a change the desktop makes by itself (a page that loads, a
+window that opens late) shows within one frame; an idle slowdown to 4 a
+second (0.2.9) made those changes up to 250 ms late and was dropped. Every
+`computer::act` prompts the pump (`Session::frame_soon`) to capture about 30 ms
+later, never faster than the fps. Resident frame memory
+is at most one frame per live session (`max_sessions` caps sessions), and
+there is no frame history.
 Only AFTER the slot holds the new frame does it call `computer::on-frame-changed`
 (`frames.rs`), so a viewer that reads `computer::frame` on a notification
 always finds that frame or a newer one. The notification is ~200 bytes and
 carries no image on purpose: frames are 60-250 KB of JPEG (native, sandbox) up
 to 0.5-2 MB of PNG (remote executors), 15 times a second, and copying them
 into every observer's payload would turn a slow viewer into a backlog.
+`computer::on-frame-event` is called with as little; its slot adds the newest
+picture as a delivery goes out.
 
-`frames.rs` keeps the fan-out bounded: at most 64 observers (the added hook
-rejects more with `OBSERVER_LIMIT`), a required `session_id` arg that the match
+`frames.rs` keeps the fan-out bounded: at most 64 observers, 16 of them agents'
+(the added hook rejects more with `OBSERVER_LIMIT`), only of sessions that are
+open (`UNKNOWN_SESSION`; so the hooks are registered after the sessions of
+before were restored), a required `session_id` arg that the match
 hook files each observer under, and per observer one coalescing slot (one
-delivery in flight, one pending notification; newer replaces pending), opened
+delivery waited for, one pending notification; newer replaces pending), opened
 by the added hook and closed by the removed hook. The deliver hook offers each
 change to the slots of the matched observers whose filters match; each slot
-calls through its observer with a 5 s timeout, so a slow consumer keeps its
-slot busy and only loses intermediate notifications; the pump never waits on a
-viewer. The engine applies each observer's target namespace and metadata. A
+calls through its observer and waits 5 s for the answer, so a slow consumer
+keeps its slot busy and only loses intermediate notifications; the pump never
+waits on a viewer. A delivery that failed is not the last word, since the screen
+may never change again: the slot takes it back and offers the newest one after
+0.5 s, twice as long after each failure, up to 8 s. The call itself goes on for
+30 s, and its answer ends that, however late; so does the sixth try of the same
+frame. A late answer doesn't shorten the pause: a line that is that slow would
+get more than it can carry. What goes to the harness goes once, as an agent's
+function would run each time. The engine applies each observer's target namespace and metadata. A
 screencast whose session has had no observer for 10 seconds stops itself.
 
 `epoch` (ms when this process created or restored the session object) orders
-frames across worker restarts, where `frame_seq` restarts at 1. A capture
+frames across worker restarts; `frame_seq` counts up from it, so no number comes
+back, for whoever orders by it alone. A capture
 failure stops the pump rather than looping on a broken driver;
 `stop_screencast` (also run by session stop, idle stop and worker shutdown)
 and a capture failure clear the slot and call it with `change: "cleared"`, so a
 stopped session never leaves a multi-megabyte image resident.
+
+## What is typed, and the journal
+
+`typed.rs` reads `text` and `keys` so that no message names a character: a
+wrong type says what was expected, never what came. `ActInput` and `RunInput`
+print counts. `computer::act`, `computer::run` and the functions that carry a
+goal, and those that answer with a picture of the live or the kept screen, are
+registered `observable(false)`, which also keeps their payload out of
+the engine's traces (not out of the judge's: a run sends it the goal and the
+app's tree). `tests/typed_text.rs` types a marked text by every way in
+and looks for it in everything an observer, a trace exporter, the log and the
+journal's folder get.
+
+`journal.rs` files an act when it starts and completes it once the screen
+settled: a picture from right before (the newest when it is at most 1 s old,
+else a capture, else none where a capture takes over 250 ms), and looks at 0.3,
+0.9 and 2 s after it. The same pixels encode to the same bytes, so an equal
+picture costs no more than its digest. Only when one differs does `motion.rs`
+open them: the session keeps up to four pictures of the screen at rest (1.8 s
+after an act, 1.3 s apart), what differs between those moves by itself, and what
+differs after the act anywhere else is its doing. A place that was moving counts
+once it comes to rest on something new. `changed` is absent, never false, when
+there was nothing to compare with, and with `unsure` when that can't be said.
+Repeated moves
+and scrolls of one gesture are one act. Acts go to `data_dir` by day (0600, the
+folder 0700), and pictures stay in a 64 MB ring in memory unless
+`journal_picture_days` says otherwise. An act is told twice by
+`computer::on-acted`, with one `id`.
+
+## The desktop several sessions share
+
+`desktop.rs` keeps one `Desktop` per screen: the act lock, the hold and the
+sessions on it. `desktop::at(place)` finds it by what a session drives: this
+machine, a sandbox by its id, a remote address by host, port and path (as
+`url` writes them, `/ws` added to the path, without credentials and query), or
+by who answered there when one of the two was asked for by a bare IP address.
+Each desktop keeps every address it was reached by; a place that fits two of
+them, or brings a second name to one, is refused. It stays known while a session
+or a hold does. `Desktop::hold` and `give_back` tell every session on it, and
+closing its last session gives the wheel back; with another one open the app has
+to, and does before it closes one. `refuse_if_held` runs under the
+act lock, and again right before the input: the picture from before an act takes
+a while. A run waits for its judge and for whoever ends it at once.
+`sessions::hold` answers once it could take that lock itself: the act under way
+is over then, and those behind it find the wheel taken. `sessions::reading`
+wraps what reads the screen, and asks before and after.
+
+`Desktop::reshape` gives a sandbox the shape its holder asked for
+(`computer::resize`), under the act lock, and remembers who asked and the size it
+had. `put_back` returns that size: before `sessions::hold` with 0 seconds gives
+the wheel back (`leave`), and otherwise as soon as the wheel has changed hands or
+ran out.
+The journal's list of what is open keeps the size of its own, so a worker that
+starts again knows it too.
+
+Every length of time (a hold, a tap, the age of a picture, a pause of the judge)
+is counted with `clock::steady_ms`, which no clock that is set moves; `now_ms` is
+for the moments that are told. The numbers of the frames start at the first one,
+in milliseconds, so those of a worker that starts again are higher.
+
+## A person's tap
+
+`aim.rs` holds a click that names the picture it was made on (`seen_frame`)
+against the screen as it is. While somebody has the wheel, the session keeps
+the pictures it sent in the last 10 s, at most 32 MB, and otherwise only the
+newest. With the act lock held, `Session::aimed` takes the one that was in
+front of the person 0.3 s before the tap, and looks at the screen: a capture of
+the tap's own while the last one took at most 50 ms, else the newest under 0.1 s
+old. Their sizes, read from the pictures' headers, must be the same; then both
+are decoded, and the click goes when at most 4 % of the pixels around it differ
+by more than JPEG's own noise.
+
+No clock tells a double tap from two the network held up, as the app has no time
+to send with a tap. So the second within 0.6 s goes on when the place shows the
+same in other colours (each shade of the old one is mapped to what it became,
+within 10 pixels of the finger, and a blank place says nothing); and one that
+arrives less than 60 ms after the last waits until that one had 0.3 s to show.
+
+A place that changed three times in the pictures of the last 5 s, one a second,
+or refuses twice within 10 s, "keeps moving": the person is told, and their next
+tap there, on a newer picture, passes once, when the place shows what it has shown
+since they were told, or in the 2 s before (what it showed earlier can be the
+page under a dialog that closes): of those pictures, the last 60 they had 0.3 s
+to see. Each pixel had its colour in one of
+them (two things that move never look the same twice), and the whole is no further
+from the nearest picture than two in a row are from each other. A page that takes
+the spinner's place is neither. A rule that takes a film's next picture for known
+as well lets over twice as many new pages through (tried on two films), so most
+taps on a film are refused. The app's `RemoteScreen` shows the
+same words of a refusal once in 5 s, and other words at once. So the worker says
+this again only 5 s later, when it is shown again; before that the tap is refused
+as changed. A refused tap is not an act: the journal and `computer::on-acted` don't have it.
+
+## The picture as a trackpad
+
+The iii app's `RemoteScreen` has no trackpad: it tells a finger's drag as a
+scroll, in pixels of the screen and the way the content goes, a batch every 32 ms
+with one under way at a time. In this mode the app's `wire` sends that to
+`computer::act` as `move` with `pointer_px`, so the pointer goes the other way,
+and `pointer.rs` keeps where it is: in parts of the screen, one per desktop, the
+middle at first and wherever the last act was made. How much further a fast finger
+goes is the web page's rule (0.8 to 2.5 times).
+
+- A push is no act: it takes no pictures, the journal doesn't have it, and
+  `computer::on-pointer` tells the app where to draw the pointer.
+- The desktop's own pointer follows once the finger rested for 150 ms, so what is
+  under it lights up. A tap within 1.5 s of that isn't compared with the picture
+  it was made on, which may not show the light yet; the size of the screen still
+  is. After that it is held to it as any other tap. A tap that comes before the
+  pointer followed brings it there itself, and starts no such time.
+- The app goes on by itself after a finger that let go in a hurry (six steps, one
+  every 100 ms, each 0.67 of the one before). A pointer that glides past what one
+  aims at is of no use, so a batch that is such a step moves nothing. If the next
+  one shows that it was the finger after all, it is made up for; only a drag that
+  ends with such a batch falls short of it. On a line that takes up to 50 ms for a
+  call and its answer the pointer goes on for less than half of what a list would,
+  up to 100 ms for about as much, and further on a slower one: there the steps come
+  joined, and nothing tells them from a finger. A finger that comes down ends it.
+- `RemoteScreen` can't tell a second finger, so there is no scroll with two and no
+  drag of something held.
 
 ## macOS permission gates
 

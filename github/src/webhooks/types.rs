@@ -5,6 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::repo::is_name;
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebhookConfig {
@@ -25,9 +27,9 @@ pub struct WebhookConfig {
     #[schemars(range(min = 1, max = 30))]
     pub max_watch_days: u32,
     /// Minutes a watch may stay without any github::pr::on-event observer
-    /// before it is stopped (0..=1440). One-shot agent wakes are disposed right
-    /// after they fire and observed again at the end of the turn, so keep this
-    /// longer than a turn. 0 stops immediately. Hot-reloaded.
+    /// before it is stopped (0..=1440). One-shot agent observers are disposed
+    /// right after they fire, and the agent observes again at the end of the
+    /// turn, so keep this longer than a turn. 0 stops immediately. Hot-reloaded.
     #[schemars(range(max = 1440))]
     pub orphan_grace_minutes: u32,
 }
@@ -156,27 +158,28 @@ impl WatchRequest {
         })
     }
 }
+/// A hook lives on the host gh itself uses: no other is taken here.
 pub fn validate_repo(repo: &str) -> super::Result<()> {
-    let parts: Vec<_> = repo.split('/').collect();
-    if parts.len() != 2
-        || parts.iter().any(|p| {
-            p.is_empty()
-                || *p == "."
-                || *p == ".."
-                || !p
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-    {
-        return Err(super::Failure::Invalid("repo must be owner/name".into()));
+    match repo.split_once('/') {
+        Some((owner, name)) if is_name(owner) && is_name(name) => Ok(()),
+        _ => Err(super::Failure::Invalid("repo must be owner/name".into())),
     }
-    Ok(())
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WatchId {
     /// Identifier returned by/used with watch.
     pub watch_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnwatchRequest {
+    /// Identifier returned by/used with watch.
+    pub watch_id: String,
+    /// Supply the exact hook ID only after a repository admin verifies removal.
+    /// Resolves blocked cleanup locally for all pending watches on this repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_hook_removed: Option<u64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -218,6 +221,12 @@ pub struct Health {
     pub hook_ready: bool,
     pub tunnel_status: String,
     pub cleanup_attempts: u32,
+    /// Automatic cleanup is paused until an operator retries with github::pr::recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_blocked_http_status: Option<u16>,
+    /// Known hook ID for independent verification by a repository administrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_hook_id: Option<u64>,
     /// Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.
     pub delivery_guarantee: String,
 }
@@ -320,6 +329,8 @@ pub struct RepoHook {
     pub generation: Option<String>,
     pub create_started: bool,
     pub cleanup_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_blocked_http_status: Option<u16>,
     pub error: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]

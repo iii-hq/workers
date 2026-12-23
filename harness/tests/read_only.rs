@@ -303,8 +303,9 @@ async fn imported_session_start_requires_explicit_runtime_options() {
     // 7 metadata reads for the read-only and runtime-option checks, one
     // stored-harness read per send to pick its route (6), plus one
     // session-tree deletion guard walk per distinct session: later sends reuse
-    // its memoized "live" answer (see `harness::liveness`).
-    assert_eq!(reads.load(Ordering::SeqCst), 17);
+    // its memoized "live" answer (see `harness::liveness`). One more for the
+    // first message that names a folder: a copy of a held session stays in its.
+    assert_eq!(reads.load(Ordering::SeqCst), 18);
 
     iii.shutdown();
     sessions.shutdown();

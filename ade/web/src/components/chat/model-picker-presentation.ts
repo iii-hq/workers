@@ -66,14 +66,57 @@ export function formatProviderLabel(provider: string | null): string | null {
   )
 }
 
+/**
+ * Names the picker shows over a worker's own `display_name`, one per way of
+ * paying: `OpenAI` and `Anthropic` spend API credits, `Codex` and `Claude
+ * Code` use the subscription. The subscription workers declare `OpenAI Codex`
+ * and `Claude (subscription)`, which read as the API providers at a glance.
+ */
+const PROVIDER_NAMES: ReadonlyMap<string, string> = new Map([
+  ['openai-codex', 'Codex'],
+  ['claude-code', 'Claude Code'],
+])
+
+/** A provider's name in the picker: the override, its `display_name`, its id spelled out. */
+export function providerName(
+  id: string | null | undefined,
+  displayName?: string | null,
+): string | null {
+  if (!id) return displayName ?? null
+  return PROVIDER_NAMES.get(id) ?? displayName ?? formatProviderLabel(id)
+}
+
+/** A model's name read off its id alone (`openai-codex::gpt-5` → `GPT-5`),
+ *  for a chat whose model the catalog does not list right now. */
+export function modelNameFromId(modelId: ModelId): string {
+  const model = modelId
+    .split(CATALOG_MODEL_KEY_SEP)
+    .slice(1)
+    .join(CATALOG_MODEL_KEY_SEP)
+  return formatModelLabel(model || modelId)
+}
+
+/**
+ * A model as a details row names it. A model the catalog does not list
+ * (its provider restarting) keeps its own name and `unavailable` is set,
+ * so the row never reads as if the chat had no model.
+ */
 export function getModelPresentation(
   value: ModelId | null,
   options: readonly ModelOption[],
-): { label: string; provider: string | null } {
+  providers: readonly { id: string; display_name: string }[] = [],
+): { label: string; provider: string | null; unavailable: boolean } {
   const selected = options.find((option) => option.id === value)
+  const providerId = providerForModel(value ?? undefined)
+  const entry = providers.find((provider) => provider.id === providerId)
   return {
-    label: selected ? formatModelLabel(selected.label) : 'No model',
-    provider: formatProviderLabel(providerForModel(selected?.id)),
+    label: selected
+      ? formatModelLabel(selected.label)
+      : value
+        ? modelNameFromId(value)
+        : 'No model',
+    provider: providerName(providerId, entry?.display_name),
+    unavailable: Boolean(value && !selected),
   }
 }
 
@@ -93,7 +136,7 @@ export interface ProviderPresentation {
 
 /**
  * Who serves the selected model, for the composer's trigger: the provider
- * worker's own name (`Anthropic` vs `Claude (subscription)`) and its
+ * worker's own name (`Anthropic` vs `Claude Code`) and its
  * mark, so two providers of the same model family tell apart at a glance.
  */
 export function providerPresentationFor(
@@ -105,7 +148,7 @@ export function providerPresentationFor(
   const entry = providers.find((provider) => provider.id === id)
   return {
     id,
-    label: entry?.display_name ?? formatProviderLabel(id),
+    label: providerName(id, entry?.display_name),
     iconSvg: entry?.icon_svg,
   }
 }

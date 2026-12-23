@@ -20,6 +20,10 @@ pub struct SessionRecord {
     pub revision: String,
     pub credential: Option<Credential>,
     pub needs_login: bool,
+    /// When the person signed in; kept while it is renewed, and once they
+    /// signed out. `None` for one of an earlier version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_ms: Option<u64>,
 }
 
 impl SessionRecord {
@@ -28,6 +32,7 @@ impl SessionRecord {
             revision: uuid::Uuid::new_v4().to_string(),
             credential: Some(credential),
             needs_login: false,
+            signed_in_ms: None,
         }
     }
 
@@ -36,6 +41,15 @@ impl SessionRecord {
             revision: uuid::Uuid::new_v4().to_string(),
             credential: None,
             needs_login: false,
+            signed_in_ms: None,
+        }
+    }
+
+    /// This one, of a person who signed in then.
+    pub fn since(self, signed_in_ms: Option<u64>) -> Self {
+        Self {
+            signed_in_ms,
+            ..self
         }
     }
 }

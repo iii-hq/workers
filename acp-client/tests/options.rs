@@ -78,13 +78,22 @@ async fn get_shows_the_settings_default() {
     let view = s.host.invoke(GET, json!({})).await.unwrap();
     assert_eq!(
         view,
-        json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false, "auto_allow": true})
+        json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
+            "auto_allow": true, "auto_allow_level": true})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
     let view = get(&s, "s1").await;
     assert_eq!(view["options"], json!([mode("default")]));
     assert_eq!(view["auto_allow"], false);
+    assert_eq!(view["auto_allow_level"], false);
+
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let view = get(&s, "s1").await;
+    // A boolean still, which an older ADE reads: it never reads this level as "asks".
+    assert_eq!(view["auto_allow"], true);
+    assert_eq!(view["auto_allow_level"], "edits");
 }
 
 #[tokio::test]
@@ -108,7 +117,8 @@ async fn a_picked_mode_asks() {
     let view = set(&s, "s1", "mode", json!("default")).await.unwrap();
     assert_eq!(
         view,
-        json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true, "auto_allow": false})
+        json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
+            "auto_allow": false, "auto_allow_level": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -192,7 +202,8 @@ async fn reset_goes_back_to_the_settings() {
         .unwrap();
     assert_eq!(
         view,
-        json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false, "auto_allow": false})
+        json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
+            "auto_allow": false, "auto_allow_level": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
@@ -1163,6 +1174,78 @@ async fn legacy_modes_do_not_speak_for_a_mode_taken_from_the_shared_list() {
         "{failed}"
     );
     assert_eq!(logged(&s, "session/prompt").len(), 1);
+}
+
+/// An agent like pi-acp, which builds both its legacy `modes` and its
+/// `thought_level` option from pi's thinking levels; its `set_mode` sets the level.
+fn thinking_levels_as_modes() -> Value {
+    let levels = ["off", "low", "medium", "high", "xhigh", "max"];
+    let as_modes: Vec<Value> = (levels.iter())
+        .map(|id| json!({"id": id, "name": format!("Thinking: {id}"), "description": null}))
+        .collect();
+    let mut thinking = select("thought_level", "medium", &levels);
+    thinking["name"] = json!("Thinking");
+    let session = json!({"sessionId": "fake-1",
+        "configOptions": [select("model", "fake-smart", &["fake-fast", "fake-smart"]), thinking],
+        "modes": {"currentModeId": "medium", "availableModes": as_modes}});
+    json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[tokio::test]
+async fn thinking_levels_sent_as_legacy_modes_are_no_mode_of_the_chat() {
+    let s = boot(
+        thinking_levels_as_modes(),
+        json!({"mode": "high"}),
+        fast_run(),
+    )
+    .await;
+    assert_eq!(get(&s, "s1").await["options"], json!([]));
+    assert_eq!(
+        set(&s, "s1", "mode", json!("high")).await.unwrap_err(),
+        "Fake has no option \"mode\"."
+    );
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    // The entry's `mode` would set the thinking level behind the chat's effort.
+    assert!(logged(&s, "session/set_mode").is_empty());
+    assert!(logged(&s, "session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn a_thinking_level_a_chat_picked_as_its_mode_before_is_skipped() {
+    let s = boot(thinking_levels_as_modes(), json!({}), fast_run()).await;
+    let picked = stored(json!({"mode": "high"}), json!(["mode"]));
+    s.host.set_state_value(SCOPE, "s1", picked);
+    for turn in ["t1", "t2"] {
+        let done = run(&s, "s1", turn).await;
+        assert_eq!(done["status"], "completed", "{done}");
+    }
+    assert!(logged(&s, "session/set_mode").is_empty());
+    assert!(logged(&s, "session/set_config_option").is_empty());
+    // The pick still asks, as it did when it was offered.
+    assert_eq!(get(&s, "s1").await["asks"], true);
+}
+
+#[tokio::test]
+async fn a_real_mode_option_beside_thinking_levels_as_modes_the_agent_did_not_take_fails_the_turn()
+{
+    let mut script = thinking_levels_as_modes();
+    let session = &mut script["answers"]["session/new"]["result"];
+    let options = session["configOptions"].as_array_mut().unwrap();
+    options.push(select("mode", "default", &["default", "plan"]));
+    let kept = json!({"configOptions": options.clone()});
+    script["answers"]["session/set_config_option"] = json!({"result": kept});
+    let s = boot(script, json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("plan")).await.unwrap();
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"plan\": it reports \"default\". Pick a mode in the composer.",
+        "{failed}"
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
 }
 
 #[tokio::test]

@@ -31,6 +31,7 @@ import {
   errorSubtitle,
   formatRowDuration,
   resultSummary,
+  unreadOutput,
 } from '@/components/function-call/row-summary'
 import {
   ChromiumMissingAction,
@@ -72,8 +73,8 @@ import {
 
 /**
  * FunctionCallCard — the canonical rendering of one iii function call:
- * one row of a tool group (ƒ marker, title, settled facts, status glyph,
- * chevron) that opens to the per-family tool view or the request/response
+ * one row of a function call group (ƒ marker, title, settled facts, status glyph,
+ * chevron) that opens to the per-family view or the request/response
  * panes, the function identity strip, and the optional approval bar.
  *
  * Location-agnostic by design: it is props-only (no chat store, no session
@@ -660,16 +661,16 @@ export function FunctionCallCard({
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
   // The collapsed row's words from the claiming renderer, read from the same
-  // redacted values as the args digest. An unloaded placeholder has no input
-  // yet, so its row stays the host's.
+  // redacted values as the args digest. A placeholder with no input yet keeps
+  // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
-      unloaded
+      unloaded && rawInput === undefined
         ? null
         : rowSummaryOf(renderers, {
             ...message,
             input: rawInput,
-            output: rawOutput,
+            output: unloaded ? unreadOutput(message.failed) : rawOutput,
           }),
     [renderers, message, rawInput, rawOutput, unloaded],
   )

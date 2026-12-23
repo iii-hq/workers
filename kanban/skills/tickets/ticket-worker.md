@@ -1,6 +1,6 @@
 ---
 title: ticket-worker
-description: Work a kanban ticket you were dispatched onto — claim it, arm your own comment wake and its done-watch before reporting, report on the ticket, and dispose of every observer the moment the ticket lands in done.
+description: Work a kanban ticket you were dispatched onto — claim it, create your own comment observer and its done-watch before reporting, report on the ticket, and dispose of every observer the moment the ticket lands in done.
 type: how-to
 ---
 
@@ -32,16 +32,16 @@ to land as a ticket comment. Your chat is not a channel.
 
 Your profile id is the string in your frontmatter (`backend-engineer`, `frontend-engineer`).
 Use it verbatim as `actor` on every write and `author` on every comment — it is also the string
-the wake's args key on, so a typo silently breaks the loop.
+the comment observer's args key on, so a typo silently breaks the loop.
 
 1. **Check the parent.** If the ticket has a `parent` whose `status` is the `done_status`
    column, the feature it belongs to already closed: do not claim. Comment on **your own ticket** saying the parent is done and that you stopped, and
    stop. The dispatcher decides whether the ticket is cut or the parent reopens.
 2. **Claim.** `kanban::ticket::update { "id": "KAN-8", "assignee": "<your id>", "status":
    "in_progress", "actor": "<your id>" }`.
-3. **Arm your wake and its teardown — before you report.** See *The pair* below. Reporting
+3. **Observe comments and create the teardown — before you report.** See *The pair* below. Reporting
    first is the failure this step exists to prevent: the reviewer's answer arrives after your
-   turn ended and wakes nobody.
+   turn ended and notifies nobody.
 4. **Work**, then verify it the way your own profile requires.
 5. **Report on the ticket** — `kanban::comment::create { "ticket_id": "KAN-8", "author":
    "<your id>", "body": "..." }` — with the calls you made and what they returned. A summary
@@ -51,13 +51,13 @@ the wake's args key on, so a typo silently breaks the loop.
    `done` only when the ticket's own `Verify:` targets passed and you observed them. Moving
    your ticket never moves the parent; do not touch the parent's status, `project` or
    `release`.
-7. **On a wake** (a review comment, a rejection): re-read the ticket with `kanban::ticket::get`
-   first — a late or re-armed fire can deliver a comment for work that already closed. Answer
-   on the ticket, then re-arm the pair if the work is still open.
+7. **On an observer's notification** (a review comment, a rejection): re-read the ticket with `kanban::ticket::get`
+   first — a late or re-created fire can deliver a comment for work that already closed. Answer
+   on the ticket, then observe again (both) if the work is still open.
 
-## The pair: never arm a wake without its done-watch
+## The pair: never create a comment observer without its done-watch
 
-Two observers per ticket, armed together. The first is how you hear back; the second is what
+Two observers per ticket, created together. The first is how you hear back; the second is what
 removes the first when the ticket lands.
 
 ```json
@@ -65,7 +65,7 @@ harness::observe {
   "function_id": "kanban::on-comment",
   "args": { "ticket_id": "KAN-8", "exclude_author": "backend-engineer", "ticket": "summary" },
   "once": false,
-  "label": "KAN-8-wake",
+  "label": "KAN-8-comments",
   "lifecycle": { "max_fires": 20, "expires_in_ms": 3600000 }
 }
 ```
@@ -82,13 +82,13 @@ harness::observe {
 
 - `exclude_author` must equal your `author` string character for character, or your own comment
   re-enters your handler.
-- `"ticket": "summary"` keeps the wake small: you re-read the ticket with `kanban::ticket::get`
-  on every wake anyway, so the full thread in the payload is paid twice.
+- `"ticket": "summary"` keeps the notification small: you re-read the ticket with `kanban::ticket::get`
+  on every notification anyway, so the full thread in the payload is paid twice.
 - Observe **your own ticket** (`ticket_id`), not the parent's `parent_id`: a `parent_id`
-  observer would wake you for every sibling's comment and move.
+  observer would notify you of every sibling's comment and move.
 - **Label every observer `<KEY>-<purpose>`.** The reap below is mechanical only if you can
   recognise your own observers by label.
-- **Bound every observer's life.** A session that dies between arming and `done` leaves nothing
+- **Bound every observer's life.** A session that dies between observing and `done` leaves nothing
   to reap but the deadline.
 
 ### The teardown handler
@@ -99,15 +99,15 @@ harness::observe {
 kanban::ticket::get { "id": "KAN-8" }
 ```
 
-If `status` is not `done`, stop — you were woken by a move made for another reason. If it **is**
+If `status` is not `done`, stop — you were notified by a move made for another reason. If it **is**
 `done`, reap:
 
 ```json
 harness::observers::list {}
 ```
 
-Dispose of every observer whose label starts with `KAN-8-` — the wake, the cron backstop, any
-re-armed duplicate — then the teardown observer itself **last**, because it has to stay alive
+Dispose of every observer whose label starts with `KAN-8-` — the comment observer, the cron backstop, any
+re-created duplicate — then the teardown observer itself **last**, because it has to stay alive
 while you reap:
 
 ```json
@@ -118,14 +118,14 @@ Finish by listing again and confirming none of your `KAN-8-*` labels remain. Tha
 the proof; the `removed` answer alone is not.
 
 **Why you reap your own.** `harness::unobserve` removes only observers the current session
-armed. No dispatcher, reviewer, or reaper can clean up after you. Yours are yours to retire, and the `done` event is
+created. No dispatcher, reviewer, or reaper can clean up after you. Yours are yours to retire, and the `done` event is
 the moment.
 
-## The backstop: a wake is not a guarantee
+## The backstop: an observer is not a guarantee
 
-A wake is delivered at most once, fire-and-forget. A dropped delivery, an observer that expired,
+A notification is delivered at most once, fire-and-forget. A dropped delivery, an observer that expired,
 or one left pending in the wrong namespace **never fires and reports nothing at all** — silence
-indistinguishable from "no news". So never let the wake be your only way back.
+indistinguishable from "no news". So never let the observer be your only way back.
 
 ```json
 harness::observe {
@@ -149,16 +149,16 @@ kanban::comment::list {
 ## Traps
 
 - **The reviewer rejects and nothing happens.** Your turn had already ended and no observer was
-  armed on the ticket. Cause: you reported before arming the pair. Fix: arm first, report
+  active on the ticket. Cause: you reported before creating the pair. Fix: observe first, report
   second.
-- **Your own comment wakes you, forever.** The `exclude_author` string is not byte-identical to
+- **Your own comment notifies you, forever.** The `exclude_author` string is not byte-identical to
   your `author`. Fix: copy the profile id out of your frontmatter; do not retype it from memory.
-- **An observer fires for a ticket that is already closed.** A late, re-armed, or duplicated fire.
+- **An observer fires for a ticket that is already closed.** A late, re-created, or duplicated fire.
   Fix: re-read the ticket and no-op unless it is still open and assigned to you.
-- **A ticket is `done` and observers are still armed.** Cause: no done-watch was armed, or the
-  reap stopped after the first `harness::unobserve`. Fix: arm the pair together, dispose of
+- **A ticket is `done` and observers are still active.** Cause: no done-watch was created, or the
+  reap stopped after the first `harness::unobserve`. Fix: create the pair together, dispose of
   every `<KEY>-*` label with the teardown observer last, and read the list back.
-- **You cannot tell your observers apart while reaping.** Cause: labels like `wake` or `check-in`
+- **You cannot tell your observers apart while reaping.** Cause: labels like `comments` or `check-in`
   with no ticket key. Fix: `<KEY>-<purpose>`, always.
 - **The ticket sits in `in_progress` and nobody answers.** Cause: your report was a chat message,
   or `author` was left at its `user` default so the reviewer's args did not select it. Fix:
@@ -166,7 +166,7 @@ kanban::comment::list {
 - **You claimed a subtask of a closed feature.** Symptom: the parent is `done`, and your work
   lands on a ticket nobody is tracking. Cause: step 1 skipped. Fix: read `parent.status` before
   the claim; if it is the done column, comment on your ticket and stop.
-- **You reported on the parent.** Symptom: the dispatcher's wake on the parent fires with your
+- **You reported on the parent.** Symptom: the dispatcher's observer on the parent fires with your
   report mixed into the feature's thread, and your own ticket's reviewer sees nothing. Fix:
   `ticket_id` is always your ticket.
 - **You reached for a function that does not exist.** Agents cannot call `harness::send`; the wire is
@@ -179,9 +179,9 @@ kanban::comment::list {
 - [ ] If the ticket has a `parent`, its `status` was read; a parent in the done column means
       comment on your own ticket and stop, no claim.
 - [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id.
-- [ ] `kanban::on-comment` wake armed with `exclude_author` = your `author`, labelled
-      `<KEY>-wake`, bounded by `lifecycle`.
-- [ ] `kanban::on-change` done-watch armed on the same ticket, labelled `<KEY>-teardown`,
+- [ ] `kanban::on-comment` observer created with `exclude_author` = your `author`, labelled
+      `<KEY>-comments`, bounded by `lifecycle`.
+- [ ] `kanban::on-change` done-watch created on the same ticket, labelled `<KEY>-teardown`,
       before the first report.
 - [ ] A `cron::on-tick` check-in reading `kanban::comment::list` with the same filters, so the
       loop cannot fall silent.

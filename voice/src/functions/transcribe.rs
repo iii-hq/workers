@@ -117,20 +117,19 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
 async fn read_path(path: &str) -> Result<Vec<u8>, String> {
     use tokio::io::AsyncReadExt;
     let resolved = iii_worker_paths::resolve_path(path);
-    let file = tokio::fs::File::open(&resolved)
-        .await
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
+    let file = tokio::fs::File::open(&resolved).await.map_err(|e| {
+        format!("`path` cannot be opened: {e}; a relative one starts at the project directory")
+    })?;
     let meta = file
         .metadata()
         .await
-        .map_err(|e| format!("{}: {e}", resolved.display()))?;
+        .map_err(|e| format!("`path` cannot be read: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("{} is not a file", resolved.display()));
+        return Err("`path` is not a file".to_string());
     }
     if meta.len() > MAX_PATH_BYTES {
         return Err(format!(
-            "{} is {} bytes, over the {MAX_PATH_BYTES}-byte limit",
-            resolved.display(),
+            "the file is {} bytes, over the {MAX_PATH_BYTES}-byte limit",
             meta.len()
         ));
     }
@@ -138,11 +137,10 @@ async fn read_path(path: &str) -> Result<Vec<u8>, String> {
     file.take(MAX_PATH_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|e| format!("read {}: {e}", resolved.display()))?;
+        .map_err(|e| format!("`path` cannot be read: {e}"))?;
     if bytes.len() as u64 > MAX_PATH_BYTES {
         return Err(format!(
-            "{} grew past the {MAX_PATH_BYTES}-byte limit while it was read",
-            resolved.display()
+            "the file grew past the {MAX_PATH_BYTES}-byte limit while it was read"
         ));
     }
     Ok(bytes)

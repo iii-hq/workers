@@ -23,3 +23,8 @@ max_observers_per_session: 100
 
 # Observations held per session; the oldest are dropped beyond it.
 max_buffered_observations: 500
+
+# All gateway tools are enabled by default. Use [] for none, or list exact names.
+# tools: [iii_call, iii_status]
+# Set false to omit and reject the top-level void argument of iii_call.
+allow_void: true
