@@ -6,9 +6,10 @@
  */
 
 import type { Act, Bars, Deployment, Env } from './api'
-import { type Change, isHidden, said as saidOf } from './config'
+import { type Change, said as saidOf } from './config'
 import { type Bad, badStretches, beganAt, failingNow, isBad, isCounted, type State, slice, sum } from './day'
 import { type Known, troubleOf } from './needs'
+import { isHidden } from './secret'
 import {
   and,
   DAY,
