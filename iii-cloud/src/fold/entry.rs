@@ -88,6 +88,8 @@ struct Draft {
     body: Vec<String>,
     /// Its lines came among another trace's.
     mixed: bool,
+    /// Another exception named just before it, with no frame between them: the next frame may be of either.
+    rival: Option<usize>,
 }
 
 /// What the lines after an entry may still be.
@@ -255,6 +257,18 @@ impl Machine<'_> {
         self.drafts.len() - 1
     }
 
+    /// Lines that may be this one's or another's were found: neither tells them, nor does a rival.
+    fn mix(&mut self, draft: usize) {
+        let mut next = Some(draft);
+        while let Some(at) = next
+            && let Some(Some(d)) = self.drafts.get_mut(at)
+            && !d.mixed
+        {
+            d.mixed = true;
+            next = d.rival;
+        }
+    }
+
     fn body(&mut self, draft: usize, text: &str) {
         if let Some(Some(d)) = self.drafts.get_mut(draft)
             && d.body.len() < BODY
@@ -380,8 +394,17 @@ impl Machine<'_> {
                 } else {
                     Mode::Plain
                 };
+                let rival = stream.last().filter(|last| {
+                    exceptional(bare)
+                        && self.drafts[*last]
+                            .as_ref()
+                            .is_some_and(|d| !d.json && d.body.is_empty() && exceptional(&d.said))
+                });
                 let draft = self.begin(index, bare.to_string());
                 stream.open(line, Some(draft), mode);
+                if let Some(Some(d)) = self.drafts.get_mut(draft) {
+                    d.rival = rival;
+                }
             }
             _ => self.goes_on(stream, index, text, &shape, first, causing),
         }
@@ -404,9 +427,7 @@ impl Machine<'_> {
             Some(On::Waiting(at)) => (Some(stream.touch(at, line.at)), None),
             Some(On::Any) => {
                 for waiting in &stream.waiting {
-                    if let Some(Some(d)) = self.drafts.get_mut(waiting.draft) {
-                        d.mixed = true;
-                    }
+                    self.mix(waiting.draft);
                 }
                 return;
             }
@@ -415,6 +436,12 @@ impl Machine<'_> {
                     return;
                 };
                 open.at = line.at;
+                let rival = open.draft.filter(|d| {
+                    first && self.drafts[*d].as_ref().is_some_and(|d| d.rival.is_some())
+                });
+                if let Some(draft) = rival {
+                    return self.mix(draft);
+                }
                 open.mode = match shape {
                     Shape::Goroutine => Mode::Goroutines,
                     Shape::Frame | Shape::Cause(_) if open.mode == Mode::Plain => Mode::Trace,
@@ -428,10 +455,22 @@ impl Machine<'_> {
                 return stream.open(line, Some(draft), Mode::Plain);
             }
             // The frames of a sentence before the first line.
-            None => return stream.open(line, None, Mode::Trace),
+            None => {
+                stream.open(line, None, Mode::Trace);
+                (None, None)
+            }
         };
         stream.current = draft;
-        let Some(at) = draft else { return };
+        let Some(at) = draft else {
+            // `Caused by: …` says what went wrong, though what it caused was before the first line.
+            if let Shape::Cause(cause) = shape
+                && !cause.is_empty()
+            {
+                let draft = self.begin(index, bare.to_string());
+                stream.open(line, Some(draft), Mode::Trace);
+            }
+            return;
+        };
         self.body(at, text);
         let Some(Some(draft)) = self.drafts.get_mut(at) else {
             return;
@@ -508,6 +547,12 @@ impl Stream {
             mode,
             at: line.at,
         });
+    }
+
+    /// The entry written last, if it may still go on.
+    fn last(&self) -> Option<usize> {
+        let open = self.open.iter().flatten().max_by_key(|o| (o.at, o.draft));
+        open.and_then(|o| o.draft)
     }
 
     fn wait(&mut self, line: &Line, draft: usize, wait: Wait) {
@@ -1165,6 +1210,75 @@ mod tests {
     ];
 
     /// Two requests at once: a line in the middle of another's trace is its own, wherever it falls.
+    /// Two exceptions, then the frames of both: they are given to neither, unless a trace or a
+    /// machine ties each to its own.
+    #[test]
+    fn frames_after_two_exceptions_are_given_to_neither() {
+        for text in [
+            "TypeError: no weight\nRangeError: too heavy\n    at pack (/app/a.js:1:2)\n    at ship (/app/b.js:1:2)",
+            "java.lang.IllegalStateException: no weight\njava.io.IOException: disk full\n\tat c.a.Shop.pack(Shop.java:57)\n\tat c.a.Disk.write(Disk.java:9)",
+        ] {
+            let mut lines: Vec<Line> = text
+                .lines()
+                .enumerate()
+                .map(|(i, l)| line(i as i64, l))
+                .collect();
+            let found = entries(&lines, false);
+            assert_eq!(found.len(), 2);
+            for entry in &found {
+                assert!(entry.body.len() == 1, "{:?}", entry.body);
+                assert!(entry.body[0].starts_with("Two traces"), "{:?}", entry.body);
+            }
+            for tie in [true, false] {
+                for (n, line) in lines.iter_mut().enumerate() {
+                    let which = Some(format!("{}", n % 2));
+                    (line.trace, line.group) = match tie {
+                        true => (which, None),
+                        false => (None, which),
+                    };
+                }
+                let found = entries(&lines, false);
+                let bodies: Vec<usize> = found.iter().map(|e| e.body.len()).collect();
+                assert_eq!(bodies, [1, 1]);
+                assert!(!found[0].body[0].starts_with("Two traces"));
+                assert_ne!(found[0].body, found[1].body);
+            }
+        }
+        // One that had its frames already is over: what comes next is the second's.
+        let text = "TypeError: no weight\n    at pack (/app/a.js:1:2)\nRangeError: too heavy\n    at ship (/app/b.js:1:2)";
+        let lines: Vec<Line> = text
+            .lines()
+            .enumerate()
+            .map(|(i, l)| line(i as i64, l))
+            .collect();
+        let found = entries(&lines, false);
+        assert_eq!(found[0].body, ["    at pack (/app/a.js:1:2)"]);
+        assert_eq!(found[1].body, ["    at ship (/app/b.js:1:2)"]);
+    }
+
+    /// The window began in the middle of a trace: its cause says what went wrong, its frames nothing.
+    #[test]
+    fn a_cause_without_what_it_caused_is_told() {
+        let lines: Vec<Line> = [
+            "\tat c.a.Shop.pack(Shop.java:57)",
+            "Caused by: java.io.IOException: disk full",
+            "\tat c.a.Disk.write(Disk.java:9)",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| line(i as i64, l))
+        .collect();
+        for lines in [&lines[..], &lines[1..]] {
+            let found = entries(lines, false);
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].sentence.template,
+                "Caused by: java.io.IOException: disk full"
+            );
+            assert_eq!(found[0].body, ["    at c.a.Disk.write(Disk.java:9)"]);
+        }
+    }
+
     #[test]
     fn a_line_of_another_request_is_never_the_reason_of_a_trace() {
         use Level::{Error, Info};

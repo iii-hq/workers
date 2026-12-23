@@ -1,0 +1,372 @@
+# Files and how they are shown: a line without a sign is shown as it is, one with `-` is shown as the
+# one with `+` after it, where `X` stands for what is hidden. `@` and a path begin a file.
+@ shop/settings.py
+ import os
+ SECRET_KEY = os.environ["SECRET_KEY"]
+ DEBUG = False
+@ shop/settings.py
+ SECRET_KEY = os.environ.get("SECRET_KEY")
+ PASSWORD = config("DB_PASSWORD")
+@ shop/config.py
+ SESSION_COOKIE_NAME = "courier_session"
+ AUTH_USER_MODEL = "shop.Person"
+@ shop/hash.py
+ HASH_ALGORITHM="pbkdf2_sha256"
+@ Makefile
+ AUTH_IMAGE = acme/auth-service:1.2
+ all:
+ 	true
+@ deploy/run.sh
+ export AUTH_URL=http://auth:3000/login
+ SESSION_DIR=/var/lib/courier
+ API_KEY=$(cat key)
+ API_KEY=
+ TOKEN=<yours here>
+@ README.md
+ Run it:
+
+     export API_KEY=your-api-key-here
+
+ The password: at least 8 letters.
+@ docs/tokens.md
+ A key looks like `sk-0000000000000000000000`.
+@ locales/en/all.json
+ {"refresh_token": "Refresh the token", "password": "Password"}
+@ config/locales/en.yml
+ en:
+   password: Your password
+   token: Token
+@ src/theme.css
+ .sk-loading-spinner-size-24 { color: red }
+@ src/env.ts
+ export const key = process.env.API_KEY;
+ const token = await getToken(user.password);
+@ src/types.ts
+ interface A { password: string; token?: string }
+ fetch(u, { credentials: 'include' });
+@ src/form.tsx
+ <input type="password" name="password" autoComplete="new-password" />
+ t("password", "Password")
+@ src/password.ts
+ export const password = (v) => v.length > 8;
+ if (password == "") {}
+@ src/kinds.ts
+ const kinds = ['ghp_', 'sk-', 'AKIA'];
+ const tokens = 200000;
+@ src/list.ts
+ const page = { key: 'orders', token: 'token', cacheKey: 'orders:v2' };
+@ rc.md
+ //registry.test/:_authToken=${NPM_TOKEN}
+@ api/openapi.yaml
+ password:
+   type: string
+ login:
+   password: string
+@ k8s/shop.yaml
+ kind: Deployment
+ env:
+ - name: DB_PASSWORD
+   valueFrom:
+     secretKeyRef: {name: courier, key: DB_PASSWORD}
+ data:
+   CITY: Natal
+@ model.json
+ {"max_tokens": 200000, "token_type": "bearer", "tokenizer": "wide"}
+@ package-lock.json
+ {"integrity": "sha512-aB3xK9mQ2vL7aB3xK9mQ2vL7==", "sha": "8f14e45fceea167a5a36dedd4bea2543"}
+@ machine.md
+ machine learning
+ with no password
+@ compose.yaml
+ environment:
+   DB_PASSWORD: ${DB_PASSWORD}
+   AUTH_ENABLED: true
+   PORT: 3000
+   POSTGRES_PASSWORD: ${DB:-postgres}
+@ cert.txt
+ -----BEGIN CERTIFICATE-----
+ MIIE
+ -----END CERTIFICATE-----
+@ src/lib.rs
+ pub fn token(kind: Kind) -> Token { Token::new(&kind) }
+ let secret: &str = "";
+@ chart/values.yaml
+ serviceAccount:
+   create: true
+ existingSecret: ""
+ secretName: courier-tls
+@ main.tf
+ password = var.db_password
+ password = random_password.db.result
+@ .github/workflows/ci.yml
+ permissions:
+   id-token: write
+ steps:
+   - with:
+       token: ${{ secrets.PAT }}
+     secrets: inherit
+@ package.json
+ {"jsonwebtoken": "^9.0.0", "password-validator": "5.3.0"}
+@ compose.yaml
+ secrets:
+   - db_password
+   - db_password_2
+@ settings.py
+ PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"]
+@ run.sh
+ read -s PASSWORD
+ echo "password: $PASSWORD"
+ [ -z "$TOKEN" ] && echo "TOKEN is missing"
+ mkdir -p natal57
+@ schema.sql
+ password varchar(60) NOT NULL,
+@ docs/auth.md
+ Bearer oauth2 is used. The token: `ghp_` first. Basic usage.
+@ README.md
+-Sign in with password: natal57 and go.
++Sign in with password: X and go.
+@ config/production.yaml
+ database:
+   user: courier
+-  password: correct-horse-battery
++  password: X
+@ config/database.yml
+ production:
+-  password: natal # Ana's
++  password: X # Ana's
+@ config/shop.yml
+-password: the van is late
++password: X
+ user: ana
+@ application.properties
+-spring.datasource.password=correct horse
++spring.datasource.password=X
+ server.port=80
+@ appsettings.json
+-{"Shop": "Server=db;User=shop;Password=correct-horse;Port=1"}
++{"Shop": "Server=db;User=shop;Password=X;Port=1"}
+@ config.toml
+-api_key = "Zx81qmLeRcPa57Vb"
++api_key = "X"
+ city = "Natal"
+@ src/client.ts
+-const apiKey = "Zx81qmLeRcPa57Vb"; send(apiKey);
++const apiKey = "X"; send(apiKey);
+@ src/client.ts
+-const secret = process.env.SECRET ?? "natal-57";
++const secret = process.env.SECRET ?? "X";
+@ shop/settings.py
+-SECRET_KEY = os.environ.get("SECRET_KEY", "dev-57-insecure")
++SECRET_KEY = os.environ.get("SECRET_KEY", "X")
+@ shop/settings.py
+-connect(user="ana", password="natal57")
++connect(user="ana", password="X")
+@ wp-config.php
+-define( 'DB_PASSWORD', 'natal57' );
+-$a = ['password' => 'natal57', 'port' => 57];
++define( 'DB_PASSWORD', 'X' );
++$a = ['password' => 'X', 'port' => 57];
+@ main.go
+-password := "natal57"
++password := "X"
+@ Dockerfile
+ FROM scratch
+-ENV DB_PASSWORD=correct-horse CITY=Natal
+-ENV API_TOKEN natal
++ENV DB_PASSWORD=X CITY=Natal
++ENV API_TOKEN X
+@ run.sh
+-export SHOP_API_KEY="natal-57-natal"
+-docker run -e DB_PASSWORD=natal image
++export SHOP_API_KEY="X"
++docker run -e DB_PASSWORD=X image
+@ run.sh
+-curl -u ana:natal57 https://shop.test/orders
+-serve --db-password natal --port 80
+-serve --token=natal --port 80
++curl -u ana:X https://shop.test/orders
++serve --db-password X --port 80
++serve --token=X --port 80
+@ health.yaml
+-test: ["CMD", "curl", "-u", "ana:natal57", "http://a"]
++test: ["CMD", "curl", "-u", "ana:X", "http://a"]
+@ redis.conf
+ port 6379
+-requirepass natal
++requirepass X
+@ k8s/shop.yaml
+ kind: Secret
+ metadata:
+   name: shop
+ data:
+-  DB: Y29ycmVjdA==
+-  CITY: "TmF0YWw="
++  DB: X
++  CITY: "X"
+ ---
+ kind: ConfigMap
+ data:
+   CITY: Natal
+@ k8s/shop.yaml
+ kind: ConfigMap
+ data:
+   CITY: Natal
+ ---
+ stringData:
+   a.conf: |
+-    one
+-    two
+-  b: c
++    X
++    X
++  b: X
+ kind: Secret
+@ k8s/env.yaml
+ - name: DB_PASSWORD
+-  value: natal
++  value: X
+ - name: CITY
+   value: Natal
+@ a.yaml
+ password: |
+-  natal
+-  57
++  X
++  X
+ city: Natal
+@ a.yaml
+-db: {password: natal, user: ana}
++db: {password: X, user: ana}
+@ a.yaml
+-DB_PASSWORD: ${DB_PASSWORD:-natal57}
+-AUTH: Bearer aB3xK9mQ2vL7
++DB_PASSWORD: X
++AUTH: Bearer X
+@ a.yaml
+-hash_of_password: $2b$10$aB3xK9mQ2vL7
+-gh_pat: natal57
++hash_of_password: X
++gh_pat: X
+@ a.xml
+-<db><user>ana</user><password>natal</password></db>
+-<add key="ApiKey" value="natal"/>
++<db><user>ana</user><password>X</password></db>
++<add key="ApiKey" value="X"/>
+@ google.json
+-{"web":{"client_secret" : "GOCSPX-57natal", "id": 57}}
++{"web":{"client_secret" : "X", "id": 57}}
+@ docker.json
+-{"auths":{"ghcr.test":{"auth":"YW5hOm5hdGFsLTU3"}}}
++{"auths":{"ghcr.test":{"auth":"X"}}}
+@ login.txt
+ machine shop.test
+   login ana
+-  password natal57
++  password X
+@ rc.txt
+-//registry.test/:_authToken=0123456789abcdef
++//registry.test/:_authToken=X
+@ kube.txt
+ users:
+ - user:
+-    client-key-data: TFMwdA==
++    client-key-data: X
+@ src/call.ts
+-call('ghp_0123456789abcdefghij')
++call('X')
+@ src/alerts.ts
+-post('https://hooks.acme.test/T0A1/aB3xK9mQ2vL7?a=1')
+-init('https://8f14e45fceea167a@o1.test/2')
++post('https://hooks.acme.test/T0A1/X?a=1')
++init('https://X@o1.test/2')
+@ src/a.ts
+-const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI1NyJ9.aB3xK9mQ2vL7aB3x`;
++const jwt = `X`;
+@ notes.txt
+ one
+ -----BEGIN PRIVATE KEY-----
+-MIIE
+-MIIF
++X
+ -----END PRIVATE KEY-----
+ two
+@ src/k.ts
+-const k = `-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\n`
++const k = `-----BEGIN RSA PRIVATE KEY-----\nX\n-----END RSA PRIVATE KEY-----\n`
+@ cut.txt
+ -----BEGIN PRIVATE KEY-----
+-MIIE
+-MI
++X
+@ run.sh
+-mysql -uana -pnatal57 shop
+-redis-cli -a natal57
+-curl -H 'Authorization: token natal57' https://a.test
+-A_TOKEN=${B:-natal57}
++mysql -uana -pX shop
++redis-cli -a X
++curl -H 'Authorization: token X' https://a.test
++A_TOKEN=X}
+@ a.yaml
+ tokens:
+-  - Zx81qmLeRcPa57Vb
++  - X
+ passwords:
+-- natal57
+-- "caico57"
+-password: &pw natal
+-key: Zx81qmLeRcPa57Vb
++- X
++- "X"
++password: &pw X
++key: X
+@ a.json
+-{"Jwt": {"Key": "Zx81qmLeRcPa57Vb"}, "ApiKeys": ["Zx81qmLeRcPa57Vb", "a"], "b": ["c"]}
++{"Jwt": {"Key": "X"}, "ApiKeys": ["X", "a"], "b": ["c"]}
+@ main.tf
+ variable "db_password" {
+-  default = "natal57"
++  default = "X"
+ }
+-password = "natal"
++password = "X"
+@ a.xml
+-<property name="db.password">natal57</property>
++<property name="db.password">X</property>
+@ chart/values.yaml
+ existingSecret: courier-db
+@ app/config.rb
+ config.password = ENV['DB_PASSWORD']
+-Rails.application.config.secret_key_base = 'natal'
++Rails.application.config.secret_key_base = 'X'
+@ settings.py
+-D = {"USER": "ana", "PASSWORD": "natal", "HOST": "db"}
++D = {"USER": "ana", "PASSWORD": "X", "HOST": "db"}
+@ app.go
+-cfg := Config{Password: "natal57", Token: os.Getenv("TOKEN")}
++cfg := Config{Password: "X", Token: os.Getenv("TOKEN")}
+ flag.String("token", "", "the token")
+@ Main.java
+-private static final String PASSWORD = "natal57";
+-props.put("password", "natal57");
++private static final String PASSWORD = "X";
++props.put("password", "X");
+ @Value("${db.password}") String password;
+@ nginx.conf
+-proxy_set_header Authorization "Basic YW5hOm5hdGFsLTU3";
++proxy_set_header Authorization "Basic X";
+ ssl_certificate_key /etc/ssl/key.pem;
+@ src/url.ts
+-fetch("https://api.acme.test/v1?api_key=Zx81qmLeRcPa57Vb&city=natal");
++fetch("https://api.acme.test/v1?api_key=X&city=natal");
+@ config.ini
+ [db]
+-password=natal
+-; password=caico
+-passwd : natal
++password=X
++; password=X
++passwd : X
+@ config/shop.yaml
+ token: /var/run/courier/token
+ secret: http://auth:3000/login

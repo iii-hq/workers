@@ -6,12 +6,18 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 
 use super::entry::{Entry, Level, Line, entries_until};
-use super::sentence::{Kind, VALUE};
+use super::keys::{About, about};
+use super::sentence::{Kind, MARK, VALUE, sentence};
+use super::words;
 
 /// Counts across the window.
 pub const BUCKETS: usize = 24;
 /// The commonest values told of one place in a sentence.
 const TOP: usize = 5;
+/// Different values of a place kept to be compared: one with more tells nothing by a new one.
+const KEPT: usize = 2_000;
+/// Values never seen before, told of one place: more of them are no news.
+const NEW: usize = 5;
 
 /// From (included) to (excluded), in nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,7 +39,8 @@ impl Window {
         self.len() == 0
     }
 
-    fn bucket(&self, at: i64) -> usize {
+    /// Which of the counts across it a time is in.
+    pub fn bucket(&self, at: i64) -> usize {
         let part = i128::from(at - self.from) * BUCKETS as i128 / i128::from(self.len().max(1));
         usize::try_from(part).unwrap_or(0).min(BUCKETS - 1)
     }
@@ -64,12 +71,15 @@ pub struct Place {
     pub distinct: u64,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Every one of its texts, with how often, and how often `since` said yes; none when there
+    /// were too many.
+    all: HashMap<String, [u64; 2]>,
 }
 
 #[derive(Default)]
 struct Seen {
     kinds: Vec<Kind>,
-    values: HashMap<String, u64>,
+    values: HashMap<String, [u64; 2]>,
     min: Option<f64>,
     max: Option<f64>,
     /// A value that is no number was seen.
@@ -163,8 +173,9 @@ pub fn groups_until(
             groups.len() - 1
         });
         let (group, places) = &mut groups[at];
+        let new = u64::from(since(line));
         group.count += 1;
-        group.since += u64::from(since(line));
+        group.since += new;
         group.first = group.first.min(line.at);
         if line.at >= group.last {
             group.last = line.at;
@@ -176,9 +187,9 @@ pub fn groups_until(
                 place.kinds.push(hole.kind);
             }
             match place.values.get_mut(hole.value.as_str()) {
-                Some(n) => *n += 1,
+                Some(n) => *n = [n[0] + 1, n[1] + new],
                 None => {
-                    place.values.insert(hole.value.clone(), 1);
+                    place.values.insert(hole.value.clone(), [1, new]);
                 }
             }
             match hole.n {
@@ -211,18 +222,94 @@ impl Seen {
         let measured =
             matches!(kind, Kind::Number | Kind::Duration | Kind::Size) && !self.unnumbered;
         let distinct = self.values.len() as u64;
-        let mut values: Vec<(String, u64)> = self.values.into_iter().collect();
-        values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut values: Vec<(&String, u64)> = self.values.iter().map(|(v, n)| (v, n[0])).collect();
+        values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         values.truncate(TOP);
         debug_assert!(values.iter().all(|v| v.0.len() <= VALUE * 3));
+        let values = values.into_iter().map(|(v, n)| (v.clone(), n)).collect();
+        let all = match kind {
+            Kind::Text if distinct <= KEPT as u64 => self.values,
+            _ => HashMap::new(),
+        };
         Place {
             kind,
             values,
             distinct,
             min: self.min.filter(|_| measured),
             max: self.max.filter(|_| measured),
+            all,
         }
     }
+}
+
+impl Group {
+    /// The names in the sentence's place `n` that were never there before: neither in `before`, the
+    /// same sentence in an earlier window, nor in this one's own lines that `since` said no to.
+    /// Names of a part or of a thing (`key=STRIPE_KEY`), not of a person, and only when they are few.
+    pub fn new_names(&self, n: usize, before: &Group) -> Vec<(String, u64)> {
+        let (Some(now), Some(then)) = (self.places.get(n), before.places.get(n)) else {
+            return Vec::new();
+        };
+        // One whose texts were too many to be kept says nothing.
+        if now.all.values().all(|n| n[1] == 0) || then.all.is_empty() || !names(&self.template, n) {
+            return Vec::new();
+        }
+        // A url is one name whatever the ids in it.
+        let name = |v: &str| sentence(v).template;
+        let mut old: HashMap<String, u64> = HashMap::new();
+        let within = now.all.iter().filter(|(_, n)| n[0] > n[1]);
+        for (value, n) in then.all.iter().chain(within) {
+            *old.entry(name(value)).or_default() += n[0] - n[1];
+        }
+        // Where a value hardly ever comes back, a new one is no news.
+        let said: u64 = old.values().sum();
+        if old.is_empty() || old.len() > 4 && old.len() as u64 * 2 > said {
+            return Vec::new();
+        }
+        let mut new: HashMap<String, (String, u64)> = HashMap::new();
+        for (value, n) in now.all.iter().filter(|(_, n)| n[1] > 0) {
+            let name = name(value);
+            // Ids and numbers alone name nothing.
+            if old.contains_key(&name) || !name.contains(char::is_alphabetic) {
+                continue;
+            }
+            let one = new.entry(name).or_insert_with(|| (value.clone(), 0));
+            one.1 += n[1];
+            if *value < one.0 {
+                one.0 = value.clone();
+            }
+        }
+        if new.len() > NEW {
+            return Vec::new();
+        }
+        let mut new: Vec<(String, u64)> = new.into_values().collect();
+        new.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        new
+    }
+}
+
+/// Whether the place `n` of a sentence is where a part or a thing is named, by the words before it.
+fn names(template: &str, n: usize) -> bool {
+    let Some((at, _)) = template.match_indices(MARK).nth(n) else {
+        return false;
+    };
+    let before = template[..at].trim_end_matches(['"', '\'', '`', '“', '«', '(', '[']);
+    let keyed = before.ends_with(['=', ':']);
+    let word = before.trim_end_matches(['=', ':', ' ']);
+    let start = word
+        .char_indices()
+        .rev()
+        .take(120)
+        .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .last()
+        .map_or(word.len(), |(i, _)| i);
+    let word = &word[start..];
+    if !keyed {
+        return !words::names_one(word) && !words::thing(word);
+    }
+    let mut path: Vec<&str> = word.split('.').collect();
+    let key = path.pop().unwrap_or("");
+    !matches!(about(&path, key), About::Which | About::Nothing)
 }
 
 #[cfg(test)]
@@ -231,8 +318,173 @@ mod tests {
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
 
-    use super::super::sentence::{MARK, sentence};
     use super::*;
+
+    /// Ids that nobody wrote as words don't make a sentence each. What is left has no digit and no
+    /// odd capital, by chance: a word, as far as it can be told alone.
+    #[test]
+    fn random_ids_are_one_sentence() {
+        let b62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let mut rng = StdRng::seed_from_u64(9);
+        for (head, from, len, tail, most) in [
+            ("session sess_", b62, 8, " opened", 25),
+            ("session ", b62, 8, " opened", 200),
+            ("opened sid=", b62, 8, "", 1),
+            ("session ", b62, 21, " opened", 6),
+            ("session ", &b62[26..], 10, " opened", 120),
+            ("deployed ", "0123456789abcdef", 7, " to web", 5),
+            (
+                "pod courier-6b7f9c8d5f-",
+                "bcdfghjklmnpqrstvwxz2456789",
+                5,
+                " started",
+                5,
+            ),
+            (
+                "order ",
+                "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
+                6,
+                " packed",
+                350,
+            ),
+        ] {
+            let said: std::collections::HashSet<String> = (0..2_000)
+                .map(|_| {
+                    let id: String = (0..len)
+                        .map(|_| char::from(*from.as_bytes().choose(&mut rng).unwrap()))
+                        .collect();
+                    sentence(&format!("{head}{id}{tail}")).template
+                })
+                .collect();
+            assert!(said.len() <= most, "{head}: {} sentences", said.len());
+        }
+    }
+
+    /// A failure that counts is one sentence whatever it counted, in JSON as in text.
+    #[test]
+    fn what_a_failure_counted_is_a_value() {
+        for level in [Level::Warn, Level::Error] {
+            let lines: Vec<Line> = (0..600)
+                .map(|n| Line {
+                    level,
+                    ..line(n, format!(r#"{{"level":"error","msg":"stock short","wanted":{n},"left":"{}","job":{n}}}"#, n % 7))
+                })
+                .collect();
+            let (_, groups) = groups(&lines, WHOLE, false, |_| true);
+            let said: Vec<&str> = groups.iter().map(|g| g.template.as_str()).collect();
+            // The statuses of a failed answer are words under any key.
+            let plain = "stock short job=\u{1} left=\u{1} wanted=\u{1}";
+            let one = groups
+                .iter()
+                .find(|g| g.template == plain)
+                .expect("one sentence");
+            assert!(one.count >= 540, "{said:?}");
+            assert!(
+                said.iter()
+                    .all(|s| *s == plain || s.contains("wanted=4") || s.contains("wanted=5")),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// What `since` brought that was never there: names, not people or ids, and only a few of them.
+    #[test]
+    fn a_name_never_seen_before_is_told() {
+        let new = |before: &[&str], own: &[&str], since: &[&str]| -> Vec<Vec<String>> {
+            let lines = |texts: &[&str], at: i64| -> Vec<Line> {
+                let each = texts.iter().enumerate();
+                each.map(|(n, t)| line(at + n as i64, *t)).collect()
+            };
+            let (_, old) = groups(&lines(before, 0), WHOLE, false, |_| false);
+            let mut now = lines(own, 0);
+            now.extend(lines(since, 1_000));
+            let (_, now) = groups(&now, WHOLE, false, |l| l.at >= 1_000);
+            assert_eq!((old.len(), now.len()), (1, 1), "{before:?} {since:?}");
+            let names = |n: usize| {
+                now[0]
+                    .new_names(n, &old[0])
+                    .into_iter()
+                    .map(|v| v.0)
+                    .collect()
+            };
+            (0..now[0].places.len()).map(names).collect()
+        };
+        let none: Vec<String> = Vec::new();
+        for (before, since, told) in [
+            (
+                "key=FEATURE_X missing",
+                "key=STRIPE_KEY missing",
+                "STRIPE_KEY",
+            ),
+            ("host=cache lost", "host=db lost", "db"),
+            (
+                "missing name=\"feature_x\"",
+                "missing name=\"stripe_key\"",
+                "stripe_key",
+            ),
+            (
+                r#"{"msg":"lost","host":"cache"}"#,
+                r#"{"msg":"lost","host":"db"}"#,
+                "db",
+            ),
+            (
+                r#"{"msg":"missing","key":"FEATURE_X"}"#,
+                r#"{"msg":"missing","key":"STRIPE_KEY"}"#,
+                "STRIPE_KEY",
+            ),
+            (
+                r#"{"msg":"call failed","url":"https://labels.acme.test/orders/57"}"#,
+                r#"{"msg":"call failed","url":"https://shop.acme.test/orders/58"}"#,
+                "https://shop.acme.test/orders/58",
+            ),
+            (
+                r#"{"msg":"feature read","enabled":true}"#,
+                r#"{"msg":"feature read","enabled":false}"#,
+                "false",
+            ),
+        ] {
+            assert_eq!(new(&[before], &[], &[since]), [[told]], "{since}");
+            // It was there before the deployment, in either window.
+            assert_eq!(
+                new(&[before, since], &[], &[since]),
+                std::slice::from_ref(&none)
+            );
+            assert_eq!(
+                new(&[before], &[since], &[since, before]),
+                std::slice::from_ref(&none)
+            );
+        }
+        // Who it was, and which one, change every time.
+        for (before, since) in [
+            ("user=ana left", "user=leo left"),
+            (
+                "Order for \"Ana Souza\" packed",
+                "Order for \"Leo Lima\" packed",
+            ),
+            ("host=10.0.0.7 lost", "host=10.0.3.9 lost"),
+            (
+                r#"{"msg":"call failed","url":"https://labels.acme.test/orders/57"}"#,
+                r#"{"msg":"call failed","url":"https://labels.acme.test/orders/58"}"#,
+            ),
+        ] {
+            assert_eq!(
+                new(&[before], &[], &[since]),
+                std::slice::from_ref(&none),
+                "{since}"
+            );
+        }
+        // Many new ones, or names that never come back, are no news.
+        let many: Vec<String> = ["a", "b", "c", "d", "e", "f"]
+            .map(|n| format!("host={n}x lost"))
+            .to_vec();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(
+            new(&["host=db lost"], &[], &many),
+            std::slice::from_ref(&none)
+        );
+        assert_eq!(new(&["host=db lost"], &[], &many[1..]).concat().len(), 5);
+        assert_eq!(new(&many, &[], &["host=db lost"]), [none]);
+    }
 
     const WHOLE: Window = Window {
         from: 0,

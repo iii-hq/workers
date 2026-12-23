@@ -500,9 +500,15 @@ if [ "$2" = graphql ]; then
     echo "gh: Could not resolve to a Repository with the name 'acme/courier'." >&2
     exit 1
   fi
-  entry="$D/tree_${oid}_$(name "${last#path=}")"
-  [ -f "$entry" ] || entry=/dev/stdin
-  echo "{\"data\":{\"repository\":{\"object\":{\"file\":$(echo null | cat "$entry")}}}}"
+  path="${last#path=}"
+  entry="$D/tree_${oid}_$(name "$path")"
+  if [ ! -f "$entry" ]; then
+    # As GitHub does: an answer, and an error beside it.
+    echo "{\"data\":{\"repository\":{\"object\":{\"file\":null}}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"object\",\"file\"],\"locations\":[{\"line\":1,\"column\":9}],\"message\":\"Could not resolve file for path '$path'.\"}]}"
+    echo "gh: Could not resolve file for path '$path'." >&2
+    exit 1
+  fi
+  echo "{\"data\":{\"repository\":{\"object\":{\"file\":$(cat "$entry")}}}}"
   exit 0
 fi
 f="$D/$(name "$last")"
@@ -677,8 +683,15 @@ async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
     let state = |f: VersionFileTexts| (f.from.state, f.to.state);
     let told = w.file("notes.txt").await.unwrap();
     assert_eq!((told.to.state, told.to.text), (FileState::Link, None));
-    let told = w.file("deploy/shop.txt").await.unwrap();
-    assert_eq!((told.to.state, told.to.text), (FileState::Secret, None));
+    let told = w.file("deploy/shop.txt").await.unwrap().to;
+    assert_eq!(
+        (told.state, told.text.as_deref(), told.hidden),
+        (
+            FileState::Text,
+            Some("-----BEGIN PRIVATE KEY-----\n[redacted]\n"),
+            1
+        )
+    );
     for (path, states) in [
         ("src", (FileState::Absent, FileState::Absent)),
         ("nothing.ts", (FileState::Absent, FileState::Absent)),
@@ -686,6 +699,10 @@ async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
     ] {
         assert_eq!(state(w.file(path).await.unwrap()), states, "{path}");
     }
+    // A key by its name isn't asked for at all.
+    let told = w.file("deploy/shop.key").await.unwrap();
+    assert_eq!(told.to.state, FileState::Secret);
+    assert!(!gh.asked().contains("shop.key"));
     // The text of a link was never asked for.
     assert_eq!(gh.asked().matches("/git/blobs/").count(), 3);
     // This `gh` may not read the repository: that isn't a file that is in neither version.
@@ -695,9 +712,242 @@ async fn through_github_a_link_is_named_and_a_refusal_is_no_absence() {
     assert!(e.fix.unwrap().contains("Could not resolve"));
 }
 
-/// A file that holds secrets under a name nobody foresaw, one whose cut falls in a secret, and a link.
+/// An error beside the answer is an absence only when it is GitHub's for that path.
 #[tokio::test]
-async fn a_file_with_a_secret_in_it_is_named_and_not_shown() {
+async fn an_error_of_github_is_an_absence_only_for_the_path() {
+    let w = world().await;
+    let _gh = FakeGh::of(&w).await;
+    w.versions(&"a".repeat(40), &"b".repeat(40)).await;
+    let gh = w.repo.root.path().join("gh");
+    let file = r#""path":["repository","object","file"]"#;
+    let absent = format!(r#"{{"type":"NOT_FOUND",{file}}}"#);
+    for (object, errors, told) in [
+        (r#"{"file":null}"#, absent.clone(), true),
+        (
+            r#"{"file":null}"#,
+            format!(r#"{{"type":"FORBIDDEN",{file}}}"#),
+            false,
+        ),
+        (
+            r#"{"file":null}"#,
+            r#"{"type":"NOT_FOUND","path":["repository"]}"#.into(),
+            false,
+        ),
+        (
+            r#"{"file":null}"#,
+            format!(r#"{absent},{{"type":"RATE_LIMITED"}}"#),
+            false,
+        ),
+        (r#"{"file":null}"#, String::new(), false),
+        ("null", absent, false),
+    ] {
+        let answer =
+            format!(r#"{{"data":{{"repository":{{"object":{object}}}}},"errors":[{errors}]}}"#);
+        std::fs::write(&gh, format!("#!/bin/sh\necho '{answer}'\nexit 1\n")).unwrap();
+        let got = w.file("src/orders.ts").await;
+        match got {
+            Ok(got) => assert!(told && got.to.state == FileState::Absent, "{answer}"),
+            Err(e) => assert!(!told && e.code == "GITHUB_UNREADABLE", "{answer}: {e}"),
+        }
+    }
+}
+
+/// What a person opens after a bad deploy: shown as it is when it only names a secret, and with each
+/// secret hidden in its line when it holds one.
+#[tokio::test]
+async fn a_file_a_person_needs_is_shown_and_its_secrets_are_hidden_in_their_lines() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    write(root, "x", "x");
+    let a = commit(root, "a");
+    let plain = "hello: courier\n";
+    let whole = [
+        (
+            "charts/courier/templates/serviceaccount.yaml",
+            "kind: ServiceAccount\n",
+        ),
+        ("locales/en/auth.json", "{\"title\": \"Sign in\"}\n"),
+        (
+            "migrations/0057_add_password_hash.sql",
+            "ALTER TABLE people ADD COLUMN h text;\n",
+        ),
+        ("templates/password-reset.txt", "Reset it here\n"),
+        ("templates/password_reset.hbs", "Reset it here\n"),
+        ("app/views/passwords/edit.html.erb", plain),
+        ("src/secrets/index.ts", "export const a = 1;\n"),
+        ("src/api/credentials.ts", "export const a = 1;\n"),
+        ("internal/secret.go", "package internal\n"),
+        ("theme/color.token.json", "{\"a\": 1}\n"),
+        ("config/apikey-limits.yaml", plain),
+        ("docs/serviceaccount.adoc", plain),
+        ("schema/credential.graphql", plain),
+        ("proto/credentials.proto", plain),
+        (".env.example", "PORT=\nAPI_KEY=\n"),
+        (
+            "shop/settings.py",
+            "import os\nSECRET_KEY = os.environ[\"SECRET_KEY\"]\nDEBUG = False\n",
+        ),
+        (
+            "shop/config.py",
+            "SESSION_COOKIE_NAME = \"courier_session\"\n",
+        ),
+        ("shop/django.py", "AUTH_USER_MODEL = \"shop.Person\"\n"),
+        ("shop/hash.py", "HASH_ALGORITHM=\"pbkdf2_sha256\"\n"),
+        (
+            "Makefile",
+            "AUTH_IMAGE = acme/auth-service:1.2\nall:\n\ttrue\n",
+        ),
+        (
+            "deploy/run.sh",
+            "export AUTH_URL=http://auth:3000/login\nSESSION_DIR=/var/lib/courier\n",
+        ),
+        (
+            "README.md",
+            "Run it:\n\n    export API_KEY=your-api-key-here\n",
+        ),
+        (
+            "docs/tokens.md",
+            "A key looks like `sk-0000000000000000000000`.\n",
+        ),
+        (
+            "locales/en/all.json",
+            "{\"refresh_token\": \"Refresh the token\"}\n",
+        ),
+        (
+            "src/theme.css",
+            ".sk-loading-spinner-size-24 { color: red }\n",
+        ),
+        ("src/told.ts", "const HIDDEN = \"[redacted]\";\n"),
+    ];
+    let held = [
+        (
+            "config/production.yaml",
+            "database:\n  user: shop\n  password: correct-horse-battery\n",
+        ),
+        (
+            "src/main/resources/application.properties",
+            "spring.datasource.password=correct-horse-battery\nserver.port=80\n",
+        ),
+        (
+            "appsettings.json",
+            "{\"ConnectionStrings\": {\"Shop\": \"Server=db;User=shop;Password=correct-horse-battery\"}}\n",
+        ),
+        (
+            "config.toml",
+            "api_key = \"correct-horse-battery\"\ncity = \"Natal\"\n",
+        ),
+        (
+            "config/database.yml",
+            "production:\n  password: correct-horse-battery\n",
+        ),
+        (
+            "src/client.ts",
+            "const apiKey = \"correct-horse-battery\";\n",
+        ),
+        (
+            "k8s/shop.yaml",
+            "kind: Secret\ndata:\n  DB_PASSWORD: correct-horse-battery\n",
+        ),
+        (
+            "Dockerfile",
+            "FROM scratch\nENV DB_PASSWORD=correct-horse-battery\n",
+        ),
+        (
+            "tests/oauth.json",
+            "{\"client_secret\": \"correct-horse-battery\"}\n",
+        ),
+        (
+            "docker/auth.json",
+            "{\"auth_token\": \"correct-horse-battery\"}\n",
+        ),
+    ];
+    for (path, text) in whole.iter().chain(&held) {
+        write(root, path, text);
+    }
+    write(
+        root,
+        "two.yaml",
+        "password: natal-57\nurl: postgres://ana:natal@db/x\ncity: Natal\n",
+    );
+    let b = commit(root, "b");
+    w.versions(&a, &b).await;
+    for (path, text) in whole {
+        let told = w.file(path).await.unwrap().to;
+        assert_eq!(
+            (told.text.as_deref(), told.hidden),
+            (Some(text), 0),
+            "{path}"
+        );
+    }
+    for (path, text) in held {
+        let told = w.file(path).await.unwrap().to;
+        let want = text.replace("correct-horse-battery", "[redacted]");
+        assert_eq!((told.text, told.hidden), (Some(want), 1), "{path}");
+    }
+    let told = w.file("two.yaml").await.unwrap();
+    assert_eq!(
+        (told.to.text.as_deref(), told.to.hidden),
+        (
+            Some("password: [redacted]\nurl: postgres://ana:[redacted]@db/x\ncity: Natal\n"),
+            2
+        )
+    );
+    assert_eq!((told.from.state, told.from.hidden), (FileState::Absent, 0));
+    assert_eq!(told.unhidden, None);
+}
+
+/// What the `.env` hides in a file, a commit's message and a setting: its secrets, not its words.
+/// And when it can't be read, the answers say so.
+#[tokio::test]
+async fn an_ordinary_value_of_the_env_file_hides_no_word() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let code = "export const ready = true;\nconst cache = connect(\"redis\", \"n4t4l-57\");\n";
+    write(root, "src/orders.ts", code);
+    let compose = |cache: &str, note: &str| {
+        format!(
+            "containers:\n  courier:\n    environment:\n      CACHE: {cache}\n      NOTE: {note}\n"
+        )
+    };
+    write(root, "worker-compose.yaml", compose("redis", "one"));
+    let a = commit(root, "a");
+    write(root, "worker-compose.yaml", compose("memory", "n4t4l-57"));
+    let b = commit(root, "use redis from github, true, n4t4l-57");
+    w.versions(&a, &b).await;
+    let env =
+        "AUTH_ENABLED=true\nSESSION_DRIVER=redis\nAUTH_PROVIDER=github\nDB_PASSWORD=n4t4l-57\n";
+    std::fs::write(root.join(".env"), env).unwrap();
+    let told = w.file("src/orders.ts").await.unwrap();
+    let want = code.replace("n4t4l-57", "[redacted]");
+    assert_eq!((told.to.text, told.to.hidden), (Some(want), 1));
+    let told = w.changes(A, B).await.unwrap();
+    assert_eq!(
+        told.commits[0].message,
+        "use redis from github, true, [redacted]"
+    );
+    assert_eq!(told.unhidden, None);
+    let settings = told.compose.unwrap().changes;
+    let settings: Vec<_> = settings
+        .iter()
+        .map(|c| (c.before.as_deref(), c.after.as_deref(), c.hidden))
+        .collect();
+    assert_eq!(
+        settings,
+        [(Some("redis"), Some("memory"), false), (None, None, true)]
+    );
+    std::fs::remove_file(root.join(".env")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", root.join(".env")).unwrap();
+    let why = "`.env` couldn't be read whole, so a value kept there may be shown here.";
+    let told = w.file("src/orders.ts").await.unwrap();
+    assert_eq!(told.unhidden.as_deref(), Some(why));
+    let told = w.changes(A, B).await.unwrap();
+    assert_eq!(told.unhidden.as_deref(), Some(why));
+}
+
+/// A file that is a secret by its name, one whose cut falls in a secret, one with a key far in it,
+/// and a link.
+#[tokio::test]
+async fn a_secret_file_is_named_and_no_piece_of_a_secret_is_shown() {
     let w = world().await;
     let root = &w.repo.checkout;
     write(root, "README.md", "x\n");
@@ -709,46 +959,16 @@ async fn a_file_with_a_secret_in_it_is_named_and_not_shown() {
         ("app.env.production", "CITY=Natal\n".into()),
         ("config/client_secret_57.json", "{}".into()),
         ("firebase-adminsdk-x1.json", "{}".into()),
-        ("docker/auth.json", "{}".into()),
         ("keys/server.key.old", "x".into()),
-        // By what they say.
-        ("notes/shop.txt", long(key)),
-        (
-            "src/orders.ts",
-            format!("const k = `{}`", key.replace('\n', "\\n")),
-        ),
-        (
-            "robot.json",
-            r#"{"type": "service_account", "x": 1}"#.into(),
-        ),
-        (
-            "google.json",
-            r#"{"web":{"client_secret" : "GOCSPX-57natal"}}"#.into(),
-        ),
-        (
-            "login.txt",
-            "machine shop.test\n  login ana\n  password natal57\n".into(),
-        ),
-        (
-            "rc.txt",
-            "//registry.test/:_authToken=0123456789abcdef\n".into(),
-        ),
-        ("run.txt", "export SHOP_API_KEY=\"natal-57-natal\"\n".into()),
-        (
-            "state.json",
-            r#"{"version": 4, "terraform_version": "1.9", "lineage": "x"}"#.into(),
-        ),
-        ("src/call.ts", "call('ghp_0123456789abcdefghij')".into()),
-        (
-            "kube.txt",
-            "users:\n- user:\n    client-key-data: TFMwdA==\n".into(),
-        ),
+        ("deploy_rsa", "x".into()),
+        ("db-password.txt", "natal".into()),
     ];
+    write(root, "notes/shop.txt", long(key));
+    write(root, "run.txt", "export SHOP_API_KEY=\"natal-57-natal\"\n");
     for (path, text) in &secret {
         write(root, path, text);
     }
     let shown = [
-        ("src/env.ts", "export const key = process.env.API_KEY;"),
         ("rc.md", "//registry.test/:_authToken=${NPM_TOKEN}"),
         (
             "run.sh",
@@ -813,6 +1033,9 @@ async fn a_file_with_a_secret_in_it_is_named_and_not_shown() {
         let told = w.file(path).await.unwrap().to;
         assert_eq!((told.state, told.text), (FileState::Link, None), "{path}");
     }
+    // The key is after what is shown: whole or not at all.
+    let told = w.file("notes/shop.txt").await.unwrap().to;
+    assert!(told.text.is_some_and(|t| !t.contains("MIIE")));
     // What is behind a link isn't there.
     let told = w.file("linked/shop.txt").await.unwrap().to;
     assert_eq!(told.state, FileState::Absent);
@@ -867,6 +1090,11 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
         ),
         ("lists of lists", format!("a0: &a0 x\n{deep}"), "too large"),
         (
+            "a list in a list, and so on",
+            format!("a: {}{}\n", "[".repeat(60_000), "]".repeat(60_000)),
+            "one inside the other",
+        ),
+        (
             "a long name over many settings",
             format!(
                 "? {}\n: k: 1\n{}",
@@ -885,7 +1113,8 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
         let told = text(&file).await;
         assert!(started.elapsed().as_secs() < 10, "{what}");
         let compose = told.compose.as_ref().unwrap_or_else(|| panic!("{what}"));
-        assert!(compose.changes.is_empty() && told.cut, "{what}");
+        // Nothing that is listed was left out: the file is told by itself.
+        assert!(compose.changes.is_empty() && !told.cut, "{what}");
         let said = compose.unread.as_deref().unwrap();
         assert!(
             said.starts_with("worker-compose.yaml ") && said.contains(why),
@@ -901,6 +1130,11 @@ async fn a_compose_file_that_grows_or_is_broken_is_told_unread() {
     let none = |root: &Path| write(root, "README.md", "none");
     let told = changed(&none).await.compose.unwrap();
     assert!(told.unread.is_none() && told.changes.iter().all(|c| c.after.is_none()));
+    // One with nothing in it yet is a file without settings, as before the first.
+    for empty in ["", "# nothing yet\n"] {
+        let told = text(empty).await.compose.unwrap();
+        assert!(told.unread.is_none() && told.changes.iter().all(|c| c.after.is_none()));
+    }
     // Anchors are ordinary in a small one.
     let small = "x: &a {scale: 2}\ncontainers:\n  courier: *a\n  shop: *a\n";
     let told = text(small).await.compose.unwrap();
@@ -926,4 +1160,25 @@ async fn a_name_with_separators_in_it_moves_nothing() {
     assert_eq!(told.message, "Pack by weight");
     assert_eq!(told.author.as_deref(), Some(name));
     assert!(!told.at.as_deref().unwrap().starts_with("1999"));
+    // One of ninety thousand letters is cut, and a secret in it is hidden.
+    w.h.ctx
+        .known_secrets
+        .lock()
+        .unwrap()
+        .push("n4t4l-57".into());
+    let author = format!(
+        "--author=Ana n4t4l-57 {} <ana@acme.test>",
+        "a".repeat(90_000)
+    );
+    git(
+        root,
+        &["commit", "-q", "--allow-empty", "-m", "Pack", &author],
+    );
+    let c = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+    w.deployment(C, 58, json!({"sha": c, "branch": "main", "message": "z"}))
+        .await;
+    let told = w.changes(A, C).await.unwrap();
+    let author = told.commits[0].author.clone().unwrap();
+    assert!(author.starts_with("Ana [redacted] a"), "{author}");
+    assert!(author.chars().count() <= 103, "{}", author.len());
 }

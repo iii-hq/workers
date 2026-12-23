@@ -3541,12 +3541,6 @@
       "SaidState": {
         "oneOf": [
           {
-            "enum": [
-              "same"
-            ],
-            "type": "string"
-          },
-          {
             "description": "Never said in the window before the deployment.",
             "enum": [
               "new"
@@ -3561,6 +3555,13 @@
             "type": "string"
           },
           {
+            "description": "Said before the deployment too.",
+            "enum": [
+              "same"
+            ],
+            "type": "string"
+          },
+          {
             "description": "Said before the deployment, and not since.",
             "enum": [
               "gone"
@@ -3568,7 +3569,7 @@
             "type": "string"
           },
           {
-            "description": "The log before the deployment can't be read whole: `compared.unknown` says why.",
+            "description": "It wasn't found on one side of the deployment, and not all was read there: `compared.unknown` and `compared.partly` say why.",
             "enum": [
               "unknown"
             ],

@@ -36,6 +36,56 @@ pub fn file(path: &Path, max: u64) -> Option<Vec<u8>> {
     (out.len() as u64 <= max).then_some(out)
 }
 
+/// A file of the person's own that is looked in for what must be hidden.
+pub enum Own {
+    Absent,
+    /// Its first bytes, and whether there are more.
+    Bytes(Vec<u8>, bool),
+    /// It is there and can't be read: a pipe, a device, another user's.
+    Unread,
+}
+
+/// The first `max` bytes of a plain file. A link is followed, to one of the same user: what is read
+/// is only hidden, never told. It is opened without waiting, and looked at once it is open.
+pub fn own(path: &Path, max: u64) -> Own {
+    use std::io::Read;
+    let Ok(named) = std::fs::symlink_metadata(path) else {
+        return Own::Absent;
+    };
+    let read = || {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+        }
+        #[cfg(not(unix))]
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let file = options.open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // The link's own user is who put it there.
+            if named.is_symlink() && meta.uid() != named.uid() {
+                return None;
+            }
+        }
+        if !meta.is_file() {
+            return None;
+        }
+        let mut out = Vec::new();
+        file.take(max + 1).read_to_end(&mut out).ok()?;
+        let more = out.len() as u64 > max;
+        out.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+        Some((out, more))
+    };
+    read().map_or(Own::Unread, |(out, more)| Own::Bytes(out, more))
+}
+
 /// What a tool may take and print.
 #[derive(Clone, Copy)]
 pub struct Bounds {
@@ -443,6 +493,52 @@ mod tests {
         assert!(!done.ok() && !ran.exists());
         plainly(dir.path(), &args);
         assert!(ran.exists(), "nothing to stop");
+    }
+
+    #[test]
+    fn a_link_to_an_own_plain_file_is_read_and_nothing_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, at(name)).unwrap();
+        std::fs::write(at("a"), "natal").unwrap();
+        link("a", "link");
+        link("link", "links");
+        link("nothing", "broken");
+        link("/dev/zero", "zero");
+        link("self", "self");
+        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a path that ends in zero, and a mode.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        link("pipe", "to-pipe");
+        for (name, max, want) in [
+            ("a", 5, Some(("natal", false))),
+            ("link", 5, Some(("natal", false))),
+            ("links", 3, Some(("nat", true))),
+            ("broken", 5, None),
+            ("zero", 5, None),
+            ("self", 5, None),
+            ("pipe", 5, None),
+            ("to-pipe", 5, None),
+            (".", 5, None),
+        ] {
+            let got = match own(&at(name), max) {
+                Own::Bytes(b, more) => Some((String::from_utf8(b).unwrap(), more)),
+                Own::Unread => None,
+                Own::Absent => panic!("{name} is there"),
+            };
+            assert_eq!(
+                got.as_ref().map(|(b, more)| (b.as_str(), *more)),
+                want,
+                "{name}"
+            );
+        }
+        assert!(matches!(own(&at("nothing"), 5), Own::Absent));
+        // Another user's, by a link: root's.
+        link("/etc/hostname", "theirs");
+        // SAFETY: asks who runs this.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(matches!(own(&at("theirs"), 100), Own::Unread));
+        }
     }
 
     #[tokio::test]

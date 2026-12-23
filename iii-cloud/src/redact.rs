@@ -4,7 +4,8 @@ use aho_corasick::Anchored;
 use aho_corasick::automaton::Automaton;
 use aho_corasick::nfa::contiguous::NFA;
 
-const HIDDEN: &str = "[redacted]";
+/// What stands where a secret was.
+pub const HIDDEN: &str = "[redacted]";
 
 /// Hide the password of every `scheme://user:password@host` in `text`.
 pub fn redact_urls(text: &str) -> String {
