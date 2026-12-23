@@ -500,6 +500,8 @@ function Review(props: { of: Reading; note: Words; fill?: boolean }) {
   const item = () => of.item.value()
   const mine = () => isMe(item()?.card.author, item()?.viewer ?? { login: '', name: null, bot: false })
   const words = () => all().length > 0 || !!props.note[0]().trim()
+  /** The button that was pressed; who comes back to a review on its way sees it on each. */
+  const turns = (how: string) => busy() === how || (!busy() && props.note[3]())
   const send = async (how: 'yes' | 'no' | 'say') => {
     if (busy()) return
     setBusy(how)
@@ -553,7 +555,7 @@ function Review(props: { of: Reading; note: Words; fill?: boolean }) {
               width={-1}
               kind="primary"
               enabled={words()}
-              loading={busy() === 'say'}
+              loading={turns('say')}
               onPress={() => void send('say')}
             >
               {all().length ? `Send ${count(all().length, 'comment')}` : 'Send'}
@@ -568,7 +570,7 @@ function Review(props: { of: Reading; note: Words; fill?: boolean }) {
             width={-1}
             kind="primary"
             enabled={of.seen.ready()}
-            loading={busy() === 'yes'}
+            loading={turns('yes')}
             onPress={() => void send('yes')}
           >
             {all().length ? `Approve, send ${all().length}` : 'Approve'}
@@ -579,7 +581,7 @@ function Review(props: { of: Reading; note: Words; fill?: boolean }) {
             width={-1}
             kind="outline"
             enabled={words() && of.seen.ready()}
-            loading={busy() === 'no'}
+            loading={turns('no')}
             onPress={() => void send('no')}
           >
             Ask for changes

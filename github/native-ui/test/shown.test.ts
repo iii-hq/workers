@@ -1128,6 +1128,49 @@ describe('a new issue from the list of what waits', () => {
     expect(create()).toEqual([[SHOP, 'A gift note is lost']])
   })
 
+  it('that is on its way is not sent again by who comes back to it, and its words go with it', async () => {
+    const w = world()
+    const made = slowly('github::issue::create')
+    const calls = made.calls(() => ({ output: 'https://github.com/acme/billing/issues/500' }))
+    await open('root', {}, w, { ...WIDE, calls })
+    made.hold()
+    await write(BILL, 'The invoice names a customer')
+    await press('create-issue')
+    await away()
+    await press('new-issue')
+    expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+    await host.tick(600)
+    expect(host.prop('create-issue', 'loading')).toBe(true)
+    await host.emit('create-issue', 'press')
+    await host.settle()
+    expect(create()).toEqual([[BILL, 'The invoice names a customer']])
+    await made.go()
+    expect(host.prop('issue-title', 'value')).toBe('')
+    expect(host.prop('create-issue', 'loading')).toBe(false)
+    expect(on('create-issue')).toBe(false)
+  })
+
+  it('that was refused can be sent again by who came back to it', async () => {
+    const w = world()
+    const made = slowly('github::issue::create')
+    let first = true
+    const calls = made.calls(() => {
+      if (!first) return { output: 'https://github.com/acme/billing/issues/500' }
+      first = false
+      return Promise.reject(new HostError('github_error', 'no'))
+    })
+    await open('root', {}, w, { ...WIDE, calls })
+    made.hold()
+    await write(BILL, 'The invoice names a customer')
+    await press('create-issue')
+    await away()
+    await press('new-issue')
+    await made.go()
+    expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+    await press('create-issue')
+    expect(create()).toHaveLength(2)
+  })
+
   it('whose repository left the list keeps its words, and asks where it goes', async () => {
     const w = world()
     await open('root', {}, w, WIDE)
@@ -1164,6 +1207,70 @@ describe('a new issue from the list of what waits', () => {
     expect(picked()).toEqual([])
     expect(on('create-issue')).toBe(false)
     expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+  })
+})
+
+describe('what is on its way', () => {
+  it('goes once from a sheet that was put away and opened again', async () => {
+    for (const [fn, page, params, open_, sheet, field, send] of [
+      ['github::issue::close', 'item', { repo: SHOP, number: 478 }, 'close', 'close-sheet', 'last-words', 'close-go'],
+      [REVIEW, 'item', { repo: SHOP, number: 477 }, 'ask', 'ask-sheet', 'ask-text', 'ask-send'],
+      ['github::issue::comment', 'root', {}, '', 'peek', 'peek-answer', 'peek-do'],
+    ] as const) {
+      const slow = slowly(fn)
+      await open(page, params, world(), { calls: slow.calls(() => ({ output: '' })) })
+      const up = async () => {
+        if (open_) await press(open_)
+        else await host.itemPress('repos', 'acme/mailer#95')
+        await host.settle()
+        await host.tick(600)
+      }
+      await up()
+      await host.type(field, 'Once')
+      slow.hold()
+      await press(send)
+      await host.emit(sheet, 'dismiss')
+      await host.settle()
+      await up()
+      expect(host.prop(field, 'value'), fn).toBe('Once')
+      expect(host.prop(send, 'loading'), fn).toBe(true)
+      await host.emit(send, 'press')
+      await host.settle()
+      expect(called(host, fn), fn).toHaveLength(1)
+      await slow.go()
+      if (page !== 'root') host.dispose()
+    }
+  })
+
+  it('goes once, also from its page when that was left and came back', async () => {
+    const PULL = { repo: SHOP, number: 482 }
+    const last = (tag: string) => host.findAll(tag).at(-1)
+    for (const [fn, page, params, field, send] of [
+      ['github::issue::comment', 'item', { repo: SHOP, number: 478 }, 'comment', 'comment-send'],
+      ['github::pr::comment', 'artifact', { ...PULL, artifact: 1 }, 'about', 'about-send'],
+      [REVIEW, 'file', { ...PULL, path: 'inventory/src/sync.ts' }, 'note', 'review-yes'],
+      ['github::pr::reply', 'next', { key: 'acme/mailer#96' }, 'now-answer', 'now-send'],
+    ] as const) {
+      const w = world()
+      itemOf(w, 482).card.author = { login: 'mira', name: 'Mira', bot: false }
+      const slow = slowly(fn)
+      await open(page, params, w, { ...(page === 'file' ? WIDE : {}), calls: slow.calls(() => ({ output: '' })) })
+      await host.type(field, 'Once')
+      slow.hold()
+      await press(send)
+      expect(called(host, fn), fn).toHaveLength(1)
+      await host.mount(page, params)
+      await host.settle()
+      await host.tick(600)
+      expect(last(field)?.props?.value, fn).toBe('Once')
+      expect(last(send)?.props?.loading, fn).toBe(true)
+      await host.emit(last(send)?.id as number, 'press')
+      await host.settle()
+      expect(called(host, fn), fn).toHaveLength(1)
+      await slow.go()
+      expect(last(field)?.props?.value ?? '', fn).toBe('')
+      if (fn !== 'github::pr::reply') host.dispose()
+    }
   })
 })
 

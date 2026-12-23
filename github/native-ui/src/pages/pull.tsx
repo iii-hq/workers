@@ -775,15 +775,10 @@ export function AskFor(props: {
   onSent?: () => void
 }) {
   const card = () => props.item.card
-  const [typed, setTyped, send] = useWords(card().repo, `ask ${whole(card())}`)
-  const [busy, setBusy] = createSignal(false)
+  const [typed, setTyped, send, going] = useWords(card().repo, `ask ${whole(card())}`)
   const here = useHere()
   const go = async () => {
-    if (busy()) return
-    setBusy(true)
-    const ok = await send((text) => askForChanges(card(), props.seen.sha(), text))
-    setBusy(false)
-    if (!ok) return
+    if (!(await send((text) => askForChanges(card(), props.seen.sha(), text)))) return
     if (here()) props.onDone()
     props.onSent?.()
   }
@@ -812,7 +807,7 @@ export function AskFor(props: {
           weight={1}
           kind="primary"
           enabled={!!typed().trim() && props.seen.ready()}
-          loading={busy()}
+          loading={going()}
           onPress={() => void go()}
         >
           Ask for it

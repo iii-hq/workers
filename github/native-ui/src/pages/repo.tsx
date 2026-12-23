@@ -455,7 +455,7 @@ function Out(props: {
 export function NewIssue(props: { repo: string; repos?: string[]; triage: boolean; onDone: () => void }) {
   const about = props.repos ? '' : props.repo
   const [at, setAt] = createSignal(props.repo)
-  const [title, setTitle, sendTitle] = useWords(at, `title ${about}`)
+  const [title, setTitle, sendTitle, going] = useWords(at, `title ${about}`)
   const [body, setBody, sendBody] = useWords(at, `issue ${about}`)
   // The words stay with the repository they are for: an issue meant for a private one opens in no other.
   const [kept, keep] = useWords(at, `in ${about}`)
@@ -472,7 +472,6 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
   const choices = useSlot(() => (props.triage && where() ? choicesSlot(where()) : null))
   const [labels, setLabels] = createSignal<readonly string[]>([])
   const [mine, setMine] = createSignal(false)
-  const [busy, setBusy] = createSignal(false)
   const flip = (l: string) => setLabels(labels().includes(l) ? labels().filter((x) => x !== l) : [...labels(), l])
   // What one picked is not what the next one wants.
   createEffect((was?: string) => {
@@ -486,17 +485,15 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
   const here = useHere()
   const create = async () => {
     const repo = where()
-    if (busy() || !repo || !title().trim()) return
+    if (!repo || !title().trim()) return
     const [picked, own] = [[...labels()], mine()]
     let number: number | null = null
-    setBusy(true)
     await sendTitle((title) =>
       sendBody(async (body) => {
         number = await createIssue(repo, { title, body, labels: picked, mine: own })
         return number !== null
       }),
     )
-    setBusy(false)
     if (number === null) return
     if (here()) props.onDone()
     if (!number) return iii.ui.toast(`Created in ${repo}`, 'success')
@@ -560,7 +557,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
         testTag="create-issue"
         width={-1}
         kind="primary"
-        loading={busy()}
+        loading={going()}
         enabled={!!where() && !!title().trim()}
         onPress={() => void create()}
       >

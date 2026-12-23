@@ -257,7 +257,7 @@ function One(props: {
   const now = () => stillIn(props.list.value(), props.card)
   const { card, seen, item, gone } = useFront(props, now, props.list, deep, () => busy())
   createEffect(() => props.over(!!gone()))
-  const [typed, setTyped, send] = useWords(props.card.repo, questionOf(props.card))
+  const [typed, setTyped, send, going] = useWords(props.card.repo, questionOf(props.card))
   const [busy, setBusy] = createSignal(false)
   const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
   const again = () => {
@@ -458,7 +458,7 @@ function One(props: {
                 testTag="now-send"
                 kind="primary"
                 weight={1}
-                loading={busy()}
+                loading={busy() || going()}
                 enabled={!!typed().trim()}
                 onPress={() => void go('You answered', () => send((text) => answer(card(), text)))}
               >

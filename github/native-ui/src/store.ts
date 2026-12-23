@@ -499,31 +499,43 @@ export const forgetRerun = (run: number): void => void setReruns((all) => all.fi
 
 // ── What is being written ───────────────────────────────────────────────────
 
-const words = new Map<string, Signal<string>>()
-/** What a field holds, the way to write in it, and the way to send it: once it went it is gone, but not what was written since. */
+const words = new Map<string, [text: Signal<string>, going: Signal<boolean>]>()
+/**
+ * What a field holds, the way to write in it, and the way to send it: once it
+ * went it is gone, but not what was written since. While it is on its way it
+ * goes no second time, also from its page when that was left and came back.
+ */
 export type Words = [
   typed: Accessor<string>,
   write: (text: string) => void,
   send: (go: (text: string) => Promise<boolean>) => Promise<boolean>,
+  going: Accessor<boolean>,
 ]
 /** What the person writes, by who they are where `repo` lives and what it is about: it is there when its page comes back, until it is sent. */
 export function useWords(repo: string | Accessor<string>, about: string): Words {
   const mine = createMemo(() => {
     const key = `${whoOn(typeof repo === 'string' ? repo : repo())} ${about}`
-    const known = words.get(key) ?? createSignal('')
+    const known = words.get(key) ?? [createSignal(''), createSignal(false)]
     words.set(key, known)
     return known
   })
   return [
-    () => mine()[0](),
-    (text) => void untrack(mine)[1](text),
+    () => mine()[0][0](),
+    (text) => void untrack(mine)[0][1](text),
     async (go) => {
-      const [typed, write] = untrack(mine)
+      const [[typed, write], [going, setGoing]] = untrack(mine)
+      if (untrack(going)) return false
       const text = untrack(typed)
-      const ok = await go(text)
-      if (ok && untrack(typed) === text) write('')
-      return ok
+      setGoing(true)
+      try {
+        const ok = await go(text)
+        if (ok && untrack(typed) === text) write('')
+        return ok
+      } finally {
+        setGoing(false)
+      }
     },
+    () => mine()[1][0](),
   ]
 }
 

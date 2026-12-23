@@ -476,15 +476,11 @@ const REASONS = [
 
 function CloseIt(props: { item: Item; onDone: () => void }) {
   const [reason, setReason] = createSignal<'completed' | 'not-planned'>('completed')
-  const [said, setSaid, send] = useWords(props.item.card.repo, `close ${keyOf(props.item.card)}`)
-  const [busy, setBusy] = createSignal(false)
+  const [said, setSaid, send, going] = useWords(props.item.card.repo, `close ${keyOf(props.item.card)}`)
   const closer = () => props.item.ties.find((t) => t.kind === 'pr' && t.state === 'OPEN')
   const here = useHere()
   const go = async () => {
-    setBusy(true)
-    const ok = await send((text) => closeIssue(props.item.card, reason(), text))
-    setBusy(false)
-    if (ok && here()) props.onDone()
+    if ((await send((text) => closeIssue(props.item.card, reason(), text))) && here()) props.onDone()
   }
   return (
     <Column gap={14} padding={[0, 0, 16, 0]}>
@@ -510,7 +506,7 @@ function CloseIt(props: { item: Item; onDone: () => void }) {
         <Button weight={1} kind="outline" onPress={props.onDone}>
           Leave it open
         </Button>
-        <Act testTag="close-go" weight={1} kind="primary" loading={busy()} onPress={() => void go()}>
+        <Act testTag="close-go" weight={1} kind="primary" loading={going()} onPress={() => void go()}>
           Close issue
         </Act>
       </Row>

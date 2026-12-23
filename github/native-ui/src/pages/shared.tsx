@@ -201,14 +201,7 @@ export function Write(props: {
   /** Beside the field while nothing is written. */
   idle?: import('@iii-dev/native-ui').JSX.Element
 }) {
-  const [typed, setTyped, send] = useWords(props.repo, props.about)
-  const [busy, setBusy] = createSignal(false)
-  const go = async () => {
-    if (busy() || !typed().trim()) return
-    setBusy(true)
-    await send(props.send)
-    setBusy(false)
-  }
+  const [typed, setTyped, send, going] = useWords(props.repo, props.about)
   return (
     <Row gap={10} align="end">
       <TextField
@@ -224,9 +217,9 @@ export function Write(props: {
         <Act
           testTag={`${props.testTag}-send`}
           kind="primary"
-          loading={busy()}
+          loading={going()}
           enabled={!!typed().trim()}
-          onPress={() => void go()}
+          onPress={() => void send(props.send)}
         >
           {props.label ?? 'Send'}
         </Act>
