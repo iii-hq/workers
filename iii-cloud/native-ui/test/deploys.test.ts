@@ -148,6 +148,15 @@ describe('the list', () => {
     await deploys('cour-prod', w)
     expect(read(host, 'deploys-old')).toEqual(['Couldn’t read the versions: iii cloud has a problem of its own'])
     expect(there('no-versions')).toBe(false)
+    // The project says what serves; that nothing ever did would be made up.
+    expect(read(host, 'deploys-title')[0]).toMatch(/^#57 live for /)
+  })
+  it('doesn’t say that nothing went live when nobody knows', async () => {
+    const w = worker(world())
+    w.cloud.deployments['shop-dev'] = []
+    w.cloud.refused['/deployments'] = { status: 503, code: 'DOWN', message: 'x' }
+    await deploys('shop-dev', w)
+    expect(read(host, 'deploys-title')).toEqual(['Its versions can’t be read now'])
   })
   it('reads nothing of two versions where the worker can’t compare them', async () => {
     const w = worker(world(), { without: new Set(['iii-cloud::version::changes', 'iii-cloud::version::file']) })
