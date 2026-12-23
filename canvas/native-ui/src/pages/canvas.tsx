@@ -66,13 +66,12 @@ const Gone = () => (
 )
 
 const SHORTCUTS = [
-  { id: 'note', keys: 'n', label: 'Write a note' },
+  { id: 'note', keys: 'n', label: 'Write notes, or stop' },
   { id: 'play', keys: 'p', label: 'Play the screen' },
   { id: 'png', keys: 'c', label: 'Copy the screen as PNG' },
   { id: 'html', keys: 'shift+c', label: 'Copy the screen as HTML' },
   { id: 'all', keys: '0', label: 'See every screen' },
   { id: 'save', keys: 'mod+enter', label: 'Add the note, or send them' },
-  { id: 'stop', keys: 'escape', label: 'Stop' },
 ]
 
 function Opened(props: { desk: Desk; drawing: Drawing }) {
@@ -87,22 +86,12 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
   const more = () =>
     void canvasMenu(head(), desk.boards().length, null, { inside: true, gone: () => iii.nav.popToRoot() })
   const act = (what: string) => {
-    if (what === 'note') desk.startNote()
+    if (what === 'note') void (desk.aiming() ? desk.stopNoting() : desk.startNote())
     else if (what === 'play' && desk.selected()) desk.play(desk.selected() as string)
     else if (what === 'png') void desk.copyAs('png')
     else if (what === 'html') void desk.copyAs('html')
     else if (what === 'all') desk.all()
     else if (what === 'save') void (desk.writing() ? desk.save() : desk.sendAll())
-    else if (what === 'stop') stop()
-  }
-  /** One step back from wherever the person is. */
-  const stop = () => {
-    if (desk.playing()) desk.stopPlaying()
-    else if (desk.writing()) desk.cancel()
-    else if (desk.aiming()) desk.stopNoting()
-    else if (desk.text()) desk.setText('')
-    else if (desk.past() !== null) desk.seePast(null)
-    else desk.select(null)
   }
   const firstLive = () =>
     desk.picked()?.page ? desk.picked() : desk.boards().find((b) => b.page && b.state === 'ready')

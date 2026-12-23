@@ -819,9 +819,9 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
       return { canvas: headOf(c) }
     },
     'canvas::delete': () => {
-      find(payload.canvas_id)
+      const c = find(payload.canvas_id)
       w.canvases = w.canvases.filter((c) => c.id !== payload.canvas_id)
-      return { deleted: true }
+      return { canvas_id: c.id, title: c.title }
     },
     'canvas::find': () => {
       const text = String(payload.text ?? '').toLowerCase()

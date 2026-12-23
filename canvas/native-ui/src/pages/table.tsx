@@ -124,7 +124,7 @@ export function TablePage(props: { listing: Listing }) {
       subtitle={said()}
       shortcuts={[
         { id: 'open', keys: 'enter', label: 'Open the canvas' },
-        { id: 'all', keys: 'escape', label: 'See every canvas' },
+        { id: 'all', keys: '0', label: 'See every canvas' },
       ]}
       onShortcut={(id) => {
         if (id === 'all') all()
@@ -172,7 +172,11 @@ export function TablePage(props: { listing: Listing }) {
           selected={chosen()}
           view={view()}
           map={false}
-          onPress={(board) => (board ? goTo(canvasOf(board)) : setPicked(null))}
+          onPress={(board) => {
+            if (!board) setPicked(null)
+            else if (canvasOf(board) === picked()) open(canvasOf(board))
+            else goTo(canvasOf(board))
+          }}
           onSelect={(id) => {
             const of = id.startsWith('head ') ? null : id.includes('/') ? canvasOf(id) : id
             if (of) goTo(of)

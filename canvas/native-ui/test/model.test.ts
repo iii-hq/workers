@@ -1,0 +1,167 @@
+/** What is worked out without a screen: where a canvas is looked at, the table, the shelves' pictures, the times. */
+import { describe, expect, it } from 'vitest'
+import { type Canvas, readDrawing, readListing } from '../src/model/api'
+import { withHues } from '../src/model/hues'
+import { groupsOf, recent, strip, tight } from '../src/model/library'
+import { firstLook } from '../src/model/look'
+import { boardId, canvasOf, tableOf } from '../src/model/table'
+import { momentText, whenText } from '../src/model/time'
+import { answer, at, checkout, DAY, MINUTE, NOW, SAO_PAULO, type World, world } from './world'
+
+const listing = (w: World = world()) =>
+  readListing(answer(w, 'canvas::list', { limit: 200, viewer_timezone: SAO_PAULO }, NOW))
+const line = (c: Canvas) => c.title
+const box = { w: 1500, h: 1000 }
+const given = { now: NOW, line, lit: null, picked: null }
+
+describe('where a canvas is looked at first', () => {
+  const boards = checkout().scene
+  const phone = { w: 390, h: 550 }
+  it('shows all of it when a screen can be read from there', () => {
+    expect(firstLook(boards, [], { w: 1027, h: 760 }, false)).toEqual({ all: true })
+    expect(firstLook(boards.slice(0, 1), [], phone, true)).toEqual({ all: true })
+  })
+  it('begins at the first screen when it is too large, with room before it', () => {
+    const view = firstLook(boards, [], phone, true) as { x: number; y: number; w: number }
+    expect(phone.w / view.w).toBeCloseTo(1 / 3)
+    expect(view.x).toBeLessThan(0)
+    expect(view.x + view.w).toBeGreaterThan(390)
+    expect(view.y).toBeLessThan(0)
+  })
+  it('has what is said in the middle', () => {
+    const view = firstLook(boards, boards.slice(1, 3), phone, true) as { x: number; w: number }
+    expect(view.x + view.w / 2).toBe(900)
+  })
+  it('goes no further than the last screen', () => {
+    const last = boards.filter((b) => b.id === 'wide')
+    const view = firstLook(boards, last, phone, true) as { y: number; h: number }
+    expect(view.y + view.h).toBeLessThan(1140 + 900 + 300)
+  })
+})
+
+describe('screens seen small', () => {
+  it('keeps their lines and takes the empty room between them away', () => {
+    const small = tight(checkout().scene, 36)
+    const place = (id: string) => small.find((b) => b.id === id)
+    expect(place('addr')?.x).toBe(390 + 36)
+    // The gap between two sections is one gap too, and the second line starts where the first does.
+    expect((place('late')?.x ?? 0) - (place('done')?.x ?? 0)).toBe(390 + 36)
+    expect(place('fold')).toMatchObject({ x: 0, y: 844 + 36 })
+  })
+  it('leaves screens that overlap where they are', () => {
+    const [a, b] = tight(
+      [
+        { x: 0, y: 0, w: 100, h: 100 },
+        { x: 50, y: 50, w: 100, h: 100 },
+      ],
+      10,
+    )
+    expect([a.x, a.y, b.x, b.y]).toEqual([0, 0, 50, 50])
+  })
+  it('puts as many as go in a shelf, the last one cut where the room ends', () => {
+    const boards = listing().canvases.find((c) => c.id === 'checkout')?.boards ?? []
+    const pictures = strip(boards, 158, 300, 5)
+    expect(pictures.map((p) => p.w)).toEqual([73, 73, 73, 66])
+    expect(strip(boards, 158, 90, 5)).toHaveLength(1)
+    expect(strip([], 158, 90, 5)).toEqual([])
+  })
+})
+
+describe('the table', () => {
+  const groups = (by: 'project' | 'tag' | 'when') =>
+    groupsOf(listing().canvases, by, { clock: listing().clock, now: NOW, hues: new Map() })
+  it('has every canvas once, however it is laid, with the same ids', () => {
+    const ids = (['project', 'tag', 'when'] as const).map((by) => {
+      const { places, boards } = tableOf(groups(by), box, given)
+      expect(places.size).toBe(48)
+      expect(new Set(boards.map((b) => b.id)).size).toBe(boards.length)
+      return new Set(boards.filter((b) => canvasOf(b.id) === 'checkout').map((b) => b.id))
+    })
+    expect(ids[1]).toEqual(ids[0])
+    expect(ids[2]).toEqual(ids[0])
+  })
+  it('puts no canvas over another', () => {
+    const { places } = tableOf(groups('project'), box, given)
+    const all = [...places]
+    for (const [i, [a, p]] of all.entries())
+      for (const [b, q] of all.slice(i + 1)) {
+        const over = p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h
+        expect(over, `${a} over ${b}`).toBe(false)
+      }
+  })
+  it('names the ones of the last month, and only counts the others', () => {
+    const { labels, boards } = tableOf(groups('project'), box, given)
+    const named = labels.filter((l) => !l.id.startsWith('head '))
+    // The twelve of the month, and the first of a project that has only older ones.
+    expect(named).toHaveLength(13)
+    expect(boards.find((b) => b.id.startsWith('wish-list/'))).not.toHaveProperty('files')
+    expect(boards.find((b) => b.id === boardId('checkout', 'pay'))).toHaveProperty('files')
+  })
+  it('gives the canvas gone to its sharp pictures, and lights only the screens found', () => {
+    const files = [{ w: 960, fn: 'canvas::file', payload: {}, key: 'sharp' }]
+    const [id, lit] = [boardId('checkout', 'pay'), new Map([[boardId('gift', 'gf-1-0-0'), files]])]
+    const near = tableOf(groups('project'), box, {
+      ...given,
+      picked: { id: 'checkout', files: new Map([['pay', files]]) },
+    })
+    expect(near.boards.find((b) => b.id === id)?.files).toBe(files)
+    expect(near.labels.some((l) => l.id === 'checkout')).toBe(false)
+    const found = tableOf(groups('project'), box, { ...given, lit })
+    expect(found.boards.filter((b) => b.state !== 'planned')).toHaveLength(1)
+  })
+  it('stays within what a Canvas takes with 1,000 canvases', () => {
+    const w = world()
+    w.canvases = Array.from({ length: 1000 }, (_, i) => ({ ...w.canvases[1], id: `c${i}`, updated: at(i % 60, 9) }))
+    const all = [...Array(5).keys()].flatMap(
+      (page) => readListing(answer(w, 'canvas::list', { limit: 200, cursor: String(page * 200) }, NOW)).canvases,
+    )
+    const { boards, labels } = tableOf(groupsOf(all, 'when', { clock: null, now: NOW, hues: new Map() }), box, given)
+    expect(boards.length).toBeLessThanOrEqual(1000)
+    expect(labels.length).toBeLessThanOrEqual(200)
+  })
+  it('is empty with no canvas', () => {
+    expect(tableOf([], box, given).boards).toEqual([])
+  })
+})
+
+describe('what is told', () => {
+  const { clock } = listing()
+  it('says when by the clock of whoever looks', () => {
+    expect(whenText(clock, at(0, 14, 12), NOW)).toBe('14:12')
+    expect(whenText(clock, at(2, 15, 12), NOW)).toBe('Wed')
+    expect(whenText(clock, at(14, 12), NOW)).toBe('4 Dec')
+    expect(momentText(clock, at(0, 14, 31), NOW)).toBe('Today, 14:31')
+    expect(momentText(clock, at(4, 10, 2), NOW)).toBe('Mon 14 Dec, 10:02')
+  })
+  it('says how long ago with no clock', () => {
+    expect(whenText(null, NOW - 20 * MINUTE, NOW)).toBe('20 min ago')
+    expect(whenText(null, NOW - 3 * DAY, NOW)).toBe('3 days ago')
+  })
+  it('counts the canvases of the last month, the first at least', () => {
+    const shop = listing().canvases.filter((c) => c.project === 'acme/shop')
+    expect(recent(shop, NOW)).toBe(4)
+    expect(recent(shop.slice(5), NOW)).toBe(1)
+  })
+  it('gives each project a colour and never takes it back', () => {
+    const first = withHues(['a', 'b'], new Map())
+    expect([...first]).toEqual([
+      ['a', 'green'],
+      ['b', 'purple'],
+    ])
+    expect(withHues(['c', 'b'], first).get('b')).toBe('purple')
+    expect(withHues(['c', 'b'], first).get('c')).toBe('green')
+  })
+})
+
+describe('an answer this app doesn’t know all of', () => {
+  it('leaves out only what can’t be read', () => {
+    const w = world()
+    const said = answer(w, 'canvas::list', { limit: 200 }, NOW) as { canvases: unknown[]; extra?: number }
+    said.canvases.splice(1, 0, null, { title: 'No id' }, 7)
+    expect(readListing({ ...said, extra: 1 }).canvases).toHaveLength(48)
+    const one = answer(w, 'canvas::get', { canvas_id: 'checkout' }, NOW) as { boards: Record<string, unknown>[] }
+    one.boards.push({ id: 'odd', state: 'melting' }, {})
+    expect(readDrawing(one).boards.length).toBeGreaterThanOrEqual(8)
+    expect(() => readListing(null)).not.toThrow()
+  })
+})

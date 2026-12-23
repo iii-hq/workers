@@ -29,7 +29,7 @@ const SMALL = 102
 const SMALL_WIDTH = 150
 const SMALL_STEP = 117
 /** What a letter of a name takes across when all of the table is seen, and the most of them that count. */
-const NAME = { letter: 22, most: 24 }
+const NAME = { letter: 27, most: 24 }
 const CORNERS = { whole: 14, pile: 6 }
 /** Between the screens of a canvas, before they are made small. */
 const BETWEEN = 36

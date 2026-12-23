@@ -1,6 +1,7 @@
 /** The app over a world, in the test host. */
 import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
+import { madeUp, refusal } from './schemas'
 import { answer, type Json, NOW, part, Refused, SAO_PAULO, type World } from './world'
 
 const CALLS = [
@@ -18,6 +19,9 @@ const CALLS = [
   'canvas::notes::remove',
   'canvas::notes::send',
 ]
+
+/** What was said between the app and the worker that the worker's schemas don't have: `calm` fails with it. */
+const odd: string[] = []
 
 /** Functions that answer nothing of their own accord: `let(fn)` lets the oldest call through. */
 export class Held {
@@ -44,15 +48,21 @@ export async function app(
     CALLS.map((fn) => [
       fn,
       (payload: unknown, host: TestHost) => {
+        const no = refusal(fn, payload ?? {})
+        if (no) odd.push(`the worker refuses this call: ${no}`)
         const broken = w.broken[fn]
         if (broken) throw new HostError(broken.code, broken.message)
         try {
           // As it was when it was asked, whatever happens on its way.
           const said = JSON.parse(JSON.stringify(answer(w, fn, (payload ?? {}) as Json, host.clock)))
+          const never = madeUp(fn, said)
+          if (never) odd.push(`the worker never answers this: ${never}`)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'no answer')
           return hold ? hold.pass(fn, said) : said
         } catch (e) {
-          throw e instanceof Refused ? new HostError(e.code, e.message) : e
+          if (e instanceof Refused) throw new HostError(e.code, e.message)
+          if (!(e instanceof HostError)) odd.push(`the worker in memory broke: ${e}`)
+          throw e
         }
       },
     ]),
@@ -77,6 +87,8 @@ export const DESKTOP = { windowClass: 'wide', width: 1368, height: 900 } as cons
 
 /** The worker's event, once what it brings is read and drawn. */
 export async function changed(host: TestHost, id: string, what = 'boards'): Promise<void> {
+  const never = madeUp('canvas::on-change', { canvas_id: id, what })
+  if (never) odd.push(`the worker never says this: ${never}`)
   await host.emitObserved('canvas::on-change', { canvas_id: id, what } as never)
   await host.tick(300)
 }
@@ -97,6 +109,6 @@ export const words = (host: TestHost): string[] =>
 /** Nothing went wrong that nobody looked for. */
 export function calm(host: TestHost): void {
   const { exceptions, violations, errors } = host
-  if (exceptions.length || violations.length || errors.length)
-    throw new Error(JSON.stringify({ exceptions, violations, errors }, null, 2))
+  const all = { exceptions, violations, errors, odd: odd.splice(0) }
+  if (Object.values(all).some((some) => some.length)) throw new Error(JSON.stringify(all, null, 2))
 }

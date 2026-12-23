@@ -250,8 +250,12 @@ export function useDesk(id: string, params: JsonObject) {
   // ── Notes ─────────────────────────────────────────────────────────────────
 
   const draftKey = `note ${id}`
+  /** What the device has under it, as text. */
+  let keptWords = 'null'
   void kept(draftKey).then((stored) => {
     const was = readKept(stored)
+    // What is there now is what is to be taken away once the note is kept.
+    if (stored !== null) keptWords = JSON.stringify(stored)
     if (!was || untrack(writing) || untrack(words)) return
     setWords(was.words)
     setWriting(was.writing)
@@ -263,11 +267,10 @@ export function useDesk(id: string, params: JsonObject) {
   })
   // Left in the middle of a word: what was written is there when the canvas is opened again.
   onCleanup(() => untrack(() => keepWords(writing(), words())))
-  let keptWords = ''
   function keepWords(now: Writing | null, said: string): void {
     const value = now && said.trim() ? { words: said, ...now.spot, note: now.note, replyTo: now.replyTo } : null
     const written = JSON.stringify(value)
-    if (written === (keptWords || 'null')) return
+    if (written === keptWords) return
     keptWords = written
     keep(draftKey, value)
   }
@@ -311,9 +314,15 @@ export function useDesk(id: string, params: JsonObject) {
     const said = words().trim()
     if (!now || !said || busy()) return
     setBusy(true)
-    const done = now.note
+    const before = new Set(drafts().map((n) => n.id))
+    let done = now.note
       ? await editNote(id, now.note, said)
       : !!(await addNote(id, now.spot, said, now.replyTo ?? undefined))
+    if (!done) {
+      // Its answer can be lost on the way with the note kept: then it is there, and a second try would make two.
+      await reload()
+      done = drafts().some((n) => n.words === said && (now.note ? n.id === now.note : !before.has(n.id)))
+    }
     setBusy(false)
     if (!done) return
     cancel()
