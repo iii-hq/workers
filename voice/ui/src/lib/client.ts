@@ -74,13 +74,17 @@ export function speakFromReport(
   iii: ExtensionIii,
   req: SpeakRequest,
   report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision'>,
+  playback: 'manual' | 'queued' = 'manual',
 ): Promise<SpeakResponse> {
   const route = readingRoute(report.tts)
   const localOnly = route.engineIsLocal && route.presetLanguages === 0
+  // Queued sentences can follow speed edits if the worker can still
+  // enforce the original destination. Keep the version for older reports.
+  const pinned = report.worker_instance && (localOnly || report.tts_revision !== undefined)
   return speak(iii, {
     ...req,
     local_only: localOnly,
-    if_speech_version: report.speech_version,
+    if_speech_version: playback === 'queued' && pinned ? undefined : report.speech_version,
     if_instance: report.worker_instance,
     if_tts_revision: localOnly ? undefined : report.tts_revision,
   }, report.tts.presets?.max_attempts ?? 1)

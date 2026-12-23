@@ -52,7 +52,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
       && (via === 'local' || autoSession.revision === report?.tts_revision)
       && report?.chat_controls !== false && route !== null && route.state !== 'off'
     // A refresh must neither resubscribe mid-reply nor silently take a local
-    // session to a provider. Only future chunks use the refreshed version.
+    // session to a provider. Each queued chunk keeps its route checks.
     const streamReport = useRef<DoctorResponse | null>(null)
     useEffect(() => {
       streamReport.current = autoRead ? report : null
@@ -97,7 +97,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
             prepare: (text, complete) => host.iii.call('voice::speech::prepare', { text, complete }),
             onChunk: (text) => {
               const snapshot = streamReport.current
-              if (snapshot) enqueue(() => speakFromReport(host.iii, { text, text_format: 'plain' }, snapshot))
+              if (snapshot) enqueue(() => speakFromReport(host.iii, { text, text_format: 'plain' }, snapshot, 'queued'))
             },
           },
           onReply: setLastReply,
@@ -143,7 +143,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     if (!shown) return null
     return (
       <div className="voice-turn-summary">
-        {report.tts.backend !== 'off' && presetsRead ? (
+        {route?.engineIsLocal && presetsRead ? (
           <span className="voice-sub">Language presets can send chat text to a speech provider even with a local engine.</span>
         ) : report.tts.backend === 'router' || report.tts.backend === 'openai' ? (
           <span className="voice-sub">Reading sends chat text to a speech provider.</span>
