@@ -1018,7 +1018,9 @@ const { path } = await iii.saveFile({ file: { fn: 'canvas::file', payload: { id 
 HTML, to paste in an editor), within 60 s of a touch of the person on a page
 of the app, else `forbidden`: long enough to ask the worker to draw the
 picture first. It resolves when the file is there: say "Copied" then. A newer
-copy takes the place of one on its way (`cancelled`). `share` and `saveFile`
+copy takes the place of one on its way (`cancelled`). `share` resolves when the
+system's sheet is shown, whatever the person does there: never say "Sent", and
+take `cancelled` as nothing happened. `share` and `saveFile`
 take up to 100 MiB this way, within the same 60 s, and show the person that
 they are on their way past 1 s, with Cancel (`cancelled`); bytes the script has
 already (`data`) and text need no touch. Another page doesn't end the 60 s, as
