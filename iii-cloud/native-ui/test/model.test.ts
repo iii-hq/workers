@@ -46,6 +46,7 @@ import {
   DAY_FROM,
   deployment,
   HOUR,
+  iso,
   type Json,
   MINUTE,
   NOW,
@@ -559,6 +560,13 @@ describe('an answer that is not what was expected', () => {
       readLines({ lines: [] }),
       readRepos({ repositories: [] }, 'team'),
     ]).toEqual([[], [], [], [], [], [], []])
+  })
+  it('nor says that nothing runs, or that nothing was measured, where that isn’t there', () => {
+    const at = { status: 'healthy', checked_at: iso(NOW) }
+    expect(readVitals(at)).toBe(null)
+    expect(readVitals({ ...at, workers: [] })?.workers).toEqual([])
+    expect(readUsage({ step_seconds: 60 })).toBe(null)
+    expect(readUsage({ step_seconds: 60, groups: [] })?.groups).toEqual([])
   })
   it('costs the entry and not the screen', () => {
     const w = world()

@@ -1,6 +1,6 @@
 /** What an environment keeps (`/resources`): databases, files, queues and what is held in memory. */
 
-import { among, type Bars, each, list, num, obj, str, strs, time } from './api'
+import { among, type Bars, each, num, obj, rows, str, strs, time } from './api'
 import { sum } from './day'
 import { and, bytes, DAY, grouped, HOUR, lasting, MINUTE, many, OWNER_ASKED } from './words'
 
@@ -390,14 +390,13 @@ export interface Copies {
 }
 export function readCopies(raw: unknown): Copies | null {
   const o = obj(raw)
-  if (typeof o?.enabled !== 'boolean') return null
-  return {
-    on: o.enabled,
-    all: each(list(o.backups), (b) => {
-      const [id, at, bytes] = [str(b.id), time(b.created_at), num(b.bytes)]
-      return id && at !== null && bytes !== null ? { id, at, bytes } : null
-    }).sort((a, b) => b.at - a.at),
-  }
+  const all = rows(o?.backups, (b) => {
+    const [id, at, bytes] = [str(b.id), time(b.created_at), num(b.bytes)]
+    return id && at !== null && bytes !== null ? { id, at, bytes } : null
+  })
+  // Made, and the list isn't there: that there is none is not what it says.
+  if (typeof o?.enabled !== 'boolean' || (o.enabled && !all)) return null
+  return { on: o.enabled, all: (all ?? []).sort((a, b) => b.at - a.at) }
 }
 
 /** Only of a database: what is kept in memory has none, and nobody makes any of the rest. */

@@ -243,14 +243,15 @@ export interface Stats {
 export function readStats(raw: unknown): Stats | null {
   const s = obj(obj(raw)?.summary)
   const counts = obj(s?.counts)
-  if (!s || !counts) return null
+  // Without how many failed, `none failed` is nobody's word.
+  if (!s || num(counts?.ready) === null || num(counts?.failed) === null) return null
   const median = (v: unknown) => {
     const seconds = num(obj(v)?.median_seconds)
     return seconds === null ? null : seconds * 1000
   }
   return {
-    live: count(counts.ready),
-    failed: count(counts.failed),
+    live: count(counts?.ready),
+    failed: count(counts?.failed),
     failedAt: Object.entries(obj(s.failed_at) ?? {}).flatMap(([stage, n]) =>
       count(n) ? [{ stage, count: count(n) }] : [],
     ),
@@ -539,23 +540,24 @@ export interface Vitals {
 export function readVitals(raw: unknown): Vitals | null {
   const o = obj(raw)
   const status = among(o?.status, ['healthy', 'degraded', 'down', 'stopped'] as const)
-  if (!o || !status) return null
+  const workers = rows(o?.workers, (w) => {
+    const worker = str(w.worker)
+    return worker
+      ? {
+          group: str(w.group) ?? '',
+          worker,
+          ready: w.ready === true,
+          restarts: count(w.restarts),
+          looping: w.crashloop === true,
+        }
+      : null
+  })
+  if (!o || !status || !workers) return null
   return {
     at: time(o.checked_at),
     status,
     engine: str(o.engine) ?? '',
-    workers: each(o.workers, (w) => {
-      const worker = str(w.worker)
-      return worker
-        ? {
-            group: str(w.group) ?? '',
-            worker,
-            ready: w.ready === true,
-            restarts: count(w.restarts),
-            looping: w.crashloop === true,
-          }
-        : null
-    }),
+    workers,
     events: each(o.events, (e) => {
       const at = time(e.at)
       const type = among(e.type, ['restart', 'crashloop', 'scale', 'engine_restart'] as const)
@@ -603,7 +605,7 @@ export interface Usage {
 export function readUsage(raw: unknown): Usage | null {
   const o = obj(raw)
   const every = num(o?.step_seconds)
-  if (!o || !every) return null
+  if (!o || !every || !Array.isArray(o.groups)) return null
   return {
     every: every * 1000,
     groups: each(o.groups, (g) => {

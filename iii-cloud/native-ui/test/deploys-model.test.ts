@@ -136,7 +136,12 @@ describe('the history', () => {
       usual: 239_000,
       fixedIn: null,
     })
-    expect(readStats({ summary: { counts: {}, duration: null, recovery: null } })?.usual).toBeNull()
+    expect(
+      readStats({ summary: { counts: { ready: 2, failed: 0 }, duration: null, recovery: null } })?.usual,
+    ).toBeNull()
+    // How many failed isn't there: nothing says that none did.
+    expect(readStats({ summary: { counts: { ready: 2, failed: null } } })).toBeNull()
+    expect(readStats({ summary: { counts: {} } })).toBeNull()
     expect(readStats({})).toBeNull()
   })
 })

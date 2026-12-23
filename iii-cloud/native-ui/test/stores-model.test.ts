@@ -262,6 +262,10 @@ describe('copies and exports', () => {
     })
     expect(all?.all.map((c) => c.id)).toEqual(['b', 'a'])
     expect(readCopies({})).toBe(null)
+    // It makes them, and the list isn't there: not the same as none.
+    expect(readCopies({ enabled: true })).toBe(null)
+    expect(readCopies({ enabled: true, backups: null })).toBe(null)
+    expect(readCopies({ enabled: true, backups: [] })).toEqual({ on: true, all: [] })
   })
   it('knows an export until its hour is over', () => {
     const raw = {
