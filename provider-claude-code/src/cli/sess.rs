@@ -394,6 +394,9 @@ pub struct Sess {
     pub hooks_in_flight: u32,
     /// The open terminal card (`cc_term_…`) and the dialog it is about.
     pub term_card: Option<(String, String)>,
+    /// The dialog (its identity) whose options the Chat could not choose, or
+    /// the person turned down there: its next card is for the terminal.
+    pub term_by_hand: Option<String>,
     /// Looks in a row that did not find the terminal card's dialog: one
     /// may miss a dialog that still waits (a redraw drawn halfway, a hint
     /// in place of its footer for a moment), so it went on the second.
@@ -526,6 +529,7 @@ impl Sess {
             switch_ended: None,
             early_failure: None,
             term_card: None,
+            term_by_hand: None,
             term_missed: 0,
             dialog_since: None,
         }

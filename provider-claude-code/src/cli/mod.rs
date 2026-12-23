@@ -22,6 +22,7 @@ pub mod in_use;
 mod js;
 pub mod labels;
 pub mod mirror;
+pub mod needs;
 pub mod owner;
 pub mod pane;
 pub mod permission;

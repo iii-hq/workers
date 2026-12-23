@@ -1089,6 +1089,20 @@ fn register_permissions(worker: &Arc<Worker>) {
 
 fn register_background(worker: &Arc<Worker>) {
     let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINAL_NEEDS_ID,
+        typed(
+            RegisterFunction::new(move |payload: Value| {
+                let request: surface::NeedsRequest = serde_json::from_value(payload)
+                    .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                Ok::<Value, Error>(w.needs_list(&request))
+            }),
+            surface::TERMINAL_NEEDS_ID,
+        )
+        .metadata(internal()),
+    );
+
     iii.register_function(
         surface::BACKGROUND_ON_CHANGED_ID,
         typed(

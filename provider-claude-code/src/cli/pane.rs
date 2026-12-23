@@ -445,6 +445,129 @@ pub fn open_dialog(screen: &str) -> Option<String> {
     )
 }
 
+/// A dialog that is one plain list: what it says, and its options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Select {
+    pub text: String,
+    pub options: Vec<Choice>,
+}
+
+/// An option of a [`Select`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// Its words, as a card's option takes them.
+    pub label: String,
+    /// All of its words, when the label does not hold them.
+    pub description: Option<String>,
+    /// As [`selected_option`] reads it while `❯` points at it.
+    pub drawn: String,
+}
+
+/// The most a card's option label takes (the harness's `MAX_LABEL_CHARS`).
+const LABEL_MAX: usize = 80;
+/// The options `owner::choose` can walk through.
+const OPTIONS_MAX: usize = 6;
+
+/// The dialog `screen` shows ([`open_dialog`]) as its text and options, when
+/// the person can answer it by choosing one: a list with `❯` at one of its
+/// options, all drawn from the same column with no blank row between, each
+/// told from the others, numbered from 1 or not at all. A row drawn further
+/// in belongs to the option above it. None for a list that takes more than a
+/// choice (boxes to check, words to type) or does not show whole.
+pub fn select(screen: &str) -> Option<Select> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d+)\.\s+(\S.*)$").unwrap());
+    static MORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(\[.?\]|[☐☑☒◯◉○●✔✓↑↓])|^(type something|other\b|chat about)")
+            .unwrap()
+    });
+    let rows: Vec<&str> = screen.split('\n').map(str::trim_end).collect();
+    let footer = rows.iter().rposition(|l| !l.is_empty()).and_then(|last| {
+        (last.saturating_sub(5)..=last)
+            .rev()
+            .find(|i| DIALOG_FOOTER.is_match(rows[*i]))
+    })?;
+    let top = rows[..footer]
+        .iter()
+        .rposition(|l| DIALOG_RULE.is_match(l) || DIALOG_FRAME.is_match(l))
+        .map_or(0, |i| i + 1);
+    // Where the words of a row start, the marker aside.
+    let column =
+        |row: &str| -> Option<usize> { row.chars().position(|c| !c.is_whitespace() && c != '❯') };
+    let pointed = (top..footer)
+        .rev()
+        .find(|i| rows[*i].trim_start().starts_with('❯'))?;
+    let at = column(rows[pointed])?;
+    let listed = |i: &usize| {
+        column(rows[*i]).is_some_and(|c| c >= at)
+            && (*i == pointed || !rows[*i].trim_start().starts_with('❯'))
+    };
+    let first = (top..pointed)
+        .rev()
+        .take_while(listed)
+        .last()
+        .unwrap_or(pointed);
+    let end = (pointed..footer).take_while(listed).last()? + 1;
+    let words = |i: usize| rows[i].trim_start_matches(|c: char| c.is_whitespace() || c == '❯');
+    let number = |i: usize| -> Option<usize> { NUMBER.captures(words(i))?[1].parse().ok() };
+    // Numbered: from its "1.", whatever is drawn right above it.
+    let numbered = number(pointed).is_some();
+    let first = if numbered {
+        (first..=pointed).rev().find(|i| number(*i) == Some(1))?
+    } else {
+        first
+    };
+    let mut read: Vec<(String, String)> = Vec::new();
+    for (i, row) in rows.iter().enumerate().take(end).skip(first) {
+        let option = match number(i).filter(|_| numbered) {
+            Some(n) if n == read.len() + 1 => true,
+            Some(_) => return None,
+            None => !numbered && column(row) == Some(at),
+        };
+        if option {
+            let all = NUMBER
+                .captures(words(i))
+                .map_or(words(i), |c| c.get(2).unwrap().as_str());
+            let drawn = all.split("  ").next().unwrap_or(all).trim();
+            read.push((drawn.to_string(), all.to_string()));
+        } else {
+            // Its words went on to another row, or a row about it.
+            let (_, all) = read.last_mut()?;
+            all.push(' ');
+            all.push_str(words(i));
+        }
+    }
+    let text = rows[top..first]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let options: Vec<Choice> = read
+        .into_iter()
+        .map(|(drawn, all)| {
+            let all = all.split_whitespace().collect::<Vec<_>>().join(" ");
+            let label = crate::cli::js::clip(&drawn, LABEL_MAX);
+            Choice {
+                description: (all != label).then_some(all),
+                label,
+                drawn,
+            }
+        })
+        .collect();
+    let told = |of: fn(&Choice) -> &str| {
+        let mut all: Vec<&str> = options.iter().map(of).collect();
+        all.sort_unstable();
+        all.windows(2).all(|w| w[0] != w[1])
+    };
+    ((2..=OPTIONS_MAX).contains(&options.len())
+        && !text.is_empty()
+        && !options.iter().any(|o| MORE.is_match(&o.drawn))
+        && told(|o| &o.label)
+        && told(|o| &o.drawn))
+    .then_some(Select { text, options })
+}
+
 /// Whether `screen` still shows `dialog` (as [`open_dialog`] or
 /// [`permission_dialog`] read it): the same dialog, or, while its footer's
 /// row is cleared or holds a line that is no dialog's footer (a hint such
@@ -911,16 +1034,11 @@ pub fn dialog_identity(dialog: &str) -> String {
 /// Claude Code blinks the one of "● Calling …" while a dialog waits, and a
 /// dialog with no frame is read with the lines above it.
 fn identity_lines(text: &str) -> Vec<String> {
-    static OPTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^❯?\s*(\d+\.\s.*)$").unwrap());
     text.lines()
         .map(str::trim)
-        .map(|l| l.strip_prefix(['●', '⏺']).map_or(l, str::trim_start))
-        .map(|l| match OPTION.captures(l) {
-            Some(option) => option[1].to_string(),
-            None => l.to_string(),
-        })
+        .map(|l| l.strip_prefix(['●', '⏺', '❯']).map_or(l, str::trim_start))
         .filter(|l| !l.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -1841,6 +1959,98 @@ pub(crate) mod tests {
             "mcp__claude-artifacts__read_all_comments",
             &json!({})
         ));
+    }
+
+    // Prevents: a question of Claude Code's that a card could ask sending
+    // the person to the terminal (an old session's resume, devserver,
+    // 2026-12-23), and an option read for another, or one that takes more
+    // than a choice.
+    #[test]
+    fn a_plain_list_of_options_is_read() {
+        let labels = |dialog: &str| -> Option<Vec<String>> {
+            select(dialog).map(|s| s.options.into_iter().map(|o| o.label).collect())
+        };
+        let frame = "─".repeat(60);
+        let dialog = |body: &str| {
+            format!("● Working…\n{frame}\n{body}\n\n enter to confirm · esc to cancel\n")
+        };
+        let resume = dialog(
+            " This session is 3h 1m old and 333.1k tokens.\n\n Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n\n ❯ 1. Resume from summary (instant, recommended)\n   2. Resume full session as-is\n   3. Don't ask again",
+        );
+        assert_eq!(
+            labels(&resume).unwrap(),
+            [
+                "Resume from summary (instant, recommended)",
+                "Resume full session as-is",
+                "Don't ask again"
+            ]
+        );
+        let read = select(&resume).unwrap();
+        assert!(read.text.starts_with("This session is"), "{}", read.text);
+        assert!(read.text.ends_with("uses less."), "{}", read.text);
+        // The option the terminal points at is told by the same words.
+        assert_eq!(
+            open_dialog(&resume).as_deref().and_then(selected_option),
+            Some(read.options[0].drawn.clone())
+        );
+        let permission = PERMISSION
+            .replace("{frame}", &frame)
+            .replace("{dashes}", &"╌".repeat(60));
+        assert_eq!(labels(&permission).unwrap().len(), 4);
+        // No numbers, the last one chosen at first (2.1.357, a project's MCP
+        // server), and the same dialog whichever it points at.
+        let server = dialog(
+            " New MCP server found in this project: acme-db\n\n   Use this MCP server\n   Use this and all future MCP servers in this project\n ❯ Continue without using this MCP server",
+        );
+        assert_eq!(
+            labels(&server).unwrap(),
+            [
+                "Use this MCP server",
+                "Use this and all future MCP servers in this project",
+                "Continue without using this MCP server"
+            ]
+        );
+        let moved = server
+            .replace(" ❯ Continue", "   Continue")
+            .replace("   Use this MCP", " ❯ Use this MCP");
+        assert_eq!(labels(&moved), labels(&server));
+        assert_eq!(
+            dialog_identity(&open_dialog(&moved).unwrap()),
+            dialog_identity(&open_dialog(&server).unwrap())
+        );
+        // A numbered list in the command is no option; a long one is whole
+        // in its description.
+        let long = "Yes, and don't ask again for ".to_string() + &"npm run build ".repeat(6);
+        let read = select(&dialog(&format!(
+            " Bash command\n   1. Yes\n   2. No\n Do you want to proceed?\n   1. Yes\n ❯ 2. {long}\n      in /home/dev/app\n   3. No"
+        )))
+        .unwrap();
+        assert!(
+            read.text.ends_with("Do you want to proceed?"),
+            "{}",
+            read.text
+        );
+        assert_eq!(read.options.len(), 3);
+        assert!(read.options[1].label.chars().count() <= LABEL_MAX);
+        let whole = read.options[1].description.as_deref().unwrap();
+        assert!(whole.ends_with("npm run build in /home/dev/app"), "{whole}");
+        for not in [
+            // One option, none pointed at, two alike, nothing asked.
+            " Pick\n ❯ 1. One",
+            " Pick\n   1. One\n   2. Two",
+            " Pick\n ❯ 1. One\n   2. One",
+            " ❯ 1. One\n   2. Two",
+            // Boxes to check, words to type, a list that goes on.
+            " Pick\n ❯ 1. [ ] One\n   2. [ ] Two",
+            " Pick\n ❯ 1. One\n   2. Type something.",
+            " Pick\n   3. Three\n ❯ 4. Four",
+            " Pick\n ❯ 1. One\n   2. Two\n   4. Four",
+            " Pick\n ❯ One\n   Two\n   ↓ 3 more",
+        ] {
+            assert_eq!(select(&dialog(not)), None, "{not}");
+        }
+        // No footer: no dialog.
+        assert_eq!(select(" Pick\n ❯ 1. One\n   2. Two"), None);
     }
 
     /// What `claude attach` receives while Claude Code 2.1.346 waits on an

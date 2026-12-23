@@ -29,6 +29,9 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 Use these only when the person's request is about iii or needs one of its functions."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
+/// How long a launch keeps the Chat's message for a dialog whose card waits
+/// for the person (they may be away), at most.
+const CARD_HOLDS_MS: u64 = if cfg!(test) { 6_000 } else { 12 * 3_600_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
 const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
@@ -3200,7 +3203,7 @@ impl Worker {
     /// for no prompts (`expect.asked`, `skip.rs`), at most
     /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
     /// fails the turn, saying what it asks.
-    async fn wait_ready(
+    pub(crate) async fn wait_ready(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
@@ -3209,7 +3212,8 @@ impl Worker {
     ) -> Result<(), EnsureError> {
         // Meanwhile a dialog that stays gets its terminal card (`permit.rs`).
         let _waiting = ReadyWait::new(self, id);
-        let mut until = now_ms() + READY_TIMEOUT_MS;
+        let since = now_ms();
+        let mut until = since + READY_TIMEOUT_MS;
         let mut accepted = 0;
         loop {
             if !pane.alive() {
@@ -3272,9 +3276,22 @@ impl Worker {
             if dialog.is_none() && pane::shows_prompt(&screen) {
                 return Ok(());
             }
-            if now_ms() >= until {
+            // A card about it waits for the person: the message waits too,
+            // then gets the usual time once the dialog is gone.
+            let now = now_ms();
+            if now < since + CARD_HOLDS_MS && self.card_holds(id, turn) {
+                until = until.max(now + READY_TIMEOUT_MS);
+            }
+            if now >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
+                        self.need_opened(
+                            id,
+                            &format!("message_{}", crate::cli::util::random_hex(6)),
+                            "message_not_typed",
+                            &text,
+                            Vec::new(),
+                        );
                         let attach = attach_command(
                             self.claude_config(id).config_dir_env.as_deref(),
                             &pane.id,
@@ -3292,6 +3309,19 @@ impl Worker {
             }
             sleep_ms(300).await;
         }
+    }
+}
+
+impl Worker {
+    /// Whether the card of a dialog in the way of the launch for `turn`
+    /// waits for the person, who did not stop that turn.
+    fn card_holds(&self, id: &str, turn: Option<&str>) -> bool {
+        self.with(id, |s| {
+            s.term_card.is_some()
+                && s.turn
+                    .as_ref()
+                    .is_some_and(|t| Some(t.id.as_str()) == turn && !t.stopping)
+        }) == Some(true)
     }
 }
 

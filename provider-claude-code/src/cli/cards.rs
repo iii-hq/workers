@@ -19,6 +19,14 @@ const ASK_WAITING: &str = "Waiting for the person's answer.";
 pub const TRUST_PREFIX: &str = "cc_trust_";
 /// Question ids of terminal cards (D18).
 pub const TERM_PREFIX: &str = "cc_term_";
+/// A terminal card that offers the dialog's own options: a question to the
+/// apps, as every `cc_q_` card is.
+pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
+
+/// Whether `question` is a card the tick opened for a dialog with no card.
+fn is_terminal_card(question: &str) -> bool {
+    question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
+}
 pub const WITHDRAW_IN_TERMINAL: &str = "answered_in_terminal";
 pub const WITHDRAW_TURN_STOPPED: &str = "turn_stopped";
 pub const WITHDRAW_HOOK_GONE: &str = "hook_gone";
@@ -53,7 +61,7 @@ fn stale_cards(list: &Value) -> Vec<String> {
         .flatten()
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
-        .filter(|q| q.starts_with(TRUST_PREFIX) || q.starts_with(TERM_PREFIX))
+        .filter(|q| q.starts_with(TRUST_PREFIX) || is_terminal_card(q))
         .map(str::to_string)
         .collect()
 }
@@ -74,6 +82,7 @@ pub fn orphan_cards(list: &Value) -> Vec<String> {
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
         .filter(|q| q.starts_with("cc_p_") || q.starts_with("cc_q_"))
+        .filter(|q| !is_terminal_card(q))
         .map(str::to_string)
         .collect()
 }
@@ -498,7 +507,7 @@ impl Worker {
     /// Whether the card `question` may open: any card but a terminal one,
     /// and a terminal one while the tick still holds it for its dialog.
     fn terminal_card_wanted(&self, id: &str, question: &str) -> bool {
-        !question.starts_with(TERM_PREFIX)
+        !is_terminal_card(question)
             || self.with(id, |s| {
                 s.term_card.as_ref().is_some_and(|(q, _)| q == question)
             }) == Some(true)
@@ -932,10 +941,11 @@ mod tests {
             { "question_id": "cc_trust_old", "state": "answered" },
             { "question_id": "cc_p_toolu_1", "state": "open" },
             { "question_id": "cc_q_toolu_2", "state": "open" },
+            { "question_id": "cc_q_term_7b1c", "state": "open" },
         ] });
         assert_eq!(
             stale_cards(&list),
-            vec!["cc_term_4a4279", "cc_trust_af6122"]
+            vec!["cc_term_4a4279", "cc_trust_af6122", "cc_q_term_7b1c"]
         );
         // Once a dialog waits with no hook in flight, the hook cards have none.
         assert_eq!(orphan_cards(&list), vec!["cc_p_toolu_1", "cc_q_toolu_2"]);

@@ -18,7 +18,8 @@ use iii_sdk::Error;
 use serde_json::{Value, json};
 
 use crate::cli::cards::{
-    InFlight, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL, WITHDRAW_TURN_STOPPED,
+    InFlight, TERM_CHOICE_PREFIX, TERM_PREFIX, WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL,
+    WITHDRAW_TURN_STOPPED,
 };
 use crate::cli::config::NS;
 use crate::cli::owner::{DOWN, DRAW_MS, UP, choose};
@@ -649,7 +650,19 @@ impl Worker {
             )
             .await;
         let state = match outcome {
-            Relayed::Applied(_) => "applied",
+            Relayed::Applied(detail) => {
+                let closed = detail == CLOSED_IN_TERMINAL;
+                self.need_ended(
+                    question,
+                    if closed {
+                        "answered_in_terminal"
+                    } else {
+                        "chosen_in_chat"
+                    },
+                    None,
+                );
+                "applied"
+            }
             Relayed::Failed(_) => "failed",
         };
         Ok(json!({ "state": state }))
@@ -761,6 +774,13 @@ impl Worker {
     ) {
         let attach = attach.unwrap_or("claude attach");
         tracing::warn!(session = %id, %why, "Claude Code still asks for permission in its terminal");
+        self.need_opened(
+            id,
+            question,
+            "answer_not_taken",
+            &format!("{label}{why}"),
+            Vec::new(),
+        );
         self.notice_about(
             id,
             &format!(
@@ -837,6 +857,7 @@ impl Worker {
                 .unwrap_or_default();
             for failed in gone {
                 let detail = self.closed_since(&id, failed.at_ms);
+                self.need_ended(&failed.question, need_outcome(detail), None);
                 self.with(&id, |s| {
                     if let Some(f) = s
                         .failed_relays
@@ -872,6 +893,16 @@ impl Worker {
                         s.dialog_since = None;
                     });
                     if self.settle_terminal(&id, &question) {
+                        let stopped = self.stopped_lately(&id);
+                        self.need_ended(
+                            &question,
+                            if stopped {
+                                "stopped"
+                            } else {
+                                "answered_in_terminal"
+                            },
+                            None,
+                        );
                         tracing::info!(%question, replaced = dialog.is_some(), "the terminal dialog went: terminal card withdrawn");
                         self.withdraw_card(&id, &question, WITHDRAW_IN_TERMINAL, None);
                         self.wake_after_terminal(&id);
@@ -888,7 +919,10 @@ impl Worker {
                 .filter(|seen| pane::still_shows(&screen, seen))
             });
             let Some(dialog) = dialog else {
-                self.with(&id, |s| s.dialog_since = None);
+                self.with(&id, |s| {
+                    s.dialog_since = None;
+                    s.term_by_hand = None;
+                });
                 continue;
             };
             let now = now_ms();
@@ -943,7 +977,18 @@ impl Worker {
                 });
                 continue;
             }
-            let question = format!("{TERM_PREFIX}{}", random_hex(6));
+            // Its own options on the card, unless the Chat could not choose
+            // among them before: then the terminal is all there is.
+            let by_hand = self
+                .with(&id, |s| s.term_by_hand.clone())
+                .flatten()
+                .is_some_and(|seen| seen == pane::dialog_identity(&dialog));
+            let select = (!by_hand).then(|| pane::select(&screen)).flatten();
+            let prefix = match select {
+                Some(_) => TERM_CHOICE_PREFIX,
+                None => TERM_PREFIX,
+            };
+            let question = format!("{prefix}{}", random_hex(6));
             let reason = if pane::permission_dialog(&dialog).is_some() {
                 "permission prompt"
             } else {
@@ -992,11 +1037,32 @@ impl Worker {
                 tracing::info!(question = %orphan, "withdrawing a card whose hook is gone");
                 self.withdraw_card(&id, &orphan, WITHDRAW_HOOK_GONE, None);
             }
-            let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
-            let me = self.clone();
-            tokio::spawn(
-                async move { me.run_terminal_card(&id, &question, request, &dialog).await },
+            self.need_opened(
+                &id,
+                &question,
+                &reason.replace(' ', "_"),
+                &dialog,
+                select
+                    .iter()
+                    .flat_map(|s| s.options.iter().map(|o| o.label.clone()))
+                    .collect(),
             );
+            let me = self.clone();
+            match select {
+                Some(select) => {
+                    let request = choice_card(&select);
+                    tokio::spawn(async move {
+                        me.run_choice_card(&id, &question, request, &dialog, &select)
+                            .await
+                    });
+                }
+                None => {
+                    let request = terminal_card(reason, self.attach_of(&id).as_deref(), &dialog);
+                    tokio::spawn(async move {
+                        me.run_terminal_card(&id, &question, request, &dialog).await
+                    });
+                }
+            }
         }
     }
 
@@ -1049,6 +1115,139 @@ impl Worker {
             .unwrap_or(WITHDRAW_TURN_STOPPED)
     }
 
+    /// The card `question` with the options of `dialog`: the one the person
+    /// chooses is chosen in the terminal. One that cannot be, or an answer
+    /// that is none of them (words of their own, the card turned down),
+    /// leaves the dialog to the terminal card the next tick opens.
+    async fn run_choice_card(
+        self: Arc<Self>,
+        id: &str,
+        question: &str,
+        request: Value,
+        dialog: &str,
+        select: &pane::Select,
+    ) {
+        let answer = self
+            .open_card(id, question, request, crate::cli::hooks::Abort::default())
+            .await;
+        // No other card for this dialog while its answer goes in.
+        let _flight = InFlight::new(&self, id);
+        let held = self.with(id, |s| {
+            let held = s.term_card.as_ref().is_some_and(|(q, _)| q == question);
+            if held {
+                s.term_card = None;
+            }
+            held
+        });
+        let Some(answer) = answer else {
+            // The tick lets go of a card whose dialog closed; one it still
+            // held never opened: the harness took no such card.
+            if held == Some(true) {
+                self.need_ended(question, "failed", None);
+                self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+            }
+            return;
+        };
+        if answer.cancelled {
+            self.need_ended(question, "stopped", None);
+            return;
+        }
+        let answer = crate::cli::turns::card_answer_json(&answer);
+        let chosen = crate::cli::ask::chosen(&answer)
+            .and_then(|label| select.options.iter().find(|o| o.label == label));
+        let Some(choice) = chosen else {
+            tracing::info!(session = %id, %question, "none of the dialog's options was chosen; the terminal is left");
+            self.need_ended(question, "turned_down", None);
+            self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+            if !crate::cli::js::truthy(answer.get("dismissed")) {
+                self.notice(
+                    id,
+                    "Claude Code's question takes only one of its options, so nothing was typed. Choose one in its terminal, or stop the turn.",
+                )
+                .await;
+            }
+            return;
+        };
+        match self.choose_option(id, dialog, choice).await {
+            Typed::Given => {
+                tracing::info!(session = %id, %question, "the option chosen in the Chat was chosen in the terminal");
+                self.need_ended(question, "chosen_in_chat", Some(&choice.label));
+            }
+            Typed::Gone => {
+                self.need_ended(question, "answered_in_terminal", None);
+                self.notice(
+                    id,
+                    &format!(
+                        "Claude Code's question closed before \"{}\" arrived, so nothing was chosen.",
+                        choice.label
+                    ),
+                )
+                .await;
+            }
+            Typed::Failed(why) => {
+                tracing::warn!(session = %id, %question, %why, "an option chosen in the Chat could not be chosen in the terminal");
+                self.need_ended(question, "failed", Some(&choice.label));
+                self.with(id, |s| s.term_by_hand = Some(pane::dialog_identity(dialog)));
+                self.notice(
+                    id,
+                    &format!(
+                        "\"{}\" could not be chosen in Claude Code's terminal ({why}). Choose it there: {}",
+                        choice.label,
+                        self.attach_of(id).as_deref().unwrap_or("claude attach")
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Chooses `choice` in `dialog`, only while the terminal shows it whole.
+    async fn choose_option(&self, id: &str, dialog: &str, choice: &pane::Choice) -> Typed {
+        let Some(pane) = self.pane(id) else {
+            return Typed::Failed("no terminal is attached".into());
+        };
+        // A launch that waits for the prompt holds the lock, and types
+        // nothing until this dialog is gone.
+        let _launching = match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
+            None => return Typed::Failed("the conversation is gone".into()),
+            Some((true, _)) => None,
+            Some((false, lock)) => {
+                match tokio::time::timeout(Duration::from_millis(LOCK_MS), lock.lock_owned()).await
+                {
+                    Ok(held) => Some(held),
+                    Err(_) => return Typed::Failed("the session was busy".into()),
+                }
+            }
+        };
+        let identity = pane::dialog_identity(dialog);
+        let same = |screen: &str| {
+            pane::open_dialog(screen).is_some_and(|d| pane::dialog_identity(&d) == identity)
+        };
+        // A redraw caught halfway, or a hint over its footer, hides it a while.
+        let until = now_ms() + DRAW_MS;
+        while !same(&pane.screen()) {
+            if now_ms() >= until {
+                return if pane::still_shows(&pane.screen(), dialog) {
+                    Typed::Failed("its dialog could not be read whole".into())
+                } else {
+                    Typed::Gone
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Err(why) = choose(&pane, &choice.label, |o| o == choice.drawn, DOWN, same).await {
+            return Typed::Failed(why);
+        }
+        let until = now_ms() + DRAW_MS;
+        while pane::still_shows(&pane.screen(), dialog) {
+            if now_ms() >= until {
+                return Typed::Failed("its dialog did not close".into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Typed::Given
+    }
+
     async fn run_terminal_card(
         self: Arc<Self>,
         id: &str,
@@ -1070,6 +1269,7 @@ impl Worker {
         let chosen = crate::cli::ask::chosen(&crate::cli::turns::card_answer_json(&answer))
             .map(str::to_string);
         if chosen.as_deref() == Some(TERM_STOP) {
+            self.need_ended(question, "stopped", None);
             let Some(pane) = self.pane(id) else {
                 return;
             };
@@ -1150,6 +1350,50 @@ impl Worker {
 
 pub const TERM_DONE: &str = "Done";
 pub const TERM_STOP: &str = "Stop the turn";
+
+/// The card for a dialog Claude Code waits on with no card, with the
+/// dialog's own options: a question every app can answer.
+pub fn choice_card(select: &pane::Select) -> Value {
+    let clean = |text: &str, multiline| crate::cli::labels::sanitize(text, multiline);
+    // Its rules are drawing; a hint at the right end of its header is about
+    // the terminal's keys.
+    let lines: Vec<String> = select
+        .text
+        .lines()
+        .map(|l| clean(l, false))
+        .map(|l| match l.split_once("    ") {
+            Some((words, hint)) if hint.contains("ctrl+") => words.trim_end().to_string(),
+            _ => l,
+        })
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .collect();
+    let options: Vec<Value> = select
+        .options
+        .iter()
+        .map(|o| match &o.description {
+            Some(all) => json!({ "label": o.label, "description": clean(all, false) }),
+            None => json!({ "label": o.label }),
+        })
+        .collect();
+    json!({
+        "questions": [{
+            "header": "Claude Code",
+            "question": lines.join("\n"),
+            "multi_select": false,
+            "options": options,
+        }],
+        "about": { "class": "security", "why": crate::cli::js::clip(lines.first().map(String::as_str).unwrap_or("A dialog"), 200) },
+    })
+}
+
+/// How a failed relay whose dialog closed ended, as its need says it.
+fn need_outcome(detail: &str) -> &'static str {
+    if detail == WITHDRAW_TURN_STOPPED {
+        "stopped"
+    } else {
+        "answered_in_terminal"
+    }
+}
 
 /// The card for a dialog Claude Code waits on with no card (contract §3).
 pub fn terminal_card(reason: &str, attach: Option<&str>, dialog: &str) -> Value {
@@ -2444,6 +2688,7 @@ esac
         assert_eq!(w.with("c1", |s| s.term_card.clone()), Some(None));
         w.with("c1", |s| s.hooks_in_flight = 0);
         // A launch at work handles the screen itself...
+        by_hand(&w);
         let launching = w.with("c1", |s| s.launching.clone()).unwrap();
         let held = launching.try_lock().unwrap();
         w.terminal_tick().await;
@@ -2578,6 +2823,169 @@ esac
         })
         .await;
         question
+    }
+
+    /// The dialog shown is one the Chat could not choose an option of.
+    fn by_hand(w: &Worker) {
+        let shown = pane::open_dialog(&w.pane("c1").unwrap().screen()).unwrap();
+        w.with("c1", |s| {
+            s.term_by_hand = Some(pane::dialog_identity(&shown))
+        });
+    }
+
+    /// The request the last card of `w` opened with.
+    fn last_card(w: &Worker) -> Value {
+        crate::cli::worker::tests_support::calls(w)
+            .into_iter()
+            .rev()
+            .find(|(f, _)| f == "harness::ask::open")
+            .map(|(_, p)| p["request"].clone())
+            .expect("a card opened")
+    }
+
+    // Prevents: a dialog the Chat could answer sending the person to Claude
+    // Code's terminal, and one that left no record (devserver, 2026-12-23).
+    #[tokio::test]
+    async fn a_dialog_with_options_is_answered_from_the_chat() {
+        for (three, choice, chosen) in [
+            (false, "No", "chose No"),
+            (
+                true,
+                "Yes, and don't ask again for demo commands",
+                "chose Yes, and don't ask again for demo commands",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            std::fs::write(root.join("held"), "Bash command").unwrap();
+            if three {
+                std::fs::write(root.join("three"), "").unwrap();
+            }
+            attached(&w).await;
+            w.with("c1", |s| {
+                s.turn = Some(crate::cli::sess::Turn::new("t1", now_ms()))
+            });
+            drawn(&w, "Bash command").await;
+            let question = terminal_card_opened(&w).await;
+            assert!(question.starts_with(TERM_CHOICE_PREFIX), "{question}");
+            until("the asking turn ended", || ended(&w, "t1")).await;
+            let request = last_card(&w);
+            assert!(request["terminal"].is_null(), "{request}");
+            let asks = &request["questions"][0];
+            assert_eq!(
+                asks["question"],
+                "Tool use\nBash command\nDo you want to proceed?"
+            );
+            assert_eq!(asks["options"][0]["label"], "Yes");
+            w.on_answer(json!({
+                "session_id": "c1", "question_id": question,
+                "answers": [{ "header": "Claude Code", "choice": choice }], "dismissed": false,
+            }))
+            .await;
+            until("the option chosen", || chose(root) == [chosen]).await;
+            until("no answer on its way", || {
+                w.with("c1", |s| s.hooks_in_flight) == Some(0)
+            })
+            .await;
+            let needs = w.needs_list(&Default::default());
+            assert_eq!(needs["total"], 1, "{needs}");
+            assert_eq!(needs["needs"][0]["answer_in"], "chat");
+            assert_eq!(needs["needs"][0]["outcome"], "chosen_in_chat");
+            assert_eq!(needs["needs"][0]["choice"], choice);
+            w.stop();
+        }
+    }
+
+    // Prevents: the Chat's message lost 45 s after a dialog came in its way
+    // (an old session's resume), while its card still waits; and a stopped
+    // turn that waits on.
+    #[tokio::test]
+    async fn a_message_waits_for_the_card_in_its_way() {
+        for stop in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            std::fs::write(root.join("held"), "Resume from summary?").unwrap();
+            attached(&w).await;
+            w.with("c1", |s| {
+                let mut turn = crate::cli::sess::Turn::new("t1", now_ms());
+                turn.untyped = true;
+                s.turn = Some(turn);
+            });
+            drawn(&w, "Resume from summary?").await;
+            let launch = {
+                let (w, pane) = (w.clone(), w.pane("c1").unwrap());
+                tokio::spawn(async move {
+                    // As a launch does: held until the prompt shows.
+                    let lock = w.with("c1", |s| s.launching.clone()).unwrap();
+                    let _launching = lock.lock_owned().await;
+                    w.wait_ready("c1", &pane, Default::default(), Some("t1"))
+                        .await
+                        .is_ok()
+                })
+            };
+            until("the launch waits", || {
+                w.with("c1", |s| s.ready_wait) == Some(true)
+            })
+            .await;
+            let question = terminal_card_opened(&w).await;
+            // Longer than a launch waits with no card.
+            tokio::time::sleep(Duration::from_millis(2_000)).await;
+            assert!(!launch.is_finished(), "the message was given up");
+            if stop {
+                w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
+            } else {
+                w.on_answer(json!({
+                    "session_id": "c1", "question_id": question,
+                    "answers": [{ "header": "Claude Code", "choice": "Yes" }], "dismissed": false,
+                }))
+                .await;
+            }
+            let ready = tokio::time::timeout(Duration::from_secs(4), launch)
+                .await
+                .expect("the launch went on")
+                .unwrap();
+            assert_eq!(ready, !stop);
+            assert_eq!(chose(root).is_empty(), stop);
+            w.stop();
+        }
+    }
+
+    // Prevents: a card turned down opening again and again, words of the
+    // person's typed into a list, or the way to the terminal lost.
+    #[tokio::test]
+    async fn an_answer_that_is_no_option_leaves_the_dialog_to_the_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Bash command").unwrap();
+        attached(&w).await;
+        drawn(&w, "Bash command").await;
+        let turn = |id: &str| {
+            w.with("c1", |s| {
+                s.turn = Some(crate::cli::sess::Turn::new(id, now_ms()))
+            })
+        };
+        turn("t1");
+        let question = terminal_card_opened(&w).await;
+        w.on_answer(json!({
+            "session_id": "c1", "question_id": question,
+            "answers": [{ "header": "Claude Code", "other": "run it later" }], "dismissed": false,
+        }))
+        .await;
+        until("the card let go", || {
+            w.with("c1", |s| s.term_card.is_none() && s.hooks_in_flight == 0) == Some(true)
+        })
+        .await;
+        turn("t2");
+        let next = terminal_card_opened(&w).await;
+        assert!(next.starts_with(TERM_PREFIX), "{next}");
+        assert_eq!(chose(root), Vec::<String>::new());
+        let needs = w.needs_list(&Default::default());
+        assert_eq!(needs["needs"][0]["answer_in"], "terminal");
+        assert_eq!(needs["needs"][1]["outcome"], "turned_down");
+        w.stop();
     }
 
     // Prevents: a terminal card kept for a dialog answered in the terminal
@@ -2797,6 +3205,7 @@ esac
             });
             drawn(&w, "Bash command").await;
             let pane = w.pane("c1").unwrap();
+            by_hand(&w);
             if during_list {
                 let pane = pane.clone();
                 crate::cli::worker::tests_support::reply(&w, "harness::ask::list", move |_| {
