@@ -245,3 +245,25 @@ async fn a_sentence_after_a_long_silence_is_not_cut_at_its_first_word() {
     let segments = loaded.transcribe(&long).segments;
     assert!(segments.len() >= 2, "{segments:?}");
 }
+
+/// A button let go with the last word: nothing after it is in the recording.
+#[tokio::test]
+async fn a_recording_that_stops_with_the_last_word_keeps_it() {
+    let Some(dir) = models_dir() else {
+        eprintln!("skipping: set VOICE_TEST_MODELS_DIR or VOICE_TEST_DOWNLOAD=1");
+        return;
+    };
+    let cfg = WorkerConfig {
+        models_dir: dir.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let loaded = Engine::new().ensure_loaded(&cfg).await.unwrap();
+    let mut audio = sentence();
+    let end = audio
+        .iter()
+        .rposition(|sample| sample.abs() > 0.02)
+        .unwrap();
+    audio.truncate(end + 1);
+    let text = loaded.transcribe(&audio).text;
+    assert!(text.trim_end().ends_with("more"), "{text}");
+}

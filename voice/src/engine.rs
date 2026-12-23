@@ -37,6 +37,9 @@ use crate::utterance::{Detector, Span};
 /// right; digital silence does not count, so this is faint noise.
 pub const PREROLL_SAMPLES: usize = 24_000;
 const PREROLL_AMPLITUDE: f32 = 0.002;
+/// The same after the last audio: a word said just before the stop is written
+/// only with what follows it.
+const END_SAMPLES: usize = 10_560;
 /// Samples fed per decode step for whole-buffer transcription.
 const FILE_CHUNK: usize = 1_600;
 /// Audio kept around an utterance for the second pass, in samples: a little
@@ -476,6 +479,8 @@ impl Stream {
 
     /// Flush the stream: decode the tail and commit whatever is pending.
     pub fn finish(&mut self) -> Vec<Segment> {
+        self.inner
+            .accept_waveform(TARGET_SAMPLE_RATE as i32, &preroll()[..END_SAMPLES]);
         self.inner.input_finished();
         let mut step = self.decode_ready();
         let (text, start, end) = self.current();
