@@ -1,7 +1,9 @@
 //! `iii-cloud::auto::deploy` and `iii-cloud::auto::fill`: the two powers an automatic hand-off's
-//! agent has. The worker cannot tell callers apart, so each checks everything itself from the
-//! hand-off id, and `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No value
-//! is taken or answered here: `fill` makes the value itself and answers names only.
+//! agent has. Each checks everything itself from the hand-off id, and refuses a call that says it
+//! comes of another chat: one opened on the hand-off's (a side chat) read the id there too. A call
+//! that names no chat is of a terminal, which asks the person for its commands.
+//! `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No value is taken or
+//! answered here: `fill` makes the value itself and answers names only.
 
 use std::sync::Arc;
 
@@ -32,6 +34,13 @@ async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Se
         return Err(CloudError::new(
             "NOT_AUTOMATIC",
             "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
+        ));
+    }
+    let its_chat = |chat: &String| h.agent.session_id.as_ref() == Some(chat);
+    if !crate::push::callers().iter().all(its_chat) {
+        return Err(CloudError::new(
+            "WRONG_CHAT",
+            "Nothing was deployed or written: only the chat an automatic hand-off was handed to does that.",
         ));
     }
     // The person paused it with a question: its powers wait until they say to go on.

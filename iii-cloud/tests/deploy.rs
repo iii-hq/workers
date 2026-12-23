@@ -5186,6 +5186,40 @@ async fn the_agents_deploy_is_only_for_a_ready_check_of_a_non_production_environ
     assert!(!argv(&s).contains("pr merge"));
 }
 
+/// Prevents: a side chat, which copies the hand-off's id with the conversation, deploying and
+/// writing secrets with no OK of the person's.
+#[tokio::test]
+async fn only_the_chat_of_an_auto_hand_off_deploys_and_fills_for_it() {
+    use iii_helpers::observability::run_with_baggage;
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    s.h.ctx.store.update(|st| {
+        let h = st.handoffs.iter_mut().find(|h| h.id == auto).unwrap();
+        h.agent.session_id = Some("chat-1".into());
+    });
+    push_list(&s, "queued").await;
+    let secret = || fill_of(&auto, &[("SESSION_SECRET", AutoHow::Generate)]);
+
+    let side_chat = [("iii.session.id", "side-1")];
+    let deploys = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto));
+    let refused = run_with_baggage(&side_chat, deploys).await;
+    assert_eq!(refused.unwrap_err().code, "WRONG_CHAT");
+    let fills = iii_cloud::auto::fill(&s.h.ctx, secret());
+    let refused = run_with_baggage(&side_chat, fills).await;
+    assert_eq!(refused.unwrap_err().code, "WRONG_CHAT");
+    assert!(puts(&s).await.is_empty());
+
+    let its_chat = [("iii.session.id", "chat-1")];
+    let fills = iii_cloud::auto::fill(&s.h.ctx, secret());
+    run_with_baggage(&its_chat, fills).await.unwrap();
+    assert_eq!(puts(&s).await.len(), 1);
+    let deploys = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto));
+    let deployed = run_with_baggage(&its_chat, deploys).await.unwrap();
+    assert_eq!(deployed.id, DEP_ID);
+}
+
 #[tokio::test]
 async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     let s = setup(plan(false)).await;

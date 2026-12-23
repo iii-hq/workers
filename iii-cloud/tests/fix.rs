@@ -5303,6 +5303,36 @@ async fn only_the_chat_of_the_fix_and_a_sub_agent_of_it_go_on(button: AskedFrom)
     assert_eq!(refused.unwrap_err().code, "NOT_AUTHORIZED");
 }
 
+/// Prevents: a side chat opened on a fix's chat acting for the fix, or what the person writes in it
+/// taken for their word to the fix.
+#[tokio::test]
+async fn a_side_chat_of_a_fix_neither_acts_for_it_nor_speaks_to_it() {
+    let w = fix_from(AskedFrom::Machine).await;
+    let from_side_chat = |call: HandoffAllowsRequest| HandoffAllowsRequest {
+        session_id: "side-1".into(),
+        ..call
+    };
+    let edit = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
+    assert!(!w.allows(from_side_chat(edit)).await);
+    assert!(!w.allows(from_side_chat(w.sending().await)).await);
+
+    // The same words, by the chat they are written in.
+    let written_in = |chat: &'static str| {
+        w.h.fake.on("session::messages-tail", move |request| {
+            let words = json!({ "entry_id": "u7", "message": {
+                "role": "user", "content": [{ "type": "text", "text": "leave the old script" }],
+                "timestamp": now_ms() + 1,
+            }});
+            let here = request["session_id"] == chat;
+            Ok(json!({ "messages": if here { vec![words] } else { vec![] } }))
+        });
+    };
+    written_in("side-1");
+    assert!(w.may_send().await);
+    written_in("chat-1");
+    assert!(!w.may_send().await);
+}
+
 /// The fix began with something the person did that this machine took, or it asks for each call: an
 /// agent that asks for one on its own has no press of theirs, whatever its chat began with.
 #[tokio::test]

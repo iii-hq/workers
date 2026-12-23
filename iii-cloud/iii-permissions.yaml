@@ -10,7 +10,8 @@
 # page's live streams and alerts; and the internal on-* functions. The agent
 # reads (api, status, check, values, propose) and prepares; the person confirms.
 # The one exception is iii-cloud::auto::deploy and iii-cloud::auto::fill: they check the hand-off
-# themselves (automatic, still going, environment not production per iii cloud now). auto::deploy
+# themselves (automatic, still going, not called from another chat, environment not production per
+# iii cloud now). auto::deploy
 # does what the page's assisted deploy does, including pointing the environment at its own branch
 # and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the
