@@ -37,7 +37,7 @@ import {
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
 import { type Env, iso } from '../model/api'
-import { ALL, isFar, seconds, wrong } from '../model/logs'
+import { ALL, isFar, isNarrow, seconds, wrong } from '../model/logs'
 import { type Feed, newest, queryOf, useFeed } from '../model/logs-feed'
 import {
   countsText,
@@ -61,7 +61,7 @@ import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
 import { AtMoment, Axis, type Span } from './clock'
-import type { LogPlace } from './logplace'
+import { isGone, type LogPlace, numbered } from './logplace'
 import { nothingSaid } from './logsaid'
 import { room, TONE } from './parts'
 import { Release } from './release'
@@ -798,10 +798,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
 function NoLines(props: { place: LogPlace; stream: Stream }) {
   const f = () => props.stream.feed
   const say = () => nothingSaid(props.place)
-  const narrowed = () => {
-    const x = props.place.filter()
-    return x.problems || x.worker !== null || !!x.search
-  }
+  const narrowed = () => isNarrow(props.place.filter())
   return (
     <Show
       when={f().busy() !== 'first'}
@@ -819,7 +816,9 @@ function NoLines(props: { place: LogPlace; stream: Stream }) {
             icon="scroll-text"
             title={say().title}
             description={
-              !narrowed() && f().at().at !== null ? 'No line was written after this moment.' : say().description
+              !narrowed() && f().at().at !== null && !isGone(props.place)
+                ? 'No line was written after this moment.'
+                : say().description
             }
             actions={
               <Button testTag="all-lines" small visible={narrowed()} onPress={() => props.place.ask(ALL)}>
@@ -914,11 +913,6 @@ export function Voices(props: { place: LogPlace; stream: Stream }) {
       </Row>
     </Scroll>
   )
-}
-
-const numbered = (p: LogPlace, id: string): string => {
-  const n = p.deployments().find((d) => d.id === id)?.number
-  return n ? `#${n}` : 'this version'
 }
 
 /** Whether it follows the present, how, and what waits below. */

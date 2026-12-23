@@ -25,6 +25,7 @@ import { type Env, num } from '../model/api'
 import type { Sentence } from '../model/logs'
 import type { LogLine } from '../model/logs-lines'
 import { isLive, type Window } from '../model/logs-read'
+import { wentLive } from '../model/versions'
 import { SECOND } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { Gate } from '../ui/gate'
@@ -172,8 +173,11 @@ function Log(props: {
   )
   const stream = useStream(p, isLive(props.window) ? null : props.window.from)
   props.onPlace(p, stream)
-  /** An older worker tells no sentences. A book needs two pages, and columns a desk: a window that got smaller goes back to the lines. */
-  const views = createMemo(() => VIEWS.filter((v) => (v.in ? v.in === room() : v.id !== 'said' || p.folds())))
+  const two = createMemo(() => wentLive(p.deployments()).length > 1)
+  /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk: a window that got smaller goes back to the lines. */
+  const views = createMemo(() =>
+    VIEWS.filter((v) => (!v.in || v.in === room()) && (v.id !== 'said' || p.folds()) && (v.id !== 'both' || two())),
+  )
   createEffect(() => {
     if (!views().some((v) => v.id === p.view())) p.setView('lines')
   })

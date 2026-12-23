@@ -413,6 +413,7 @@ export interface Filter {
   version: string | null
 }
 export const ALL: Filter = { problems: false, worker: null, search: '', version: null }
+export const isNarrow = (f: Filter): boolean => f.problems || f.worker !== null || !!f.search || f.version !== null
 /** The sentences a person asked for, the quiet ones left out unless they are asked for. */
 export const chosen = (all: readonly Sentence[], f: Filter, quiet: ReadonlySet<string>): Sentence[] =>
   all.filter((s) => !quiet.has(s.id) && (!f.problems || wrong(s.level)) && (f.worker === null || s.who === f.worker))

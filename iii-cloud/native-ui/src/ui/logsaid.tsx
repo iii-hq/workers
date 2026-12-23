@@ -42,6 +42,7 @@ import {
   type Hole,
   headline,
   isFar,
+  isNarrow,
   manyOf,
   newsLine,
   oneLine,
@@ -65,7 +66,7 @@ import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment } from './clock'
 import { HandButton } from './hand'
-import { againLog, type LogPlace, problemFrom, worst } from './logplace'
+import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
 import { Heading, room, StateMark, TONE } from './parts'
 import { Release } from './release'
@@ -466,11 +467,15 @@ function Reading() {
 
 export const nothingSaid = (p: LogPlace): { title: string; description: string } => {
   const f = p.filter()
-  if (f.search || f.problems || f.worker !== null) {
+  if (isGone(p)) return { title: 'It isn’t kept any more', description: 'iii cloud keeps a log for 7 days.' }
+  if (!p.env().current && !p.env().latest)
+    return { title: 'Nothing was sent here yet', description: 'Its log begins with its first version.' }
+  if (isNarrow(f)) {
     const what = [
       f.problems ? 'went wrong' : null,
       f.worker ? `is ${f.worker}’s` : null,
       f.search ? `has “${f.search}”` : null,
+      f.version ? `is of ${numbered(p, f.version)}` : null,
     ]
     return { title: 'Nothing here', description: `No line of this time ${what.filter((x) => x).join(' and ')}.` }
   }
@@ -492,12 +497,7 @@ export function NothingSaid(props: { place: LogPlace }) {
       title={say().title}
       description={say().description}
       actions={
-        <Button
-          testTag="everything"
-          small
-          visible={!!(f().search || f().problems || f().worker !== null)}
-          onPress={() => props.place.ask(ALL)}
-        >
+        <Button testTag="everything" small visible={isNarrow(f())} onPress={() => props.place.ask(ALL)}>
           Show everything
         </Button>
       }

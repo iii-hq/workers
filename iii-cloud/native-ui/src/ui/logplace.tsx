@@ -8,6 +8,7 @@ import {
   bareText,
   chosen,
   type Filter,
+  KEPT,
   nameOf,
   type Sentence,
   says,
@@ -174,6 +175,13 @@ export function problemFrom(p: LogPlace, sentences: readonly Sentence[]): Proble
     worker: who.size === 1 ? ([...who][0] ?? null) : null,
   }
 }
+/** `#57`, for the id of a version. */
+export const numbered = (p: LogPlace, id: string): string => {
+  const n = p.deployments().find((d) => d.id === id)?.number
+  return n ? `#${n}` : 'this version'
+}
+/** All of the time told is older than what iii cloud keeps. */
+export const isGone = (p: LogPlace): boolean => between(p.window(), now()).to < now() - KEPT
 export const worst = (all: readonly Sentence[]): readonly Sentence[] => {
   const fresh = all.filter((s) => s.state === 'new')
   return fresh.length ? fresh : all.filter((s) => s.state !== 'gone' && wrong(s.level))

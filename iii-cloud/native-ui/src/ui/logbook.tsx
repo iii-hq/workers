@@ -26,7 +26,7 @@ import { type Deployment, iso } from '../model/api'
 import { isFar, whyUnknown } from '../model/logs'
 import { newest, queryOf } from '../model/logs-feed'
 import { type Hole, type Hour, type LogLine, readTally, tallies, troubles } from '../model/logs-lines'
-import { versionBefore } from '../model/versions'
+import { versionBefore, wentLive } from '../model/versions'
 import { HOUR, lasting, MINUTE, SECOND, why } from '../model/words'
 import { cloud, envPath, now, useRead } from '../store'
 import { badOf, rightBefore, type Stream, Trouble, useRows, Voices } from './loglines'
@@ -59,11 +59,8 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
   const all = () => p().deployments()
   const mine = createMemo(() => {
     const id = p().filter().version ?? p().said().value?.compared?.deployment
-    return (
-      all().find((d) => d.id === id && d.finishedAt !== null && d.status !== 'failed') ??
-      all().find((d) => d.current) ??
-      all().find((d) => d.finishedAt !== null && d.status !== 'failed')
-    )
+    const live = wentLive(all())
+    return live.find((d) => d.id === id) ?? live.find((d) => d.current) ?? live[0]
   })
   const before = createMemo(() => versionBefore(all(), mine()?.id) ?? undefined)
   /** Minutes and seconds after each went live. */
@@ -172,7 +169,7 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
         when={d()}
         fallback={
           <Text padding={16} tone="muted">
-            {side.only === 'new' ? 'No version is live here yet.' : 'There is no version before this one.'}
+            There is no version before this one.
           </Text>
         }
       >

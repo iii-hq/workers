@@ -162,12 +162,14 @@ describe('two versions', () => {
     await host.tick(500)
     expect(read(host, 'says-it-too')).toEqual(['Whether #56 says it too can’t be told'])
   })
-  it('are one, where there was none before', async () => {
+  it('are not offered where only one ever went live', async () => {
     const cloud = world()
-    cloud.deployments['cour-prod'] = cloud.deployments['cour-prod'].filter((d) => d.number === 57)
-    await open(speaking({}, cloud), FOLD)
-    expect(read(host, 'book')).toContain('There is no version before this one.')
-    expect(leaf('new').length).toBeGreaterThan(3)
+    const all = cloud.deployments['cour-prod']
+    cloud.deployments['cour-prod'] = all.filter((d) => d.number === 57)
+    host = await app(speaking({}, cloud), { env: FOLD })
+    await host.mount('logs', { id: 'cour-prod' })
+    await host.tick(1500)
+    expect(host.prop('view', 'options')).toEqual(['In short', 'Every line'])
   })
 })
 
