@@ -208,6 +208,7 @@ test('same replies for a damaged barrier state', async () => {
           ),
         )
         assert.deepStrictEqual(blood, rust, JSON.stringify(state))
+        if (state === 'not a barrier') assert.match(blood.message, /state is unreadable/)
       }
     }
     assert.deepStrictEqual(await one('blood', 'list_groups', {}), await one('rust', 'list_groups', {}))

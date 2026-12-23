@@ -141,6 +141,9 @@ test "a smaller expect completes on the next arrival" {
     assert skips(b)
     let last = arrival(b.state, counting(1), event("b", "2"))?
     assert allows(last) && last.decision.contains("complete (1/1)")
+    // Both that the new count needs are already there.
+    let two = arrival(b.state, counting(2), event("b", "2"))?
+    assert allows(two) && two.decision.contains("complete (2/2)")
 }
 
 test "keys follow the order of their bytes and pointers follow RFC 6901" {

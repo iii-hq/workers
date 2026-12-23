@@ -4,15 +4,16 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerWorker } from 'iii-sdk'
 import { WebSocketServer } from 'ws'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ENGINE = process.env.III_BIN ?? 'iii'
-const BLOOD = process.env.STATE_BLOOD_BIN ?? join(here, '../dist/state-blood')
-const RUST = process.env.STATE_RUST_BIN ?? join(here, '../../state/target/release/state')
+// Absolute, because each process runs in a directory of its own.
+const BLOOD = resolve(process.env.STATE_BLOOD_BIN ?? join(here, '../dist/state-blood'))
+const RUST = resolve(process.env.STATE_RUST_BIN ?? join(here, '../../state/target/release/state'))
 
 // Whatever a test leaves behind goes away with the test process.
 const live = new Set()
@@ -49,11 +50,19 @@ export async function waitFor(fn, ms) {
 // What the workers read from the environment. Only a test may give these.
 const VARIABLES = ['NAMESPACE', 'WORKER_NAME', 'TOKEN', 'ISOLATION', 'CONFIG_NAME', 'COMPOSE_DIR'].map((name) => 'III_' + name)
 
-function start(command, args, variables = {}) {
-  // Without an address a worker looks for the engine on port 49134, where a real one can be. Nobody is on port 1.
+/** The environment of a process: ours, without what a worker reads, and then the variables of the test. */
+export function childEnv(variables = {}) {
   const env = { ...process.env, NO_COLOR: '1', III_URL: 'ws://127.0.0.1:1' }
   for (const name of VARIABLES) delete env[name]
-  const proc = spawn(command, args, { env: { ...env, ...variables }, stdio: ['ignore', 'pipe', 'pipe'] })
+  Object.assign(env, variables)
+  // Also when the test gives no address: an empty one, or none, is the port of a real engine too.
+  if (!env.III_URL || env.III_URL === 'undefined') env.III_URL = 'ws://127.0.0.1:1'
+  return env
+}
+
+function start(command, args, variables) {
+  // A directory of its own, so that nothing writes data/ in the checkout.
+  const proc = spawn(command, args, { cwd: tempDir(), env: childEnv(variables), stdio: ['ignore', 'pipe', 'pipe'] })
   live.add(proc)
   const out = { proc, logs: '' }
   for (const stream of [proc.stdout, proc.stderr]) stream.on('data', (chunk) => (out.logs += chunk))
@@ -75,13 +84,21 @@ function start(command, args, variables = {}) {
   return out
 }
 
-function freePort() {
+function anyPort() {
   return new Promise((done) => {
     const server = createServer().listen(0, '127.0.0.1', () => {
       const { port } = server.address()
       server.close(() => done(port))
     })
   })
+}
+
+/** A free port, but never the one of a real engine. */
+export async function freePort(pick = anyPort) {
+  let port
+  do port = await pick()
+  while (port === 49134)
+  return port
 }
 
 function portOpen(port) {

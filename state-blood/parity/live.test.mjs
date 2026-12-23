@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import {
-  BOTH, client, exactClient, kv, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
+  BOTH, childEnv, client, exactClient, freePort, kv, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
 } from './lib.mjs'
 
 let engine, c
@@ -146,8 +147,13 @@ test('sends what did not go out between its functions and its announcement', () 
     first.ws.terminate()
     const { messages, replies } = await fake.link(1)
     assert.deepEqual(messages[0], { type: 'reattach', previous_worker_id: 'w0', reattach_token: 't0' })
-    const types = [...Array(8).fill('registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction']
+    // The same functions as on the first connection, whatever their number.
+    const offers = (sent) => sent.filter(({ type }) => type === 'registerfunction').map(({ id }) => id)
+    const ids = offers(first.messages)
+    assert.ok(ids.length > 0)
+    const types = [...ids.map(() => 'registerfunction'), ...Array(3).fill('invocationresult'), 'invokefunction']
     assert.deepEqual(messages.slice(1).map(({ type }) => type), types)
+    assert.deepEqual(offers(messages), ids)
     assert.deepEqual(replies().map((reply) => reply.invocation_id), ['i1', 'i2', 'i3'])
     assert.ok(replies()[0].result === value && replies()[1].result === value)
     assert.deepEqual(replies()[2].result, { keys: ['k'] })
@@ -676,5 +682,31 @@ test('a signal ends a start that waits for the engine', async () => {
       await worker.stop('SIGKILL')
       fake.close()
     }
+  }
+})
+
+// These two run no worker: one with a wrong address would go to the port of a real engine.
+test('gives no test the address of a real engine', () => {
+  for (const variables of [{}, { III_URL: '' }, { III_URL: undefined }, { III_URL: 'undefined' }]) {
+    assert.equal(childEnv(variables).III_URL, 'ws://127.0.0.1:1', JSON.stringify(variables))
+  }
+  assert.equal(childEnv({ III_URL: 'ws://127.0.0.1:2' }).III_URL, 'ws://127.0.0.1:2')
+})
+
+test('never picks the port of a real engine', async () => {
+  const offered = [49134, 49134, 50000]
+  assert.equal(await freePort(async () => offered.shift()), 50000)
+})
+
+test('runs the workers outside the checkout', async () => {
+  const fake = await startFakeEngine({ answers: { 'configuration::ensure': () => undefined } })
+  const workers = [startRust, startBlood].map((start) => start({ url: fake.url, dataDir: join(tempDir(), 'data') }))
+  try {
+    for (const { proc } of workers) {
+      await waitFor(() => readlinkSync('/proc/' + proc.pid + '/cwd').startsWith(join(tmpdir(), 'state-blood-')), 5000)
+    }
+  } finally {
+    for (const worker of workers) await worker.stop('SIGKILL')
+    fake.close()
   }
 })
