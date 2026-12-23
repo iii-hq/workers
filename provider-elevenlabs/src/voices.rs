@@ -305,7 +305,7 @@ pub async fn voices(
 ) -> Result<VoicesResponse, Error> {
     // Somebody is choosing: the voices of the key and the address as they are
     // now, not as they were half a minute ago.
-    cache.invalidate();
+    cache.forget_resolved();
     let Resolved {
         credential,
         api_url,

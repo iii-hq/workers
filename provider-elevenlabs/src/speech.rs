@@ -145,7 +145,6 @@ struct WireWord {
 struct WireTranscript {
     #[serde(default)]
     language_code: Option<String>,
-    #[serde(default)]
     text: String,
     #[serde(default)]
     words: Vec<WireWord>,
@@ -271,6 +270,36 @@ fn speak_format(format: Option<&str>) -> Result<(&'static str, &'static str, boo
     }
 }
 
+/// Letters a slow voice reads in a second.
+const LETTERS_A_SECOND: f64 = 12.0;
+
+/// Characters of `text`, those that stand for a syllable or a word counted as
+/// the letters they take the time of.
+fn letters(text: &str) -> f64 {
+    let is_syllable = |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}');
+    text.chars()
+        .map(|c| if is_syllable(c) { 3.0 } else { 1.0 })
+        .sum()
+}
+
+/// Refuses, before it is paid for, a text whose sound could not come back.
+fn fits(text: &str, output_format: &str, speed: Option<f64>) -> Result<(), Error> {
+    let bytes_a_second = match output_format {
+        "mp3_44100_128" => 16_000.0,
+        "opus_48000_64" => 8_000.0,
+        _ => 32_000.0,
+    };
+    let pace = LETTERS_A_SECOND * speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+    let most = MOST_SOUND_BYTES as f64 / bytes_a_second * pace;
+    if letters(text) <= most {
+        return Ok(());
+    }
+    Err(Error::Handler(format!(
+        "provider/invalid_input: the text is too long to come back as one sound in this format, \
+         {most:.0} characters at most; read it in parts, or ask for opus or mp3"
+    )))
+}
+
 /// A 16 kHz mono 16-bit WAV around raw little-endian PCM.
 pub(crate) fn wav_from_pcm16(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     let data_len = pcm.len() as u32;
@@ -366,7 +395,7 @@ pub(crate) async fn resolve(iii: &IIIClient, cache: &ScaffoldCache) -> Result<Re
         Ok(r) => r,
         Err(e) => {
             if classify_bus_error(&e) == ErrorKind::AuthExpired {
-                cache.invalidate();
+                cache.forget_resolved();
             }
             return Err(e);
         }
@@ -523,6 +552,7 @@ pub async fn speak(
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_SPEAK_MODEL.to_string());
     let (output_format, mime, wrap_wav) = speak_format(req.format.as_deref())?;
+    fits(text, output_format, req.speed)?;
     let resolved = resolve(iii, cache).await?;
     let voice_id = match req
         .voice
@@ -618,6 +648,46 @@ mod tests {
             sound.map(|s| s.len()).map_err(|e| e.to_string()),
             words.map(|w| w.text.len()).map_err(|e| e.to_string()),
         ]
+    }
+
+    #[test]
+    fn a_text_whose_sound_could_not_come_back_is_refused_before_it_is_paid() {
+        let text = |letters: usize| "a".repeat(letters);
+        for (format, most) in [("mp3", 36_000), ("wav", 18_000), ("opus", 73_000)] {
+            let (output, _, _) = speak_format(Some(format)).unwrap();
+            assert!(fits(&text(most), output, None).is_ok(), "{format}");
+            let error = fits(&text(most + 1_000), output, None).unwrap_err();
+            assert!(error.to_string().contains("too long"), "{error}");
+        }
+        // Slower, or in signs that stand for syllables, it lasts longer.
+        assert!(fits(&text(30_000), "mp3_44100_128", Some(0.7)).is_err());
+        assert!(fits(&"\u{8a9e}".repeat(13_000), "mp3_44100_128", None).is_err());
+        // What is let through can be carried, in base64 and with room to spare.
+        const { assert!(MOST_SOUND_BYTES / 3 * 4 < 63 * 1024 * 1024) };
+    }
+
+    #[tokio::test]
+    async fn long_answers_that_are_real_arrive_whole() {
+        const SOUND: usize = 40 * 1024 * 1024;
+        let long = at(|asked: &Asked| {
+            if asked.path.contains("speech-to-text") {
+                let word = r#"{"text":"palavra","start":1.0,"end":1.4,"type":"word"}"#;
+                let words = vec![word; 200_000].join(",");
+                let body = format!(r#"{{"text":"palavra","words":[{words}]}}"#);
+                (200, body).into()
+            } else {
+                (200, "audio/mpeg", &vec![0xff_u8; SOUND][..]).into()
+            }
+        })
+        .await;
+        assert_eq!(both(&long).await, [Ok(SOUND), Ok(7)]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_text_is_not_a_silence() {
+        let odd = at(|_| (200, "{}".to_string()).into()).await;
+        let [_, words] = both(&odd).await;
+        assert!(words.unwrap_err().contains("provider/bad_response"));
     }
 
     #[tokio::test]
