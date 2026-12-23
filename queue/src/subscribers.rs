@@ -27,6 +27,7 @@ use crate::adapter::{QueueAdapter, SwappableAdapter};
 use crate::boot::ConfigCell;
 use crate::config::DEFAULT_SUBSCRIBER_RETENTION_MS;
 use crate::on_message::{ON_MESSAGE_FN, SUBSCRIBER_METADATA_KEY};
+use crate::steps::Steps;
 use crate::subscriber_config::SubscriberQueueConfig;
 
 /// Queue-delivered functions may run for many minutes (e.g. streaming an LLM
@@ -168,9 +169,8 @@ impl EngineChanges {
 
 /// What the engine-change target receives: the activation envelope of an
 /// `engine::on-functions-changed` / `engine::on-workers-changed` call, the
-/// change as its `output` (`capture: ['output']`). Only the advisory event
-/// tag is read; the larger fields (`functions`, `worker_id`) are ignored
-/// because a change is only a cue to re-check.
+/// change as its `output` (`capture: ['output']`). A change is only a cue to
+/// re-check, so its `functions` are ignored; who left is told to [`Steps`].
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EngineChangeEvent {
     #[serde(default)]
@@ -182,12 +182,22 @@ pub struct EngineChangeEvent {
 pub struct EngineChange {
     #[serde(default)]
     pub event: Option<String>,
+    /// The connection a change of `engine::on-workers-changed` is about.
+    #[serde(default)]
+    pub worker_id: Option<String>,
 }
 
 impl EngineChangeEvent {
     /// The change's advisory tag, when the envelope carries one.
     pub fn event(&self) -> Option<&str> {
         self.output.as_ref()?.event.as_deref()
+    }
+
+    /// The connection that left, when that is the change.
+    pub fn left(&self) -> Option<&str> {
+        let change = self.output.as_ref()?;
+        (change.event.as_deref() == Some("worker_disconnected"))
+            .then_some(change.worker_id.as_deref())?
     }
 }
 
@@ -204,18 +214,21 @@ pub struct EngineChangeAck {
 
 /// Register the internal [`ENGINE_CHANGE_FN_ID`] handler and observe
 /// `engine::on-functions-changed` and `engine::on-workers-changed` with it,
-/// returning the feed it drives. Call once per client. The observers stay
+/// returning the feed it drives. `steps` hears who left. Call once per client. The observers stay
 /// `pending` until the engine hosts the sources; held deliveries then wait
 /// for their own invocation timeout.
-pub fn observe_engine_events(iii: &IIIClient) -> EngineEvents {
+pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
     let events = EngineEvents::default();
     let handler_events = events.clone();
     iii.register_function(
         ENGINE_CHANGE_FN_ID,
         RegisterFunction::new_async(move |event: EngineChangeEvent| {
-            let events = handler_events.clone();
+            let (events, steps) = (handler_events.clone(), steps.clone());
             async move {
                 tracing::debug!(event = ?event.event(), "engine registry changed");
+                if let Some(connection) = event.left() {
+                    steps.left(connection);
+                }
                 events.notify();
                 Ok::<_, Error>(EngineChangeAck { ok: true })
             }
@@ -831,6 +844,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(event.event(), Some("function_registered"));
+        assert_eq!(event.left(), None);
+        for (change, left) in [
+            ("worker_disconnected", Some("c")),
+            ("worker_connected", None),
+        ] {
+            let event: EngineChangeEvent =
+                serde_json::from_value(json!({ "output": { "event": change, "worker_id": "c" } }))
+                    .unwrap();
+            assert_eq!(event.left(), left, "{change}");
+        }
         let empty: EngineChangeEvent =
             serde_json::from_value(json!({ "status": "error" })).unwrap();
         assert_eq!(empty.event(), None);

@@ -17,6 +17,7 @@ use crate::adapters::redis::RedisAdapter;
 use crate::config::{QueueConfig, RunJobsIn, adapter_config_value};
 use crate::insiders::Insiders;
 use crate::runtime::FunctionQueueRuntime;
+use crate::steps::Steps;
 use crate::store::{FileStore, InMemoryStore, QueueStore};
 use crate::subscribers::{IiiInvoker, Invoker, Subscribers, observe_engine_events};
 
@@ -57,7 +58,9 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
 
     // Deliveries held for an unregistered target or across an engine restart
     // re-check on engine registry changes, never on a timer.
-    let engine_events = observe_engine_events(&project_iii);
+    // One for the worker: what leaves and what calls are told to the same.
+    let steps = Steps::new(project_iii.clone());
+    let engine_events = observe_engine_events(&project_iii, steps.clone());
     let mut iii_invoker =
         IiiInvoker::new(project_iii.clone()).with_engine_events(engine_events.clone());
     if config.run_jobs_in == RunJobsIn::Worker {
@@ -91,7 +94,7 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
     // target function to appear, so starting before dependent workers is safe.
     runtime.start().await?;
 
-    crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone());
+    crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone(), steps);
     let recent = crate::overview::Recorder::default();
     let recorder = recent.start(adapter.clone());
     crate::overview::register(

@@ -368,11 +368,19 @@ A step of `fp::pipe` or `fp::batch` runs as `fp`, past the agent's own rule. fp
 refuses the older names, and this worker refuses its own to it, whichever version
 it is: `queue::publish`, `queue::waiting` and what puts back, changes or throws
 away messages. It goes by the connection the call came through and what that one
-has registered, not by a name, which a step can change. It asks the engine once
-for each connection. When the engine doesn't say within 5 seconds, the call does
-nothing and answers an error that says to try again. A step that comes over the
-mesh from another machine comes as the mesh, so there only that machine's fp can
-refuse it.
+has registered, not by a name, which a step can change. The first of these calls
+on a connection takes about 60 ms longer, as a connection that is only just there
+may still get its functions. When the engine can't say who calls, because it
+doesn't answer or the caller is gone, the call does nothing and answers an error
+that says to try again. A step that comes over the mesh from another machine comes
+as the mesh, so there only that machine's fp can refuse it.
+
+- A worker that publishes and leaves without waiting for the answer uses
+  `iii::durable::publish`: `queue::publish` looks its caller up first, and by then
+  it is gone. The log has a line for each that was refused so.
+- An engine listener with access rules has to let this worker call
+  `engine::workers::info` and `engine::workers::list`, or these functions refuse
+  everybody, and observe `engine::on-workers-changed`.
 
 Sharing `queue` over the mesh also hands over what messages hold
 (`queue::dead`, `queue::find`, `queue::waiting`), which none of the names shared

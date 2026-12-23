@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::SinkExt;
 use iii_queue::adapter::QueueAdapter;
 use iii_queue::adapter::SwappableAdapter;
 use iii_queue::adapters::builtin::BuiltinAdapter;
@@ -19,7 +20,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
     CallAction, CallRequest, IIIClient, InitOptions, ObserverHandle, RegisterFunction, Source,
-    WorkerIdentityMode,
+    WorkerIdentityMode, register_worker,
 };
 use serde_json::{Value, json};
 use serial_test::serial;
@@ -343,11 +344,6 @@ async fn provider_functions_and_enqueue_use_the_worker_namespace() {
     iii.shutdown_async().await;
 }
 
-/// A function-queue delivery whose target is not registered yet is held —
-/// without spending retry budget — and released by the engine's registry
-/// change events (`engine::on-workers-changed` / `engine::on-functions-changed`,
-/// observed by `boot::start`), not by re-checking on a timer. The target's
-/// worker connects only after the enqueue.
 /// Who may publish or change a dead letter names no function to run, and a
 /// step of `fp::pipe` can't use this worker's own names, whatever fp knows.
 #[tokio::test]
@@ -488,6 +484,112 @@ async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The first call of whoever has just connected is answered. A step's is not,
+/// whenever its connection comes or goes. Many of each, as what the engine knows
+/// of a connection changes from one moment to the next.
+#[tokio::test]
+#[serial]
+async fn who_calls_is_told_from_the_first_call_to_the_last_connect_or_skip() {
+    let suffix = Uuid::new_v4();
+    let namespace = format!("queue-e2e-{suffix}");
+    let options = |name: String, namespace: String| InitOptions {
+        metadata: Some(WorkerMetadata {
+            name,
+            ..WorkerMetadata::default()
+        }),
+        namespace: Some(namespace),
+        identity: WorkerIdentityMode::Explicit,
+        ..InitOptions::default()
+    };
+    let own = options(format!("queue-e2e-{suffix}"), namespace.clone());
+    let Some(iii) = engine::connect_fresh_with_options(own).await else {
+        return;
+    };
+    let url = engine::ws_url().expect("an engine that answers has a url");
+    let dir = temp_store_dir();
+    let boot = iii_queue::boot::start(iii.clone(), file_config(&dir))
+        .await
+        .expect("queue worker should boot");
+    wait_for_function(&iii, "queue::publish", &namespace).await;
+    let publish = |topic: &str| {
+        CallRequest::new("queue::publish", json!({"topic": topic, "data": {}}))
+            .namespace(namespace.as_str())
+            .timeout(Duration::from_secs(5))
+    };
+    let (people, steps) = (format!("people-{suffix}"), format!("steps-{suffix}"));
+
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..60 {
+        let phone = register_worker(&url, options(format!("phone-{n}"), namespace.clone()));
+        let request = publish(&people);
+        calls.spawn(async move {
+            let answer = phone.call(request).await.map_err(|error| error.to_string());
+            phone.shutdown_async().await;
+            answer.err()
+        });
+    }
+    while let Some(refused) = calls.join_next().await {
+        assert_eq!(refused.unwrap(), None);
+    }
+    for n in 0..60 {
+        let own = options(format!("helper-{n}"), format!("{namespace}-{n}"));
+        let step = Arc::new(register_worker(&url, own));
+        register_counting_function(&step, "fp::batch", Arc::default(), Arc::default());
+        let (request, last) = (publish(&steps), publish(&steps).action(CallAction::Void));
+        calls.spawn(async move {
+            let answer = step.call(request).await.map_err(|error| error.to_string());
+            for _ in 0..3 {
+                let _ = step.call(last.clone()).await;
+            }
+            step.shutdown_async().await;
+            answer.err()
+        });
+    }
+    while let Some(refused) = calls.join_next().await {
+        let refused = refused.unwrap().expect("a step is not answered");
+        assert!(refused.contains("not supported as a step"), "{refused}");
+    }
+    // Back, with the calls that waited, and gone again before it says its name.
+    for _ in 0..60 {
+        let mut frames = vec![json!({"type": "registerfunction", "id": "fp::batch"})];
+        frames.extend((0..3).map(|_| {
+            json!({
+                "type": "invokefunction", "invocation_id": Uuid::new_v4(), "namespace": namespace,
+                "function_id": "queue::publish", "data": {"topic": steps, "data": {}},
+            })
+        }));
+        let url = url.clone();
+        calls.spawn(async move {
+            let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            for frame in frames {
+                socket.send(frame.to_string().into()).await.unwrap();
+            }
+            socket
+                .close(None)
+                .await
+                .err()
+                .map(|error| error.to_string())
+        });
+    }
+    while let Some(failed) = calls.join_next().await {
+        assert_eq!(failed.unwrap(), None);
+    }
+    // As long as it takes to give up on a caller that is gone.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for (topic, depth) in [(&people, 60), (&steps, 0)] {
+        assert_eq!(boot.adapter.topic_stats(topic).await.unwrap().depth, depth);
+    }
+
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A function-queue delivery whose target is not registered yet is held —
+/// without spending retry budget — and released by the engine's registry
+/// change events (`engine::on-workers-changed` / `engine::on-functions-changed`,
+/// observed by `boot::start`), not by re-checking on a timer. The target's
+/// worker connects only after the enqueue.
 #[tokio::test]
 #[serial]
 async fn held_delivery_runs_once_its_target_worker_registers() {

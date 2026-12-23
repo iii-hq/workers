@@ -445,10 +445,10 @@ pub fn register_all(
     project_iii: &Arc<IIIClient>,
     adapter: Arc<SwappableAdapter>,
     runtime: FunctionQueueRuntime,
+    // Asked only for the names an fp may not know. Every fp refuses the older
+    // ones for what they begin with.
+    steps: Steps,
 ) {
-    // Only for the names an fp may not know. Every fp refuses the older ones
-    // for what they begin with.
-    let steps = Steps::new(project_iii.clone());
     let define_runtime = runtime.clone();
     project_iii.register_function(
         DEFINE_QUEUE_FN_ID,

@@ -1355,6 +1355,7 @@ dependencies = [
  "serde_yaml_ng",
  "serial_test",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
