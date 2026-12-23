@@ -394,6 +394,20 @@ describe('while it is drawn', () => {
     await changed(host, 'checkout', 'round')
     expect(host.prop('words', 'value')).toBe('The total')
   })
+  it('nor from a note they are changing', async () => {
+    const w = only(checkout('sent'))
+    theOne(w).drafts = checkout('draft')
+      .drafts.slice(0, 1)
+      .map((n) => ({ ...n, id: 'd1' }))
+    await canvas(w, DESKTOP)
+    await host.open('surface', 'd1')
+    expect(has('writing')).toBe(true)
+    const view = host.prop('surface', 'view')
+    ends(w, 'checkout', { addr: 'co-addr', pay: 'co-pay' })
+    await changed(host, 'checkout', 'round')
+    expect(host.prop('surface', 'view')).toEqual(view)
+    expect(has('writing')).toBe(true)
+  })
 })
 
 describe('what came of it', () => {
@@ -490,6 +504,24 @@ describe('as it was', () => {
     await host.press('round-1')
     await host.settle()
     expect(host.prop('bring-back', 'enabled')).toBe(false)
+  })
+  it('never shows one round under the name of another', async () => {
+    const hold = new Held([])
+    await at('calm', DESKTOP, { hold })
+    await host.press('round-1')
+    await host.settle()
+    hold.fns.push('canvas::get')
+    await host.press('round-2')
+    expect(text('panel-title')).toBe('As it was after round 2')
+    // Until its screens are here none is shown as if it were one of them.
+    expect(host.prop('bring-back', 'enabled')).toBe(false)
+    await hold.let(host, 'canvas::get')
+    expect(host.prop('bring-back', 'enabled')).toBe(true)
+    expect(
+      boards()
+        .filter((b) => b.state === 'planned')
+        .map((b) => b.id),
+    ).toEqual(['fold', 'wide'])
   })
   it('says why it can’t be shown', async () => {
     const w = await at('calm', DESKTOP)

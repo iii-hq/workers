@@ -40,7 +40,7 @@ import {
   openLine,
 } from '../model/words'
 import { clock, hues, listing, load, loadError, now, useListing } from '../store'
-import { isRoomy, isWide, NoCanvas, NoPicturesNotice, Shot, Waiting } from '../ui'
+import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, pictured, Shot, Waiting } from '../ui'
 import { PairPage } from './pair'
 import { TablePage } from './table'
 
@@ -154,28 +154,28 @@ function ShelvesPage(props: { listing: Listing }) {
       <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
         <NoPicturesNotice why={props.listing.noPictures} />
         <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>
-        <For each={news().slice(1, 4)}>
+        <Each each={news().slice(1, 4)} key={(c) => c.id}>
           {(c) => (
             <>
               <ListRow
-                testTag={`news-${c.id}`}
-                title={newsTitle(c.news as News, c.last)}
-                subtitle={c.title}
+                testTag={`news-${c().id}`}
+                title={c().news ? newsTitle(c().news as News, c().last) : ''}
+                subtitle={c().title}
                 chevron
-                onPress={() => open(c.id)}
+                onPress={() => open(c().id)}
               />
               <Divider />
             </>
           )}
-        </For>
-        <For each={drawing().slice(0, 4)}>
+        </Each>
+        <Each each={drawing().slice(0, 4)} key={(c) => c.id}>
           {(c) => (
             <>
-              <DrawingRow canvas={c} />
+              <DrawingRow canvas={c()} />
               <Divider />
             </>
           )}
-        </For>
+        </Each>
         <Show when={tags().length}>
           <Scroll axis="horizontal" gap={8} padding={[14, 16, 6, 16]} testTag="tags">
             <Chip testTag="tag-all" text="All" selected={only() === null} onPress={() => setTag(null)} />
@@ -186,18 +186,20 @@ function ShelvesPage(props: { listing: Listing }) {
             </For>
           </Scroll>
         </Show>
-        <For each={groups().slice(0, MOST_SHELVES)}>{(group) => <Shelf group={group} tag={only()} />}</For>
-        <For each={groups().slice(MOST_SHELVES)}>
+        <Each each={groups().slice(0, MOST_SHELVES)} key={(group) => group.key} atOnce={2}>
+          {(group) => <Shelf group={group()} tag={only()} />}
+        </Each>
+        <Each each={groups().slice(MOST_SHELVES)} key={(group) => group.key} atOnce={20}>
           {(group) => (
             <ListRow
-              title={group.name}
-              subtitle={canvases(group.canvases.length)}
-              leading={<StatusDot hue={group.hue} />}
+              title={group().name}
+              subtitle={canvases(group().canvases.length)}
+              leading={<StatusDot hue={group().hue} />}
               chevron
-              onPress={() => openShelf(group, only())}
+              onPress={() => openShelf(group(), only())}
             />
           )}
-        </For>
+        </Each>
         <Column padding={[12, 0, 24, 0]}>
           <Show when={props.listing.archived}>
             <Divider />
@@ -213,7 +215,7 @@ function ShelvesPage(props: { listing: Listing }) {
 /** What an agent did since the person looked: the screens it changed, and the way to them. */
 function NewsHero(props: { canvas: Canvas }) {
   const news = () => props.canvas.news as News
-  const pictures = createMemo(() => {
+  const pictures = pictured(() => {
     const { boards, last } = props.canvas
     const changed = last?.changed.map((c) => c.board) ?? []
     const mine = boards.filter((b) => b.drawn && changed.includes(b.id))
@@ -293,7 +295,9 @@ function Shelf(props: { group: Group; tag: string | null }) {
         </Text>
       </Row>
       <Scroll axis="horizontal" snap="start" gap={18} padding={[6, 16, 0, 16]}>
-        <For each={props.group.canvases.slice(0, ON_SHELF)}>{(c) => <OnShelf canvas={c} />}</For>
+        <Each each={props.group.canvases.slice(0, ON_SHELF)} key={(c) => c.id}>
+          {(c) => <OnShelf canvas={c()} />}
+        </Each>
         <Show when={many() > ON_SHELF}>
           <Button
             testTag={`all-${props.group.name}`}
@@ -311,7 +315,7 @@ function Shelf(props: { group: Group; tag: string | null }) {
 
 /** A canvas on a shelf: its first screens at one height, its name, how many and when. */
 function OnShelf(props: { canvas: Canvas }) {
-  const pictures = createMemo(() => {
+  const pictures = pictured(() => {
     const drawn = props.canvas.boards.filter((b) => b.drawn)
     return strip(drawn.length ? drawn : props.canvas.boards, SHELF.h, SHELF.w, SHELF.gap)
   })

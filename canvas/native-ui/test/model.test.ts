@@ -2,9 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
-import { groupsOf, recent, strip, tight } from '../src/model/library'
+import { type Group, groupsOf, recent, strip, tight } from '../src/model/library'
 import { firstLook } from '../src/model/look'
-import { boardId, canvasOf, tableOf } from '../src/model/table'
+import { boardId, canvasOf, tableOf as drawn, planOf, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
 import { answer, at, checkout, DAY, MINUTE, NOW, SAO_PAULO, type World, world } from './world'
 
@@ -12,7 +12,8 @@ const listing = (w: World = world()) =>
   readListing(answer(w, 'canvas::list', { limit: 200, viewer_timezone: SAO_PAULO }, NOW))
 const line = (c: Canvas) => c.title
 const box = { w: 1500, h: 1000 }
-const given = { now: NOW, line, lit: null, picked: null }
+const given: TableGiven = { line, lit: null, picked: null }
+const tableOf = (groups: readonly Group[], size: typeof box, how: TableGiven) => drawn(planOf(groups, size, NOW), how)
 
 describe('where a canvas is looked at first', () => {
   const boards = checkout().scene
@@ -118,6 +119,17 @@ describe('the table', () => {
     const { boards, labels } = tableOf(groupsOf(all, 'when', { clock: null, now: NOW, hues: new Map() }), box, given)
     expect(boards.length).toBeLessThanOrEqual(1000)
     expect(labels.length).toBeLessThanOrEqual(200)
+  })
+  it('has the whole name of a canvas narrower than it', () => {
+    const w = world()
+    w.canvases = w.canvases.filter((c) => c.id === 'late')
+    const groups = groupsOf(listing(w).canvases, 'when', { clock: null, now: NOW, hues: new Map() })
+    const narrow = tableOf(groups, box, given)
+    w.canvases[0].title = 'Stock is slow, and what we say'
+    const again = groupsOf(listing(w).canvases, 'when', { clock: null, now: NOW, hues: new Map() })
+    const named = tableOf(again, box, given)
+    const right = (t: typeof named) => (t.whole as { x: number; w: number }).x + (t.whole as { w: number }).w
+    expect(right(named)).toBeGreaterThan(right(narrow))
   })
   it('is empty with no canvas', () => {
     expect(tableOf([], box, given).boards).toEqual([])

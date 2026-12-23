@@ -6,6 +6,7 @@
 
 import {
   type Accessor,
+  batch,
   createContext,
   createEffect,
   createRoot,
@@ -64,7 +65,8 @@ export const canvas = (id: string): Canvas | undefined => listing()?.canvases.fi
 /** The person's clock, wherever it came from; none when the engine doesn't know their timezone. */
 export function keepClock(sent: Clock | null): void {
   setNow(Date.now())
-  setClock(sent)
+  // The same clock again changes nothing on screen.
+  if (JSON.stringify(sent) !== JSON.stringify(untrack(clock))) setClock(sent)
 }
 
 // ── Colours ─────────────────────────────────────────────────────────────────
@@ -118,6 +120,18 @@ export async function readTimed(fn: string, payload: JsonObject): Promise<unknow
   }
 }
 
+/** Each canvas as it was read, by its id. */
+let texts: ReadonlyMap<string, string> = new Map()
+/** `read`, each the very one shown before when nothing of it changed: then what shows it is left alone. What was read goes to `into`. */
+function sameOnes(read: readonly Canvas[], into: Map<string, string>): Canvas[] {
+  const before = new Map(untrack(listing)?.canvases.map((c) => [c.id, c]))
+  return read.map((c) => {
+    const text = JSON.stringify(c)
+    into.set(c.id, text)
+    return (texts.get(c.id) === text && before.get(c.id)) || c
+  })
+}
+
 /** Canvases in one answer, and answers read for the library: past that, looking for one finds it. */
 const PAGE = 200
 const PAGES = 5
@@ -141,22 +155,33 @@ export async function load(): Promise<void> {
   stale = false
   try {
     const [first] = await Promise.all([readTimed(FN.list, { limit: PAGE }).then(readListing), readHues()])
-    let whole = first
+    // Each answer in the turn it came: a long library is never one long step.
+    const seen = new Map<string, string>()
+    let whole: Listing = { ...first, canvases: sameOnes(first.canvases, seen) }
     for (let page = 1; whole.cursor && page < PAGES; page++) {
       const more = readListing(await read(FN.list, { limit: PAGE, cursor: whole.cursor }))
       const known = new Set(whole.canvases.map((c) => c.id))
       // One that changed meanwhile moved to the first page: it is there twice or not at all, until the event comes.
       whole = {
         ...whole,
-        canvases: [...whole.canvases, ...more.canvases.filter((c) => !known.has(c.id))],
+        canvases: [
+          ...whole.canvases,
+          ...sameOnes(
+            more.canvases.filter((c) => !known.has(c.id)),
+            seen,
+          ),
+        ],
         cursor: more.cursor,
       }
     }
     if (mine !== generation) return
-    keepClock(first.clock)
-    giveHues(whole)
-    setListing(whole)
-    setLoadError('')
+    batch(() => {
+      keepClock(first.clock)
+      giveHues(whole)
+      texts = seen
+      setListing(whole)
+      setLoadError('')
+    })
   } catch (e) {
     if (mine !== generation) return
     stale = true

@@ -35,7 +35,7 @@ import { ask, canvasMenu, open } from '../actions'
 import { foundLine, useFind } from '../find'
 import { type BoardView, type Canvas, type Listing, type News, readDrawing } from '../model/api'
 import { BYS, type By, fileFor, groupsOf } from '../model/library'
-import { boardId, canvasOf, tableOf } from '../model/table'
+import { boardId, canvasOf, planOf, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
 import { canvas, clock, FN, hues, keep, kept, now, read } from '../store'
 import { NoPicturesNotice } from '../ui'
@@ -82,12 +82,10 @@ export function TablePage(props: { listing: Listing }) {
   }
   // The window's shape, in steps: a window being resized doesn't lay the table again at each pixel.
   const shape = createMemo(() => Math.round(((iii.env.width || 1368) / ((iii.env.height || 844) - 196)) * 4) / 4)
+  /** Where each is: words looked for and a canvas gone to don't move them. */
+  const plan = createMemo(() => planOf(groups(), { w: shape() * 1000, h: 1000 }, now()))
   const table = createMemo(() =>
-    tableOf(
-      groups(),
-      { w: shape() * 1000, h: 1000 },
-      { now: now(), line, lit: lit(), picked: picked() ? { id: picked() as string, files: sharp() } : null },
-    ),
+    tableOf(plan(), { line, lit: lit(), picked: picked() ? { id: picked() as string, files: sharp() } : null }),
   )
   const all = () => {
     setPicked(null)

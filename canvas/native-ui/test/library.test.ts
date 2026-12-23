@@ -345,6 +345,42 @@ describe('on a computer', () => {
   })
 })
 
+/** A request, among the ops of a message. */
+const CALL = 20
+
+describe('what a reading costs', () => {
+  it.each([
+    ['a phone', PHONE],
+    ['a fold', FOLD],
+    ['a computer', DESKTOP],
+  ])('draws again only what changed, on %s', async (_, env) => {
+    const w = world()
+    await library(w, { env })
+    /** What the host was told to draw: the reading itself is an op too. */
+    const drawn = () => host.ops.filter(([op]) => op !== CALL).length
+    const before = drawn()
+    await changed(host, 'track')
+    expect(drawn()).toBe(before)
+    w.canvases.find((c) => c.id === 'track')!.title = 'Where it is'
+    await changed(host, 'track')
+    expect(drawn() - before).toBeGreaterThan(0)
+    expect(drawn() - before).toBeLessThan(6)
+  })
+  it.each([
+    ['a phone', PHONE],
+    ['a fold', FOLD],
+    ['a computer', DESKTOP],
+  ])('is within a step for a thousand canvases, on %s', async (_, env) => {
+    const w = world()
+    const project = (i: number) => `acme/p${i % 40}`
+    w.canvases = Array.from({ length: 1000 }, (_, i) => ({ ...checkout('calm'), id: `c${i}`, project: project(i) }))
+    await library(w, { env })
+    await changed(host, 'c7')
+    expect(host.failed).toBeNull()
+    expect(words(host)).toContain('1,000 canvases in 40 projects')
+  })
+})
+
 it('takes the time of the day by the worker’s clock', async () => {
   const w = world()
   w.canvases[1].updated = at(1, 23, 59)

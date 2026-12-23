@@ -1,6 +1,15 @@
 /** One canvas, read when a page shows it and again each time the worker says it changed. */
 
-import { type Accessor, createEffect, createSignal, iii, onCleanup, untrack, useContext } from '@iii-dev/native-ui'
+import {
+  type Accessor,
+  batch,
+  createEffect,
+  createSignal,
+  iii,
+  onCleanup,
+  untrack,
+  useContext,
+} from '@iii-dev/native-ui'
 import { type Drawing, type RoundView, readDrawing, readRoundView } from './model/api'
 import { why } from './model/words'
 import { FN, followed, keepClock, OnScreen, onCanvas, read, readTimed, TOGETHER } from './store'
@@ -31,9 +40,11 @@ export function useDrawing(id: string): OpenCanvas {
     try {
       const answer = readDrawing(await readTimed(FN.get, { canvas_id: id }))
       if (mine !== generation) return
-      keepClock(answer.clock)
-      setDrawing(answer)
-      setError('')
+      batch(() => {
+        keepClock(answer.clock)
+        setDrawing(answer)
+        setError('')
+      })
     } catch (e) {
       if (mine !== generation) return
       if ((e as { code?: unknown }).code === 'not_found') setGone(true)

@@ -5,10 +5,16 @@ import {
   Button,
   Card,
   type Component,
+  createEffect,
+  createMemo,
+  createSignal,
   EmptyState,
+  For,
   Image,
   iii,
+  type JSX,
   type JsonObject,
+  onCleanup,
   Show,
   Spinner,
   StatusPanel,
@@ -32,6 +38,40 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for the whole table, or for a surface with its notes beside it at their full width. */
 export const isRoomy = (): boolean => isWide() && (iii.env.width || 1200) >= 1000
+
+/** The pictures `work` says, the ones there before when they are the same: a picture drawn again blinks. */
+export const pictured = (work: () => Picture[]): Accessor<Picture[]> =>
+  createMemo(work, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) })
+
+/**
+ * One view for each, kept for as long as its key is there: when something of
+ * one changes only that view hears of it. `atOnce`: so many now, and as many
+ * more at each turn, since a step of the script has to be a short one.
+ */
+export function Each<T>(props: {
+  each: readonly T[]
+  key: (one: T) => string
+  atOnce?: number
+  children: (one: Accessor<T>) => JSX.Element
+}) {
+  const byKey = createMemo(() => new Map(props.each.map((one) => [props.key(one), one])))
+  const [shown, setShown] = createSignal(props.atOnce ?? Number.POSITIVE_INFINITY)
+  createEffect(() => {
+    if (shown() >= byKey().size) return
+    const timer = setTimeout(() => setShown((n) => n + (props.atOnce ?? n)), 0)
+    onCleanup(() => clearTimeout(timer))
+  })
+  return (
+    <For each={[...byKey().keys()].slice(0, shown())}>
+      {(key) => {
+        const first = byKey().get(key) as T
+        // One that goes is still read while its view is taken away.
+        const one = createMemo((was: T) => byKey().get(key) ?? was, first)
+        return props.children(one)
+      }}
+    </For>
+  )
+}
 
 /** Before there is anything to show: reading, or why not. */
 export function Waiting(props: { what: string; error: string; retry: () => void }) {
