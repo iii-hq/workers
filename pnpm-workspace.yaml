@@ -31,6 +31,7 @@ packages:
   - eval/ui
   - harness/ui
   - memory/ui
+  - memory/native-ui
   - pdf/ui
   - image-resize/ui
   - state/ui

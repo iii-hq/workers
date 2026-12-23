@@ -15,3 +15,6 @@ dependencies:
   llm-router: "latest"
   state: "latest"
   queue: "latest"
+  # It runs this worker's app (src/native_ui.rs) for an iPhone or iPad, which
+  # run no script themselves.
+  ui-runtime: "latest"
