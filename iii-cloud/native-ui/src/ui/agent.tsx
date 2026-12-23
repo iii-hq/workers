@@ -147,7 +147,7 @@ export function Loose(props: { of: Free | null | undefined; onPress?: () => void
   return (
     <Show when={props.of}>
       {(f) => (
-        <Column gap={2} testTag={f().now ? 'loose' : 'was-loose'}>
+        <Column gap={2} align="start" testTag={f().now ? 'loose' : 'was-loose'}>
           <Text role="small" tone={f().now ? undefined : 'secondary'} onPress={props.onPress}>
             {f().now ? 'It may deploy to production.' : 'It could deploy to production. It no longer can.'}
           </Text>
