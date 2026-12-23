@@ -17,6 +17,7 @@ import {
   For,
   type Hue,
   Icon,
+  IconButton,
   type IconName,
   Meter,
   onCleanup,
@@ -68,7 +69,7 @@ import type { Deployment, Env } from '../model/api'
 import { oneLine } from '../model/text'
 import { fraction } from '../model/versions'
 import { called, grouped, HOUR, why } from '../model/words'
-import { FN, feedAsk, now, useCanWrite, useRead, type World } from '../store'
+import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
@@ -137,53 +138,77 @@ function StopIt(props: { of: Hand; world: World; numbered: Numbered; small?: boo
 /** The hour, and the day of what isn't today's. */
 export const hourOf = (at: number | null) => (now() - (at ?? 0) < 20 * HOUR ? 'time' : 'short')
 
-/** One that may act on production is never silent about it: which screen let it, and when. Stop stands beside this. */
+/** One that may act on production is never silent about it, nor one that could: which screen let it, and when. */
 export function Loose(props: { of: Free | null | undefined; onPress?: () => void }) {
   return (
     <Show when={props.of}>
-      <Column gap={2} testTag="loose">
-        <Text role="small" onPress={props.onPress}>
-          It may deploy to production.
-        </Text>
-        <Show when={props.of?.let}>
-          {(l) => (
-            <Row gap={4} align="center" wrap>
-              <Small>{l().stranger || !l().on ? 'Given at' : `Given ${l().on} at`}</Small>
-              <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
-              <Show when={l().stranger}>
-                <Text role="small" tone="attention">
-                  by a screen that connected after this began.
-                </Text>
-                <Text role="small" tone="attention" visible={props.of?.hand.mine}>
+      {(f) => (
+        <Column gap={2} testTag={f().now ? 'loose' : 'was-loose'}>
+          <Text role="small" tone={f().now ? undefined : 'secondary'} onPress={props.onPress}>
+            {f().now ? 'It may deploy to production.' : 'It could deploy to production. It no longer can.'}
+          </Text>
+          <Show when={f().let}>
+            {(l) => (
+              <Row gap={4} align="center" wrap>
+                <Small>{l().on ? `Given ${l().on} at` : 'Given at'}</Small>
+                <Timestamp at={l().at} style={hourOf(l().at)} role="small" tone="muted" />
+                {/* A page that was loaded again is one of these too: it is told, and nobody is blamed. */}
+                <Small visible={l().stranger}>by a screen that connected after this began.</Small>
+                <Text role="small" visible={l().stranger && f().now && f().hand.mine}>
                   Not you? Stop it.
                 </Text>
-              </Show>
-            </Row>
-          )}
-        </Show>
-      </Column>
+              </Row>
+            )}
+          </Show>
+        </Column>
+      )}
     </Show>
   )
 }
 
 /** The first thing of the first page: each agent that may act on production, whichever screen let it, with Stop. */
 export function LooseCards(props: { world: World; hue: (projectId: string) => Hue }) {
+  return <Cards of={props.world.free().filter((f) => f.now)} world={props.world} hue={props.hue} testTag="loose-ones" />
+}
+/**
+ * With the agents, after what needs the person: the last one that could and no longer can, for a day or until this
+ * device puts it away; then the one before it.
+ */
+export function WereLoose(props: { world: World; hue: (projectId: string) => Hue }) {
+  const seen = useSeen()
+  const last = createMemo(() => props.world.free().find((f) => !f.now && seen.isNew(givenKey(f))))
+  const of = createMemo(() => [last()].flatMap((f) => f ?? []))
+  return (
+    <Cards
+      of={of()}
+      world={props.world}
+      hue={props.hue}
+      testTag="were-loose"
+      onPutAway={(f) => seen.see(givenKey(f))}
+    />
+  )
+}
+function Cards(props: {
+  of: readonly Free[]
+  world: World
+  hue: (projectId: string) => Hue
+  testTag: string
+  onPutAway?: (f: Free) => void
+}) {
   const place = (f: Free) => props.world.env(f.hand.environmentId)
   const nameOf = (f: Free) => place(f)?.project ?? f.project
   return (
-    <Show when={props.world.free().length}>
-      <Column gap={8} testTag="loose-ones">
-        <Each of={props.world.free()} id={(f) => f.hand.handoff}>
+    <Show when={props.of.length}>
+      <Row gap={8} wrap testTag={props.testTag}>
+        <Each of={props.of} id={(f) => f.hand.handoff}>
           {(f) => (
-            <Card
-              padding={[12, 14]}
-              width={room() === 'desk' ? 420 : undefined}
-              tone={f().let?.stranger ? 'attention' : undefined}
-            >
+            <Card padding={[12, 14]} width={room() === 'desk' ? 420 : -1}>
               <Row gap={12} align="center">
                 <Column weight={1} gap={6}>
                   <Row gap={8} align="center">
-                    <StageMark of={f().hand} />
+                    <Show when={f().now || f().hand.whole}>
+                      <StageMark of={f().hand} />
+                    </Show>
                     <Show when={place(f())}>{(e) => <StatusDot hue={props.hue(e().projectId)} />}</Show>
                     <Text role="small" maxLines={1} onPress={() => openAgent(f().hand.handoff)}>
                       {nameOf(f()) ? `An agent on ${nameOf(f())}` : 'An agent'}
@@ -191,15 +216,22 @@ export function LooseCards(props: { world: World; hue: (projectId: string) => Hu
                   </Row>
                   <Loose of={f()} onPress={() => openAgent(f().hand.handoff)} />
                 </Column>
-                <StopIt of={f().hand} world={props.world} numbered={() => null} small />
+                <Show
+                  when={props.onPutAway}
+                  fallback={<StopIt of={f().hand} world={props.world} numbered={() => null} small />}
+                >
+                  {(put) => <IconButton testTag="put-away" icon="x" label="Put away" onPress={() => put()(f())} />}
+                </Show>
               </Row>
             </Card>
           )}
         </Each>
-      </Column>
+      </Row>
     </Show>
   )
 }
+/** Each time it was given is one thing to put away. */
+const givenKey = (f: Free) => `${f.hand.handoff}@${f.let?.at ?? 0}`
 
 /** How far it may go, and Stop: always in sight while it works, and never on somebody else's. */
 export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbered; small?: boolean }) {
@@ -540,6 +572,8 @@ export function Acts(props: {
   env: Env
   all: readonly Deployment[]
   numbered: Numbered
+  /** It could act on production, and no longer can. */
+  was?: Free | null
   /** The version the trouble was in: going back to it is going back to the trouble. */
   trouble?: string | null
 }) {
@@ -561,6 +595,7 @@ export function Acts(props: {
       >
         It used its deploys, and asks you before another one.
       </Text>
+      <Loose of={props.was} />
       <Small visible={!h().acts.length}>{isOpen(h()) ? 'Nothing so far.' : 'Nothing.'}</Small>
       <For each={h().acts}>
         {(a) => (

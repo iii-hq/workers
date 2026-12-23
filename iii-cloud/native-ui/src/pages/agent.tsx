@@ -128,7 +128,7 @@ export function AgentPage(props: { params: JsonObject }) {
             <Show when={room() === 'desk' && world.env(hand().environmentId)}>
               {(e) => (
                 <Row gap={14} align="center">
-                  <Loose of={freeOne(hand(), world.free())} />
+                  <Loose of={mayNow(hand(), world)} />
                   <Reins of={hand()} env={e()} world={world} numbered={numbered} small />
                 </Row>
               )}
@@ -160,8 +160,19 @@ function Work(props: Shared) {
   const given = () => kept().value?.given ?? null
   useStream(() => (isOpen(h()) ? props.env() : undefined))
   const asks = () => stageOf(h()) === 'asks'
+  const was = createMemo(() => {
+    const one = freeOne(h(), props.world.free())
+    return one?.now ? null : one
+  })
   const Did = () => (
-    <Acts of={h()} env={props.env()} all={props.all()} numbered={props.numbered} trouble={given()?.deployment} />
+    <Acts
+      of={h()}
+      env={props.env()}
+      all={props.all()}
+      numbered={props.numbered}
+      trouble={given()?.deployment}
+      was={was()}
+    />
   )
   const Asks = () => (
     <Show when={asks()}>
@@ -521,13 +532,19 @@ function Got(props: { given: Given | null; all: readonly Deployment[] }) {
   )
 }
 
+/** That it may act on production, beside its Stop; that it could is with what it did. */
+const mayNow = (h: Hand, world: World) => {
+  const one = freeOne(h, world.free())
+  return one?.now ? one : null
+}
+
 /** Always in reach: how far it goes and Stop while it works, and another go once it is over. */
 function Foot(props: Shared & { given: Given | null }) {
   const h = () => props.of()
   const again = () => !isOpen(h()) && h().mine && !!props.given && props.world.canHand() && stageOf(h()) !== 'held'
   const small = () => room() !== 'desk'
   const reins = () => isOpen(h()) && h().mine && small()
-  const free = createMemo(() => (small() ? freeOne(h(), props.world.free()) : null))
+  const free = createMemo(() => (small() ? mayNow(h(), props.world) : null))
   const problem = (g: Given): Problem => ({
     from: g.from,
     // It went on since: what is handed over again is all of it.

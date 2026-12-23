@@ -326,31 +326,40 @@ export const isOpen = (h: Hand): boolean => h.state !== 'done' && h.state !== 's
 /** Whether it may act on production now: never without saying so. */
 export const isLoose = (h: Hand): boolean => h.production && h.reach === 'production' && isOpen(h)
 
-/** One that may act on production now, wherever it was said. */
+/** One that may act on production, or was let to and no longer may: a day long that is said too. */
 export interface Free {
   hand: Hand
+  now: boolean
   let: Let | null
   project: string | null
 }
-/** Of `status.production`: who may act there now. The ones that no longer can are in it for a day too. */
+/** Of `status.production`. */
 export function readFree(p: Json): Free | null {
-  const h = p.now === true ? readHand({ ...p, given: [p.given], production: true, reach: 'production' }) : null
-  return h ? { hand: h, let: h.let, project: line(p.project, 80) } : null
+  const h = readHand({ ...p, given: [p.given], production: true, reach: 'production' })
+  return h && { hand: h, now: p.now === true, let: h.let, project: line(p.project, 80) }
 }
 /**
- * All of them, by either answer: one that a question holds back only reads by the list and may act again after it, and
- * one the list doesn't have, or couldn't be read, is never left unsaid. What the list knows of one stays.
+ * All of them, by either answer, the ones that may now first: one that a question holds back only reads by the list and
+ * may act again after it, and one the list doesn't have, or couldn't be read, is never left unsaid. What the list knows
+ * of one stays.
  */
 export function freeOf(hands: readonly Hand[], told: readonly Free[]): readonly Free[] {
   const listed = new Map(hands.map((h) => [h.handoff, h]))
-  const said = told.map((f) => ({ ...f, hand: listed.get(f.hand.handoff) ?? f.hand }))
+  const said = told.map((f): Free => {
+    const hand = listed.get(f.hand.handoff)
+    return hand ? { ...f, hand, now: f.now || isLoose(hand) } : f
+  })
   const ids = new Set(said.map((f) => f.hand.handoff))
   const others = hands.filter((h) => isLoose(h) && !ids.has(h.handoff))
-  return [...said, ...others.map((h) => ({ hand: h, let: h.let, project: null }))]
+  const all = [...said, ...others.map((h): Free => ({ hand: h, now: true, let: h.let, project: null }))]
+  return [...all.filter((f) => f.now), ...all.filter((f) => !f.now)]
 }
-/** The same of one alone, as its page has it: over is over, whatever was said before. */
-export const freeOne = (h: Hand, told: readonly Free[]): Free | null =>
-  isOpen(h) ? (freeOf([h], told).find((f) => f.hand === h) ?? null) : null
+/** The same of one alone, as its page has it: over is over, whatever was said before, and it stays said. */
+export function freeOne(h: Hand, told: readonly Free[]): Free | null {
+  const one = isOpen(h) ? freeOf([h], told).find((f) => f.hand === h) : null
+  if (one?.now) return one
+  return h.production && h.let ? { hand: h, now: false, let: h.let, project: null } : null
+}
 /** Whether it does nothing in an environment, whatever the person says. */
 export const onlyReads = (h: Hand): boolean => h.kind === 'ask' || h.kind === 'import' || h.kind === 'pull_request'
 

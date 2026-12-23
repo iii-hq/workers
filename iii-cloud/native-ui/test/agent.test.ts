@@ -353,7 +353,7 @@ describe('how far it goes', () => {
     const given = [{ ...LET[0], by: 'browser:0a1b2c3d', screen: 'web', new_connection: true }]
     const says = [
       'It may deploy to production.',
-      'Given at',
+      'Given in a browser at',
       'by a screen that connected after this began.',
       'Not you? Stop it.',
     ]
@@ -385,17 +385,64 @@ describe('how far it goes', () => {
     // What it did isn’t known here, so nothing is claimed of it.
     expect(host.toasts.at(-1)?.text).toBe('Stopped. What it had sent is in its work')
   })
-  it('says nothing of it when it only prepares, is over, or works where nothing is production', async () => {
-    for (const more of [
-      { reach: 'prepare' },
-      { state: 'done', open: false, result: 'changed' },
-      { production: false, environment: 'staging', environment_id: 'cour-stg' },
-    ]) {
+  const OVER = ['It could deploy to production. It no longer can.', 'Given on Android at']
+  it('stays said when it no longer can, with what it did, and never where nothing is production', async () => {
+    for (const more of [{ reach: 'prepare' }, { state: 'done', open: false, result: 'changed' }]) {
       await agent(hand({ given: LET, ...more }))
-      expect([more, there('loose')]).toEqual([more, false])
+      expect([more, there('loose'), read(host, 'was-loose')]).toEqual([more, false, OVER])
+      host.dispose()
     }
-    await first([hand({ given: LET, reach: 'prepare' })])
+    await agent(hand({ given: LET, production: false, environment: 'staging', environment_id: 'cour-stg' }))
+    expect([there('loose'), there('was-loose')]).toEqual([false, false])
+  })
+  /** The first page of a worker whose `status` says it, as they are now. */
+  const said24 = async (rows: Json[], options?: Options) => {
+    const w = withHands(worker(world()), () => rows)
+    w.status = { ...w.status, production: inProduction(rows) }
+    await open('root', {}, w, options)
+    await host.tick(200)
+    return w
+  }
+  const gone = (id: string): Json => hand({ id, given: LET, state: 'stopped', open: false, result: 'stopped' })
+  it('says with the agents that one could, the last first, until this device puts it away', async () => {
+    const all = [gone('a'), gone('b'), hand({ given: LET })]
+    await said24(all)
+    expect(read(host, 'loose-ones')).toEqual([
+      'An agent on courier',
+      'It may deploy to production.',
+      'Given on Android at',
+      'Stop it',
+    ])
+    // Over: said, with nothing to stop.
+    expect(read(host, 'were-loose')).toEqual(['An agent on courier', ...OVER])
+    expect(tagged(host, 'stop')).toHaveLength(1)
+    await host.press('put-away')
+    expect(host.findAll('put-away')).toHaveLength(1)
+    const kept = Object.fromEntries(host.storage)
+    host.dispose()
+    // Another day on this device: that one stays away, and the one before it is still said.
+    await said24(all, { storage: kept as never })
+    await host.press('put-away')
+    expect([there('were-loose'), there('loose-ones')]).toEqual([false, true])
+  })
+  it('says it at once when another device lets one, and when it is taken back', async () => {
+    const rows = [asking({ id: 'b', reach: 'prepare', given: [] })]
+    const w = await said24(rows)
     expect(there('loose-ones')).toBe(false)
+    const one = (tag: string) => host.findAll(tag).length === 1
+    const tell = async (row: Json) => {
+      rows[0] = row
+      w.status = { ...w.status, production: inProduction(rows) }
+      await host.emitObserved('iii-cloud::on-change', {
+        kind: 'production',
+        record: { handoffs: inProduction(rows) },
+      } as never)
+      await host.tick(500)
+    }
+    await tell(hand({ given: LET }))
+    expect([one('loose'), one('stop')]).toEqual([true, true])
+    await tell(hand({ given: LET, reach: 'prepare' }))
+    expect([one('loose'), one('was-loose'), one('stop')]).toEqual([false, true, false])
   })
   it('has no step into production where nothing is', async () => {
     await agent(hand({ environment_id: 'cour-stg', environment: 'staging', production: false, reach: 'prepare' }))
