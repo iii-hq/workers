@@ -163,6 +163,15 @@ export interface Deployment {
   finishedAt: number | null
 }
 
+/** What blocks a plan until a person answers, and what each is about. */
+export const readAsks = (issues: unknown): { code: string; name: string | null }[] =>
+  each(issues, (i) => {
+    const code = str(i.code)
+    const at = obj(i.location)
+    const named = str(at?.setting) ?? str(at?.resource) ?? str(at?.path)
+    return code && i.severity === 'block' ? { code, name: named && (named.split(/[/.]/).pop() ?? named) } : null
+  })
+
 export function readDeployment(raw: unknown): Deployment | null {
   const o = obj(raw)
   const id = str(o?.id)
@@ -202,12 +211,7 @@ export function readDeployment(raw: unknown): Deployment | null {
           next: str(error.action),
         }
       : null,
-    asks: each(o.plan_issues, (i) => {
-      const code = str(i.code)
-      const at = obj(i.location)
-      const named = str(at?.setting) ?? str(at?.resource) ?? str(at?.path)
-      return code && i.severity === 'block' ? { code, name: named && (named.split(/[/.]/).pop() ?? named) } : null
-    }),
+    asks: readAsks(o.plan_issues),
     createdAt,
     startedAt: time(o.started_at),
     finishedAt: time(o.finished_at),
@@ -354,6 +358,8 @@ export interface Env {
   project: string
   production: boolean
   branch: string | null
+  /** What sends it a new version: a push to its branch, or the team's CI. */
+  trigger: 'push' | 'ci' | 'prebuilt'
   status: 'active' | 'stopped' | 'deleting'
   url: string | null
   /** Its last start failed, and iii cloud gave up or tries again. */
@@ -424,6 +430,7 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
             project: name,
             production: e.production === true,
             branch: str(e.branch),
+            trigger: among(e.deploy_trigger, ['push', 'ci', 'prebuilt'] as const) ?? 'push',
             status: among(e.status, ['active', 'stopped', 'deleting'] as const) ?? 'active',
             url: str(e.url),
             startFailure: failure ? { retrying: failure.retrying === true } : null,
