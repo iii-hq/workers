@@ -91,10 +91,10 @@ export interface Ui {
   /**
    * A list of actions: an action sheet on the phone, a context menu (NSMenu)
    * on the Mac. Resolves with the index, or -1: dismissed, or gone with the
-   * page it was over, in an app of any catalogue. It listens as `confirm`
-   * does. From a widget this, `confirm` and `prompt` reject with `forbidden`,
-   * as `iii.openUrl`, `share` and `saveFile`: open a page that asks, or ask
-   * on the button itself.
+   * page it was over (from the iii app that draws catalogue 6 on). It listens
+   * as `confirm` does. From a widget this, `confirm` and `prompt` reject with
+   * `forbidden`, as `iii.openUrl`, `share` and `saveFile`: open a page that
+   * asks, or ask on the button itself.
    */
   actionMenu(
     anchor: NodeRef | null,
@@ -107,7 +107,8 @@ export interface Ui {
    * So the second tap of a double tap, or a Return meant for a field, never
    * answers it. `actionMenu`, `prompt`, `iii.openUrl`, `share`, `saveFile`
    * where it asks (a computer), and the app's question about the microphone
-   * listen the same way, in an app of any catalogue.
+   * listen the same way. It is so from the iii app that draws catalogue 6 on,
+   * for a worker's app of any catalogue.
    */
   confirm(opts: { title: string; message?: string; confirm: string; destructive?: boolean }): Promise<boolean>
   /** Resolves with the text, or null when it was dismissed. It listens as `confirm` does. */
@@ -178,8 +179,9 @@ export interface Chat {
   start(text: string): Promise<boolean>
   /**
    * Opens a conversation by its session id; false when there is none, on any
-   * other error of the engine, or when it hasn't answered within 10 s: then
-   * nothing moves later either. Over a Sheet, and from a widget: as `start`.
+   * other error of the engine, when it hasn't answered within 10 s, or when
+   * the person left the page before it did: then nothing moves later either.
+   * Over a Sheet, and from a widget: as `start`.
    */
   open(session: string): Promise<boolean>
 }

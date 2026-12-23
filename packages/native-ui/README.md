@@ -203,9 +203,11 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   or what was typed after a press on a field would land in another one. An
   act that never left does the same: nothing goes out more than 15 s after
   the person did it (`onLongPress` isn't called then either). The app says it
-  once, and what the person does from then on goes as ever. A call that got
-  no answer in 15 s may have happened: it counts as answered, and drops
-  nothing.
+  once, and what the person does from then on goes as ever. The error is one
+  that the function itself answers, its own `timeout` too. A call that got no
+  answer in 15 s, lost its connection once it had left or was ended by the
+  engine may have happened: the app says that once, and it counts as answered
+  and drops nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -1110,11 +1112,12 @@ for it:
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
   `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
   and the microphone's question listen once 500 ms have gone by with no press
-  and no key, and are dimmed until then. One asked with the app's own Sheet
-  open comes over the Sheet, which is as it was once it is answered: don't
-  close the Sheet to ask. Nothing to do for it in the script; but don't put
-  one question right after another for the same finger, and give no time
-  limit to an answer.
+  and no key, and are dimmed until then. This begins with the iii app that
+  draws catalogue 6, for a worker's app of any catalogue; one before it takes
+  the tap. One asked with the app's own Sheet open comes over the Sheet, which
+  is as it was once it is answered: don't close the Sheet to ask. Nothing to
+  do for it in the script; but don't put one question right after another for
+  the same finger, and give no time limit to an answer.
 - **A page keeps its place: don't move it yourself.** Left for another tab or
   under a page it pushed, it comes back with every `Scroll`, `List` and
   `DataGrid` where it was, with what the script changed meanwhile. A script
@@ -1318,7 +1321,8 @@ In an app of catalogue 6 the harness throws where a host would send nothing:
 a press of a control that is off (`enabled`, `loading`), hidden (`visible`, its
 own or of what holds it) or held, of an Image without a picture, a shortcut under a Sheet, a hold that ends twice. For what
 was on its way when the control went off there is `host.emit(target,
-'press')`. A held button that goes gets its `cancel` from the SDK, and
+'press')`. A held button that goes gets its `cancel` from the SDK, which takes
+back the touch of its start as any `cancel` does, and
 `host.env({ visible: false })` cancels a hold as leaving the app does. In a
 List's row `host.itemEmit('jobs', 'j1', 'talk', 'hold', ['start'])` throws at
 the same things, a phase a call.

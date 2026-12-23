@@ -551,13 +551,18 @@ class TestHost {
     if (phase === 'out' || phase === 'back') return
     if (phase === 'release' || phase === 'cancel') {
       // No recording begins that nobody holds: the touch of the start goes with it.
-      if (this.touch === this.startOfHold) this.touch = null
-      if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
+      this._forgetStart()
       if (phase === 'cancel') return
       // Whoever talked for longer than a touch lasts still opens the Chat.
     } else this.touch = touch
     if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
+  }
+
+  /** The hold is over, or its button went: the touch of its start doesn't count any more, another one does. */
+  _forgetStart() {
+    if (this.touch === this.startOfHold) this.touch = null
+    if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
   }
 
   /** No touch counts any more: a recording was asked for with it, the person stopped one, or left the page. */
@@ -988,7 +993,8 @@ class TestHost {
 
   /** The card left the deck: the host forgets its root (the script destroys it) and sends `unmount`. */
   _unmountCard(inst) {
-    if (this.touch?.inst === inst || this.widgetTouch?.inst === inst) this._forgetTouch()
+    if (this.touch?.inst === inst) this.touch = null
+    if (this.widgetTouch?.inst === inst) this.widgetTouch = null
     const rootId = this.model.roots.get(inst)
     this.model.roots.delete(inst)
     // Checked once the script got the unmount: by then it must have destroyed the root.
@@ -1640,11 +1646,13 @@ class TestHost {
     else this.held.set(holdOf(id, row), { id, phase, row })
   }
 
-  /** The buttons held now, without those that went, hid or stopped listening. */
+  /** The buttons held now, without those that went, hid or stopped listening: the SDK ends their hold (media.hold). */
   _holds() {
     const bit = 1 << eventsByName.get('hold').tag
     for (const [name, { id, row }] of this.held) {
-      if (!((this.model.nodes.get(id)?.props.get(2) ?? 0) & bit) || !this._drawn(id, row)) this.held.delete(name)
+      if ((this.model.nodes.get(id)?.props.get(2) ?? 0) & bit && this._drawn(id, row)) continue
+      this.held.delete(name)
+      this._forgetStart()
     }
     return this.held
   }
