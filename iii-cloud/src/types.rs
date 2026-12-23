@@ -539,12 +539,20 @@ pub struct HandoffReachRequest {
     /// The hand-off's whole id.
     pub handoff_id: String,
     pub reach: crate::power::Reach,
+    /// With `production`: the `confirm` this screen was just answered with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffReachResponse {
     pub handoff_id: String,
+    /// How far it goes now. With `confirm`, as before.
     pub reach: crate::power::Reach,
+    /// Nothing changed yet. The same screen calls again with it, within 60 seconds and once, and only then may the
+    /// agent act on production.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
     /// The agent heard it in its chat. It holds either way.
     pub told: bool,
     /// What the person should know before they walk away: that nobody can say yet whether its chat can use it.
@@ -763,6 +771,10 @@ pub struct HandoffResponse {
     /// With `production`: what the person should know before they walk away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach_note: Option<String>,
+    /// `production` was asked for, and it goes as far as `reach` until the same screen sends this back with
+    /// `iii-cloud::handoff::reach`, within 60 seconds and once. Name its chat first, when the page opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 /// `iii-cloud::handoff::stop` input.
@@ -940,6 +952,10 @@ pub struct AgentSent {
     /// `bind`: this chat can't act on production, so the hand-off prepares only. Why, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// `bind`: the hand-off could act on production, and with a new chat it prepares only, until the same screen sends
+    /// this back with `iii-cloud::handoff::reach`, within 60 seconds and once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 /// `iii-cloud::handoff::bind` input: the chat the page opened for a hand-off, by the id the console gave it.

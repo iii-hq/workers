@@ -54,8 +54,10 @@ const IIICLOUD_PERSONS: &[&str] = &[
 
 /// What calls a function later, or somewhere else, in its own name. A guest's calls carry no mark that says an agent
 /// asked, and what these call carries none either: through them a guest would reach every function refused below. A
-/// schedule made from here would read as the person's.
-const LATER: [&str; 8] = [
+/// schedule made from here would read as the person's. And what names a connection: every guest shares this worker's,
+/// which would look like somebody else's.
+const LATER: [&str; 9] = [
+    "engine::workers::register",
     "engine::queue::enqueue",
     "iii::durable::publish",
     "iii::queue::redrive",
@@ -175,8 +177,8 @@ pub fn validate_observer_call(target: &str) -> Result<(), String> {
 pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
     if LATER.contains(&function_id) {
         return Err(format!(
-            "`{function_id}` is not available through code-runner: it would call a function later \
-             with nothing that says an agent asked. Call it from the turn"
+            "`{function_id}` is not available through code-runner: what it does would carry nothing \
+             that says an agent asked. Call it from the turn"
         ));
     }
     validate_function(function_id)

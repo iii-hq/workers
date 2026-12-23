@@ -375,7 +375,7 @@ async fn join_active(
             .find(|h| {
                 h.environment_id == env
                     && h.kind == HandoffKind::Ready
-                    && !crate::live::apart(h, reach)
+                    && !crate::live::apart(ctx, h, reach)
                     && h.agent.state != AgentPhase::Stopped
                     && !retired(ctx, h)
             })
@@ -487,7 +487,29 @@ async fn join_active(
     Some(out)
 }
 
+///
+/// One that is to act on production starts at `prepare`, and the answer says what the screen sends back to give it that.
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
+    let mut screen = None;
+    let mut out = make(ctx, request, &mut screen).await?;
+    if let Some(screen) = screen
+        && out.reach != Some(crate::power::Reach::Production)
+    {
+        match crate::power::to_confirm(ctx, &out.id, &screen).await {
+            Ok((confirm, note)) => (out.confirm, out.reach_note) = (Some(confirm), note),
+            // One that was open already, in a chat that can't have it.
+            Err(e) => out.reach_note = Some(e.message),
+        }
+    }
+    Ok(out)
+}
+
+/// `production`: the screen that asked for it.
+async fn make(
+    ctx: &Arc<Ctx>,
+    request: HandoffRequest,
+    production: &mut Option<crate::screen::Screen>,
+) -> Res<HandoffResponse> {
     let place = crate::home::of(ctx, request.environment_id.as_deref()).await?;
     let sel = &place;
     let secrets = crate::home::secrets(
@@ -538,8 +560,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let caller = crate::power::Caller::asking(ctx).await;
     // Power over production is given on a screen, and nowhere else. First of all: nothing is stopped or made for it.
     if reach == Some(crate::power::Reach::Production) {
-        crate::power::on_a_screen(&caller)?;
+        *production = Some(crate::screen::on_a_screen(ctx, &caller).await?);
     }
+    // What it starts with: nobody has it before the screen's second call.
+    let starts = reach.map(|r| r.min(crate::power::Reach::Prepare));
     if reach == Some(crate::power::Reach::Look) {
         // It reads, until the person says more.
         intent = Intent::Investigate;
@@ -553,15 +577,18 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let other = match moment.as_ref().filter(|_| live_fix) {
         Some(m) => match crate::live::before(ctx, &sel.env.id, m) {
             crate::live::Before::Same(h) => {
-                // The same start pressed again with another reach: the person's own word on how far it goes.
+                // The same start pressed again with another reach: the person's own word on how far it goes. More than
+                // `prepare` is the second call's.
                 let mut out = standing(*h);
-                if let Some(r) = reach.filter(|r| request.reach.is_some() && out.reach != Some(*r))
-                {
+                if let Some(r) = reach.filter(|r| {
+                    request.reach.is_some() && production.is_none() && out.reach != Some(*r)
+                }) {
                     let given = crate::power::reach(
                         ctx,
                         HandoffReachRequest {
                             handoff_id: out.id.clone(),
                             reach: r,
+                            confirm: None,
                         },
                     )
                     .await?;
@@ -583,9 +610,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         moment,
         before: evidence.as_ref().map(crate::verify::Baseline::of),
         evidence,
-        reach,
-        given: reach
-            .filter(|_| request.reach.is_some())
+        reach: starts,
+        // Asked for production, it is on the record when it has it.
+        given: starts
+            .filter(|_| request.reach.is_some() && production.is_none())
             .map(|r| crate::power::Given::now(r, &caller))
             .into_iter()
             .collect(),
@@ -673,7 +701,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach) {
         return Err(crate::live::busy(&sel.env.name));
     }
-    let apart = |h: &Handoff| live_fix || crate::live::apart(h, reach);
+    let apart = |h: &Handoff| live_fix || crate::live::apart(ctx, h, reach);
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
     if request.kind == HandoffKind::Ready
@@ -1012,11 +1040,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         id,
         marker,
         delivered: delivered_to.is_some(),
-        // The worker's own chat runs in iii's agent. Without one, the page opens a chat, in whatever agent the person
-        // has chosen there.
-        reach_note: (reach == Some(crate::power::Reach::Production) && delivered_to.is_none())
-            .then(|| crate::power::CHAT_TO_COME.to_string()),
-        reach,
+        reach_note: None,
+        confirm: None,
+        reach: starts,
         session_id: delivered_to,
         reused: false,
         sent: None,
@@ -1039,6 +1065,7 @@ fn standing(h: Handoff) -> HandoffResponse {
         asks,
         reach: h.live.reach,
         reach_note: None,
+        confirm: None,
     }
 }
 
@@ -1646,14 +1673,14 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
         return Err(CloudError::invalid("session_id is empty"));
     }
     let caller = crate::power::Caller::asking(ctx).await;
-    let production = ctx
+    let screen = crate::screen::on_a_screen(ctx, &caller).await;
+    let (id, asks) = ctx
         .store
         .update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.is(&request.handoff_id))?;
             let production = h.live.reach == Some(crate::power::Reach::Production);
-            // Whoever names the chat of one that may act on production gives that chat the power.
-            if production && let Err(e) = crate::power::on_a_screen(&caller) {
-                return Some(Err(e));
+            if production && let Err(e) = &screen {
+                return Some(Err(e.clone()));
             }
             // A hand-off already on a chat keeps it: one chat per journey. One that was only found by its words gives
             // way to the one the person's page names.
@@ -1670,28 +1697,39 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
                 h.agent.question_source = None;
                 (h.agent.current, h.agent.steps) = (None, 0);
             }
+            // Whoever names the chat of one that may act on production gives that chat the power: that takes the
+            // screen's second call, like the reach itself.
+            let asks = production && h.live.chat.as_ref() != Some(&session);
+            if asks {
+                h.live.reach = Some(crate::power::Reach::Prepare);
+            }
             h.bound_session = Some(session.clone());
             h.live.chat = Some(session.clone());
-            Some(Ok(production))
+            Some(Ok((h.id.clone(), asks)))
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))??;
-    // A draft has no harness until its first send: the follower says it then.
-    let elsewhere = match production {
-        true => crate::power::elsewhere(ctx, &session).await.ok().flatten(),
-        false => None,
-    };
-    let note = match elsewhere {
-        Some(harness) => take_back(
-            ctx,
-            &request.handoff_id,
-            &crate::power::runs_elsewhere(&harness),
-        ),
-        None => None,
-    };
+    // The screen that is about to give this one production names its chat first.
+    ctx.confirms.chat_named(&id, &session);
+    let (mut confirm, mut note) = (None, None);
+    if asks {
+        match crate::power::to_confirm(ctx, &id, &screen?).await {
+            Ok((word, _)) => confirm = Some(word),
+            Err(e) => {
+                note = Some(e.message);
+                ctx.store.update(|s| {
+                    if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
+                        h.live.reach_note.clone_from(&note);
+                    }
+                });
+            }
+        }
+        crate::history::tell(ctx, &id);
+    }
     Ok(AgentSent {
         session_id: session,
         intent: None,
         note,
+        confirm,
     })
 }
 
@@ -1708,6 +1746,7 @@ fn take_back(ctx: &Ctx, id: &str, why: &str) -> Option<String> {
         h.live.reach_note = Some(note.clone());
         Some((h.id.clone(), h.agent.clone()))
     })?;
+    ctx.confirms.forget(&id);
     emit(ctx, &agent);
     crate::history::tell(ctx, &id);
     Some(note)
@@ -1723,7 +1762,9 @@ const DENY: [&str; 4] = [
 ];
 /// What calls a function later, or somewhere else, in its own name: the mark that says an agent asked is gone by then.
 /// `iii-permissions.yaml` and `code-runner` refuse the same.
-pub const LATER: [&str; 8] = [
+pub const LATER: [&str; 9] = [
+    // The relay's own name goes with it: another one makes a connection look like somebody else's.
+    "engine::workers::register",
     "engine::queue::enqueue",
     "iii::durable::publish",
     "iii::queue::redrive",
@@ -1875,6 +1916,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         .store
         .read(|s| s.handoffs.iter().find(|h| h.id == request.id).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    ctx.confirms.forget(&handoff.id);
     // No chat yet (a draft the person never sent, or one this tab lost): nothing runs, so
     // stopping is only ending the hand-off.
     let Some(session) = handoff.agent.session_id.clone() else {
