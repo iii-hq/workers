@@ -69,7 +69,7 @@ fn card_id(prefix: &str, id: Option<&str>) -> String {
 }
 
 /// The open cards of `harness::ask::list` that only the worker that opened
-/// them waited for: folder trust and terminal cards.
+/// them waited for: folder trust, terminal and held message cards.
 fn stale_cards(list: &Value) -> Vec<String> {
     list["entries"]
         .as_array()
@@ -77,7 +77,11 @@ fn stale_cards(list: &Value) -> Vec<String> {
         .flatten()
         .filter(|entry| entry["state"] == "open")
         .filter_map(|entry| entry["question_id"].as_str())
-        .filter(|q| q.starts_with(TRUST_PREFIX) || is_terminal_card(q))
+        .filter(|q| {
+            q.starts_with(TRUST_PREFIX)
+                || is_terminal_card(q)
+                || q.starts_with(crate::cli::held::MSG_PREFIX)
+        })
         .map(str::to_string)
         .collect()
 }
@@ -167,7 +171,13 @@ impl Worker {
         let Ok(list) = self.open_asks(id).await else {
             return false;
         };
-        let stale = stale_cards(&list);
+        // The card of the held message kept with the conversation is picked
+        // up (`message.rs`).
+        let held = self
+            .with(id, |s| s.held.as_ref().map(|h| h.question.clone()))
+            .flatten();
+        let mut stale = stale_cards(&list);
+        stale.retain(|q| Some(q) != held.as_ref());
         for question in &stale {
             tracing::info!(%question, "withdrawing a card an earlier worker left open");
             self.withdraw_card(id, question, WITHDRAW_HOOK_GONE, None);
@@ -304,7 +314,7 @@ impl Worker {
 
     /// The Chat turn a card belongs to: the running one, or one opened for it
     /// (a question with no turn).
-    async fn turn_for_card(self: &Arc<Self>, id: &str) -> Option<String> {
+    pub(crate) async fn turn_for_card(self: &Arc<Self>, id: &str) -> Option<String> {
         if self.with(id, |s| s.turn.is_none()) == Some(true) {
             self.wake(id, "Claude Code has a question.").await;
         }
@@ -319,7 +329,7 @@ impl Worker {
 
     /// The card `question` when the harness still holds it open (the hook
     /// asks again after a worker restart).
-    async fn card_still_open(&self, id: &str, question: &str) -> Option<Value> {
+    pub(crate) async fn card_still_open(&self, id: &str, question: &str) -> Option<Value> {
         let list = self.open_asks(id).await.ok()?;
         list["entries"]
             .as_array()?
@@ -333,7 +343,7 @@ impl Worker {
     /// AskResponse `harness::ask::open` answered (`status: awaiting_answer`):
     /// the two entries acp-client writes, the result with the harness's entry
     /// id (`e_<turn>_<question>`).
-    async fn write_card(
+    pub(crate) async fn write_card(
         &self,
         id: &str,
         turn: &str,
@@ -692,6 +702,9 @@ impl Worker {
                 .map(str::to_string),
             ..Default::default()
         };
+        if question.starts_with(crate::cli::held::MSG_PREFIX) {
+            return self.on_held_answer(&id, question, &payload, answer.by);
+        }
         if !self.settle(&id, question, Some(answer)) {
             return json!({ "delivered": false });
         }
@@ -962,12 +975,12 @@ pub fn host_name() -> String {
 }
 
 /// The card's `function_result.details`: the harness's AskResponse, with
-/// the card's v2 object (`permission`, `trust` or `terminal`) when an older
+/// the card's v2 object (`permission`, `trust`, `terminal` or `held_message`) when an older
 /// harness dropped it (permission-requests D10, §1.6).
 pub fn merged_details(details: &Value, request: &Value) -> Value {
     let mut out = details.clone();
     if let Some(map) = out.as_object_mut() {
-        for key in ["permission", "trust", "terminal"] {
+        for key in ["permission", "trust", "terminal", "held_message"] {
             if !request[key].is_null() && map.get(key).is_none_or(Value::is_null) {
                 map.insert(key.into(), request[key].clone());
             }

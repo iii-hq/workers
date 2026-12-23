@@ -194,6 +194,8 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            s.held = saved.held;
+            s.let_through = saved.let_through;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -206,6 +208,7 @@ impl Worker {
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
             self.steers_taken_while_away(&id);
+            self.peers_while_away(&id);
             for item in self.bg_catch_up(&id) {
                 changed.push((id.clone(), item));
             }
@@ -390,6 +393,8 @@ impl Worker {
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
                 behind: crate::cli::behind::saved(s),
+                held: s.held.clone(),
+                let_through: s.let_through.clone(),
             });
         }
         SavedState { sessions }
@@ -747,6 +752,12 @@ impl Worker {
                     &config.settings_file(),
                     &config.delegated_settings_file(),
                 )
+            })
+            // Both again for a session whose held messages expire when
+            // Claude Code's own settings say (`inbox.rs`).
+            .and_then(|()| crate::cli::inbox::write_own_deadline(&config.settings_file()))
+            .and_then(|()| {
+                crate::cli::inbox::write_own_deadline(&config.delegated_settings_file())
             });
         // Without its settings file a new session would start on stale ones
         // (another proxy or hook socket, or none): turns that start Claude
@@ -1084,6 +1095,34 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_RETRY_RELAY_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_GET_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move { Ok::<Value, Error>(w.inbox_get().await) }
+            }),
+            surface::INBOX_GET_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::InboxSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.inbox_set(request.always).await
+                }
+            }),
+            surface::INBOX_SET_ID,
         )
         .metadata(internal()),
     );
@@ -1754,6 +1793,8 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
+                own_deadline: false,
             });
         });
         w.save_state();

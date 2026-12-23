@@ -120,7 +120,7 @@ enum Typed {
 
 impl Worker {
     /// The attach command of the conversation's session, as a relay sends it.
-    fn attach_of(&self, id: &str) -> Option<String> {
+    pub(crate) fn attach_of(&self, id: &str) -> Option<String> {
         let config = self.claude_config(id);
         let bg = self.with(id, |s| s.bg.clone()).flatten()?;
         attach_line(&crate::cli::folder::attach_command(
@@ -750,6 +750,10 @@ impl Worker {
         let retrying = self
             .with(id, |s| s.retrying.clone())
             .ok_or_else(not_found)?;
+        if question.starts_with(crate::cli::held::MSG_PREFIX) {
+            let applied = self.retry_held(id, question).await.ok_or_else(not_found)?;
+            return Ok(json!({ "state": if applied { "applied" } else { "failed" } }));
+        }
         record().ok_or_else(not_found)?;
         // One Try again at a time: a second one waits, and takes the first's
         // outcome when it ended the relay.
@@ -929,11 +933,16 @@ impl Worker {
             self.report_closed_relays(&id);
             self.behind_tick(&id).await;
             let Some(pane) = self.pane(&id) else {
+                self.held_adrift(&id).await;
                 continue;
             };
             // A launch handles what its session shows, unless it only waits
             // for the prompt (a dialog there would fail it after 45 s).
             if self.with(&id, |s| !s.ready_wait && s.launching.try_lock().is_err()) != Some(false) {
+                continue;
+            }
+            // A message from another session, on a card of its own.
+            if self.held_tick(&id, &pane).await {
                 continue;
             }
             let screen = pane.screen();
@@ -1325,30 +1334,39 @@ impl Worker {
         }
     }
 
+    /// Held while a dialog gets its answer: no launch, and no other answer.
+    /// None for a launch that waits for the prompt: it holds the lock, and
+    /// types nothing until this dialog is gone.
+    pub(crate) async fn typing_lock(
+        &self,
+        id: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+        let until = now_ms() + LOCK_MS;
+        loop {
+            match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
+                None => return Err("the conversation is gone".into()),
+                Some((true, _)) => return Ok(None),
+                Some((false, lock)) => {
+                    // Looked at again: it may come to wait for the prompt.
+                    let look = Duration::from_millis(WATCH_MS);
+                    match tokio::time::timeout(look, lock.lock_owned()).await {
+                        Ok(held) => return Ok(Some(held)),
+                        Err(_) if now_ms() >= until => return Err("the session was busy".into()),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// Chooses `choice` in `dialog`, only while the terminal shows it whole.
     async fn choose_option(&self, id: &str, dialog: &str, choice: &pane::Choice) -> Typed {
         let Some(pane) = self.pane(id) else {
             return Typed::Failed("no terminal is attached".into());
         };
-        // A launch that waits for the prompt holds the lock, and types
-        // nothing until this dialog is gone.
-        let until = now_ms() + LOCK_MS;
-        let _launching = loop {
-            match self.with(id, |s| (s.ready_wait, s.launching.clone())) {
-                None => return Typed::Failed("the conversation is gone".into()),
-                Some((true, _)) => break None,
-                Some((false, lock)) => {
-                    // Looked at again: it may come to wait for the prompt.
-                    let look = Duration::from_millis(WATCH_MS);
-                    match tokio::time::timeout(look, lock.lock_owned()).await {
-                        Ok(held) => break Some(held),
-                        Err(_) if now_ms() >= until => {
-                            return Typed::Failed("the session was busy".into());
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
+        let _launching = match self.typing_lock(id).await {
+            Ok(lock) => lock,
+            Err(why) => return Typed::Failed(why),
         };
         let identity = pane::dialog_identity(dialog);
         let same = |screen: &str| {

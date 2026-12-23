@@ -249,10 +249,21 @@ impl Worker {
         cwd: &Path,
         skip: bool,
     ) -> Vec<String> {
+        // The deadline of its held messages, unless Claude Code's settings
+        // choose one (`inbox.rs`).
+        let own_deadline = crate::cli::inbox::own_deadline(target, cwd).is_some();
+        let settings = |file: std::path::PathBuf| {
+            let file = if own_deadline {
+                crate::cli::inbox::own_deadline_file(&file)
+            } else {
+                file
+            };
+            file.to_string_lossy().into_owned()
+        };
         if self.with(id, |s| s.delegated) != Some(true) {
             let mut flags: Vec<String> = vec![
                 "--settings".to_string(),
-                self.config.settings_file().to_string_lossy().into_owned(),
+                settings(self.config.settings_file()),
             ]
             .into_iter()
             .chain(self.config.claude_args.iter().cloned())
@@ -265,10 +276,7 @@ impl Worker {
         let mode = settings_mode(target, cwd);
         vec![
             "--settings".to_string(),
-            self.config
-                .delegated_settings_file()
-                .to_string_lossy()
-                .into_owned(),
+            settings(self.config.delegated_settings_file()),
         ]
         .into_iter()
         .chain(args(&self.config.claude_args, mode.as_deref()))

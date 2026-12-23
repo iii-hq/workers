@@ -227,6 +227,9 @@ impl Worker {
             Some("user") => self.on_user(id, entry).await,
             Some("system") => self.on_system(id, entry).await,
             // A message sent into the turn, taken by the model at its next step.
+            Some("attachment") if crate::cli::peer::origin(entry).is_some() => {
+                self.on_peer(id, entry, true).await
+            }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             _ => {}
         }
@@ -421,6 +424,9 @@ impl Worker {
     }
 
     pub(crate) async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+        if crate::cli::peer::origin(entry).is_some() {
+            return self.on_peer(id, entry, true).await;
+        }
         if entry["isMeta"] == true
             || entry["isCompactSummary"] == true
             || entry["isVisibleInTranscriptOnly"] == true
@@ -441,6 +447,7 @@ impl Worker {
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
+                s.stop_owed = false;
                 crate::cli::steer::turn_ended(s);
                 s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
             });
@@ -653,6 +660,8 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
+            // What a Stop was owed for ended.
+            self.with(id, |s| s.stop_owed = false);
             // No Chat turn: the one for this (a typed prompt, a wake) has not
             // started yet, and ends as soon as it does.
             match self
@@ -675,6 +684,10 @@ impl Worker {
                     self.end_turn(id, "completed", json!({}), false).await;
                 }
             }
+            return;
+        }
+        // What became of a message from another session.
+        if self.on_told(id, entry) {
             return;
         }
         let text = entry["content"]

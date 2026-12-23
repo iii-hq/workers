@@ -53,6 +53,15 @@ pub struct Launch {
     /// `restart_mode`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_reset: bool,
+    /// How long its held messages wait for the person, when the worker's
+    /// settings said so at its last start (`inbox.rs`). None: it started
+    /// before they did, or on a deadline of Claude Code's own settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_ms: Option<u64>,
+    /// Claude Code's own settings chose the deadline when it started with
+    /// its flags, so the worker's did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_deadline: bool,
 }
 
 impl Launch {
@@ -436,6 +445,21 @@ pub struct Sess {
     /// may miss a dialog that still waits (a redraw drawn halfway, a hint
     /// in place of its footer for a moment), so it went on the second.
     pub term_missed: u32,
+    /// The message of another session Claude Code holds, and its card
+    /// (`message.rs`).
+    pub held: Option<crate::cli::message::Held>,
+    /// A held message's dialog seen on one look, and when.
+    pub held_look: Option<(crate::cli::held::Dialog, u64)>,
+    /// Messages delivered here whose transcript line is still to come.
+    pub let_through: Vec<crate::cli::peer::Given>,
+    /// Why Claude Code last let messages through, until one is read.
+    pub released: Option<crate::cli::held::Release>,
+    /// Transcript lines about such messages, from while the worker was away.
+    pub away: Vec<Value>,
+    /// A Stop came while a held message's dialog was up, where Escape would
+    /// decline the message: Claude stops at its next tool call, or once the
+    /// dialog went.
+    pub stop_owed: bool,
     /// Since when the pane shows a dialog no card is about.
     pub dialog_since: Option<(u64, String)>,
     /// When the person last stopped a turn (`<ns>::harness::cancel`): a hook
@@ -586,6 +610,12 @@ impl Sess {
             switch_ended: None,
             early_failure: None,
             term_card: None,
+            held: None,
+            held_look: None,
+            let_through: Vec::new(),
+            released: None,
+            away: Vec::new(),
+            stop_owed: false,
             term_by_hand: None,
             term_missed: 0,
             dialog_since: None,
@@ -662,6 +692,12 @@ pub struct SavedSession {
     /// Messages that wait for Claude Code's question (`behind.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<crate::cli::behind::Behind>,
+    /// The message of another session its terminal asks about (`message.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::cli::message::Held>,
+    /// Messages delivered here that the transcript had not shown yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub let_through: Vec<crate::cli::peer::Given>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -793,6 +829,8 @@ mod tests {
             skip_permissions: Some(true),
             skip_seen: None,
             mode_reset: false,
+            waits_ms: None,
+            own_deadline: false,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

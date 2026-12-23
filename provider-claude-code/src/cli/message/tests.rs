@@ -1,0 +1,812 @@
+use super::*;
+use crate::cli::held::tests::dialog;
+use crate::cli::owner::tests::{calls as typed, fake_worker_with};
+use crate::cli::sess::Turn;
+use crate::cli::worker::tests_support::{calls, reply};
+use std::path::Path;
+
+fn sess() -> Sess {
+    let mut s = Sess::new("c1", "/w/acme-web");
+    s.turn = Some(Turn::new("t1", 1));
+    s
+}
+
+fn look(s: &mut Sess, shown: Option<&Dialog>) -> Next {
+    next(s, shown.cloned(), shown.is_some(), 1, 10)
+}
+
+/// `s` with the card of `dialog` open in turn `t1`.
+fn open(s: &mut Sess, dialog: &Dialog) -> String {
+    look(s, Some(dialog));
+    let Next::Open(held) = look(s, Some(dialog)) else {
+        panic!("no card");
+    };
+    let h = s.held.as_mut().unwrap();
+    h.phase = Phase::Open;
+    h.turn = Some("t1".into());
+    h.request = held::card(dialog, &held.sender, None, true, 1, None);
+    held.question
+}
+
+// Prevents: a card for a dialog caught half drawn, or one closed by a single
+// look that missed it.
+#[tokio::test]
+async fn a_card_follows_its_dialog() {
+    let (a, b) = (dialog(&[" one"]), dialog(&[" two"]));
+    let mut s = sess();
+    assert!(matches!(look(&mut s, None), Next::Pass));
+    assert!(matches!(look(&mut s, Some(&a)), Next::Wait));
+    // Another text on the second look: the first was not whole.
+    assert!(matches!(look(&mut s, Some(&b)), Next::Wait));
+    assert!(matches!(look(&mut s, None), Next::Pass));
+    let question = open(&mut s, &b);
+    assert!(question.starts_with("cc_msg_"));
+    assert!(waits(&s));
+    assert!(matches!(look(&mut s, Some(&b)), Next::Wait));
+    // Unreadable for a moment, or gone for one look.
+    assert!(matches!(next(&mut s, None, true, 1, 10), Next::Wait));
+    assert!(matches!(look(&mut s, None), Next::Wait));
+    assert!(matches!(look(&mut s, Some(&b)), Next::Wait));
+    look(&mut s, None);
+    let Next::Close(held) = look(&mut s, None) else {
+        panic!("still open");
+    };
+    assert_eq!(held.question, question);
+    // Being closed: nothing else is done with it.
+    assert!(matches!(look(&mut s, Some(&a)), Next::Wait));
+    assert_eq!(s.held.as_ref().unwrap().phase, Phase::Closing);
+}
+
+// Prevents: two messages in a row that read the same taken for one.
+#[tokio::test]
+async fn what_the_transcript_said_closes_a_card_whose_twin_shows() {
+    let a = dialog(&[" one"]);
+    let mut s = sess();
+    let first = open(&mut s, &a);
+    s.held.as_mut().unwrap().fate = Some(Fate::Delivered(Release::Person));
+    let Next::Close(held) = look(&mut s, Some(&a)) else {
+        panic!("still open");
+    };
+    assert_eq!(held.question, first);
+    s.held = None;
+    assert_ne!(open(&mut s, &a), first);
+}
+
+// Prevents: the card above the person's next message, where the apps show it
+// closed, while its dialog still waits.
+#[tokio::test]
+async fn a_new_turn_asks_again_below() {
+    let a = dialog(&[" one"]);
+    let mut s = sess();
+    let first = open(&mut s, &a);
+    s.turn = None;
+    assert!(matches!(look(&mut s, Some(&a)), Next::Wait));
+    s.turn = Some(Turn::new("t2", 2));
+    let Next::Again(old, held) = look(&mut s, Some(&a)) else {
+        panic!("not asked again");
+    };
+    assert_eq!(old, first);
+    assert_ne!(held.question, first);
+    assert_eq!(s.held.as_ref().unwrap().question, held.question);
+    // While its answer is given it stays.
+    let h = s.held.as_mut().unwrap();
+    h.phase = Phase::Answering;
+    h.turn = Some("t1".into());
+    assert!(matches!(look(&mut s, Some(&a)), Next::Wait));
+}
+
+#[tokio::test]
+async fn a_dialog_turned_down_here_is_left_to_the_terminal_cards() {
+    let a = dialog(&[" one"]);
+    let mut s = sess();
+    open(&mut s, &a);
+    s.held.as_mut().unwrap().phase = Phase::Left;
+    assert!(!waits(&s));
+    assert!(matches!(look(&mut s, Some(&a)), Next::Pass));
+    look(&mut s, None);
+    assert!(matches!(look(&mut s, None), Next::Pass));
+    assert!(s.held.is_none());
+}
+
+// Prevents: the person's message, or an agent's, taken for the approval of
+// what another session sent.
+#[tokio::test]
+async fn only_the_persons_exact_choice_answers() {
+    let a = dialog(&[" one"]);
+    let mut s = sess();
+    let question = open(&mut s, &a);
+    let says =
+        |text: &str| json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
+    assert_eq!(
+        answered_by(&s, &says("Message: Deliver")),
+        Some((question.clone(), Choice::Deliver))
+    );
+    assert_eq!(
+        answered_by(&s, &says("Decline")),
+        Some((question, Choice::Decline))
+    );
+    for other in [
+        "Deliver it when CI is green",
+        "deliver the build",
+        "yes",
+        "",
+    ] {
+        assert_eq!(answered_by(&s, &says(other)), None, "{other}");
+    }
+    s.delegated = true;
+    assert_eq!(answered_by(&s, &says("Deliver")), None);
+    s.delegated = false;
+    s.held.as_mut().unwrap().phase = Phase::Answering;
+    assert_eq!(answered_by(&s, &says("Deliver")), None);
+}
+
+/// A worker whose `claude attach` draws the messages in `<root>/msgs`, one
+/// after the other, in Claude Code's dialog (2.1.357), and follows the keys.
+/// A message delivered goes, and its lines (`<root>/lines/<n>`) into the
+/// transcript; one declined just goes. `<root>/stuck`: Enter does nothing.
+/// The setting that accepts all releases them.
+fn worker(root: &Path) -> Arc<Worker> {
+    let screen = include_str!("../../../tests/fixtures/held/claude-2.1.357-short.txt");
+    let frame = &screen[screen.find("────").unwrap()..];
+    let (top, rest) = frame
+        .split_once(" Is the retry limit still five?\n")
+        .unwrap();
+    let (rule, _) = rest.split_once(" ❯ Deny").unwrap();
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    std::fs::write(root.join("top"), crlf(top)).unwrap();
+    std::fs::write(root.join("rule"), crlf(rule)).unwrap();
+    for dir in ["msgs", "lines", "slot"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("t.jsonl"), "").unwrap();
+    let script = format!(
+        r#"#!/bin/bash
+case "$1" in
+agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"waiting","waitingFor":"dialog open","state":"blocked"}}]' ;;
+attach)
+  stty raw -echo 2>/dev/null
+  sel=0
+  first() {{ ls '{root}/msgs' | head -1; }}
+  tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
+  draw() {{
+    m=$(first)
+    printf '\033[2J\033[H'
+    if [ -z "$m" ]; then printf '⏺ done\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; return; fi
+    printf '⏺ done\r\n'; cat '{root}/top'; sed 's/$/\r/' '{root}/msgs/'"$m"; cat '{root}/rule'
+    a=' '; b=' '; [ $sel = 0 ] && a='❯' || b='❯'
+    printf ' %s Deny — drop it and tell the sender it was declined\r\n %s Deliver this message to Claude\r\n\r\n ctrl+x a to always deliver › · esc to cancel\r\n' "$a" "$b"
+  }}
+  draw; shown=$(first)
+  while true; do
+    if IFS= read -rsn1 -t 0.1 k; then
+      if [ "$k" = $'\033' ]; then
+        rest=''; read -rsn2 -t 0.3 rest
+        case "$rest" in '[B') sel=1;; '[A') sel=0;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
+      elif [ -z "$k" ] || [ "$k" = $'\r' ]; then
+        m=$(first)
+        if [ -z "$m" ]; then echo 'enter at the prompt' >> '{root}/calls'
+        elif [ -e '{root}/stuck' ]; then echo ignored >> '{root}/calls'
+        else
+          [ $sel = 1 ] && {{ echo "deliver $m" >> '{root}/calls'; tell "$m"; }} || echo "deny $m" >> '{root}/calls'
+          rm -f '{root}/msgs/'"$m"; sel=0
+        fi
+      else echo "key $k" >> '{root}/calls'
+      fi
+      draw; shown=$(first)
+    else
+      [ $? -gt 128 ] || exit 0
+      if grep -q '"accept"' '{root}/slot/settings.json' 2>/dev/null; then
+        sed -i 's/you approved it/crossSessionInbound now accepts/' '{root}'/lines/*
+        for m in $(ls '{root}/msgs'); do tell "$m"; rm -f '{root}/msgs/'"$m"; done
+      fi
+      [ "$(first)" = "$shown" ] || {{ sel=0; draw; shown=$(first); }}
+    fi
+  done
+  ;;
+esac
+"#,
+        root = root.display(),
+    );
+    let w = fake_worker_with(root, &script);
+    w.with("c1", |s| {
+        s.cwd = root.join("acme-web").to_string_lossy().into_owned();
+        s.file = Some(root.join("t.jsonl"));
+        s.offset = 0;
+        s.last_ts = None;
+        s.turn = Some(Turn::new("t1", now_ms()));
+    });
+    w.mark_resumed();
+    w
+}
+
+/// Claude Code holds the message `n`, `text` (one line).
+fn hold(root: &Path, n: u32, text: &str) {
+    let line = |at: usize| -> Value {
+        let lines = include_str!("../../../tests/fixtures/held/claude-2.1.357-peer.jsonl");
+        serde_json::from_str(lines.lines().nth(at).unwrap()).unwrap()
+    };
+    let (mut held, mut released, mut read) = (line(0), line(1), line(3));
+    let id = |k: u32| format!("aca79f7f-c40f-4685-9fe0-9e50f0347{k:03}");
+    let waiting = 1 + std::fs::read_dir(root.join("msgs")).unwrap().count();
+    let content = held["content"].as_str().unwrap();
+    held["content"] = json!(
+        content
+            .replace("3726872", "3767733")
+            .replace("«Answers about the open pull requests:» …[6 lines, 346 chars total — expand to review before approving]", &format!("«{text}»"))
+            .replace("(1 held)", &format!("({waiting} held)"))
+    );
+    held["uuid"] = json!(id(n * 10));
+    held["timestamp"] = json!(chrono_now());
+    released["uuid"] = json!(id(n * 10 + 1));
+    released["timestamp"] = json!("@TS@");
+    read["uuid"] = json!(id(n * 10 + 2));
+    read["timestamp"] = json!("@TS@");
+    read["attachment"]["origin"]["body"] = json!(text);
+    std::fs::write(
+        root.join(format!("lines/{n}")),
+        format!("{released}\n{read}\n"),
+    )
+    .unwrap();
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("t.jsonl"))
+        .unwrap();
+    writeln!(file, "{held}").unwrap();
+    std::fs::write(root.join(format!("msgs/{n}")), format!(" {text}\n")).unwrap();
+}
+
+fn chrono_now() -> String {
+    let out = std::process::Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%S.%3NZ"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// Looks at the terminal, as the worker's tick does, until `done`.
+async fn ticks(w: &Arc<Worker>, what: &str, mut done: impl FnMut(&Worker) -> bool) {
+    let end = now_ms() + 12_000;
+    while !done(w) {
+        assert!(
+            now_ms() < end,
+            "{what}: {:?}\n{:#?}\n{}",
+            w.with("c1", |s| s.held.clone()),
+            calls(w),
+            w.pane("c1").map(|p| p.screen()).unwrap_or_default()
+        );
+        w.catch_up("c1").await;
+        w.terminal_tick().await;
+        sleep_ms(60).await;
+    }
+}
+
+fn calls_to(w: &Worker, function: &str) -> Vec<Value> {
+    calls(w)
+        .into_iter()
+        .filter(|(f, _)| f == function)
+        .map(|(_, p)| p)
+        .collect()
+}
+
+fn opened(w: &Worker) -> Vec<String> {
+    calls_to(w, "harness::ask::open")
+        .iter()
+        .map(|p| p["question_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn withdrawn(w: &Worker) -> Vec<(Value, Value, Value)> {
+    calls_to(w, "harness::ask::withdraw")
+        .into_iter()
+        .map(|p| {
+            (
+                p["question_id"].clone(),
+                p["reason"].clone(),
+                p["detail"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn relays(w: &Worker) -> Vec<(Value, Value, Value)> {
+    calls_to(w, "harness::ask::relay")
+        .into_iter()
+        .map(|p| {
+            (
+                p["question_id"].clone(),
+                p["state"].clone(),
+                p["detail"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn told(w: &Worker) -> Vec<Value> {
+    calls_to(w, "session::append")
+        .into_iter()
+        .filter(|p| !p["origin"]["peer_message"].is_null())
+        .collect()
+}
+
+fn phase(w: &Worker) -> Option<Phase> {
+    w.with("c1", |s| s.held.as_ref().map(|h| h.phase)).unwrap()
+}
+
+/// Attaches and waits until the `n`th card is open: its id.
+async fn card(w: &Arc<Worker>, n: usize) -> String {
+    if w.pane("c1").is_none() {
+        w.attach("c1", "ab12cd34").await.unwrap();
+    }
+    ticks(w, "a card", |w| {
+        opened(w).len() == n && phase(w) == Some(Phase::Open)
+    })
+    .await;
+    opened(w).pop().unwrap()
+}
+
+fn choose(w: &Arc<Worker>, question: &str, label: &str) -> Value {
+    let answer = json!({ "answers": [{ "header": "Message", "choice": label }] });
+    w.on_held_answer("c1", question, &answer, Some("chat".into()))
+}
+
+#[tokio::test]
+async fn deliver_gives_claude_the_message_and_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "Is the retry limit still five?");
+    let question = card(&w, 1).await;
+    let request = &calls_to(&w, "harness::ask::open")[0]["request"];
+    assert_eq!(
+        request["held_message"]["body"],
+        "Is the retry limit still five?"
+    );
+    assert_eq!(request["held_message"]["complete"], true);
+    // Its turn goes on: Claude still works.
+    assert!(calls_to(&w, "harness::turn::report").is_empty());
+    assert_eq!(
+        choose(&w, &question, "Deliver"),
+        json!({ "delivered": true })
+    );
+    // Once: a second answer finds it answered.
+    assert_eq!(
+        choose(&w, &question, "Decline"),
+        json!({ "delivered": false })
+    );
+    ticks(&w, "delivered", |w| {
+        relays(w).len() == 2 && told(w).len() == 1
+    })
+    .await;
+    let q = json!(question);
+    assert_eq!(
+        relays(&w),
+        [
+            (q.clone(), json!("applying"), Value::Null),
+            (q.clone(), json!("applied"), json!("delivered"))
+        ]
+    );
+    assert_eq!(typed(root), ["deliver 1"]);
+    let message = &told(&w)[0]["origin"]["peer_message"];
+    assert_eq!(
+        (&message["how"], &message["question_id"]),
+        (&json!("person"), &q)
+    );
+    ticks(&w, "forgotten", |w| phase(w).is_none()).await;
+    assert!(withdrawn(&w).is_empty());
+    assert_eq!(opened(&w).len(), 1);
+    w.stop();
+}
+
+// Prevents: the second of two messages that read the same declined, or
+// delivered, by the answer to the first.
+#[tokio::test]
+async fn two_messages_that_read_the_same_are_answered_one_by_one() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "Is CI green?");
+    hold(root, 2, "Is CI green?");
+    let first = card(&w, 1).await;
+    choose(&w, &first, "Decline");
+    let second = card(&w, 2).await;
+    assert_ne!(first, second);
+    assert_eq!(typed(root), ["deny 1"]);
+    assert_eq!(
+        relays(&w).last().unwrap(),
+        &(json!(first), json!("applied"), json!("declined"))
+    );
+    choose(&w, &second, "Deliver");
+    ticks(&w, "the second", |w| {
+        told(w).len() == 1 && phase(w).is_none()
+    })
+    .await;
+    assert_eq!(typed(root), ["deny 1", "deliver 2"]);
+    assert_eq!(
+        told(&w)[0]["origin"]["peer_message"]["question_id"],
+        json!(second)
+    );
+    w.stop();
+}
+
+#[tokio::test]
+async fn an_answer_in_the_terminal_closes_the_card() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let first = card(&w, 1).await;
+    // Delivered there.
+    w.pane("c1").unwrap().write(b"\x1b[B").unwrap();
+    sleep_ms(200).await;
+    w.pane("c1").unwrap().write(b"\r").unwrap();
+    ticks(&w, "the first", |w| withdrawn(w).len() == 1).await;
+    // Declined there.
+    hold(root, 2, "two");
+    let second = card(&w, 2).await;
+    w.pane("c1").unwrap().write(b"\r").unwrap();
+    ticks(&w, "the second", |w| withdrawn(w).len() == 2).await;
+    // Nobody answered in time.
+    hold(root, 3, "three");
+    let third = card(&w, 3).await;
+    let mut dropped: Value = serde_json::from_str(
+        include_str!("../../../tests/fixtures/held/claude-2.1.357-peer.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    dropped["content"] = json!(
+        "A held message was dropped because nobody answered in time. To wait longer, change \"Dialog expiry\" in /config."
+    );
+    dropped["uuid"] = json!("aca79f7f-c40f-4685-9fe0-9e50f0347999");
+    dropped["timestamp"] = json!(chrono_now());
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("t.jsonl"))
+        .unwrap();
+    writeln!(file, "{dropped}").unwrap();
+    std::fs::remove_file(root.join("msgs/3")).unwrap();
+    ticks(&w, "the third", |w| withdrawn(w).len() == 3).await;
+    assert_eq!(
+        withdrawn(&w),
+        [
+            (
+                json!(first),
+                json!("answered_in_terminal"),
+                json!("delivered")
+            ),
+            (
+                json!(second),
+                json!("answered_in_terminal"),
+                json!("declined")
+            ),
+            (json!(third), json!("expired"), Value::Null),
+        ]
+    );
+    let told = told(&w);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["origin"]["peer_message"]["how"], "person");
+    assert_eq!(
+        told[0]["origin"]["peer_message"]["question_id"],
+        json!(first)
+    );
+    assert!(relays(&w).is_empty());
+    w.stop();
+}
+
+#[tokio::test]
+async fn every_conversation_lets_all_that_wait_through() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    hold(root, 2, "two");
+    let first = card(&w, 1).await;
+    choose(&w, &first, "Always deliver in every conversation");
+    ticks(&w, "both", |w| told(w).len() == 2 && phase(w).is_none()).await;
+    // Claude Code let go of them: no key.
+    assert_eq!(typed(root), [] as [&str; 0]);
+    let how: Vec<Value> = told(&w)
+        .iter()
+        .map(|t| t["origin"]["peer_message"]["how"].clone())
+        .collect();
+    assert_eq!(how, [json!("person"), json!("setting")]);
+    assert_eq!(relays(&w).last().unwrap().2, "delivered");
+    assert_eq!(opened(&w).len(), 1);
+    w.stop();
+}
+
+/// The messages come from the process `pid` from now on.
+fn from_process(root: &Path, pid: u32) {
+    let top = std::fs::read_to_string(root.join("top")).unwrap();
+    let at = top.find("verified pid ").unwrap() + "verified pid ".len();
+    let end = at + top[at..].find(']').unwrap();
+    std::fs::write(
+        root.join("top"),
+        format!("{}{pid}{}", &top[..at], &top[end..]),
+    )
+    .unwrap();
+}
+
+/// A session of this computer sends them: this very process.
+fn known_sender(root: &Path) {
+    let pid = std::process::id();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let started = stat[stat.rfind(')').unwrap() + 1..]
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    std::fs::create_dir_all(root.join("slot/sessions")).unwrap();
+    std::fs::write(
+        root.join(format!("slot/sessions/{pid}.json")),
+        json!({ "pid": pid, "sessionId": "52cd752c-28a9-4046-a023-4a883b0a6720",
+                "cwd": "/w/acme-api", "procStart": started,
+                "messagingSocketPath": "/var/tmp/iii-held-msg/run/cc-socks/3767733.sock" })
+        .to_string(),
+    )
+    .unwrap();
+    from_process(root, pid);
+}
+
+/// The lines of the message `n` name the process `pid`.
+fn read_from(root: &Path, n: u32, pid: u32) {
+    let file = root.join(format!("lines/{n}"));
+    let lines = std::fs::read_to_string(&file).unwrap();
+    let named = "\"verifiedPeerPid\":";
+    std::fs::write(
+        &file,
+        lines.replace(&format!("{named}3767733"), &format!("{named}{pid}")),
+    )
+    .unwrap();
+}
+
+// Prevents: a rule of a conversation letting a sender nobody could find
+// through; or "Always" that asks again.
+#[tokio::test]
+async fn the_conversations_rule_delivers_the_next_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    let pid = std::process::id();
+    known_sender(root);
+    hold(root, 1, "one");
+    read_from(root, 1, pid);
+    let first = card(&w, 1).await;
+    choose(&w, &first, "Always deliver in this conversation");
+    ticks(&w, "the first", |w| {
+        told(w).len() == 1 && phase(w).is_none()
+    })
+    .await;
+    assert!(w.peers_ruled("c1"));
+    hold(root, 2, "two");
+    read_from(root, 2, pid);
+    ticks(&w, "the second", |w| {
+        told(w).len() == 2 && phase(w).is_none()
+    })
+    .await;
+    assert_eq!(opened(&w), [first]);
+    let last = &told(&w)[1]["origin"]["peer_message"];
+    assert_eq!(last["how"], "rule");
+    assert!(last.get("question_id").is_none());
+    assert_eq!(last["sender"]["folder_name"], "acme-api");
+    // No session file for that process: the sender is not known, so it asks.
+    from_process(root, 3767733);
+    hold(root, 3, "three");
+    let third = card(&w, 2).await;
+    choose(&w, &third, "Decline");
+    ticks(&w, "the third", |w| phase(w).is_none()).await;
+    assert_eq!(typed(root), ["deliver 1", "deliver 2", "deny 3"]);
+    w.stop();
+}
+
+#[tokio::test]
+async fn an_answer_not_taken_can_be_given_again() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    std::fs::write(root.join("stuck"), "").unwrap();
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    choose(&w, &question, "Deliver");
+    ticks(&w, "failed", |w| {
+        relays(w).last().is_some_and(|r| r.1 == "failed")
+    })
+    .await;
+    assert_eq!(phase(&w), Some(Phase::Failed));
+    assert!(waits(w.world().sessions.get("c1").unwrap()));
+    std::fs::remove_file(root.join("stuck")).unwrap();
+    assert_eq!(w.retry_held("c1", &question).await, Some(true));
+    assert_eq!(relays(&w).last().unwrap().1, "applied");
+    assert_eq!(typed(root), ["ignored", "deliver 1"]);
+    assert_eq!(w.retry_held("c1", &question).await, None);
+    w.stop();
+}
+
+// Prevents: a Stop, or the answer to a message that went, pressing a key in
+// the dialog of another.
+#[tokio::test]
+async fn no_key_goes_into_another_dialog() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    let pane = w.pane("c1").unwrap();
+    assert!(!pane.escape().unwrap());
+    // Another takes its place before the answer is given.
+    hold(root, 0, "zero");
+    let until = now_ms() + 5_000;
+    while !pane.screen().contains(" zero") && now_ms() < until {
+        sleep_ms(50).await;
+    }
+    let pressed = press(
+        &pane,
+        &dialog(&[" one"]),
+        "Deliver this message to Claude",
+        || false,
+    )
+    .await;
+    assert!(matches!(pressed, Pressed::Gone));
+    assert_eq!(typed(root), [] as [&str; 0]);
+    let _ = question;
+    w.stop();
+}
+
+// Prevents: after the worker starts again, a card open for a message that
+// was answered, or the same message asked about on two cards.
+#[tokio::test]
+async fn a_card_goes_on_after_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    let saved = serde_json::to_value(w.with("c1", |s| s.held.clone()).unwrap()).unwrap();
+    assert_eq!(saved["phase"], "open");
+    let entries = |state: &str| json!({ "entries": [{ "question_id": question, "state": state }] });
+    let open = entries("open");
+    reply(&w, "harness::ask::list", move |_| open.clone());
+    w.with("c1", |s| {
+        s.held = serde_json::from_value(saved.clone()).unwrap()
+    });
+    assert!(w.held_resumed("c1").await);
+    assert_eq!(phase(&w), Some(Phase::Open));
+    ticks(&w, "looks", {
+        let mut looks = 0;
+        move |_| {
+            looks += 1;
+            looks > 5
+        }
+    })
+    .await;
+    assert_eq!(opened(&w), std::slice::from_ref(&question));
+    // Answered while the worker was away: nothing was delivered.
+    reply(&w, "harness::ask::list", |_| json!({ "entries": [] }));
+    assert!(w.held_resumed("c1").await);
+    let again = card(&w, 2).await;
+    assert_ne!(again, question);
+    // Claude Code went, and the message with it.
+    let bg = w.with("c1", |s| s.bg.take()).flatten();
+    assert!(bg.is_some());
+    w.held_gone("c1", &again);
+    ticks(&w, "gone", |w| withdrawn(w).len() == 1).await;
+    assert_eq!(withdrawn(&w)[0].1, "hook_gone");
+    w.stop();
+}
+
+fn turn(turn: &str, text: &str) -> Value {
+    json!({
+        "session_id": "c1", "turn_id": turn, "user_entry_id": format!("e_{turn}"),
+        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+    })
+}
+
+// Prevents: a message the person sends while the card waits typed into the
+// dialog; or their choice, sent as a message by an app that has no card,
+// typed to Claude.
+#[tokio::test]
+async fn a_message_waits_behind_the_card_unless_it_chooses() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let first = card(&w, 1).await;
+    w.with("c1", |s| s.turn = None);
+    w.on_turn(turn("t2", "Deliver it when CI is green")).await;
+    let behind = |w: &Worker| w.with("c1", |s| s.behind.len()).unwrap();
+    assert_eq!(behind(&w), 1);
+    // The card goes on below it, and that turn ends with it.
+    let second = card(&w, 2).await;
+    assert_eq!(withdrawn(&w)[0].0, json!(first));
+    assert_eq!(calls_to(&w, "harness::ask::open")[1]["turn_id"], "t2");
+    ticks(&w, "the turn", |w| {
+        w.with("c1", |s| s.turn.is_none()).unwrap()
+    })
+    .await;
+    assert_eq!(behind(&w), 1);
+    assert_eq!(typed(root), [] as [&str; 0]);
+    // An app that answers with a message.
+    reply(
+        &w,
+        "harness::ask::answer",
+        |_| json!({ "outcome": "not_delivered" }),
+    );
+    w.on_turn(turn("t3", "Message: Decline")).await;
+    ticks(&w, "declined", |w| {
+        relays(w).last().is_some_and(|r| r.1 == "applied")
+    })
+    .await;
+    assert_eq!(
+        relays(&w).last().unwrap(),
+        &(json!(second), json!("applied"), json!("declined"))
+    );
+    assert_eq!(typed(root)[0], "deny 1");
+    w.stop();
+}
+
+// Prevents: Stop declining what another session sent; or doing nothing while
+// Claude goes on.
+#[tokio::test]
+async fn a_stop_leaves_the_message_and_stops_claude_at_its_next_call() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    let call = json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "ls" }, "cwd": "/w" });
+    assert_eq!(w.gate("c1", &call), None);
+    let stopped = w
+        .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
+        .await;
+    assert_eq!(stopped, json!({ "cancelling": true }));
+    assert_eq!(w.gate("c1", &call).unwrap()["continue"], false);
+    ticks(&w, "looks", {
+        let mut looks = 0;
+        move |_| {
+            looks += 1;
+            looks > 5
+        }
+    })
+    .await;
+    assert_eq!(typed(root), [] as [&str; 0]);
+    assert_eq!(phase(&w), Some(Phase::Open));
+    assert!(withdrawn(&w).is_empty());
+    // Its card is still the person's to answer; the Escape owed is not
+    // pressed in a Claude Code that stopped by then.
+    choose(&w, &question, "Deliver");
+    ticks(&w, "delivered", |w| {
+        phase(w).is_none() && w.gate("c1", &call).is_none()
+    })
+    .await;
+    assert_eq!(typed(root), ["deliver 1"]);
+    w.stop();
+}
+
+#[tokio::test]
+async fn the_rule_is_listed_and_goes_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    w.record_peers_rule("c1", Some("chat"), "cc_msg_1").unwrap();
+    // Said twice, it is one rule.
+    w.record_peers_rule("c1", Some("chat"), "cc_msg_2").unwrap();
+    let listed = w.permissions_list("c1").unwrap();
+    let rules = listed["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["where"] == "session")
+        .unwrap()["rules"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["kind"], "peer_messages");
+    assert_eq!(rules[0]["text"], "Messages from other conversations");
+    let id = rules[0]["id"].as_str().unwrap();
+    let removed = w.permissions_remove("c1", id).await.unwrap();
+    assert_eq!(removed, json!({ "removed": true, "state": "removed" }));
+    assert!(!w.peers_ruled("c1"));
+}

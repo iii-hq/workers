@@ -99,7 +99,8 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
      ends; state active | removing), local (This project · this machine: \
      .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the \
      conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, \
-     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the \
+     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app?, kind? \
+     (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the \
      conversation's Claude Code permission mode) and directories (its added folders).";
 
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
@@ -117,6 +118,21 @@ pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission car
      Claude Code's terminal again after its relay failed (the card's Try again). Answers { \
      state: applied | failed }; the card's relay state follows through harness::ask::relay. \
      Error not_found when no answer to that card waits to be given.";
+
+pub const INBOX_GET_ID: &str = "claude-code::inbox::get";
+pub const INBOX_GET_DESC: &str = "Internal: whether what other Claude Code sessions send reaches \
+     Claude without the person's review (held-messages §4), in every conversation of this \
+     computer: Claude Code's own crossSessionInbound setting, read in the user settings of every \
+     Claude Code folder known here (the main one and each account's). Answers { v, always: all \
+     of them accept, value: accept | hold | refuse | null (the first that keeps it from being \
+     always), locked: null | { text } (the organization's settings decide) }.";
+
+pub const INBOX_SET_ID: &str = "claude-code::inbox::set";
+pub const INBOX_SET_DESC: &str = "Internal: turns claude-code::inbox::get's always on (writes \
+     accept in each of those files; Claude Code delivers what it holds at once) or off (removes \
+     the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a \
+     file stays, and a link is written at its target. Answers the state read back. Errors: \
+     locked, and invocation_failed when a file could not be written.";
 
 pub const TERMINAL_NEEDS_ID: &str = "claude-code::terminal::needs";
 pub const TERMINAL_NEEDS_DESC: &str = "Internal: each time Claude Code waited on the person \
@@ -228,6 +244,38 @@ pub struct NeedsAnswer {
     pub file: String,
 }
 
+/// `claude-code::inbox::set`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InboxSetRequest {
+    /// Messages from other conversations reach Claude without the person's
+    /// review.
+    pub always: bool,
+}
+
+/// The answer of `claude-code::inbox::*`, for the schemas the functions
+/// register (built as JSON by `inbox.rs`).
+pub mod inbox_shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    pub struct Locked {
+        /// Why it cannot change, for the person.
+        pub text: String,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct InboxAnswer {
+        /// 1
+        pub v: u32,
+        pub always: bool,
+        /// accept | hold | refuse
+        pub value: Option<String>,
+        pub locked: Option<Locked>,
+    }
+}
+
 /// `claude-code::permissions::list`'s request.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PermissionsListRequest {
@@ -272,6 +320,10 @@ pub mod permissions_shape {
         pub at_ms: Option<u64>,
         /// A local rule the Chat did not add.
         pub outside_app: Option<bool>,
+        /// A conversation rule that is no permission: peer_messages (what
+        /// other conversations of this computer send is delivered without
+        /// the person's review; removed at once).
+        pub kind: Option<String>,
     }
 
     #[derive(JsonSchema)]
@@ -823,6 +875,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_RETRY_RELAY_ID,
             PERMISSIONS_RETRY_RELAY_DESC,
         ),
+        spec::<NoInput, inbox_shape::InboxAnswer>(INBOX_GET_ID, INBOX_GET_DESC),
+        spec::<InboxSetRequest, inbox_shape::InboxAnswer>(INBOX_SET_ID, INBOX_SET_DESC),
         spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
         spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
         spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),

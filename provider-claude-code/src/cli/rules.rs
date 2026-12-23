@@ -84,7 +84,16 @@ pub struct Rule {
     /// with the ones it added).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<String>,
+    /// What it is about, when that is no permission: [`PEERS`]. Its `update`
+    /// is then no permission entry, so nothing allows a call with it (this
+    /// worker, or an older one that reads the ledger).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
+
+/// The kind of the rule that delivers what other conversations of this
+/// computer send (held-messages §3).
+pub const PEERS: &str = "peer_messages";
 
 impl Rule {
     pub fn entries(&self) -> Vec<Value> {
@@ -120,7 +129,7 @@ pub fn session_file(state: &Path, session_id: &str) -> PathBuf {
 /// rule and a removal) both stay. Never held across an await.
 static RULES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
     RULES_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -1003,6 +1012,14 @@ impl Worker {
     /// call, at once.
     pub fn gate(&self, id: &str, event: &Value) -> Option<Value> {
         let tool = event["tool_name"].as_str()?;
+        // Stopped while a held message's dialog kept Escape from it.
+        if self.with(id, |s| s.stop_owed) == Some(true) {
+            tracing::info!(session = %id, %tool, "Claude stops at this call: the turn was stopped");
+            return Some(json!({
+                "continue": false,
+                "stopReason": "Stopped from the Chat.",
+            }));
+        }
         if tool == "AskUserQuestion" {
             return None;
         }
@@ -1103,6 +1120,7 @@ impl Worker {
                                 undo_sent: false,
                                 tool: tool.to_string(),
                                 dirs: Vec::new(),
+                                kind: None,
                             });
                         }
                     }
@@ -1154,6 +1172,7 @@ impl Worker {
                             undo_sent: false,
                             tool: tool.to_string(),
                             dirs,
+                            kind: None,
                         },
                     );
                     save(&path, &ledger)
@@ -1195,6 +1214,51 @@ impl Worker {
             .collect()
     }
 
+    /// Keeps "Always deliver in this conversation" (held-messages §3), once.
+    pub(crate) fn record_peers_rule(
+        &self,
+        id: &str,
+        by: Option<&str>,
+        question: &str,
+    ) -> Result<(), String> {
+        let failed = |error: std::io::Error| {
+            tracing::warn!(%error, session = %id, "the rule for messages from other conversations could not be kept");
+            format!("the rule could not be saved: {error}")
+        };
+        let _lock = rules_lock();
+        let (path, mut ledger) = self.ledger_of(id).map_err(failed)?;
+        record(
+            &mut ledger,
+            Rule {
+                id: format!("r_{}", random_hex(4)),
+                scope: "session".into(),
+                update: json!({ "type": "peerMessages" }),
+                updates: Vec::new(),
+                text: "Messages from other conversations".into(),
+                plain: "Delivered without your review".into(),
+                by: by.map(str::to_string),
+                at_ms: now_ms(),
+                question_id: question.to_string(),
+                state: ACTIVE.into(),
+                undo_sent: false,
+                tool: String::new(),
+                dirs: Vec::new(),
+                kind: Some(PEERS.into()),
+            },
+        );
+        save(&path, &ledger).map_err(failed)
+    }
+
+    /// Whether the conversation takes what other conversations of this
+    /// computer send without the person's review.
+    pub(crate) fn peers_ruled(&self, id: &str) -> bool {
+        let (_, ledger) = self.session_ledger(id);
+        ledger
+            .rules
+            .iter()
+            .any(|r| r.kind.as_deref() == Some(PEERS) && r.state == ACTIVE)
+    }
+
     /// `claude-code::permissions::list`.
     pub fn permissions_list(&self, session_id: &str) -> Result<Value, Error> {
         let owner = self
@@ -1216,10 +1280,14 @@ impl Worker {
             .rules
             .iter()
             .map(|r| {
-                json!({
+                let mut row = json!({
                     "id": r.id, "text": r.text, "plain": r.plain, "behavior": "allow",
                     "state": r.state, "by": r.by, "at_ms": r.at_ms,
-                })
+                });
+                if let Some(kind) = &r.kind {
+                    row["kind"] = json!(kind);
+                }
+                row
             })
             .collect();
         let records = load(&project_file(&self.config.state_dir, &cwd));
@@ -1362,9 +1430,17 @@ impl Worker {
             let (path, mut ledger) = self
                 .ledger_of(&owner)
                 .map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
-            let Some(rule) = ledger.rules.iter_mut().find(|r| r.id == id) else {
+            let Some(at) = ledger.rules.iter().position(|r| r.id == id) else {
                 return Err(RemoveError::NotFound.into_error(id));
             };
+            // Only the worker reads it: Claude Code holds nothing of it.
+            if ledger.rules[at].kind.is_some() {
+                ledger.rules.remove(at);
+                save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
+                tracing::info!(session = %owner, rule = %id, "removed a conversation rule");
+                return Ok(json!({ "removed": true, "state": "removed" }));
+            }
+            let rule = &mut ledger.rules[at];
             if rule.state != REMOVING {
                 rule.state = REMOVING.into();
                 save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
@@ -1535,7 +1611,11 @@ impl Worker {
     /// They end with the restart.
     fn rules_idle(&self, id: &str) -> bool {
         self.with(id, |s| {
-            s.turn.is_none() && s.asks.is_empty() && s.hooks_in_flight == 0 && s.term_card.is_none()
+            s.turn.is_none()
+                && s.asks.is_empty()
+                && s.hooks_in_flight == 0
+                && s.term_card.is_none()
+                && s.held.is_none()
         }) == Some(true)
             && self.running_subagents(id) == 0
     }

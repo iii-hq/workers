@@ -170,6 +170,8 @@ enum Plan {
     Follow { wake: bool, ended: bool },
     /// Answers the question card Claude Code waits on.
     Answer,
+    /// Makes a choice on a held message's card (`message.rs`).
+    Held(String, crate::cli::held::Choice),
     /// Its message waits behind a dialog's card, or behind the messages that
     /// do (`behind.rs`). The card to open again in this turn.
     Behind(Option<String>),
@@ -1012,6 +1014,12 @@ impl Worker {
             let on = crate::cli::skip::in_flags(&flags);
             (on, Some(on), None)
         };
+        // Resumed, it reads anew the settings file its flags named then.
+        let own_deadline = if plain_resume {
+            launch.as_ref().is_some_and(|l| l.own_deadline)
+        } else {
+            crate::cli::inbox::own_deadline(&target, cwd_path).is_some()
+        };
         // Claude Code takes `--dangerously-skip-permissions` and
         // `--permission-mode` only at its start, and its daemon resumes a
         // session it knows with its saved options (flags start a copy): the
@@ -1105,6 +1113,8 @@ impl Worker {
                 skip_permissions: skip_recorded,
                 skip_seen,
                 mode_reset: false,
+                waits_ms: (!own_deadline).then(crate::cli::inbox::given_ms),
+                own_deadline,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1405,7 +1415,20 @@ impl Worker {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
-            } else if !s.asks.is_empty() || !s.behind.is_empty() {
+            } else if let Some((question, choice)) =
+                crate::cli::message::answered_by(s, &payload["message"])
+            {
+                // It chooses on a held message's card.
+                turn.prompt_seen = true;
+                if let Some(held) = &mut s.held {
+                    held.turn = Some(turn_id.clone());
+                    held.own_turn = true;
+                }
+                Plan::Held(question, choice)
+            } else if !s.asks.is_empty()
+                || !s.behind.is_empty()
+                || crate::cli::message::waits(s)
+            {
                 turn.prompt_seen = true;
                 let entry = Some(entry_id).filter(|e| !e.is_empty()).map(str::to_string);
                 Plan::Behind(crate::cli::behind::add(s, &payload, entry, want.clone()))
@@ -1475,6 +1498,13 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn answers a question card");
                 let (me, sid, message) = (self.clone(), session_id.clone(), message.clone());
                 tokio::spawn(async move { me.answer_by_message(&sid, &message).await });
+            }
+            Some(Plan::Held(question, choice)) => {
+                tracing::info!(turn = %turn_id, "turn answers a held message's card");
+                let (me, sid) = (self.clone(), session_id.clone());
+                tokio::spawn(
+                    async move { me.answer_held_by_message(&sid, &question, choice).await },
+                );
             }
             Some(Plan::Behind(card)) => {
                 tracing::info!(turn = %turn_id, "the turn's message waits for Claude Code's question");
@@ -2048,6 +2078,11 @@ impl Worker {
             };
             let stopped = status == "cancelled";
             let mut questions = Vec::new();
+            // A held message waits in the terminal, whatever turn ends; it
+            // goes with Claude Code.
+            if gone && let Some(held) = self.with(id, |s| s.held.clone()).flatten() {
+                self.held_gone(id, &held.question);
+            }
             for (question, mut pending) in asks {
                 questions.push(question);
                 if let Some(tx) = pending.tx.take() {
@@ -2081,7 +2116,8 @@ impl Worker {
                     };
                     let left = (list["entries"].as_array().into_iter().flatten())
                         .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
-                        .filter_map(|e| e["question_id"].as_str());
+                        .filter_map(|e| e["question_id"].as_str())
+                        .filter(|q| gone || !q.starts_with(crate::cli::held::MSG_PREFIX));
                     futures::future::join_all(left.map(&withdraw)).await;
                 };
                 tokio::join!(own, listed);
@@ -2668,7 +2704,11 @@ impl Worker {
             return json!({ "cancelling": false });
         }
         if let Some(pane) = self.pane(&id) {
-            let _ = pane.escape();
+            let owed = matches!(pane.escape(), Ok(false));
+            if owed {
+                tracing::info!(session = %id, turn = %turn_id, "stopped while Claude Code asks about a held message: Claude stops at its next tool call");
+            }
+            self.with(&id, |s| s.stop_owed = owed);
         }
         let me = self.clone();
         let dropped = self.forget_behind(&id, "stopped");
@@ -2945,7 +2985,7 @@ impl Worker {
                         (
                             s.session_id.clone(),
                             t,
-                            !s.asks.is_empty(),
+                            !s.asks.is_empty() || crate::cli::message::waits(s),
                             s.last_activity,
                             s.bg.clone(),
                         )
@@ -3085,6 +3125,9 @@ impl Worker {
             };
             // Messages sent into a turn that the last run had not typed yet.
             self.give_up_untyped_steers(&id).await;
+            // Before the turn is told to run: these open none.
+            self.peers_resumed(&id).await;
+            let stale = self.held_resumed(&id).await || stale;
             let Some(turn_id) = status["turn_id"]
                 .as_str()
                 .filter(|_| status["status"] == "running")

@@ -1552,6 +1552,8 @@ mod tests {
                     skip_permissions: Some(false),
                     skip_seen: None,
                     mode_reset: false,
+                    waits_ms: None,
+                    own_deadline: false,
                 });
             });
             record_calls(&w);

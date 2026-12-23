@@ -78,6 +78,18 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
+        // An app that answers by message chose on a held message's card,
+        // while Claude goes on: the turn stays Claude's.
+        let chosen = self.with(&id, |s| {
+            s.turn.as_ref().filter(|t| t.id == turn_id && !t.stopping)?;
+            crate::cli::message::answered_by(s, &message)
+        });
+        if let Some((question, choice)) = chosen.flatten() {
+            tracing::info!(session = %id, turn = %turn_id, "a message sent into the turn answers a held message's card");
+            let me = self.clone();
+            tokio::spawn(async move { me.answer_held_by_message(&id, &question, choice).await });
+            return json!({ "accepted": true });
+        }
         // A launch held by a card (its message not typed yet): the message
         // waits in the queue; the card's own answer, or Stop, moves the
         // launch on.
@@ -354,6 +366,9 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     }
     if !s.asks.is_empty() {
         return Some("a question card waits for its answer");
+    }
+    if crate::cli::message::waits(s) {
+        return Some("a message from another conversation waits for its answer");
     }
     let Some(turn) = &s.turn else {
         return Some("no turn runs");

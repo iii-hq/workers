@@ -143,12 +143,14 @@ impl Pane {
     /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
+        self.held_message_gone().await?;
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend_from_slice(text.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~");
         self.write(&bytes)?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
+        self.held_message_gone().await?;
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
@@ -159,8 +161,28 @@ impl Pane {
         Ok(true)
     }
 
-    pub fn escape(&self) -> Result<()> {
-        self.write(b"\x1b")
+    /// Waits while Claude Code asks about a held message (`held.rs`): it
+    /// draws that over the prompt at any time, and an Enter there declines
+    /// the message. The draft stays under it.
+    async fn held_message_gone(&self) -> Result<()> {
+        while crate::cli::held::shows(&self.screen()) {
+            if !self.alive() {
+                anyhow::bail!("the terminal closed");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    /// Presses Escape, unless Claude Code asks about a held message, which
+    /// Escape would decline: only the person's answer does. True when it
+    /// was pressed.
+    pub fn escape(&self) -> Result<bool> {
+        if crate::cli::held::shows(&self.screen()) {
+            return Ok(false);
+        }
+        self.write(b"\x1b")?;
+        Ok(true)
     }
 
     /// Leaves the session running and closes this client.
@@ -417,7 +439,7 @@ pub fn shows_dialog(screen: &str) -> bool {
     static DIALOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)Do you want|Enter to (confirm|select)|❯ \d+\.").unwrap()
     });
-    DIALOG.is_match(screen) || screen_of(screen).is_some()
+    DIALOG.is_match(screen) || screen_of(screen).is_some() || crate::cli::held::shows(screen)
 }
 
 /// The footer Claude Code ends a select dialog with: "enter to confirm ·
@@ -433,6 +455,11 @@ static DIALOG_RULE: std::sync::LazyLock<regex::Regex> =
 /// file's lines) is drawn indented, so a line of `─` there is no frame.
 static DIALOG_FRAME: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"^─{20,}").unwrap());
+
+/// Whether `row` is a dialog's footer.
+pub(crate) fn ends_dialog(row: &str) -> bool {
+    DIALOG_FOOTER.is_match(row)
+}
 
 /// The dialog drawn at the bottom of the terminal, as text, when one waits
 /// for a choice: Claude Code ends its select dialogs with a footer such as
@@ -656,6 +683,9 @@ impl AccountQuestion {
 
 /// [`AccountQuestion`] at the bottom of the terminal, if one shows.
 pub fn account_question(screen: &str) -> Option<AccountQuestion> {
+    if crate::cli::held::shows(screen) {
+        return None;
+    }
     static BELONGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)this\s+session\s+belongs\s+to\s+another\s+account").unwrap()
     });
@@ -1104,6 +1134,10 @@ pub fn screen_of(capture: &str) -> Option<String> {
     });
     static RULE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
+    // Another session's words are no screen of Claude Code's.
+    if crate::cli::held::shows(capture) {
+        return None;
+    }
     let lines: Vec<&str> = capture.split('\n').map(|l| l.trim_end()).collect();
     let mut end = lines.len() as isize - 1;
     while end >= 0 && lines[end as usize].trim().is_empty() {

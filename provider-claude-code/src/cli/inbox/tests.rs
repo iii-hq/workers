@@ -1,0 +1,212 @@
+use super::*;
+use crate::cli::owner::tests::fake_worker_with;
+
+fn file(dir: &Path, text: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("settings.json");
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+fn text(file: &Path) -> String {
+    std::fs::read_to_string(file).unwrap()
+}
+
+// Prevents: a person's settings changed beyond the one key, or a linked
+// settings file replaced by a copy that no longer follows its original.
+#[test]
+fn always_is_written_once_in_every_folder_and_taken_out_again() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let shared = "{\n  // no comment here\n}";
+    let kept = "{\n    \"env\": { \"A\": \"1\" },\n    \"theme\":\"dark\"\n}\n";
+    let main = file(&root.join("main"), kept);
+    // One account with a file of its own, one linked to the main one's, one
+    // folder linked whole, one with none yet, one that is gone.
+    let studio = file(&root.join("studio"), "{\"model\": \"opus\"}");
+    let client = root.join("client");
+    std::fs::create_dir_all(&client).unwrap();
+    std::os::unix::fs::symlink("../main/settings.json", client.join("settings.json")).unwrap();
+    std::os::unix::fs::symlink(root.join("studio"), root.join("linked")).unwrap();
+    std::fs::create_dir_all(root.join("new")).unwrap();
+    let dirs: Vec<PathBuf> = ["main", "studio", "client", "linked", "new", "gone"]
+        .iter()
+        .map(|d| root.join(d))
+        .collect();
+    let files = user_files(&dirs);
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert_eq!(state(&files, &[])["always"], false);
+    assert_eq!(state(&files, &[])["value"], Value::Null);
+
+    write(&files, true).unwrap();
+    assert_eq!(
+        state(&files, &[]),
+        json!({ "v": 1, "always": true, "value": "accept", "locked": null })
+    );
+    assert!(dirs[..5].iter().all(|dir| accepts(dir)));
+    assert!(client.join("settings.json").is_symlink());
+    assert!(!root.join("gone").exists());
+    // On again changes nothing.
+    let on = text(&main);
+    write(&files, true).unwrap();
+    assert_eq!(text(&main), on);
+
+    write(&files, false).unwrap();
+    assert_eq!(text(&main), kept);
+    assert_eq!(text(&studio), "{\"model\": \"opus\"}");
+    assert_eq!(state(&files, &[])["always"], false);
+
+    // One that cannot be read as settings is left, said, and stops no other.
+    std::fs::write(&main, shared).unwrap();
+    assert!(write(&files, true).is_err());
+    assert_eq!(text(&main), shared);
+    assert!(accepts(&root.join("studio")));
+    assert_eq!(state(&files, &[])["always"], false);
+}
+
+// Prevents: a `hold` the person wrote lost when they turn "always" off.
+#[test]
+fn off_takes_out_only_what_on_wrote() {
+    let root = tempfile::tempdir().unwrap();
+    let holds = file(
+        &root.path().join("a"),
+        "{ \"crossSessionInbound\": \"hold\" }",
+    );
+    let accepts = file(
+        &root.path().join("b"),
+        "{ \"crossSessionInbound\": \"accept\" }",
+    );
+    let files = [holds.clone(), accepts.clone()];
+    let now = state(&files, &[]);
+    assert_eq!(
+        (&now["always"], &now["value"]),
+        (&json!(false), &json!("hold"))
+    );
+    write(&files, false).unwrap();
+    assert_eq!(text(&holds), "{ \"crossSessionInbound\": \"hold\" }");
+    assert_eq!(read(&accepts), json!({}));
+}
+
+#[test]
+fn the_organization_decides_over_the_person() {
+    let root = tempfile::tempdir().unwrap();
+    let mine = file(
+        &root.path().join("a"),
+        "{ \"crossSessionInbound\": \"accept\" }",
+    );
+    let managed = file(
+        &root.path().join("m"),
+        "{ \"crossSessionInbound\": \"refuse\" }",
+    );
+    let now = state(&[mine], &[managed]);
+    assert_eq!(now["always"], false);
+    assert_eq!(now["value"], "refuse");
+    assert_eq!(
+        now["locked"]["text"],
+        "Your organization's settings decide this."
+    );
+}
+
+#[tokio::test]
+async fn the_worker_writes_the_folders_it_knows() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = fake_worker_with(root, "#!/bin/sh\n");
+    let kept = "{\n  \"theme\": \"dark\"\n}\n";
+    let main = file(&root.join("slot"), kept);
+    let studio = file(&root.join("studio"), kept);
+    w.with("c1", |s| s.config_dir = Some(root.join("studio")));
+    assert_eq!(w.inbox_get().await["always"], false);
+    assert_eq!(w.inbox_set(true).await.unwrap()["always"], true);
+    assert_eq!(
+        (&read(&main)[KEY], &read(&studio)[KEY]),
+        (&json!("accept"), &json!("accept"))
+    );
+    assert_eq!(w.inbox_set(false).await.unwrap()["always"], false);
+    assert_eq!((text(&main), text(&studio)), (kept.into(), kept.into()));
+}
+
+// Prevents: "Always deliver in every conversation" offered where a stricter
+// setting of the project would keep holding the message.
+#[test]
+fn a_stricter_setting_decides_over_the_persons() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    let none: Vec<String> = Vec::new();
+    assert!(!overridden(cwd, &none));
+    file(
+        &cwd.join(".claude"),
+        "{ \"crossSessionInbound\": \"accept\" }",
+    );
+    assert!(!overridden(cwd, &none));
+    file(
+        &cwd.join(".claude"),
+        "{ \"crossSessionInbound\": \"refuse\" }",
+    );
+    assert!(overridden(cwd, &none));
+    std::fs::remove_dir_all(cwd.join(".claude")).unwrap();
+    let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert!(overridden(
+        cwd,
+        &args(&["--settings", "{\"crossSessionInbound\":\"hold\"}"])
+    ));
+    assert!(overridden(
+        cwd,
+        &args(&["--settings={\"crossSessionInbound\":\"hold\"}"])
+    ));
+    assert!(!overridden(
+        cwd,
+        &args(&["--settings", "{\"theme\":\"dark\"}", "--verbose"])
+    ));
+}
+
+// Prevents: the 24 hours given over a deadline the person or their
+// organization chose; or a repository's file choosing one.
+#[test]
+fn a_deadline_the_person_chose_stays_theirs() {
+    let root = tempfile::tempdir().unwrap();
+    let project = file(&root.path().join("p"), "{ \"dialogExpiry\": \"never\" }");
+    let user = file(&root.path().join("u"), "{}");
+    let files = [project.clone(), user.clone()];
+    assert_eq!(chosen(&files, &project), None);
+    std::fs::write(&user, "{ \"dialogExpiry\": \"10m\" }").unwrap();
+    assert_eq!(chosen(&files, &project), Some(Some(600_000)));
+    std::fs::write(&user, "{ \"dialogExpiry\": \"never\" }").unwrap();
+    assert_eq!(chosen(&files, &project), Some(None));
+    std::fs::write(
+        &user,
+        "{ \"dialogExpiry\": \"never\", \"env\": { \"CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS\": \"90000\" } }",
+    )
+    .unwrap();
+    assert_eq!(chosen(&files, &project), Some(Some(90_000)));
+}
+
+#[test]
+fn a_card_says_when_its_message_expires() {
+    // Started by the worker: a day is not said.
+    assert_eq!(expires_ms(Some(WAIT_MS), None, 5), None);
+    assert_eq!(expires_ms(Some(40_000), None, 5), Some(40_005));
+    // Started before, or with the person's own: theirs, else Claude Code's.
+    assert_eq!(expires_ms(None, Some(Some(600_000)), 5), Some(600_005));
+    assert_eq!(expires_ms(None, Some(None), 5), None);
+    assert_eq!(expires_ms(None, None, 5), Some(300_005));
+}
+
+#[test]
+fn a_session_with_its_own_deadline_gets_no_other() {
+    let root = tempfile::tempdir().unwrap();
+    let main = root.path().join("settings.json");
+    std::fs::write(
+        &main,
+        json!({ "env": { TIMEOUT_ENV: "86400000", "B": "2" }, "hooks": { "Stop": [] } })
+            .to_string(),
+    )
+    .unwrap();
+    write_own_deadline(&main).unwrap();
+    let own = own_deadline_file(&main);
+    assert_eq!(own.file_name().unwrap(), "settings-own-deadline.json");
+    assert_eq!(
+        read(&own),
+        json!({ "env": { "B": "2" }, "hooks": { "Stop": [] } })
+    );
+}

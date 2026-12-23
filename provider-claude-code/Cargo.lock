@@ -1541,6 +1541,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "unicode-width",
  "uuid",
  "vt100",
  "webpki-roots",

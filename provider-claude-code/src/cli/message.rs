@@ -1,0 +1,1008 @@
+//! The card of a message another Claude Code session sent, which Claude Code
+//! holds until the person reviews it (held-messages §1.3): when the
+//! terminal's dialog shows it opens, the person's choice is given in that
+//! dialog, and it closes when the dialog goes any other way.
+//!
+//! Claude Code goes on working while the dialog shows, so the turn that runs
+//! is not the card's to end, and Escape, which would stop it, would decline
+//! the message instead: a Stop meanwhile stops Claude at its next tool call
+//! (`Worker::gate`).
+//!
+//! Two messages may read the same, one after the other. What Claude Code
+//! writes in its transcript tells a delivered or dropped one from the next;
+//! a declined one it does not write.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::cli::bg;
+use crate::cli::cards::{WITHDRAW_HOOK_GONE, WITHDRAW_IN_TERMINAL};
+use crate::cli::held::{self, Choice, Dialog, MSG_PREFIX, Release, Sender};
+use crate::cli::owner::{DOWN, DRAW_MS, UP};
+use crate::cli::pane::{self, Pane};
+use crate::cli::peer::{Address, Given, How, keep_given};
+use crate::cli::sess::Sess;
+use crate::cli::util::{now_ms, random_hex, sleep_ms};
+use crate::cli::worker::Worker;
+
+/// The withdrawal of a card nobody answered in time.
+const WITHDRAW_EXPIRED: &str = "expired";
+/// How long Claude Code may take to let a message through once the setting
+/// for every conversation accepts them (1.1 s measured, 2.1.357).
+const SETTING_MS: u64 = if cfg!(test) { 600 } else { 3_000 };
+/// How long after its dialog went Claude Code may take to say why.
+const SAID_MS: u64 = if cfg!(test) { 400 } else { 2_500 };
+/// How long Claude Code may take to close the dialog it got an answer in.
+const TAKEN_MS: u64 = if cfg!(test) { 1_500 } else { 6_000 };
+/// How long an answered dialog that reads the same may still be the one
+/// answered: past it, with the terminal drawn anew, it is the next message.
+const SAME_MS: u64 = if cfg!(test) { 300 } else { 1_200 };
+/// How often a conversation whose terminal went asks whether its session
+/// still runs, in looks.
+const ADRIFT_LOOKS: u32 = 10;
+
+/// Where a held message's card is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Its dialog showed; the card is on its way.
+    #[default]
+    Opening,
+    /// It waits for the person.
+    Open,
+    /// Their choice is being given in the terminal.
+    Answering,
+    /// It could not be; Try again gives it.
+    Failed,
+    /// Its dialog went; what became of it is being read.
+    Closing,
+    /// No card of its own: the dialog is left to the terminal cards
+    /// (`permit.rs`).
+    Left,
+}
+
+/// What Claude Code's transcript said became of the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Delivered(Release),
+    Expired,
+}
+
+/// The held message whose dialog the terminal shows, and its card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Held {
+    pub question: String,
+    pub dialog: Dialog,
+    pub sender: Sender,
+    #[serde(default)]
+    pub request: Value,
+    /// The turn the card is in: the apps show it open while that is the
+    /// conversation's last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// That turn is only the card's (opened for it, or its answer's), so a
+    /// message declined ends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_turn: bool,
+    /// When its dialog was first seen.
+    pub asked_ms: u64,
+    #[serde(default)]
+    pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
+    /// The conversation's rule delivers it: it has no card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_rule: bool,
+    /// Looks in a row that did not find its dialog.
+    #[serde(skip)]
+    pub missed: u32,
+    #[serde(skip)]
+    pub fate: Option<Fate>,
+    /// The message has its entry in the conversation.
+    #[serde(skip)]
+    pub told: bool,
+    /// The terminal it was last seen in.
+    #[serde(skip)]
+    pub pane: usize,
+}
+
+impl Held {
+    fn new(dialog: Dialog, asked_ms: u64, pane: usize) -> Self {
+        Self {
+            question: format!("{MSG_PREFIX}{}", random_hex(8)),
+            sender: Sender::unknown(dialog.claimed.as_deref()),
+            dialog,
+            request: Value::Null,
+            turn: None,
+            own_turn: false,
+            asked_ms,
+            phase: Phase::Opening,
+            choice: None,
+            by_rule: false,
+            missed: 0,
+            fate: None,
+            told: false,
+            pane,
+        }
+    }
+
+    /// Whether it is this one's dialog: [`Phase::Left`] is not.
+    pub fn waits(&self) -> bool {
+        self.phase != Phase::Left
+    }
+
+    /// The card's id, when it has one.
+    pub fn card(&self) -> Option<String> {
+        (!self.by_rule && self.waits()).then(|| self.question.clone())
+    }
+
+    /// Who let it through.
+    pub fn how(&self) -> How {
+        match self.fate {
+            _ if self.by_rule => How::Rule,
+            _ if self.choice.is_some() => How::Person,
+            Some(Fate::Delivered(Release::Setting)) => How::Setting,
+            Some(Fate::Delivered(Release::Other)) => How::Direct,
+            _ => How::Person,
+        }
+    }
+
+    /// The choice of the card the words of `message` name, and nothing else.
+    fn named(&self, message: &Value) -> Option<Choice> {
+        if self.phase != Phase::Open {
+            return None;
+        }
+        let words = crate::cli::background::text_of(match message {
+            Value::Object(o) => o.get("content").unwrap_or(message),
+            _ => message,
+        });
+        let answers = crate::cli::ask::answers_from_message(&self.request, &words);
+        let answer = json!({ "answers": answers });
+        Choice::of(&self.request, crate::cli::ask::chosen(&answer)?)
+    }
+}
+
+/// Whether a held message's dialog is up in `s`: what is typed waits behind
+/// it, and Claude Code does not restart.
+pub fn waits(s: &Sess) -> bool {
+    s.held.as_ref().is_some_and(Held::waits)
+}
+
+/// The choice the person's `message` makes on the held message's card, when
+/// that is all it says and no other card waits it could be about. An
+/// agent's words never answer.
+pub fn answered_by(s: &Sess, message: &Value) -> Option<(String, Choice)> {
+    let held = s.held.as_ref().filter(|_| !s.delegated)?;
+    s.asks.is_empty().then_some(())?;
+    Some((held.question.clone(), held.named(message)?))
+}
+
+/// What a look at the terminal does.
+enum Next {
+    /// Not a held message, or one left to the terminal cards.
+    Pass,
+    /// Nothing now; the dialog is this one's.
+    Wait,
+    Open(Box<Held>),
+    /// The card opens again below what came after it: the one to withdraw.
+    Again(String, Box<Held>),
+    Close(Box<Held>),
+}
+
+/// What came of a choice given in the terminal.
+enum Outcome {
+    /// As chosen.
+    Done,
+    /// The dialog went another way first: how (a relay's detail).
+    Went(&'static str),
+    Failed(String),
+}
+
+fn detail_of(fate: Option<Fate>) -> &'static str {
+    match fate {
+        Some(Fate::Delivered(_)) => held::DELIVERED,
+        Some(Fate::Expired) => WITHDRAW_EXPIRED,
+        None => held::DECLINED,
+    }
+}
+
+/// The next step for `s`, whose terminal `pane` shows `shown` (`any`: some
+/// held message, all of it readable or not).
+fn next(s: &mut Sess, shown: Option<Dialog>, any: bool, pane: usize, now: u64) -> Next {
+    let Some(h) = &mut s.held else {
+        let Some(dialog) = shown else {
+            s.held_look = None;
+            // Drawn halfway, or in words this version does not know: the
+            // terminal cards take it once it stays.
+            return Next::Pass;
+        };
+        // On two looks in a row: one may catch it half drawn.
+        return match s.held_look.take() {
+            Some((seen, at)) if seen == dialog => {
+                let held = Held::new(dialog, at, pane);
+                s.held = Some(held.clone());
+                Next::Open(Box::new(held))
+            }
+            _ => {
+                s.held_look = Some((dialog, now));
+                Next::Wait
+            }
+        };
+    };
+    let own = |waits: bool| if waits { Next::Wait } else { Next::Pass };
+    if matches!(h.phase, Phase::Answering | Phase::Closing) {
+        return own(any);
+    }
+    // Unreadable for a moment (a hint in place of its footer, a redraw).
+    let same = shown.as_ref().map_or(any, |dialog| *dialog == h.dialog);
+    if same && h.fate.is_none() {
+        h.missed = 0;
+        h.pane = pane;
+        let moved = s
+            .turn
+            .as_ref()
+            .filter(|t| h.phase == Phase::Open && Some(&t.id) != h.turn.as_ref());
+        if moved.is_some() {
+            let again = Held::new(h.dialog.clone(), h.asked_ms, pane);
+            let old = std::mem::replace(h, again.clone());
+            return Next::Again(old.question, Box::new(again));
+        }
+        return own(h.waits());
+    }
+    h.missed += 1;
+    if h.missed < 2 && h.fate.is_none() {
+        return own(h.waits());
+    }
+    match std::mem::replace(&mut h.phase, Phase::Closing) {
+        Phase::Left => {
+            s.held = None;
+            own(any)
+        }
+        // What opens the card closes it.
+        Phase::Opening => own(any),
+        _ => Next::Close(Box::new(h.clone())),
+    }
+}
+
+impl Worker {
+    /// One look at the terminal `pane` for a held message: opens its card,
+    /// or closes the one whose dialog went. False when the terminal shows
+    /// no held message this card is about, and the look goes on.
+    pub(crate) async fn held_tick(self: &Arc<Self>, id: &str, pane: &Arc<Pane>) -> bool {
+        let screen = pane.screen();
+        let (shown, any) = (held::read(&screen), held::shows(&screen));
+        self.stop_owed(id, pane, &screen, any);
+        let at = Arc::as_ptr(pane) as usize;
+        let next = self
+            .with(id, |s| next(s, shown, any, at, now_ms()))
+            .unwrap_or(Next::Pass);
+        match next {
+            Next::Pass => return false,
+            Next::Wait => {}
+            Next::Open(held) => {
+                tracing::info!(session = %id, question = %held.question, "Claude Code holds a message from another session");
+                self.save_state();
+                let (me, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move { me.open_held(&id, *held).await });
+            }
+            Next::Again(old, held) => {
+                self.ask_below(id, &old);
+                self.save_state();
+                let (me, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move { me.open_held(&id, *held).await });
+            }
+            Next::Close(held) => {
+                let (me, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move { me.close_held(&id, *held).await });
+            }
+        }
+        any
+    }
+
+    /// The conversation's terminal went while its card waits: opened again
+    /// while the session runs; with the session gone, so is the message.
+    pub(crate) async fn held_adrift(self: &Arc<Self>, id: &str) {
+        let look = self.with(id, |s| {
+            let h = s.held.as_mut()?;
+            if matches!(h.phase, Phase::Answering | Phase::Closing) {
+                return None;
+            }
+            h.missed += 1;
+            let due = h.missed % ADRIFT_LOOKS == 2 && s.launching.try_lock().is_ok();
+            due.then(|| (h.clone(), s.bg.clone()))
+        });
+        let Some(Some((held, bg))) = look else {
+            return;
+        };
+        let runs = match &bg {
+            Some(bg) => bg::runs_or_asks(&self.claude_config(id), bg).await,
+            None => Ok(false),
+        };
+        match (runs, bg) {
+            (Ok(true), Some(bg)) => {
+                let _ = self.attach(id, &bg).await;
+            }
+            (Ok(_), _) => self.held_gone(id, &held.question),
+            (Err(error), _) => {
+                tracing::debug!(%error, session = %id, "listing the background sessions failed")
+            }
+        }
+    }
+
+    /// Claude Code went, and what it held with it: its card closes.
+    pub(crate) fn held_gone(self: &Arc<Self>, id: &str, question: &str) {
+        let held = self
+            .with(id, |s| {
+                s.held_look = None;
+                s.held.take_if(|h| h.question == question)
+            })
+            .flatten();
+        let Some(held) = held else {
+            return;
+        };
+        self.save_state();
+        if let Some(card) = held.card() {
+            tracing::info!(session = %id, question = %card, "Claude Code went with the message it held");
+            self.withdraw_card(id, &card, WITHDRAW_HOOK_GONE, None);
+        }
+    }
+
+    /// Opens the card of `held`, unless the conversation's rule delivers it.
+    async fn open_held(self: Arc<Self>, id: &str, mut held: Held) {
+        let question = held.question.clone();
+        let session = self
+            .session_at(Address {
+                from: held.dialog.from.as_deref(),
+                pid: held.dialog.pid,
+                started: None,
+            })
+            .await;
+        held.sender = self
+            .sender(session.as_ref(), held.dialog.claimed.as_deref())
+            .await;
+        let whole = match session.filter(|_| held.dialog.totals.is_some()) {
+            Some(session) => {
+                let dialog = held.dialog.clone();
+                tokio::task::spawn_blocking(move || session.text_of(&dialog))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        if held.sender.is_here() && self.peers_ruled(id) {
+            let taken = self.with(id, |s| {
+                let h = s.held.as_mut().filter(|h| h.question == question)?;
+                h.sender = held.sender.clone();
+                h.by_rule = true;
+                h.phase = Phase::Answering;
+                Some(())
+            });
+            if taken.flatten().is_none() {
+                return;
+            }
+            match self.give(id, &question, Choice::Deliver).await {
+                Outcome::Done | Outcome::Went(_) => {
+                    tracing::info!(session = %id, "the conversation's rule delivered a message");
+                    self.held_done(id, &question).await;
+                    return;
+                }
+                Outcome::Failed(why) => {
+                    tracing::warn!(session = %id, %why, "the conversation's rule could not deliver a message; the person is asked");
+                    self.with(id, |s| {
+                        if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                            h.by_rule = false;
+                            h.phase = Phase::Opening;
+                        }
+                    });
+                }
+            }
+        }
+        let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+        let config = self.claude_config(id);
+        let waits = self
+            .with(id, |s| s.launch.as_ref().and_then(|l| l.waits_ms))
+            .flatten();
+        // The oldest one held of that sender and length.
+        let holding = self.holding(id);
+        let (_, chars) = held.dialog.size();
+        let from = held.dialog.from.as_deref().unwrap_or_default();
+        let held_ms = holding
+            .iter()
+            .find(|(_, f, c)| f == from && c.is_none_or(|c| c == chars))
+            .map_or(held.asked_ms, |(at, _, _)| *at);
+        let own = crate::cli::inbox::own_deadline(&config, std::path::Path::new(&cwd));
+        held.request = held::card(
+            &held.dialog,
+            &held.sender,
+            whole.as_deref(),
+            !crate::cli::inbox::overridden(std::path::Path::new(&cwd), &config.claude_args),
+            held.asked_ms,
+            crate::cli::inbox::expires_ms(waits, own, held_ms),
+        );
+        let Some((turn, own_turn)) = self.turn_for_held(id).await else {
+            tracing::warn!(session = %id, "no turn to ask about a held message in; it is asked as any dialog");
+            self.leave_held(id, &question);
+            return;
+        };
+        let wanted = self.with(id, |s| {
+            let h = s
+                .held
+                .as_mut()
+                .filter(|h| h.question == question && h.phase == Phase::Opening)?;
+            h.sender = held.sender.clone();
+            h.request = held.request.clone();
+            h.turn = Some(turn.clone());
+            h.own_turn = own_turn;
+            Some(())
+        });
+        if wanted.flatten().is_none() {
+            // Its dialog went meanwhile: no card.
+            self.keep_told(id, &question);
+            self.end_held_turn(id, &turn, own_turn).await;
+            return;
+        }
+        let opened = self
+            .call(
+                "harness::ask::open",
+                json!({ "session_id": id, "turn_id": turn, "question_id": question, "request": held.request }),
+                10_000,
+            )
+            .await;
+        let details = match opened {
+            Ok(details) => details,
+            Err(error) => {
+                tracing::warn!(%error, %question, "harness::ask::open refused a held message's card; it is asked as any dialog");
+                self.leave_held(id, &question);
+                self.end_held_turn(id, &turn, own_turn).await;
+                return;
+            }
+        };
+        // After the stream's entries, in the order the terminal shows.
+        if let Some(chain) = self.with(id, |s| s.chain.clone()) {
+            let (me, sid, tid, q, r) = (
+                self.clone(),
+                id.to_string(),
+                turn.clone(),
+                question.clone(),
+                held.request.clone(),
+            );
+            let _ = chain
+                .push(Box::pin(async move {
+                    me.write_card(&sid, &tid, &q, &r, &details).await
+                }))
+                .await;
+        }
+        let state = self.with(id, |s| {
+            let h = s.held.as_mut().filter(|h| h.question == question)?;
+            if h.phase == Phase::Opening {
+                h.phase = Phase::Open;
+            }
+            Some(h.clone())
+        });
+        self.save_state();
+        let Some(now) = state.flatten() else {
+            // Claude Code went as it opened.
+            self.withdraw_card(id, &question, WITHDRAW_HOOK_GONE, None);
+            return self.end_held_turn(id, &turn, own_turn).await;
+        };
+        match now.phase {
+            Phase::Open => {
+                tracing::info!(session = %id, %question, complete = %now.request["held_message"]["complete"], "held message card open");
+                // Claude goes on with what it does: only a turn opened for
+                // the card, or one whose message waits behind it, ends.
+                let ends = self.with(id, |s| {
+                    s.turn_id().as_deref() == Some(turn.as_str())
+                        && !s.delegated
+                        && (own_turn || !s.behind.is_empty() || crate::cli::behind::keep(s, &turn))
+                });
+                if ends == Some(true) {
+                    self.end_turn_of(id, Some(&turn), "completed", json!({}), true)
+                        .await;
+                }
+            }
+            // Its dialog went as it opened.
+            Phase::Closing => {
+                self.clone().close_held(id, now).await;
+                self.end_held_turn(id, &turn, own_turn).await;
+            }
+            // Answered as it opened: the answer goes on.
+            _ => {}
+        }
+    }
+
+    /// The turn a held message's card belongs to: the running one, else one
+    /// opened for it (true), else, with another card waiting for its answer,
+    /// the last one, which that card is in.
+    async fn turn_for_held(self: &Arc<Self>, id: &str) -> Option<(String, bool)> {
+        let look = |s: &mut Sess| (s.turn_id(), s.asks.is_empty());
+        match self.with(id, look)? {
+            (Some(turn), _) => Some((turn, false)),
+            (None, true) => Some((self.turn_for_card(id).await?, true)),
+            (None, false) => {
+                let status = self
+                    .call("harness::status", json!({ "session_id": id }), 10_000)
+                    .await
+                    .ok()?;
+                Some((status["turn_id"].as_str()?.to_string(), false))
+            }
+        }
+    }
+
+    /// Ends the turn `turn` opened for a card that is not to be (`own`).
+    async fn end_held_turn(self: &Arc<Self>, id: &str, turn: &str, own: bool) {
+        if own {
+            self.end_turn_of(id, Some(turn), "completed", json!({}), true)
+                .await;
+        }
+    }
+
+    /// Leaves the dialog of `question` to the terminal cards.
+    fn leave_held(&self, id: &str, question: &str) {
+        self.with(id, |s| {
+            if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                h.phase = Phase::Left;
+            }
+        });
+    }
+
+    /// Its dialog went with no choice given here: the card closes with what
+    /// became of the message.
+    async fn close_held(self: Arc<Self>, id: &str, held: Held) {
+        let question = held.question.clone();
+        let fate = self.fate_of(id, &question).await;
+        let reached = self
+            .pane(id)
+            .is_some_and(|pane| Arc::as_ptr(&pane) as usize == held.pane);
+        let failed = held.phase == Phase::Closing && held.choice.is_some();
+        self.keep_told(id, &question);
+        self.save_state();
+        // Another terminal, that never showed it: Claude Code started again,
+        // and what it held went with the one before.
+        let gone = fate.is_none() && !reached;
+        tracing::info!(session = %id, %question, ?fate, gone, "a held message's dialog went: its card closes");
+        if failed {
+            let choice = held.choice.map(Choice::label).unwrap_or_default();
+            let detail = if gone {
+                crate::cli::permit::CLOSED_IN_TERMINAL
+            } else {
+                detail_of(fate)
+            };
+            self.need_ended(&question, "closed_in_terminal", None);
+            self.relay_state(id, &question, "applied", choice, None, Some(detail))
+                .await;
+            return;
+        }
+        match fate {
+            Some(Fate::Expired) => self.withdraw_card(id, &question, WITHDRAW_EXPIRED, None),
+            None if gone => self.withdraw_card(id, &question, WITHDRAW_HOOK_GONE, None),
+            _ => self.withdraw_card(id, &question, WITHDRAW_IN_TERMINAL, Some(detail_of(fate))),
+        }
+    }
+
+    /// What the transcript says became of the message of `question`, waited
+    /// for a moment.
+    async fn fate_of(self: &Arc<Self>, id: &str, question: &str) -> Option<Fate> {
+        let until = now_ms() + SAID_MS;
+        loop {
+            self.catch_up(id).await;
+            let fate = self
+                .with(id, |s| {
+                    s.held
+                        .as_ref()
+                        .filter(|h| h.question == question)
+                        .and_then(|h| h.fate)
+                })
+                .flatten();
+            if fate.is_some() || now_ms() >= until {
+                return fate;
+            }
+            sleep_ms(100).await;
+        }
+    }
+
+    /// Forgets the message of `question`; one Claude reads and has no entry
+    /// yet is kept for it.
+    fn keep_told(&self, id: &str, question: &str) -> Option<Held> {
+        self.with(id, |s| {
+            let held = s.held.take_if(|h| h.question == question)?;
+            s.held_look = None;
+            let delivered = match held.fate {
+                Some(fate) => matches!(fate, Fate::Delivered(_)),
+                None => held.by_rule || held.choice.is_some_and(|c| c != Choice::Decline),
+            };
+            if delivered && !held.told {
+                let given = Given {
+                    dialog: held.dialog.clone(),
+                    sender: held.sender.clone(),
+                    how: held.how(),
+                    question: held.card(),
+                };
+                keep_given(&mut s.let_through, given);
+            }
+            Some(held)
+        })
+        .flatten()
+    }
+
+    /// `<ns>::harness::answer` of a held message's card. Words that are no
+    /// choice of it choose nothing: the card asks again. Turned down, the
+    /// dialog is left to its terminal.
+    pub(crate) fn on_held_answer(
+        self: &Arc<Self>,
+        id: &str,
+        question: &str,
+        answer: &Value,
+        by: Option<String>,
+    ) -> Value {
+        let taken = self.with(id, |s| {
+            let h = s.held.as_mut().filter(|h| {
+                h.question == question && matches!(h.phase, Phase::Opening | Phase::Open)
+            })?;
+            let label = crate::cli::ask::chosen(answer);
+            match label.and_then(|label| Choice::of(&h.request, label)) {
+                Some(choice) => {
+                    h.phase = Phase::Answering;
+                    h.choice = Some(choice);
+                    Some(choice)
+                }
+                None if crate::cli::js::truthy(answer.get("dismissed")) => {
+                    h.phase = Phase::Left;
+                    None
+                }
+                None => {
+                    let look = (h.dialog.clone(), h.asked_ms);
+                    s.held = None;
+                    s.held_look = Some(look);
+                    None
+                }
+            }
+        });
+        let Some(choice) = taken.flatten() else {
+            tracing::info!(session = %id, %question, "an answer to a held message's card chose nothing");
+            return json!({ "delivered": false });
+        };
+        self.save_state();
+        let (me, id, question) = (self.clone(), id.to_string(), question.to_string());
+        tokio::spawn(async move { me.give_held(&id, &question, choice, by.as_deref()).await });
+        json!({ "delivered": true })
+    }
+
+    /// The person chose on the card of `question` with a message (`turn`:
+    /// the turn that message opened, none when it was sent into the running
+    /// one): through the harness, which closes the card.
+    pub(crate) async fn answer_held_by_message(
+        self: Arc<Self>,
+        id: &str,
+        question: &str,
+        choice: Choice,
+    ) {
+        let answers = json!([{ "header": "Message", "choice": choice.label() }]);
+        let sent = self
+            .call(
+                "harness::ask::answer",
+                json!({
+                    "session_id": id, "question_id": question, "answers": answers,
+                    "dismissed": false, "by": { "channel": "chat" },
+                }),
+                10_000,
+            )
+            .await;
+        // Handed over already: this finds the card answered.
+        let handed = matches!(&sent, Ok(entry) if entry["outcome"] != "not_delivered");
+        if !handed {
+            if let Err(error) = sent {
+                tracing::warn!(%error, %question, "harness::ask::answer failed; the choice is given all the same");
+            }
+            self.on_held_answer(
+                id,
+                question,
+                &json!({ "answers": answers }),
+                Some("chat".into()),
+            );
+        }
+    }
+
+    /// Gives `choice` for the message of `question` and says how it went.
+    async fn give_held(
+        self: Arc<Self>,
+        id: &str,
+        question: &str,
+        choice: Choice,
+        by: Option<&str>,
+    ) -> bool {
+        let label = choice.label();
+        self.relay_state(id, question, "applying", label, None, None)
+            .await;
+        let kept = match choice {
+            Choice::AlwaysHere => self.record_peers_rule(id, by, question),
+            Choice::AlwaysEverywhere => {
+                self.inbox_set(true)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        iii_sdk::Error::Remote { message, .. } => message,
+                        other => other.to_string(),
+                    })
+            }
+            _ => Ok(()),
+        };
+        // What was to be kept was not: the message waits, for them to see.
+        let outcome = match kept {
+            Ok(()) => self.give(id, question, choice).await,
+            Err(why) => Outcome::Failed(why),
+        };
+        let detail = match outcome {
+            Outcome::Done => choice.outcome(),
+            Outcome::Went(detail) => detail,
+            Outcome::Failed(why) => {
+                tracing::warn!(session = %id, %question, %why, "the choice about a held message could not be given");
+                self.with(id, |s| {
+                    if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                        h.phase = Phase::Failed;
+                    }
+                });
+                self.save_state();
+                self.need_opened(
+                    id,
+                    question,
+                    "answer_not_taken",
+                    "Held message from another session",
+                    Vec::new(),
+                );
+                let attach = self.attach_of(id);
+                self.relay_state(id, question, "failed", label, attach.as_deref(), Some(&why))
+                    .await;
+                return false;
+            }
+        };
+        tracing::info!(session = %id, %question, detail, "the choice about a held message was given");
+        self.need_ended(question, "chosen_in_chat", Some(label));
+        self.held_done(id, question).await;
+        // The card reads "applying" until this is taken.
+        for wait in [0, 1_000, 5_000, 15_000] {
+            sleep_ms(wait).await;
+            if self
+                .relay_state(id, question, "applied", label, None, Some(detail))
+                .await
+            {
+                break;
+            }
+        }
+        true
+    }
+
+    /// `claude-code::permissions::retry-relay` for a held message's card:
+    /// None when no answer to it waits.
+    pub(crate) async fn retry_held(self: &Arc<Self>, id: &str, question: &str) -> Option<bool> {
+        let choice = self
+            .with(id, |s| {
+                let h = s
+                    .held
+                    .as_mut()
+                    .filter(|h| h.question == question && h.phase == Phase::Failed)?;
+                h.phase = Phase::Answering;
+                h.choice
+            })
+            .flatten()?;
+        Some(self.clone().give_held(id, question, choice, None).await)
+    }
+
+    /// The message of `question` is answered: the next may show. A turn that
+    /// was only its card's ends, unless Claude goes on with the message.
+    async fn held_done(self: &Arc<Self>, id: &str, question: &str) {
+        let Some(held) = self.keep_told(id, question) else {
+            return;
+        };
+        self.save_state();
+        let delivered = match held.fate {
+            Some(fate) => matches!(fate, Fate::Delivered(_)),
+            None => held.choice != Some(Choice::Decline),
+        };
+        if let Some(turn) = held.turn.filter(|_| held.own_turn && !delivered) {
+            self.end_turn_of(id, Some(&turn), "completed", json!({}), true)
+                .await;
+        }
+    }
+
+    /// Gives `choice` in the dialog of `question`, while the terminal shows
+    /// that one whole, and waits until Claude Code took it.
+    async fn give(self: &Arc<Self>, id: &str, question: &str, choice: Choice) -> Outcome {
+        let held = |s: &mut Sess| s.held.as_ref().filter(|h| h.question == question).cloned();
+        let Some(Some(card)) = self.with(id, held) else {
+            return Outcome::Went(crate::cli::permit::CLOSED_IN_TERMINAL);
+        };
+        let fate = || self.with(id, held).flatten().and_then(|h| h.fate);
+        if choice == Choice::AlwaysEverywhere {
+            // Claude Code reads the setting as it changes.
+            let until = now_ms() + SETTING_MS;
+            while now_ms() < until {
+                self.catch_up(id).await;
+                match fate() {
+                    Some(Fate::Delivered(_)) => return Outcome::Done,
+                    Some(Fate::Expired) => return Outcome::Went(WITHDRAW_EXPIRED),
+                    None => sleep_ms(100).await,
+                }
+            }
+        }
+        let Some(pane) = self.pane(id) else {
+            return Outcome::Failed("no terminal is attached".into());
+        };
+        let _typing = match self.typing_lock(id).await {
+            Ok(lock) => lock,
+            Err(why) => return Outcome::Failed(why),
+        };
+        let went = async |me: &Arc<Self>| match me.fate_of(id, question).await {
+            Some(fate) => Outcome::Went(detail_of(Some(fate))),
+            None => Outcome::Went(crate::cli::permit::CLOSED_IN_TERMINAL),
+        };
+        let wanted = if choice == Choice::Decline {
+            &card.dialog.decline
+        } else {
+            &card.dialog.deliver
+        };
+        match press(&pane, &card.dialog, wanted, || fate().is_some()).await {
+            Pressed::Entered => {}
+            Pressed::Gone => return went(self).await,
+            Pressed::Failed(why) => return Outcome::Failed(why),
+        }
+        // Another that reads the same may take its place at once.
+        let entered = now_ms();
+        let twins = self
+            .holding(id)
+            .iter()
+            .filter(|(_, from, _)| Some(from) == card.dialog.from.as_ref())
+            .count()
+            > 1;
+        let mut gone = 0;
+        loop {
+            sleep_ms(100).await;
+            self.catch_up(id).await;
+            match (fate(), choice) {
+                (Some(Fate::Delivered(_)), Choice::Decline) => {
+                    return Outcome::Went(held::DELIVERED);
+                }
+                (Some(Fate::Delivered(_)), _) => return Outcome::Done,
+                (Some(Fate::Expired), _) => return Outcome::Went(WITHDRAW_EXPIRED),
+                (None, _) => {}
+            }
+            let since = now_ms().saturating_sub(entered);
+            let screen = pane.screen();
+            let same = held::read(&screen)
+                .map_or_else(|| held::shows(&screen), |dialog| dialog == card.dialog);
+            gone = if same { 0 } else { gone + 1 };
+            if gone >= 2 && (choice == Choice::Decline || since >= SAID_MS) {
+                // Claude Code writes nothing for a message declined; for one
+                // delivered it does, in words that may change.
+                return Outcome::Done;
+            }
+            let next = twins && since >= SAME_MS && pane.last_output_ms() > entered;
+            if same && next && choice == Choice::Decline {
+                return Outcome::Done;
+            }
+            if since >= TAKEN_MS && same {
+                return Outcome::Failed("Claude Code's dialog did not close".into());
+            }
+            if !pane.alive() {
+                return Outcome::Failed("the terminal closed".into());
+            }
+        }
+    }
+
+    /// After a restart: the card as it is now. One answered while the worker
+    /// was away was not delivered, so it asks again; a choice under way is
+    /// given again, unless the transcript says what became of the message.
+    pub(crate) async fn held_resumed(self: &Arc<Self>, id: &str) -> bool {
+        let Some(held) = self.with(id, |s| s.held.clone()).flatten() else {
+            return false;
+        };
+        let question = held.question.clone();
+        match held.phase {
+            Phase::Opening | Phase::Open | Phase::Closing => {
+                let open = self.card_still_open(id, &question).await.is_some();
+                self.with(id, |s| match s.held.take_if(|_| !open) {
+                    Some(gone) => tracing::info!(question = %gone.question, "a held message's card closed while the worker was away: it asks again"),
+                    None => {
+                        if let Some(h) = &mut s.held {
+                            h.phase = Phase::Open;
+                        }
+                    }
+                });
+            }
+            Phase::Answering if held.by_rule => {
+                // Its next look delivers it.
+                self.with(id, |s| s.held = None);
+            }
+            Phase::Answering => {
+                let (me, id) = (self.clone(), id.to_string());
+                tokio::spawn(async move {
+                    if let Some(bg) = me.with(&id, |s| s.bg.clone()).flatten() {
+                        let _ = me.attach(&id, &bg).await;
+                    }
+                    let Some(choice) = held.choice else {
+                        return;
+                    };
+                    me.give_held(&id, &question, choice, None).await;
+                });
+            }
+            Phase::Failed => {}
+            Phase::Left => {
+                self.with(id, |s| s.held = None);
+            }
+        }
+        self.save_state();
+        true
+    }
+
+    /// A Stop that came while a held message's dialog was up pressed nothing
+    /// (Escape would have declined it): pressed once the dialog went, while
+    /// Claude still works.
+    fn stop_owed(&self, id: &str, pane: &Pane, screen: &str, any: bool) {
+        if any || self.with(id, |s| s.stop_owed) != Some(true) {
+            return;
+        }
+        self.with(id, |s| s.stop_owed = false);
+        if pane::quiet_for_restart(screen) != Some(true) {
+            tracing::info!(session = %id, "stopping what Claude Code went on with behind a held message");
+            let _ = pane.escape();
+        }
+    }
+}
+
+enum Pressed {
+    Entered,
+    /// Another dialog, or none, or the message went another way.
+    Gone,
+    Failed(String),
+}
+
+/// Moves the selection of `dialog` to its option `wanted` and presses Enter:
+/// each key from a screen that shows that dialog whole, and only while the
+/// transcript has not said the message `went`.
+async fn press(pane: &Pane, dialog: &Dialog, wanted: &str, went: impl Fn() -> bool) -> Pressed {
+    let mut until = now_ms() + DRAW_MS;
+    let mut keys = 0;
+    loop {
+        if went() {
+            return Pressed::Gone;
+        }
+        let screen = pane.screen();
+        match held::look(&screen).filter(|look| look.dialog == *dialog) {
+            Some(look) => match look.way_to(wanted) {
+                Some(0) => {
+                    return match pane.write(b"\r") {
+                        Ok(()) => Pressed::Entered,
+                        Err(error) => Pressed::Failed(error.to_string()),
+                    };
+                }
+                Some(way) if keys < 4 => {
+                    keys += 1;
+                    if let Err(error) = pane.write(if way > 0 { DOWN } else { UP }) {
+                        return Pressed::Failed(error.to_string());
+                    }
+                    // Drawn again before the next key is chosen: one too
+                    // many would wrap around.
+                    let drawn = now_ms() + DRAW_MS;
+                    until = drawn;
+                    while now_ms() < drawn
+                        && held::look(&pane.screen()).is_some_and(|now| now == look)
+                    {
+                        sleep_ms(80).await;
+                    }
+                }
+                _ => return Pressed::Failed("the choice could not be selected".into()),
+            },
+            // A redraw caught halfway, or a hint over its footer.
+            None if now_ms() < until => sleep_ms(100).await,
+            None if held::shows(&screen) && held::read(&screen).is_none() => {
+                return Pressed::Failed("its dialog could not be read whole".into());
+            }
+            None => return Pressed::Gone,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

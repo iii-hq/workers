@@ -20,6 +20,11 @@ use crate::cli::proxy::{Headers, Sink, Tap};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
+/// How long a reply that no Chat turn runs waits for the prompt it answers
+/// to reach the transcript, in looks, before it opens one.
+const PROMPT_LOOKS: u32 = 4;
+const PROMPT_LOOK_MS: u64 = 100;
+
 pub const STREAM_BATCH_MS: u64 = 120;
 
 enum SinkMsg {
@@ -112,7 +117,7 @@ impl Worker {
 
     /// Waits for the transcript reader to be idle, then reads what is left:
     /// tool results land before the next reply.
-    async fn catch_up(self: &Arc<Self>, id: &str) {
+    pub(crate) async fn catch_up(self: &Arc<Self>, id: &str) {
         for _ in 0..40 {
             if self.with(id, |s| s.busy) != Some(true) {
                 break;
@@ -308,6 +313,16 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
+                    // What it answers may reach the transcript a moment
+                    // after the request: a message from another session opens
+                    // the turn itself, and says why (`peer.rs`).
+                    for _ in 0..PROMPT_LOOKS {
+                        if !me.needs_wake(&sid) {
+                            break;
+                        }
+                        sleep_ms(PROMPT_LOOK_MS).await;
+                        me.catch_up(&sid).await;
+                    }
                     // During a "Switch now": what the stop caused opens no
                     // turn (`wake_on_output`).
                     if me.needs_wake(&sid) {

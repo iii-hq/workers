@@ -88,9 +88,9 @@ pub fn write_settings(
     if let Some(url) = engine_url {
         env["III_URL"] = json!(url);
     }
-    if env != json!({}) {
-        settings.insert("env".into(), env);
-    }
+    // A held message waits for the person (held-messages §1.4).
+    env[crate::cli::inbox::TIMEOUT_ENV] = json!(crate::cli::inbox::given_ms().to_string());
+    settings.insert("env".into(), env);
     if let Some(socket) = socket {
         let command = format!(
             "{} hook --socket {}",
@@ -532,10 +532,16 @@ mod tests {
         assert_eq!(both["HTTPS_PROXY"], "http://127.0.0.1:1");
         assert_eq!(
             env(None, Some("ws://127.0.0.1:2")),
-            json!({ "III_URL": "ws://127.0.0.1:2" })
+            json!({
+                "III_URL": "ws://127.0.0.1:2",
+                "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000",
+            })
         );
         assert!(env(Some(&proxy), None).get("III_URL").is_none());
-        assert_eq!(env(None, None), Value::Null);
+        assert_eq!(
+            env(None, None),
+            json!({ "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000" })
+        );
     }
 
     #[test]
