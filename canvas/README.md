@@ -166,8 +166,8 @@ words aren't in its middle, a lower half with nothing in it.
 `canvas::check` says the same of up to 40 screens, without the pictures.
 
 When a round ends, the pictures nobody asked for yet are made, one at a time and
-only while nobody waits for another: the canvas opens at once, and they are
-there when the browser isn't.
+only while nobody waits for another. The canvas then opens with all of them,
+also when the browser isn't there.
 
 ## Functions
 

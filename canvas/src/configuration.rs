@@ -1,6 +1,6 @@
 //! The settings, as the `configuration` worker keeps them.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use iii_config_client::{EntrySpec, Reload};
 use iii_sdk::{CallRequest, IIIClient};
@@ -45,14 +45,23 @@ pub async fn fetch(iii: &IIIClient) -> Result<Config, String> {
     let Some(stored) = iii_config_client::fetch(iii, config_id()).await? else {
         return Ok(Config::default());
     };
-    let strange = Config::strange(&stored);
-    if !strange.is_empty() {
+    let strange = Config::strange(&stored).join(", ");
+    if is_news(&strange) {
         tracing::warn!(
-            "the stored settings have what this worker doesn't know, and leaves alone: {}",
-            strange.join(", ")
+            "the stored settings have what this worker doesn't know, and leaves alone: {strange}"
         );
     }
     Config::from_json(&stored)
+}
+
+/// The settings are read several times as the worker starts, and again at each
+/// change: the same words are said once.
+fn is_news(strange: &str) -> bool {
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let news = *said != strange;
+    strange.clone_into(&mut said);
+    news && !strange.is_empty()
 }
 
 /// Takes the settings again whenever somebody saves them.
@@ -115,6 +124,17 @@ fn with(stored: &Value, changed: &Map<String, Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_strange_is_said_once() {
+        assert!(!is_news(""));
+        assert!(is_news("max_list"));
+        assert!(!is_news("max_list"));
+        assert!(is_news("max_list, other"));
+        // Gone, and back.
+        assert!(!is_news(""));
+        assert!(is_news("max_list"));
+    }
 
     #[test]
     fn saving_one_setting_leaves_the_rest_as_it_was_written() {
