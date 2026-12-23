@@ -632,6 +632,12 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         Err(Error::Remote { code, .. }) => Some(code.clone()),
         Err(_) => Some("failed".to_owned()),
     };
+    // What the card shows is over, and this machine was not told yet (the call
+    // can be held again already, for something else): trying again does not help.
+    let refusal = refusal.map(|reason| match reason.as_str() {
+        "not_open" => "item_closed".to_owned(),
+        _ => reason,
+    });
     if refusal.is_some() {
         ctx.channels
             .answers

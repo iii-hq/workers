@@ -230,9 +230,13 @@ async fn world_behind(fault: Option<Fault>) -> Option<World> {
     .respond(move |request: RespondRequest| {
         // Like the harness, it takes an answer as text, and not this one.
         let takes = request.input != Some(json!("not that"));
+        // And, like the harness, it tells an answer to a hold that is over.
+        let over = request.attention_id.ends_with("@1700");
         on_respond.lock().unwrap().push(request);
         async move {
-            Ok::<_, Error>(if takes {
+            Ok::<_, Error>(if over {
+                RespondResponse::refused("not_open", "The approval is no longer waiting.")
+            } else if takes {
                 RespondResponse::completed()
             } else {
                 RespondResponse::refused("missing_answer", "That is not an answer.")
@@ -2014,6 +2018,53 @@ async fn whoever_is_where_it_was_sent_answers_an_item_and_only_what_fits() {
         .reply("slack", "r_of_another_machine", "approve", None, "U1", true)
         .await;
     assert_eq!(reason(&elsewhere), "unknown_item");
+}
+
+/// The same call held again is another item, with a card of its own: a button of
+/// the first card never answers the second.
+#[tokio::test]
+async fn a_card_of_a_hold_that_is_over_answers_nothing_and_says_so() {
+    let Some(w) = world().await else { return };
+    w.put(job("a", None)).await;
+    w.set("slack", json!({ "enabled": true, "kinds": ["approval"] }))
+        .await
+        .unwrap();
+    w.pair("slack", "U1").await;
+    w.raise(item("call@1700", "approval", "a")).await;
+    let first = w.delivered("slack", 1).await[0].item.item_ref.clone();
+    w.raise(item("call@1800", "approval", "a")).await;
+    let second = w.delivered("slack", 2).await[1].item.item_ref.clone();
+    assert_ne!(first, second);
+
+    // The first hold is over, and the machine was not told yet.
+    let late = w.reply("slack", &first, "approve", None, "U1", true).await;
+    assert_eq!(late["result"], "refused", "{late}");
+    assert_eq!(reason(&late), "item_closed", "trying again does not help");
+    assert_eq!(w.item("call@1800").await["state"], "open");
+    // Told by now: only the first card is taken back.
+    let mut over = item("call@1700", "approval", "a");
+    over.state = AttentionState::Resolved;
+    w.raise(over).await;
+    until(10, || async {
+        let taken = w.slack_seen.lock().unwrap().withdrawn.clone();
+        (!taken.is_empty()).then_some(taken)
+    })
+    .await
+    .expect("the first card is taken back");
+    let late = w.reply("slack", &first, "approve", None, "U1", true).await;
+    assert_eq!(reason(&late), "item_closed");
+    assert_eq!(w.item("call@1800").await["state"], "open");
+
+    let applied = w.reply("slack", &second, "approve", None, "U1", true).await;
+    assert_eq!(applied["result"], "applied", "{applied}");
+    let answered: Vec<_> = {
+        let responds = w.responds.lock().unwrap();
+        responds.iter().map(|r| r.attention_id.clone()).collect()
+    };
+    let id = |hold: &str| format!("default:shell:attention:{hold}");
+    assert_eq!(answered, [id("call@1700"), id("call@1800")]);
+    let taken = w.slack_seen.lock().unwrap().withdrawn.clone();
+    assert_eq!(taken[0].item_ref, first);
 }
 
 fn row<'a>(listed: &'a Value, channel: &str) -> &'a Value {
