@@ -93,6 +93,8 @@ export interface Slot<T> {
   put(value: T): void
   /** Somebody on screen shows it, until the returned function is called. */
   follow(): () => void
+  /** How many views have it, on screen or under another page: until they are gone it is kept, and hears who is signed in. */
+  held: number
 }
 interface Kept extends Slot<unknown> {
   repo: string | null
@@ -175,9 +177,9 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       failures = 0
       setError(null)
       const { viewer, host } = answer as Partial<api.Pending>
-      if (viewer && viewer.login !== api.GHOST.login) isOf(`${host}/${viewer.login}`, mine)
-      // Read again and the same is still read again.
       batch(() => {
+        if (viewer && viewer.login !== api.GHOST.login) isOf(`${host}/${viewer.login}`, mine)
+        // Read again and the same is still read again.
         setPlace(mark)
         setValue((was) => reuse(was, answer))
       })
@@ -185,12 +187,14 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       if (me !== turn) return going ?? undefined
       const problem = failOf(e)
       failures++
-      setError(problem)
-      if (SIGNED_OUT.has(problem.code)) isOf('', mine)
-      // The worker lends an older answer to whoever it was for. When it has none, neither does this device.
-      if (SIGNED_OUT.has(problem.code) || PASSING.has(problem.code)) setValue(null)
+      batch(() => {
+        setError(problem)
+        if (SIGNED_OUT.has(problem.code)) isOf('', mine)
+        // The worker lends an older answer to whoever it was for. When it has none, neither does this device.
+        if (SIGNED_OUT.has(problem.code) || PASSING.has(problem.code)) setValue(null)
+      })
       // Not there, or not for whoever is signed in now: the list says who that is.
-      else if (HIDDEN.has(problem.code) && ask.fn !== FN.pending) void pendingSlot().load()
+      if (HIDDEN.has(problem.code) && ask.fn !== FN.pending) void pendingSlot().load()
     }
     setBusy(false)
     wait()
@@ -200,6 +204,7 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     repo: ask.repo,
     host: hostOf(repo ?? repos?.[0] ?? ''),
     users: 0,
+    held: 0,
     used: ++order,
     value,
     error,
@@ -250,8 +255,11 @@ function slot<T>(ask: Ask<T>): Slot<T> {
   }
   slots.set(key, mine)
   if (slots.size > MAX_SLOTS) {
-    const idle = [...slots].filter(([, s]) => !s.users && s !== mine).sort(([, a], [, b]) => a.used - b.used)
-    for (const [k] of idle.slice(0, slots.size - MAX_SLOTS)) slots.delete(k)
+    const idle = [...slots].filter(([, s]) => !s.held && s !== mine).sort(([, a], [, b]) => a.used - b.used)
+    for (const [k, s] of idle.slice(0, slots.size - MAX_SLOTS)) {
+      s.empty()
+      slots.delete(k)
+    }
   }
   return mine as Slot<unknown> as Slot<T>
 }
@@ -270,7 +278,11 @@ export const whoOn = (repo: string): string => logins()[hostOf(repo)] ?? ''
 const leavers: ((host: string) => void)[] = []
 /** Runs `go` when somebody else is signed in on a host: what it empties of that one was the one before's. */
 export const onSwitch = (go: (host: string) => void): void => void leavers.push(go)
-/** `teller` was answered as `who` ('' for nobody): what its host answered others before was for somebody else. */
+/**
+ * `teller` was answered as `who` ('' for nobody): what its host answered
+ * others before was for somebody else. In a `batch` with what the teller has
+ * now: nobody sees the new one's name beside what the one before had read.
+ */
 function isOf(who: string, teller: Kept): void {
   const { host } = teller
   const was = untrack(logins)[host] ?? ''
@@ -294,6 +306,12 @@ export interface Reading<T> {
 export function useSlot<T>(which: () => Slot<T> | null): Reading<T> {
   const onScreen = useContext(OnScreen)
   const now = createMemo(which)
+  createEffect(() => {
+    const s = now()
+    if (!s) return
+    s.held++
+    onCleanup(() => s.held--)
+  })
   createEffect(() => {
     const s = now()
     if (!s || !iii.env.visible || !iii.env.online || !onScreen()) return

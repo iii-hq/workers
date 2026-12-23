@@ -725,6 +725,79 @@ describe('somebody else is signed in', () => {
     expect(shown(host, 'version')).toBe(false)
   })
 
+  it('and an artifact that was read is not the other one’s, whatever becomes of their own reading', async () => {
+    const ARTIFACT = 'github::pr::artifact'
+    for (const [size, options] of [
+      ['wide', WIDE],
+      ['a phone', {}],
+    ] as const)
+      for (const code of ['not_found', 'forbidden', 'github_error', 'not_signed_in']) {
+        const about = `${code}, ${size}`
+        const w = world()
+        await open('root', {}, w, options)
+        await host.mount('artifact', { repo: SHOP, number: 482, artifact: 1 })
+        await host.settle()
+        expect(shown(host, 'versions'), about).toBe(true)
+        as(w, LEO)
+        w.broken[ARTIFACT] = new HostError(code, 'no')
+        // Nobody is: every reading says so.
+        if (code === 'not_signed_in') for (const fn of [ITEM, 'github::pending']) w.broken[fn] = w.broken[ARTIFACT]
+        const asked = called(host, ARTIFACT).length
+        await later()
+        expect(called(host, ARTIFACT).length, about).toBeGreaterThan(asked)
+        expect(shown(host, 'versions'), about).toBe(false)
+        expect(shown(host, 'error'), about).toBe(true)
+        if (code !== 'not_signed_in' || size === 'wide') host.dispose()
+      }
+  })
+
+  it('and the version of an artifact that stayed for want of another goes too, however long ago it was read', async () => {
+    const w = world()
+    const picked = 'github::pr::artifact {"artifact":1,"number":482,"repo":"acme/shop","version":1}'
+    delete w.day[picked]
+    await open('artifact', { repo: SHOP, number: 482, artifact: 1 }, w)
+    await host.slide('versions', 1)
+    await host.settle()
+    expect(shown(host, 'version')).toBe(true)
+    for (let n = 1000; n < 1060; n++) await host.mount('item', { repo: SHOP, number: n })
+    await host.settle()
+    await host.mount('next', {})
+    as(w, LEO)
+    await later()
+    expect(shown(host, 'version')).toBe(false)
+  })
+
+  it('and an artifact that was read is gone before theirs is there', async () => {
+    const w = world()
+    const one = slowly('github::pr::artifact')
+    await open('root', {}, w, { ...WIDE, calls: one.calls(reads(w, 'github::pr::artifact')) })
+    await host.mount('artifact', { repo: SHOP, number: 482, artifact: 1 })
+    await host.settle()
+    expect(shown(host, 'versions')).toBe(true)
+    as(w, LEO)
+    one.hold()
+    await host.tick(61 * SECOND)
+    await host.settle()
+    expect(shown(host, 'versions')).toBe(false)
+    await one.go()
+    expect(shown(host, 'versions')).toBe(true)
+  })
+
+  it('and a page from long ago, whose reading was given up for others since, has nothing of the one before', async () => {
+    const w = world()
+    const title = itemOf(w, 477).card.title
+    await open('item', { repo: SHOP, number: 477 }, w)
+    expect(all()).toContain(title)
+    for (let n = 1000; n < 1060; n++) await host.mount('item', { repo: SHOP, number: n })
+    await host.settle()
+    await host.mount('next', {})
+    await host.settle()
+    as(w, LEO)
+    for (const r of w.day['github::pending {}'].repos) r.items = r.items.filter((c: Json) => c.number !== 477)
+    await later()
+    expect(host.findAll('title').map((n) => n.props?.text)).not.toContain(title)
+  })
+
   it('or nobody is, and nothing of what was read stays', async () => {
     const w = world()
     const title = itemOf(w, 477).card.title
@@ -740,6 +813,72 @@ describe('somebody else is signed in', () => {
     await host.settle()
     expect(all()).not.toContain(title)
   })
+})
+
+describe('of all that was read', () => {
+  /** The list on a wide screen with 60 more in it, and one of them after the other beside it. */
+  const many = async (w: World) => {
+    const items = w.day['github::pending {}'].repos[0].items
+    for (let n = 1000; n < 1060; n++) items.push({ ...copy(items.at(-1)), number: n })
+    await open('root', {}, w, WIDE)
+  }
+  const pick = async (number: number) => {
+    await host.itemPress('desk-list', `${SHOP}#${number}`)
+    await host.settle()
+  }
+  const all60 = async () => {
+    for (let n = 1000; n < 1060; n++) await pick(n)
+  }
+  const reads477 = () => called(host, ITEM).filter((p) => p.number === 477).length
+
+  it('what no page has any more is given up', async () => {
+    await many(world())
+    await pick(477)
+    await pick(478)
+    await pick(477)
+    expect(reads477()).toBe(1)
+    await all60()
+    await pick(477)
+    expect(reads477()).toBe(2)
+  })
+
+  it('what a list goes by is not', async () => {
+    const w = world()
+    const { issues } = w.day['github::repo::overview {"repo":"acme/shop"}']
+    for (let n = 1000; n < 1060; n++) issues.push({ ...copy(issues[0]), number: n })
+    await many(w)
+    await host.select('which', 1)
+    await later(SECOND)
+    const rows = () => (host.items('desk-list') as Json[]).map((r) => r.key)
+    const before = rows()
+    expect(before).toContain(`${SHOP}#481`)
+    await all60()
+    expect(rows()).toEqual(before)
+  })
+
+  it('what a page under the others shows is not', async () => {
+    const w = world()
+    await many(w)
+    await host.mount('item', { repo: SHOP, number: 477 })
+    await host.settle()
+    const titles = () => host.findAll('title').map((n) => n.props?.text)
+    expect(titles()).toContain(itemOf(w, 477).card.title)
+    for (let n = 1000; n < 1060; n++) await host.mount('item', { repo: SHOP, number: n })
+    await host.settle()
+    expect(titles()).toContain(itemOf(w, 477).card.title)
+  })
+})
+
+it('one artifact is not shown for another that is being read', async () => {
+  const w = world()
+  const one = slowly('github::pr::artifact')
+  const options = { ...WIDE, calls: one.calls(reads(w, 'github::pr::artifact')) }
+  await open('artifact', { repo: SHOP, number: 482, artifact: 1 }, w, options)
+  expect(shown(host, 'versions')).toBe(true)
+  one.hold()
+  await press('pick-3')
+  expect(shown(host, 'versions')).toBe(false)
+  await one.go()
 })
 
 describe('a repository on another host', () => {

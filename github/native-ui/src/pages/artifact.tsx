@@ -33,22 +33,27 @@ import { Body, follow, openPicture, type Place } from '../body'
 import { type Artifact, num, type Ref, text, type Version } from '../model/api'
 import { count, failureText, nameOf } from '../model/say'
 import { framesOf } from '../model/text'
-import { artifactSlot, FN, type Reading, useSlot, whoOn } from '../store'
+import { artifactSlot, FN, type Reading, type Slot, useSlot } from '../store'
 import { isWide, LateLine, Waiting } from '../ui'
 import { Gallery } from './gallery'
 import { refOf } from './item'
 import { Write } from './shared'
 
-/** One artifact, in the version picked; while another version is read, the one before stays. */
+/**
+ * One artifact, in the version picked. While another version is read, or when
+ * it can't be, the one before stays, for as long as its own reading has it:
+ * what that lost, as when somebody else signed in, is not shown from here.
+ */
 export function useArtifact(at: Ref, artifact: Accessor<number>, first: number | null = null) {
   const [picked, setPicked] = createSignal<number | null>(first)
-  const reading = useSlot(() => artifactSlot(at, artifact(), picked()))
-  let whose = whoOn(at.repo)
-  const shown = createMemo<Artifact | null>((before) => {
-    const same = !whose || whose === whoOn(at.repo)
-    whose = whoOn(at.repo)
-    return reading.value() ?? (same && before?.number === artifact() ? before : null)
-  }, null)
+  const slot = createMemo(() => artifactSlot(at, artifact(), picked()))
+  const reading = useSlot(slot)
+  let there: Slot<Artifact> | undefined
+  const shown = createMemo<Artifact | null>(() => {
+    if (slot().value()) there = slot()
+    const a = there?.value()
+    return a?.number === artifact() ? a : null
+  })
   const last = (): number => Math.max(1, ...(shown()?.versions ?? []).map((v) => v.version))
   const version = (): Version | undefined => shown()?.versions.find((v) => v.version === shown()?.version)
   return {
