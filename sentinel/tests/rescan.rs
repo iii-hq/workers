@@ -18,9 +18,9 @@ use sentinel::service::{Service, TraceAvailability};
 use sentinel::store::Db;
 use sentinel::store::schema::WHOLE_VALUES_SINCE_KEY;
 use sentinel::{
-    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, IgnoreRuleV1, NamedRow,
-    OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement, StepResult, Store,
-    WorkerConfig,
+    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, GroupsListRequestV1, IgnoreRuleV1,
+    NamedRow, OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement, StepResult,
+    Store, WorkerConfig,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -80,6 +80,7 @@ async fn stored<D: Db>(store: &Store<D>, message: &str, fingerprint: &str) -> St
                 .to_string(),
         ),
         namespace_ambiguous: false,
+        never_versioned: false,
         pending_occurrence_id: None,
     };
     match store.record_occurrence(&write).await.expect("record") {
@@ -459,6 +460,29 @@ async fn of_two_solved_ones_the_archived_one_steps_aside() {
     assert_eq!(same_as(&store, &archived).await, Some(listed));
 }
 
+/// An open one that was archived counts for the two, so its next failure has to
+/// bring it back to the lists.
+#[tokio::test]
+async fn an_archived_one_that_fails_again_is_listed_again() {
+    let store = Arc::new(store().await);
+    let archived = stored(&store, OLD, &identity(OLD)).await;
+    let silent = stored(&store, NEW, &identity(NEW)).await;
+    left(&store, &silent, "ignored", Some(&IgnoreRuleV1::Forever)).await;
+    let update = "UPDATE sentinel_groups SET archived = 1 WHERE id = ?";
+    let params = vec![json!(archived)];
+    store.db().execute(update, params).await.expect("archived");
+    go(&store).await;
+    let service = Service::new(store.clone(), Arc::new(NoTraces));
+    let listed = async || {
+        let list = service.list(GroupsListRequestV1::default()).await;
+        let groups = list.expect("list").groups.into_iter();
+        groups.map(|group| group.id).collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, Vec::<String>::new());
+    assert_eq!(stored(&store, NEW, &identity(NEW)).await, archived);
+    assert_eq!(listed().await, [archived]);
+}
+
 /// One that stepped aside says who counts now, and not who did for a moment.
 #[tokio::test]
 async fn of_three_that_read_the_same_two_point_to_the_third() {
@@ -631,6 +655,32 @@ async fn a_document_is_read_by_the_names_in_it() {
     let all = everything(&store).await;
     assert!(!all.contains("swordfish"), "{all}");
     assert!(all.contains("authorization"), "{all}");
+}
+
+/// What an agent writes on the way holds what it read.
+#[tokio::test]
+async fn an_agents_notes_go_too() {
+    let store = store().await;
+    let group = stored(&store, "refused", "fp-note").await;
+    let write = async |sql: &str, params: Vec<Value>| {
+        store.db().execute(sql, params).await.unwrap();
+    };
+    write(
+        "INSERT INTO sentinel_investigations \
+         (id, group_id, occurrence_id, session_id, mode, model, status, created_ms) \
+         VALUES ('inv', ?, '', 's', 'first_pass', 'm', 'completed', 1)",
+        vec![json!(group)],
+    )
+    .await;
+    write(
+        "INSERT INTO sentinel_notes (id, investigation_id, text, at_ms) VALUES ('note', 'inv', ?, 1)",
+        vec![json!(format!("It logs {OLD}"))],
+    )
+    .await;
+    go(&store).await;
+    let notes = "SELECT text FROM sentinel_notes";
+    let notes = store.db().query(notes, vec![]).await.unwrap();
+    assert_eq!(notes[0]["text"], format!("It logs {NEW}"));
 }
 
 type Meanwhile = Pin<Box<dyn Future<Output = ()> + Send>>;

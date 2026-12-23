@@ -110,13 +110,29 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Three fields carry most of the diagnostic weight:
+A few fields carry most of the diagnostic weight:
 
 - `enabled` is false while the store or the queue has not registered yet —
   the worker is up, ingest is closed, and nothing is being dropped silently.
-- `lost_before_capture` counts traces that left the engine's ring before the
-  tick's read or the job got to them. A number that climbs is the signal to
-  raise the engine's `memory_max_spans`, not a bug in a group.
+- `ingest.lost_total` is every error this run knows it lost, and
+  `lost_since_ms` and `lost_last_ms` when. It is the sum of what left the
+  engine's ring before it was read (`lost_before_capture`: raise the engine's
+  `memory_max_spans`), what a too long backlog dropped
+  (`tick_backlog_dropped`), jobs that failed for good (`dropped_failed`), jobs
+  the queue stayed away too long for (`dropped_unqueued`; a trace is one,
+  whatever its errors), and errors beyond the 200 read of one trace
+  (`cut_from_traces`). At zero, every error since
+  `reading_since_ms` is on record or still waiting.
+- `ingest.queued` and `ingest.tick_backlog` are what still waits. The queue is
+  asked once a minute. While it takes nothing, `queue_down_since_ms` says since
+  when, and up to 5,000 jobs (16 MiB) are kept in memory and handed over once it
+  answers; a restart in between loses them uncounted.
+- `ingest.evidence_left_out` counts errors kept without their evidence because
+  the day was full (`retention.evidence_mb_per_day`).
+- `ingest.reading_since_ms` is since when this run watches every source that
+  is on, and it is absent while it watches none. What failed before it was not
+  read: a problem with no error since is only quiet from there on. The iii app
+  says so instead of calling an hour nobody read an hour without errors.
 - `repositories[].exists` says whether a mapped checkout is really on this
   machine. False disables code access for its workers; grouping, evidence and
   regression keep working.
@@ -131,11 +147,12 @@ and the logs of that trace.
 **Investigate** opens a harness session beside the page. You watch the agent
 read the checkout mapped to the failing worker, and you can write to it at any
 time; a message lands in the turn that is already running. When it has a
-cause it records one by calling `sentinel::diagnosis::record`, which is the
-only write its policy allows. Besides that it reads the evidence and the code
-of that one checkout, and searches GitHub; the engine's raw telemetry is not on
-the list at all. Each recording is a version; the most recent one stands and
-the earlier ones stay, so the same failure diagnosed twice can be compared.
+cause it records one by calling `sentinel::diagnosis::record`; that and its
+notes on the way are the only writes its policy allows. Besides that it reads
+the evidence and the code of that one checkout, and searches GitHub; the
+engine's raw telemetry is not on the list at all. Each recording is a version;
+the most recent one stands and the earlier ones stay, so the same failure
+diagnosed twice can be compared.
 
 The chat keeps those functions for as long as it lives: a message can take some
 away and never bring one back, whatever is typed in it, and the ADE says so
@@ -143,13 +160,20 @@ beside the composer. To change something, open a new chat.
 
 What the agent reads can still leave the machine. The provider of its model
 gets the whole conversation, GitHub gets the words of a search, under the login
-of `gh` on this machine, and the diagnosis goes into this worker's store. The
-agent can't pick another server: it has no web, and none of the GitHub functions
-that take the name of a repository, because an address can carry a file out. A
-picture is an address too, in a reply or in a diagnosis (both are drawn as
-Markdown), and a browser that draws one asks for it. With a harness from before
-a session could be held, an investigation gets no code to read, and the first
-message you type in it brings back every function the chat would have.
+of `gh` on this machine, and the diagnosis and its notes go into this worker's
+store. The agent can't pick another server: an address can carry a file out, so
+it has no web, and of GitHub it has the searches and no function that takes the
+name of a repository. A picture is an address too, in a reply or in a diagnosis
+(both are drawn as Markdown), and a browser that draws one asks for it.
+
+With a harness from before a session could be held, an investigation gets no
+code to read, and the first message you type in it brings back every function
+the chat would have.
+
+Stopping one stops its agent first. When the harness can't be reached the call
+fails, and the investigation stays open so that it can be stopped again. One
+that stands still because approval-gate waits for an answer says so
+(`awaits_person`).
 
 **Open in chat** does the same thing without running anything: the session is
 created with the evidence already in the transcript and waits for you to
@@ -179,7 +203,42 @@ a click away. `sentinel::groups::list` takes the same choice as `relevance`.
 Resolving and ignoring are yours. An ignore can last forever, for a number of
 further occurrences, or until the worker version changes — and the counters
 keep running either way, so an ignored group still tells you how often it
-happened.
+happened. The version is the one the worker registers with. A worker that sets
+none registers with its SDK's, which says nothing about its own code: the
+commit its mapped checkout was on when it connected stands in for it. A commit
+alone is no new version, then; the worker has to start again with it. With
+neither there is no version to wait for: `last_version` is absent, and
+`sentinel::groups::resolve` and `::ignore` refuse to wait for another one.
+
+An error is a comeback only when it happened after the group was closed: one
+that failed before and was read after is counted and reopens nothing.
+
+### When an agent asks
+
+Any agent's chat on the engine can call these functions, and an agent can be
+talked into it. The harness marks the calls it makes for an agent, and those
+have limits a person's calls don't:
+
+- `sentinel::investigate` and `sentinel::investigate_many`: at most **3** at
+  the same time and **12** an hour, all agents together (`too_many`). One that
+  already runs is handed back as always.
+- `sentinel::groups::resolve`, `::ignore` and `::undo` are refused
+  (`forbidden`) unless a person had the say:
+  [`approval-gate`](../approval-gate/) runs, and either asked them about the
+  call or knows that they allow it without being asked.
+
+The group's history says who decided: `asked_in` is the agent's chat, and
+`approved_by_person` is there when a person approved that very call. An agent
+that calls through the `iii` command line in a shell carries no mark and counts
+as a person.
+
+What was decided can be taken back:
+`sentinel::groups::undo` puts a group as it was before its last resolve,
+ignore or reopen. It refuses once the group moved again (an error reopened
+it, another decision was taken) or a new diagnosis landed. An error that is
+only counted, as those of an ignored group are, does not get in its way. A page that says where the fix is (a pull request, an issue)
+can be attached with `sentinel::groups::link`; only `http` and `https`
+addresses without credentials are taken, and nothing opens or reads them.
 
 ## Investigating from outside the console
 
@@ -192,6 +251,42 @@ The session id it answers with is a real console conversation: opening it in
 the console puts you in the middle of the investigation, with the same
 controls as any other chat.
 
+While it works, an investigation may leave short notes for whoever watches:
+`sentinel::diagnosis::note { text }`, at most 20 of 300 characters, redacted
+like everything else and returned as `notes` by `investigations::get`. The
+call takes no group and no investigation: it writes to the one whose session
+is calling, and only while that one runs.
+
+`sentinel::investigate` also takes `hypothesis`, what the person already
+suspects: the agent is told to test it, not to believe it.
+
+## Native UI
+
+The worker publishes its own screens for the iii app (Android, iPhone, iPad
+and the desktop app), `sentinel::native-ui`: a bundle built from
+[`native-ui/`](native-ui) by `build.rs`, embedded in the binary and served as
+`sentinel/native.js`. It opens on what needs a person now, and leads to one
+problem with its cause and evidence, an agent while it looks, one error beside
+the first one ever, the day in lanes, and a silence written as a sentence.
+On a wide window the problems stand beside the one picked. Eight widgets go on
+Home. It needs an iii app with catalogue 6; an older one says so.
+
+It calls only functions of this worker. The three it added for its own use:
+
+| Function | Args | Returns |
+|---|---|---|
+| `sentinel::groups::activity` | `{ group_ids? (at most 200), from_ms?, to_ms?, times?, viewer_timezone? }` | `{ clock: { timezone, now, offsets }, from_ms, to_ms, cut, groups: [{ group_id, hours: [{ at_ms, count }], times?, times_cut? }] }`: the errors of each hour, and each moment with `times: true`; at most 5,000 hours and 3,000 moments, `cut` when there were more. `clock` lets a reader without timezone data write local times. |
+| `sentinel::groups::options` | none | `{ options: [{ value, label, detail? }] }`: the open and the silenced groups by name, for the form of a widget; at most 64, `any` first. |
+| `sentinel::investigate::models` | none | `{ models: [{ model, provider, name }] }`: the router's models that take tools, the one the latest investigation ran on first. With no `investigation.model` in the configuration, "Find out why" asks which one to use and passes the two to `sentinel::investigate`. |
+
+A worker without them still shows its problems: the pages say that the hours
+are missing instead of drawing none.
+
+For hot reload, run `pnpm --dir sentinel/native-ui watch` and start the worker
+with `III_SENTINEL_NATIVE_UI_WATCH=1`. The tests (`pnpm --dir
+sentinel/native-ui test`) need no engine. How such a UI is built is in
+[`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
 ## Events
 
 Two private functions carry what changed: only `sentinel` calls them, anyone
@@ -203,7 +298,7 @@ is a doorbell, not a record: re-read the group or investigation it names.
 | Function | Args | Event |
 |---|---|---|
 | `sentinel::on-group-changed` | none; filter on `input.group_id`, `input.op` | `{ op: created \| occurrence \| status, group_id, status, previous_status?, occurrence_count, reason? }` |
-| `sentinel::on-investigation-changed` | none; filter on `input.group_id`, `input.investigation_id`, `input.op` | `{ op: created \| recorded \| finished, investigation_id, group_id, session_id, status, error? }` |
+| `sentinel::on-investigation-changed` | none; filter on `input.group_id`, `input.investigation_id`, `input.op` | `{ op: created \| noted \| recorded \| finished, investigation_id, group_id, session_id, status, error? }` |
 
 `occurrence` events are coalesced per group over one second; `created` and
 `status` go out at once. An alert that wants state changes only:
@@ -254,9 +349,10 @@ evidence:
   max_bytes: 1048576                    # ceiling for one frozen bundle
   settle_delay_ms: 5000                 # re-read the trace once, to catch ancestors still open at capture
 retention:
-  evidence_per_group: 5                 # bundles kept per group, plus the first and one per worker version
+  evidence_per_group: 5                 # bundles kept per group, plus the first, one per worker version, and what an agent reads
   occurrences_per_group: 1000
-  resolved_ttl_days: 90
+  evidence_mb_per_day: 256              # past it an error keeps its message and its count, not its evidence; 0 is no limit
+  resolved_ttl_days: 90                 # quiet for this long, a resolved, ignored or never handled group leaves the lists
 investigation:
   model: ""                             # catalog id an investigation opens with; each run may pick another
 triage:
@@ -264,6 +360,7 @@ triage:
   delay_ms: 300000                      # wait this long after first seen; a restart registers what it was missing
   model: ""                             # as the judge names it; empty keeps the judge's default
   # provider: openai                    # the judge-<provider> to ask; unset keeps the judge worker's default
+ignore_services: []                     # workers whose errors are not recorded, from a trace or from a log; see below
 projects:                               # where a worker's source lives on this machine (formerly `repositories`, still read)
   - id: workers
     path: /home/me/workspaces/workers
@@ -271,6 +368,22 @@ projects:                               # where a worker's source lives on this 
 service_aliases: {}                     # span service.name → registered worker name, when an SDK reports a binary name
 database: primary                       # a `database` worker connection, SQLite or Postgres
 ```
+
+`retention.evidence_mb_per_day` is not in the stored configuration until you
+set it: a sentinel from before it refuses a setting it does not know, and waits
+with no functions until it is gone. Take it out before you go back to such a
+version. Meanwhile `configuration::get` refuses the stored value of `sentinel`
+too, so a client that reads it to change one key can't; `configuration::set`
+with the whole value, without that key, gets it going again.
+
+An error is an ignored worker's when the function that failed is its own, or,
+with no function to tell, when it wrote the log or the span: under its name or
+its alias in `service_aliases`. What other workers do wrong in a trace that it
+began is recorded. So is the error of a caller that catches the failure of an
+ignored worker and then breaks for a reason of its own. A caller that fails only
+because the ignored one did, and hands its words on, is not recorded either. Taken
+off the list, a worker is heard from then on: `ingest.heard_since_ms` of
+`sentinel::status` says since when, for what failed before it was not recorded.
 
 There are deliberately **no turn, token or cost ceilings**: an investigation
 runs beside the group's page where you can watch it and stop it, and a ceiling
@@ -286,16 +399,17 @@ is assigned to the name of one (`DB_PASSWORD=`, `"accessToken":`, `Cookie:`,
 `x-api-key:`). After a colon and a space a sentence can follow as well as a
 value, so there most names lose only what is quoted or looks made up:
 `clientSecret: x7Rk29…` goes, `TokenExpiredError: jwt expired` stays, and so
-does a password that is one plain word. It is a list, and what is not on it
-passes: a secret after a command's flag (`--password x`), in a sentence, in a
-shape nobody knows, or under a name that says nothing. Add its pattern to
-`redaction.patterns`. `status.ingest.redactions` shows it working. A text over
-64 KB is cut before this, after a whole word, and ends in `…`.
+does a password that is one plain word. The same goes for what follows a flag
+(`--password x7Rk29…`). It is a list, and what is not on it passes: a secret in
+a sentence, in a shape nobody knows, or under a name that says nothing. Add its
+pattern to `redaction.patterns`. `status.ingest.redactions` shows it working. A
+text over 64 KB is cut before this, after a whole word, and ends in `…`.
 
 What is already stored goes through the built-in set again after each start and
 once a day, so a shape that a new version knows reaches it too; a problem keeps
 its place and its history. The groups go first, and new failures wait for them
-in the queue, ten minutes at most; the rest goes while they come in. A pass
+in the queue, ten minutes at most (`status.stored.failures_wait`, and the pages
+say it); the rest goes while they come in. A pass
 that stops is tried again within minutes: `status.stored` counts its rows and
 says when one last ended, or why the last try did not. A pattern of your own in
 `redaction.patterns` holds for the failures captured after you write it, not
@@ -321,12 +435,13 @@ and in Postgres until its own vacuum has run. Backups keep what they had.
 
 What a failure says is somebody else's text, and an investigation reads it.
 The message it opens with begins with a sentence of Sentinel's and quotes the
-title, the messages, the spans and the logs line by line, with no control
-character in them; the names of the worker and the function and its version
-stand in Sentinel's own lines. What that text could talk the agent into is
-bounded by what the agent can call: it is held to its functions and to the
-checkout of the worker that failed (`projects`), whatever the harness's own
-filesystem boundary is, and gets no code at all when no checkout is mapped.
+rest line by line, names and versions too, without the characters nobody sees.
+A failure that is too long for the message leaves out its own end, and never
+where the code is or how to record what was found. What that text could talk
+the agent into is bounded by what the agent can call: it is held to its
+functions and to the checkout of the worker that failed (`projects`), whatever
+the harness's own filesystem boundary is, and gets no code at all when no
+checkout is mapped.
 
 A `harness` from before it could hold a session to one folder
 (`harness::filesystem::info` does not answer `session_boundary: true`) gets
@@ -383,9 +498,39 @@ worth knowing before you share:
 
 MySQL is refused at boot: the store relies on `RETURNING`.
 
+A group is pruned while its errors come in, every 20 of them or 4 MiB, and once
+a day. A group that left the lists keeps its row and its count, and is back with
+its next error.
+
 The whole suite runs against Postgres too:
 
 ```bash
 docker run -d --rm -p 127.0.0.1:5439:5432 -e POSTGRES_PASSWORD=pg postgres:17-alpine
 SENTINEL_TEST_POSTGRES_URL=postgres://postgres:pg@127.0.0.1:5439/postgres cargo test
 ```
+
+Two tests need an engine and say so when they are skipped: `event_functions`,
+on an engine without a sentinel, and `e2e_ingest`, on one where a sentinel
+runs. `III_URL` names it, with no default there, and port 49134, where an
+engine in use listens, is refused:
+
+```bash
+III_URL=ws://127.0.0.1:49500 III_E2E_REQUIRE=1 cargo test --test event_functions
+```
+
+## Known
+
+- Two messages that differ only in a quoted name are one group, so ignoring
+  one ignores the other. Telling them apart would split the groups people
+  already have.
+- An error that is read after its worker left, as one that comes out of a queue
+  that was away, goes by the name its process reports, which may not be the
+  worker's: it can stand beside the group it belongs to.
+- Up to version 0.2 an hour could count an error twice when many came at once.
+  Hours written then stay as they are.
+
+## What's left
+
+- An investigation reads no pull request, issue or run. A function of this
+  worker's, `sentinel::repository::read`, would name the project's own
+  repository by itself, so that the agent can't name another.

@@ -45,6 +45,7 @@ packages:
   - worktree/ui
   - security-scan/ui
   - sentinel/ui
+  - sentinel/native-ui
   - github/ui
   - github/native-ui
   - iii-cloud/ui
