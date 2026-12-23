@@ -413,8 +413,9 @@ approval does and to what (`items[id].words`, with `cut: true` when the call has
 line may carry a command or a path; what a person wrote and the whole arguments of a call are never in a set. An
 approval or a question also says the fields of the next paragraph. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
-set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
-web opens the same file.
+set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract (`names-v1-details.json`
+for what a request would lose, what a fix changed and when a folder was counted), and iii cloud's web opens the same
+file.
 
 **What a request says besides its line.** `why` is the agent's reason in its own words: the `description` it wrote
 on the call, else the last thing it said in the same turn. Of a call that deletes, `lost {kind, target, count,

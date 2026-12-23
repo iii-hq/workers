@@ -1175,6 +1175,36 @@ mod tests {
         );
     }
 
+    /// Up to date, not counted, and with work that is only here: as the browser opens them.
+    #[test]
+    fn a_place_says_when_it_was_counted_as_the_fixture_does() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let places = fixture["joined"]["places"].as_object().unwrap().values();
+        for place in places.flat_map(|places| places.as_array().unwrap()) {
+            let environments: Vec<Value> = place["not_live"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(id, behind)| {
+                    let mut not_live = behind.clone();
+                    let commits = behind["first"].as_array().unwrap().iter();
+                    not_live["commits"] = commits
+                        .zip(behind["first_shas"].as_array().unwrap())
+                        .map(|(message, sha)| json!({ "sha": sha, "message": message }))
+                        .collect();
+                    json!({ "id": id, "not_live": not_live })
+                })
+                .collect();
+            let said = places_of(&status(json!({ "folders": [{
+                "folder": "/work/a", "root": "/work/a", "repository": place["repository"], "checkout": place,
+                "projects": [{ "id": place["cloud"][0], "environments": environments }],
+            }] })));
+            assert_eq!(json!(said), json!([place]));
+        }
+    }
+
     /// `ada` works in `/shop`, `bob` in a folder of it, `eve` elsewhere; `sub` is under `ada`.
     fn store() -> Store {
         let store = Store::open_in_memory().unwrap();

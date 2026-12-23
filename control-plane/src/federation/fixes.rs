@@ -1657,6 +1657,34 @@ mod tests {
             .unwrap();
     }
 
+    /// What the worker says of a fix is what the browser opens; and a fix may say nothing of it.
+    #[test]
+    fn a_fix_says_what_it_changed_as_the_fixture_does() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        store
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                for (_, fixes) in fixture["joined"]["fixes"].as_object().unwrap() {
+                    for fix in fixes.as_array().unwrap() {
+                        let mut told = fix.clone();
+                        told["session_id"] = json!("s1");
+                        let told: Told = serde_json::from_value(told).unwrap();
+                        keep(c, &[told], &BTreeMap::new(), now_ms())?;
+                        let said = all(c)["s1"].clone();
+                        let said = said.as_array().unwrap().iter();
+                        let mut said = said.filter(|f| f["handoff_id"] == fix["handoff_id"]);
+                        assert_eq!(said.next().unwrap().get("changes"), fix.get("changes"));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn a_fix_has_the_fields_of_the_fixture() {
         let fixture: Value =

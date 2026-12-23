@@ -434,6 +434,20 @@ mod tests {
         }
     }
 
+    /// iii cloud's web opens the same items.
+    #[test]
+    fn a_request_says_what_the_fixture_says() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        for (id, item) in fixture["joined"]["items"].as_object().unwrap() {
+            let mut item = item.clone();
+            item.as_object_mut().unwrap().remove("words");
+            let asked: Asked = serde_json::from_value(item.clone()).unwrap();
+            assert_eq!(json!(asked), item, "{id}");
+        }
+    }
+
     #[test]
     fn the_agents_words_are_one_plain_line_without_a_secret() {
         assert_eq!(

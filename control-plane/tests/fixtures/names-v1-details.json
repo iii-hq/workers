@@ -1,0 +1,286 @@
+{
+  "browser": {
+    "fingerprint": "3062 fb9a 8bb3 59cb",
+    "private_key": "Epg-0hTLpeaI-Qb4odFJSUaB8CtHZyr61QaeUXOfiGw",
+    "public_key": "lhR9LlZJ-ZF86BaaeTgsI1wab547VIKFsAO56Rtd0jA"
+  },
+  "contract": "iii-fleet-names-v1",
+  "direction": "machine to browser: sealed by the machine key, for the browser key",
+  "encoding": "base64url without padding; info, aad and plaintext are UTF-8",
+  "info": "iii-fleet-names-v1",
+  "joined": {
+    "fixes": {
+      "default:harness:agent.session:s_1": [
+        {
+          "changes": [
+            {
+              "at": 1798031100277,
+              "files": [
+                {
+                  "added": 4,
+                  "file": "src/server.ts",
+                  "removed": 1
+                }
+              ],
+              "tested": "seen",
+              "what": "Reads the port from the settings",
+              "with": "pnpm test"
+            },
+            {
+              "at": 1798031140277,
+              "files": [
+                {
+                  "added": 1,
+                  "file": "worker-compose.yaml",
+                  "removed": 1
+                }
+              ],
+              "tested": "seen",
+              "what": "The app starts again",
+              "with": "run"
+            },
+            {
+              "files": [
+                {
+                  "added": 12,
+                  "file": "src/health.ts",
+                  "is": "new",
+                  "removed": 0
+                }
+              ],
+              "tested": "no",
+              "what": "Adds the route /health"
+            },
+            {
+              "files": [
+                {
+                  "added": 0,
+                  "file": "src/ping.ts",
+                  "is": "deleted",
+                  "removed": 9
+                }
+              ],
+              "tested": "said",
+              "what": "Drops the old check",
+              "with": "pnpm test | tail -20"
+            },
+            {
+              "files": [
+                {
+                  "added": 1,
+                  "file": "package.json",
+                  "removed": 0
+                },
+                {
+                  "file": "assets/logo.png"
+                }
+              ]
+            }
+          ],
+          "checked_at": "2026-12-23T13:20:11Z",
+          "deployment_id": "93e50264-df71-4082-8395-a1b2c3d4e5f6",
+          "deployment_number": 41,
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 6,
+          "handoff_id": "0f6b2a91-7c3d-4e58-9a14-2b3c4d5e6f70",
+          "incident_id": null,
+          "pull_url": "https://github.com/ada/loja-api/pull/42",
+          "risk": null,
+          "state": "ready",
+          "why": null
+        },
+        {
+          "about": "unpublished",
+          "checked_at": "2026-12-23T13:20:11Z",
+          "deployment_id": null,
+          "deployment_number": null,
+          "environment_id": "82d4f153-ce60-4f71-b284-901a2b3c4d5e",
+          "files": 2,
+          "handoff_id": "1a7c3ba2-8d4e-4f69-8b25-3c4d5e6f7081",
+          "incident_id": null,
+          "pull_url": null,
+          "risk": null,
+          "state": "ready",
+          "why": null
+        }
+      ]
+    },
+    "items": {
+      "default:harness:attention:ask:s_3:q_10": {
+        "question": {
+          "cut": true,
+          "multiple": false,
+          "on_machine": true,
+          "options": [],
+          "text": "What should the new routes be called?"
+        }
+      },
+      "default:harness:attention:ask:s_3:q_9": {
+        "question": {
+          "multiple": false,
+          "options": [
+            "Keep it",
+            "Remove it"
+          ],
+          "text": "Keep the old route beside the new one?\n\n- `/v1/cart` has **2** callers"
+        },
+        "why": "Callers of the old route still show in the logs, so removing it may break them."
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_10@1798031163277": {
+        "undo": "unknown",
+        "why": "Rebuilding from scratch",
+        "words": "Run `rm -rf build/* && npm run build` in loja-api"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_11@1798031163277": {
+        "words": "Delete loja-api/tmp, with everything in it"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_7@1798031163277": {
+        "lost": {
+          "bytes": 482113,
+          "count": 14,
+          "kind": "folder",
+          "target": "loja-api/build"
+        },
+        "seen_at": 1798031163391,
+        "undo": "git",
+        "why": "These are old build files. The new build writes to dist.",
+        "words": "Delete loja-api/build, with everything in it"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_8@1798031163277": {
+        "lost": {
+          "bytes": 9120044,
+          "count": 14,
+          "kind": "folder",
+          "target": "loja-api/data"
+        },
+        "not_in_git": 3,
+        "seen_at": 1798031163391,
+        "undo": "no",
+        "why": "Clearing the local data before the migration “v2” 🚀",
+        "words": "Delete loja-api/data, with everything in it"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_9@1798031163277": {
+        "lost": {
+          "bytes": 1204,
+          "count": 2,
+          "kind": "several",
+          "target": "loja-api/a.log and loja-api/b.log"
+        },
+        "seen_at": 1798031163391,
+        "undo": "unknown",
+        "words": "Delete loja-api/a.log and loja-api/b.log"
+      }
+    },
+    "names": {
+      "default:harness:agent.session:s_1": "Fix #41 · production",
+      "default:harness:agent.session:s_2": "Clean the old build",
+      "default:harness:agent.session:s_3": "Move the routes"
+    },
+    "places": {
+      "prj_1": [
+        {
+          "branch": "main",
+          "changed": 0,
+          "cloud": [
+            "5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b"
+          ],
+          "counted_at": 1798031162377,
+          "head": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e",
+          "not_live": {
+            "71c3e042-bd5f-4e60-a173-8f901a2b3c4d": {
+              "count": 0,
+              "first": [],
+              "first_shas": [],
+              "on_github": 0,
+              "served": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e"
+            }
+          },
+          "repository": "ada/loja-api",
+          "unpushed": 0,
+          "why": null
+        },
+        {
+          "branch": "main",
+          "changed": 0,
+          "cloud": [
+            "6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c"
+          ],
+          "head": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e",
+          "not_live": {
+            "82d4f153-ce60-4f71-b284-901a2b3c4d5e": {
+              "count": 0,
+              "first": [],
+              "first_shas": [],
+              "on_github": 0,
+              "served": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e"
+            }
+          },
+          "repository": "ada/loja-fotos",
+          "unpushed": 0,
+          "why": null
+        }
+      ],
+      "prj_2": [
+        {
+          "branch": "rotas",
+          "changed": 3,
+          "cloud": [
+            "5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b"
+          ],
+          "counted_at": 1798031162377,
+          "head": "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54",
+          "not_live": {
+            "71c3e042-bd5f-4e60-a173-8f901a2b3c4d": {
+              "count": 2,
+              "first": [
+                "Adds the route /health",
+                "Reads the port"
+              ],
+              "first_shas": [
+                "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54",
+                "0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8"
+              ],
+              "on_github": 0,
+              "served": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e"
+            }
+          },
+          "repository": "ada/docs",
+          "unpushed": 2,
+          "why": null
+        }
+      ]
+    }
+  },
+  "key_id": "2d3e4f50-6172-4839-9a4b-5c6d7e8f9012",
+  "local_id": "6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
+  "machine": {
+    "fingerprint": "8d17 95c6 ebdd 88f2",
+    "private_key": "OQvW6RHu9bT5eJCCP86w8dKLhe2e9UkTrZ6pgRo8JB0",
+    "public_key": "0-xevW1ucVwXqKpyYwdhRSRZoV2GwTrsknOOLePX8X4"
+  },
+  "parts": [
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1798031163277:0:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1798031163277,\"part\":0,\"of\":2,\"at\":1798031163277,\"names\":{\"default:harness:agent.session:s_1\":\"Fix #41 · production\",\"default:harness:agent.session:s_2\":\"Clean the old build\"},\"items\":{\"default:harness:attention:needs-you:ny_a_3_s_1.call_7@1798031163277\":{\"words\":\"Delete loja-api/build, with everything in it\",\"why\":\"These are old build files. The new build writes to dist.\",\"lost\":{\"kind\":\"folder\",\"target\":\"loja-api/build\",\"count\":14,\"bytes\":482113},\"undo\":\"git\",\"seen_at\":1798031163391},\"default:harness:attention:needs-you:ny_a_3_s_1.call_8@1798031163277\":{\"words\":\"Delete loja-api/data, with everything in it\",\"why\":\"Clearing the local data before the migration “v2” 🚀\",\"lost\":{\"kind\":\"folder\",\"target\":\"loja-api/data\",\"count\":14,\"bytes\":9120044},\"undo\":\"no\",\"not_in_git\":3,\"seen_at\":1798031163391},\"default:harness:attention:needs-you:ny_a_3_s_1.call_9@1798031163277\":{\"words\":\"Delete loja-api/a.log and loja-api/b.log\",\"lost\":{\"kind\":\"several\",\"target\":\"loja-api/a.log and loja-api/b.log\",\"count\":2,\"bytes\":1204},\"undo\":\"unknown\",\"seen_at\":1798031163391},\"default:harness:attention:needs-you:ny_a_3_s_1.call_10@1798031163277\":{\"words\":\"Run `rm -rf build/* && npm run build` in loja-api\",\"why\":\"Rebuilding from scratch\",\"undo\":\"unknown\"},\"default:harness:attention:needs-you:ny_a_3_s_1.call_11@1798031163277\":{\"words\":\"Delete loja-api/tmp, with everything in it\"}},\"places\":{\"prj_1\":[{\"repository\":\"ada/loja-api\",\"why\":null,\"cloud\":[\"5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b\"],\"branch\":\"main\",\"head\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"changed\":0,\"unpushed\":0,\"counted_at\":1798031162377,\"not_live\":{\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\":{\"served\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"count\":0,\"on_github\":0,\"first\":[],\"first_shas\":[]}}},{\"repository\":\"ada/loja-fotos\",\"why\":null,\"cloud\":[\"6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c\"],\"branch\":\"main\",\"head\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"changed\":0,\"unpushed\":0,\"not_live\":{\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\":{\"served\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"count\":0,\"on_github\":0,\"first\":[],\"first_shas\":[]}}}],\"prj_2\":[{\"repository\":\"ada/docs\",\"why\":null,\"cloud\":[\"5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b\"],\"branch\":\"rotas\",\"head\":\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"changed\":3,\"unpushed\":2,\"counted_at\":1798031162377,\"not_live\":{\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\":{\"served\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"count\":2,\"on_github\":0,\"first\":[\"Adds the route /health\",\"Reads the port\"],\"first_shas\":[\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8\"]}}}]},\"fixes\":{\"default:harness:agent.session:s_1\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":\"93e50264-df71-4082-8395-a1b2c3d4e5f6\",\"deployment_number\":41,\"incident_id\":null,\"handoff_id\":\"0f6b2a91-7c3d-4e58-9a14-2b3c4d5e6f70\",\"state\":\"ready\",\"why\":null,\"files\":6,\"checked_at\":\"2026-12-23T13:20:11Z\",\"pull_url\":\"https://github.com/ada/loja-api/pull/42\",\"risk\":null,\"changes\":[{\"what\":\"Reads the port from the settings\",\"files\":[{\"file\":\"src/server.ts\",\"added\":4,\"removed\":1}],\"tested\":\"seen\",\"with\":\"pnpm test\",\"at\":1798031100277},{\"what\":\"The app starts again\",\"files\":[{\"file\":\"worker-compose.yaml\",\"added\":1,\"removed\":1}],\"tested\":\"seen\",\"with\":\"run\",\"at\":1798031140277},{\"what\":\"Adds the route /health\",\"files\":[{\"file\":\"src/health.ts\",\"added\":12,\"removed\":0,\"is\":\"new\"}],\"tested\":\"no\"},{\"what\":\"Drops the old check\",\"files\":[{\"file\":\"src/ping.ts\",\"added\":0,\"removed\":9,\"is\":\"deleted\"}],\"tested\":\"said\",\"with\":\"pnpm test | tail -20\"},{\"files\":[{\"file\":\"package.json\",\"added\":1,\"removed\":0},{\"file\":\"assets/logo.png\"}]}]},{\"environment_id\":\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\",\"deployment_id\":null,\"deployment_number\":null,\"incident_id\":null,\"handoff_id\":\"1a7c3ba2-8d4e-4f69-8b25-3c4d5e6f7081\",\"state\":\"ready\",\"why\":null,\"files\":2,\"checked_at\":\"2026-12-23T13:20:11Z\",\"pull_url\":null,\"risk\":null,\"about\":\"unpublished\"}]}}",
+      "sealed": {
+        "ct": "0a4bPyaiJ3OpsbQvbU8ua6P4-GdukS1kantUwxc6oVWZyrmjMVW0sjdgK_PhzeGyJHU1fh5ZgsFXqGHqBNUXbsPMACM-Y7jMiFqYTfJOtL000xdGAwUgvvqdLL1Zpp7J5tK-lT4ndcC_DSzNzxJ-gedml5zCT-Ya6h5ZSil1QNhYXRoRBsV5mQ2CC6pufT62UhbHxKI6kOMpnt_De-mMt4gLvMEB1VECbM62XcHQchZztEXcgzEgmN6JsgNmd1evRJS_uHnDycTlREMv8wfR2BQ6lZV137QQoI-fEGZ3WoO3Y1CwEyhDApEPi4h6FBl7-gVqapy_foDFT7yMRQShvPHry744sNOqBKzbwx5t-t-op3dharSwW41i5Kk00Szkha6E3IvrHV4G5EctmrGAFePWlHw8_gk5iXf6cIiBa0I9NQouvoP6Sx8ZD4-RnMiHBO_iR4dKnCHDu9KEQaAfU5a5bnpgx9aFDnrqvaZd8Q-9zY4BcqBa1f7zLxpjBoCNofAGSRp2FduGYWIvkLIIPNPuRbJK-4NWw_bGbLuXrUF4qQC1wJLk0gpxYPNJJZFDPob6ek9FlxUenWOfx0YWJ5u8W3TORBwCtQvumEKtzyU1SvAgcm7F8wLSQFfPODKedq9NWo8XiPi3D5SPcOtQKVeJaCz0wEE8LSRH2XBEQRiYmkLBsfMOiWzyDhES381VnDHZeEWTTrQyEljlSA8k-X_aWaUY_1DPjt203pTnGFxTzdQgm_4ez3CtpDZT2VfkVf6X8J0C5v9t5dvx_gjzaS-I5ahVOBQqLl2gDNDMPMsFjmFuaO5IpDr_mVdwL4hx9TI7Z-yBbPlEZnu3gj6BWnQYlNI0aJSFxuD5oxltnfk7u_1U7KnNmzjYxzLK1-_yOR4tZajMaIP9mbFAlLp5yJ1DAbfYIIEyS8k8dwKhRU6gCFKH9ptjevlSwnVFUfclEfNmPhNG7N7FnhU4X54SZn66TzeXh7bs16jEAc5xFhFn0ztoWMLfpFQvgZxTow9GVqoFGFAO0sV__6snKiRHzpzQXgDsp8mO2aNH2afuJLOhfsxOmBHVGXjgdCjrS8awqcRNqpgIxswyeteDbGGWXQ4P6srsKUBOLkdc28gYNLcCE9poXvCQ_FOJRhXP2BNI3zIwkzajFO99IJrs1Lh1v1s8gGHX902pmGTuGXlPI4q2ogMaHvi3_NY8addF5_XVK43m-nKHkajHr-gKmYow35q4LXVJW4sz0_LF7vFp3q65z625wGdfqiEhGh4goxGT6N-IfDCKFu1DiivJwaEAoZ1jkgCms0E4WyM_C9AeRaFtNwTFWrZoQp8sHgGw4HnRo5lqlYtuIx87twq56Pi9ymcQo2L51IU_15yXwiRoVex1NV_2vQJtEJkA1WTsHwhTfil0s3DgqPZGe_WrOLk5bzZn0qL35aQRS6D2xAHCkWEzApIvpOvgI-mpF4wcMJiJnq_3OQ1euhZxYWBWCb_zQWmWCO9fKEvKxf247fMJd33K1i3EqugaXxrtX9qnjO2QNsHHt9mtQDbmI-y92Iz_LP3NXevmmTWWhl_WLyam4LaWur5ymn1VSMZJXs4dmQcu3ghgF0RYgmfowQqX80783KqcPR9MvCukoWylEZdQXNG50EsgKErtZxolpL3wYENY3HpGYPeG2HYBYx8kYqqI9RaSG5dvyx__UaNycGO2_Oq7FLOyCCdvHoYKEFRQp61gFdTiEdZ7i0rHcV6qljqkwGjcfstUcpzA02Ks9N6_T7L9ngAV-PIAgXJpIwCVbhP5PKos-voTgnacvL6eelimjRH7uj8tjt7DcH6Tzr0e5NXlDumFZoKaC9Zmm8cvOxaoAJ-cvp0GVBC33tY-ur_sNAuImI4XTGOHHXsLC9qVOdUd93GEL6oVDf-YH5QU1r5o3WJsK-TpheRBThM_G4ATEmVLk2r7Czcxd4AIb74VCcj9XW5yjSQTabPQD2qeriJHeasthKU7FmyLlkrEQTWPkHEmBj_nfh2K7qnMxvdom0wlU7zSdJdGWk9aREawXj_IzPj-tqrr0bZ73JsAVB8drKBwqCJhE_cgwR-ipiJSBedDxroLxC7RQ-kdDWe-crRCdKyhGjo17jC4pl1ps_AJfLarXjizi8pJ_-1eW6lyO-Gz40JM2UclfYlVKyxcAJC3G9xLuhMqBrREYF4BPCbon2g8mmti6aEbxfGvf00ozh2wfaOHrelm41vmjxcRkCd0pYvpp6wwo3iwTHq0sLLAGw9D6S7T7ZAk8qITSFzO1k1jMtq_5wwkDZJpJKSIU4Bblh-8ImPN0IzOAZhiNnhL6m--wxX93dYPltgR7_MjfS2YiWMggSNyOCi1_wX9BoxeVowq5Abjbnn_3cN66H2D96Tu3ekw31aqR-SpKPzAnJQ4c4j4wh8b2b-AKyY5yCIBeFHylrlbg9SE-R60Y03VR40GTFjk2MaBm9-4Vzucxc8Ql_xvMeSK_oS3bPZJcJbFzGzyyvMqkRAGM6AiajYTrc6eQBk3WWfRs6FF4SIqE_gZo5VPIqkGXYwXht2gmoltAfAp3CNT_HgLOP0UbcTTuP0WkKYwv-vtSWDnd7OP6B-KBJUbNQng4MM6Sv7zLh2v3HWJJQOjR961cQ8gaZ-JLidK4TlmWANLkxrxcerK5vHaE8RlgQsQDv2oZo_xTeyuZ-AoIG0sgoIjXmCNc1EDO8R1YVAR_oIeqlDBLieJQcPnL2fSF4kmz6lfJyFTfnUEQA37JfXdPb8_uYzgJNY9zPlrkDZnYWhhQkw_aHtMowfBtmW6s1S2fvMEz3yqRZZQuCKFOwlH2TlZEIYOrZH0n0N0A2reBHIvmnC4SUKwFZ1dqoZ6mkBbbr8v0pALQ_JwlcryCi6jRYQFl1Pe6fabgl8a5id4VSMXO2VBNJSTtzIMM2gkOsI8-8ceAKFkyo9SjMdwDGTs7JYJO9tasQ5iunoMPd1cDeeSljFDfIHzmupVO90ZDqZXpgTSGIrr4oSGGk_YT2v55tvpWmi1j34X8n2XS4DlkaMArWOnOF22upTiIUde5pEiBzrW7h4l0TmR_1Q3NcNvHNemdM3KwZQLkBFHfSnlls7by7azHX8mfygKGQKGgCC9Vj9VDjkx9VCqM8ssrU4OaHAF-1qAw0kaNRFnUBPRQqsykx9SVYYuipghAjTZux7RbFgFyQB8eaPutHwgnoOK34RSLc50Ssf1bpd9asD1PiqxQNFN-rHgA4aPHyTLdKerl2pRmZShjPO_k-l1VaTD5-XlDp4p8lBKVF1DxwBa1hOJElomH_nppMMlE3n1aoFRJPazHdIiBBdpjtwRUP9YcuNkRwZmohk6Wj97qDgXeljXr7uICz9UVyGDToNaEKz4bS8jpTk183LyX8E61QYAhPcNnqDm7t6L-Y5XiXyQS9AwArhq0nfGVRfyAPQaWBDr7m3MYbXTaW3FAQU0Mdwz3DVGjLKF3UxCzTEn0R1zfwLwvJFM1_7zC9vvqxwFEsH4rzSCKrJ-gn1REu4Y1EFwL8OfrsDBdNxvgKaOd9gf3ZtoWKbxqSfphmLK3FGYtgzcLqTqH47lHH2agRUfjRdeMGsONImgdEYGjNpt7FshOIv9gXwsSf-TuXDedoJNq3hbLPsy0ZKyT990E-62cBcFJ5Yhjsz7hpXdLeuM-40PalunTfH2vwY3nYemofkw1gY_j25EqBGbzlH2w14tmVQRKOvw5RH-BkvtLxoKU9yetwoeH4ocgFsr714wiuvHF1bjfJ1tpUB1jk8vwEcNDPn_FvPvekWDwrUarZzoA2etVsMBclojl3_pnrFJ_lKsJTRen28Asx82P_76H9c4cZK9NR_CI2qKsQnYXqm8f3cpo7j_LAn6vS0G9fSXqgBy6pJXCXrCwg58Ylg44W2DNxjzZnHWyQtFCLJLTClawxcXpnkGOaTzC6NE5zy03OgJfiYzpkpmtE2DkdjrWCBCy7dmLXDDCI3AkHIb0L4e-GBf_9ZMilhcw9hQbVjmQs22uWNQFrEF09_xEQGXpoeud7s4YskeIFSl3d1NFJGgMDhhpaRcwSWtc8iYln8XDEKR8kl87b-sVMzHMWOkppK7lbjOWdGaDxdWK9ENQ7aGAIueD3zM84RiuIU_8dVgn821NypI19oNHFJB3eBo7qI_nZQau21pZc2WY3jav75ZQMuK9SgP4S6-oqI8MStwW8-QNXBPo0t_JRuR_HkSN5JAHVErOT0cTh6D2RloCFqVock3ajWtoQs_-iosSDihYDfceI5FNiwvzsSiF52Z4n7y2tcnDVjPmPKQWeljBUj2EEtO_20ASoAHP-Pb2FejrOAmIq5FlRCw6jPgTJB6BlcNmMIYZOTap9FAd0Wzyau9CFqt-qsn9WKeV8OaUib21kwvpvw3Y2gPn1xgZvNoRa1eOQtTo2JtqFl3TMywrMJJXPI0jwDL17eRYINVYOPcS7IcXDBOmDfFfY7PmSTNWSpR92r29-tvFnY6wOuikTM3N4Gi6uKe6f3AP3ZSyK_BzOtuS9_hjvUxCkj8PnJGassw9Pp0JEOJk2p9rYwHQtaAa5UohAkABlAPKXFwx9B7Z6XtMNnGjFEutxDSqvRj6AGHrVmZgXbRuJJSM3lymA4jEOSKu8f78wwVSfvg7Y7XJeHH7ilhUmGAESsWXKt2QDE8v36s-E3oP2oqntlKXQjDJI6Z2GVi01pjaRhXvYvP2bf45s9UwFo40DIPBEw1dUMUXjOmKzI5T2FQJrxKpW3ExSVz1Y6jWjlFt318665LlXv2wdxi_8FjM21LdI5FK035KuMkrpgzFzWI8GSzvoESkytlcPuNA8VkOIuQ6GJ1inmpFEASEtMlbxsVN9QixTSOH5Ze_lNwBK_x7SS-pBNVOsTROMvHNj6DTzSyAQ4w6j03FU5SDfkcPrcpnVHr1TLRv6gTT5YEg6q2l9pmM3-Nrcj2t-6VSd9F5HscdD8x3hjnBm090IbyMchIgwJPdciMD1d9JyAtx5djgUr-93pH6VynuXk-OqHCCWth2k4Prv1t3c9KmMA4hxZXw54RMxrRp-TWxWMRlMCnJyqdjPdYGQRkvK45is7bYJ69c1p9GVdp2Hqmfesd3ulAiEY86PH_8fbQiFb4ODLgzn0T3FO5J-ReVovKseDnTGQdJPzASnzXchRpSy2rzTBc8YU52rfPf2NiEyP9N02LQHl_NsO9BgiqpRr-K4KFacEPn8BkdpzwzIeg6wmbrHJjxekJak8HjiumjjB88aA_3kdEiAfZVD8n3RJy5_MRDhdI2_pxXbJbma216rY5cd50T7CP5azkDp4i4QPLm4loZgl1sF20ElvKY-rr-XHhSo0fN7zoctGtD8NR7DFGATQurqJQbWxx6txcIip4HAE3voSZOSRay80MyaWSaUutaIhK-FwE7at5y7eQFcnfqODitYBDsQ",
+        "enc": "inVJNvxpex0gTjrYY2F5Pbj_qGoVR17WpVRu27dLlmE"
+      }
+    },
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1798031163277:1:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1798031163277,\"part\":1,\"of\":2,\"at\":1798031163277,\"names\":{\"default:harness:agent.session:s_3\":\"Move the routes\"},\"items\":{\"default:harness:attention:ask:s_3:q_9\":{\"why\":\"Callers of the old route still show in the logs, so removing it may break them.\",\"question\":{\"text\":\"Keep the old route beside the new one?\\n\\n- `/v1/cart` has **2** callers\",\"options\":[\"Keep it\",\"Remove it\"],\"multiple\":false}},\"default:harness:attention:ask:s_3:q_10\":{\"question\":{\"text\":\"What should the new routes be called?\",\"options\":[],\"multiple\":false,\"cut\":true,\"on_machine\":true}}}}",
+      "sealed": {
+        "ct": "ZxsffYHVFsYqLOAfb5LSPQeciKGH7A9NAtIB7Ri2Wy_8yfhIE9V8nxnJTglV2l9zS-P86m0PhJhg5PuT0WEXC2nsu-kN4RziBc2mVHAWpvU5mC10YaWtAAaH_XPKwhEj5XlSC8oi0Epi4soHNuRtrnIMCBkqAhI-GBenxmaR2oHzFaqXOnVL95XB0vDiZm2zaJn396Kyfz0WL6L_YUZYRqTChWl1VjemBolsK_c1bQ8IA30jKxvwM8xOWAZZRRpB5ogy9M6QXBZc7yaa3S_CIZ_upmlukzOeZqO3S7aZn4cjq9IV2IWKMR4-_-XdD0BK2XN6ZK9Wv0nwqu88ozROZHoX7laZX2oazJAm1ODfrs_mOoBmBsxS2vTLGidLDDGUcAHOZ3KhfRb3IxmmaqgM0c-oKDLyZbupV3MCUsf83uHPU1r8RXp6NgsHhKy-fsRjiVc94gt5uyaTUKvTes9RJDxguGZwKB_goTKMwKA6owC_tCJdfqQL1Rj-ctFfsopKR5iu4hEa0vmIiVvZq9jyTP3z5s3A2pZKoTHwlIbw4QaY2nynFIUO7hVnBWgsNJVPlnL33gyPd6L0oCcnLS7wl1kCcUQn1XeMmqCp3HVxfUsyuSqtXPxGDtzcjepfXk14DZNiA3-om9J5iSP_SAJAHQTolNgjJu5_e3e8Fd4DBSTfnhRGt5Edi37OcStdfKIA0Jek_7nBySem-85vybapPWlLa5XIBGqcjnDvcN5YTugKYU8KiKC6FEZq-YScljM5wCmIAMotr43OV-ZD4a_J1Zo8WjSMiYgJUiiLQ6xXRFeHJdFciJmVGHe-OY9G3xiI-J-2uw6WtRc5ED7mGAfXHG0qONeO23LaG3CrXNVM2tMxM601hi9O156XxB0cHVna1CWl6X95Uw4U6P7_b5QZNw",
+        "enc": "HZMU_VhErPZJwDsgDMr9ZTjjCJmKlGUlgaLiyFzsMRE"
+      }
+    }
+  ],
+  "rev": 1798031163277,
+  "suite": {
+    "aead": "AES-256-GCM",
+    "kdf": "HKDF-SHA256",
+    "kem": "DHKEM(X25519, HKDF-SHA256)",
+    "mode": "auth"
+  }
+}
