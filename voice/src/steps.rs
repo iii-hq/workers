@@ -10,23 +10,41 @@
 //! functions together. So a name that changes while this looks is noticed, and
 //! it looks again.
 //!
-//! A connection has its functions only for part of its life, and a step can
-//! come before and after:
+//! A connection has its functions only for part of its life, and its call can come
+//! at any moment of it. So a call isn't told by what there is when it comes: it
+//! waits for what is missing. What is heard of a connection is its name
+//! ([`Steps::came`]), its functions (the engine lists them) and that it left
+//! ([`Steps::left`]); the call can come before, between or after these.
 //!
-//! - One that comes back sends the calls that waited, then its name, and gets its
-//!   functions with that. Until then it looks like a phone that has just
-//!   connected, and whoever wrote the steps decides how much is sent in between:
-//!   a short wait isn't enough. So a call without a name is answered once the
-//!   engine says that its connection has come ([`Steps::came`]), which it does
-//!   after it gave it its functions. It doesn't say it of everyone when many come
-//!   at once: then this asks for it, and gives up after [`NAMED_BY`]. The next
-//!   call has the name.
-//! - One that goes away loses its functions first, and is still counted as having
-//!   them ([`Seen::Unclear`]). One that has left can't be looked up
-//!   ([`Steps::left`]).
+//! | Heard of its connection            | The call                                                  |
+//! |------------------------------------|-----------------------------------------------------------|
+//! | no name, with functions or without | waits for the name up to [`NAMED_BY`], then refused       |
+//! | a name and no functions            | waits for them up to [`SETTLE`], then answered: a phone   |
+//! | both, whichever came first         | refused if they run steps, else answered after [`SETTLE`] |
+//! | that it left                       | refused, unless a call before it was told                 |
 //!
-//! The worker passes both on from the engine's `on-workers-changed`. What is
-//! left for the clock is how long the engine takes over these ([`SETTLE`]).
+//! `a_call_gets_the_same_in_every_order` goes through all of them. [`SETTLE`]
+//! counts from the name or from the connection's first call, whichever is later.
+//!
+//! The orders that happen, by the code of the SDKs and of the engine:
+//!
+//! - Name, functions, call: Node, the browser, and Rust from 0.28 on, each time
+//!   they connect.
+//! - Functions, call, name: Rust up to 0.27, Go and Python, with the calls that
+//!   waited for the connection. The engine keeps the functions until the name, so
+//!   the call finds neither. Whoever wrote the steps decides how much is sent
+//!   before the name: no short wait is enough.
+//! - Name, call, functions: Rust, when a connection breaks while it sends what
+//!   waited. What is left of that goes ahead of the functions on the next one.
+//!   Here the clock decides: when what is in between takes longer than [`SETTLE`]
+//!   to send, from some 60 MB on between programs of one machine, the call is
+//!   answered.
+//! - A call and no name: a client without an SDK.
+//! - Left, call: the engine tells who left apart from the calls. It takes the
+//!   functions away first, and still counts them ([`Seen::Unclear`]).
+//!
+//! The engine doesn't tell of every name when many come at once: then this asks
+//! for it. The worker passes on what it does tell, from `on-workers-changed`.
 //!
 //! Nothing here is about queues: another worker can take this file as it is.
 
@@ -94,9 +112,10 @@ impl Default for Known {
 
 #[derive(Clone)]
 struct Memory {
-    /// When it first called or left, and from then on when it came.
+    /// When it said its name or first called, whichever was later.
     since: Instant,
     came: bool,
+    called: bool,
     /// Whether it runs steps, once it has functions.
     told: Option<bool>,
     left: Option<Instant>,
@@ -154,8 +173,8 @@ impl Steps {
     /// can't be told: the caller is gone, or the engine doesn't answer.
     ///
     /// It asks nothing for a call made from another function, and for a
-    /// connection it knows to have functions. Otherwise it asks the engine, once
-    /// the connection has been there for [`SETTLE`]. When the engine is slow to
+    /// connection it knows to have functions. Otherwise it asks the engine, for
+    /// a connection's first call after [`SETTLE`]. When the engine is slow to
     /// answer it asks again later: after up to [`LONGEST`], and the time of two
     /// answers.
     pub async fn is_step(&self) -> Option<bool> {
@@ -224,10 +243,17 @@ async fn tell<Answer: Future<Output = Option<Value>>>(
     // Calls made together, as a page does when it opens, share one lookup.
     let name = caller.worker_name;
     let mut lookup = Arc::default();
-    let memory = note(known, &connection, |memory| match &memory.asking {
-        _ if memory.told.is_some() => {}
-        Some((under, going)) if *under == name => lookup = going.clone(),
-        _ => memory.asking = Some((name.clone(), lookup.clone())),
+    let memory = note(known, &connection, |memory| {
+        // It may have said its name long ago and still be sending its functions.
+        if !memory.called {
+            memory.since = Instant::now();
+            memory.called = true;
+        }
+        match &memory.asking {
+            _ if memory.told.is_some() => {}
+            Some((under, going)) if *under == name => lookup = going.clone(),
+            _ => memory.asking = Some((name.clone(), lookup.clone())),
+        }
     });
     if memory.told.is_some() {
         return memory.told;
@@ -281,6 +307,7 @@ fn note(known: &Known, connection: &str, new: impl FnOnce(&mut Memory)) -> Memor
     let memory = known.entry(connection.to_string()).or_insert(Memory {
         since: Instant::now(),
         came: false,
+        called: false,
         told: None,
         left: None,
         asking: None,
@@ -742,12 +769,93 @@ mod tests {
                 }
             }
         }
-        // One that came a while ago has its functions if it has any.
+        // A name from long ago says nothing of what is sent with the first call.
         let known = Known::default();
         comes(&known, "c");
-        tokio::time::sleep(SETTLE).await;
-        let told = told_of(by("c", Some("phone")), None, &known, engine(PHONE)).await;
-        assert_eq!(told, (Some(false), 0));
+        tokio::time::sleep(LONGEST).await;
+        for wait in [60, 0] {
+            let told = told_of(by("c", Some("phone")), None, &known, engine(PHONE)).await;
+            assert_eq!(told, (Some(false), wait));
+        }
+    }
+
+    /// The table at the top of this file. Each line is what is heard of a
+    /// connection, in that order; its call is put before, between and after.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_gets_the_same_in_every_order() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Heard {
+            Name,
+            Functions,
+            Left,
+        }
+        use Heard::*;
+        const ANSWERED: Option<bool> = Some(false);
+        const REFUSED: Option<bool> = Some(true);
+        /// Nobody can say who called, so it is refused too.
+        const UNKNOWN: Option<bool> = None;
+        // What is heard; the call when the functions run steps, and when they don't.
+        let table: [(&[Heard], _, _); 10] = [
+            (&[], UNKNOWN, UNKNOWN),
+            (&[Functions], UNKNOWN, UNKNOWN),
+            (&[Name], ANSWERED, ANSWERED),
+            (&[Name, Functions], REFUSED, ANSWERED),
+            (&[Functions, Name], REFUSED, ANSWERED),
+            (&[Left], UNKNOWN, UNKNOWN),
+            (&[Functions, Left], UNKNOWN, UNKNOWN),
+            (&[Name, Left], UNKNOWN, UNKNOWN),
+            (&[Name, Functions, Left], UNKNOWN, UNKNOWN),
+            (&[Functions, Name, Left], UNKNOWN, UNKNOWN),
+        ];
+        // What came before the call may be long ago; the rest is on its way.
+        let gaps = [(1, 1), (1, 19), (1_000, 1), (1_000, 19)];
+        for (heard, steps, others) in table {
+            for (functions, wanted) in [(FP, steps), (&["shop::x"], others)] {
+                for (before, after) in gaps {
+                    for call in 0..=heard.len() {
+                        // The ms at which each is heard, and the call is made.
+                        let called = call as u64 * before;
+                        let at = |n: usize| match n < call {
+                            true => n as u64 * before,
+                            false => called + (n - call + 1) as u64 * after,
+                        };
+                        let is = |what, ms| {
+                            let n = heard.iter().position(|heard| *heard == what);
+                            n.is_some_and(|n| at(n) <= ms)
+                        };
+                        let known = Known::default();
+                        let ask = engine(|ms| match ms as u64 {
+                            ms if is(Left, ms) => vec![],
+                            // The engine keeps its functions until it has the name.
+                            ms if !is(Name, ms) => vec![arriving("c")],
+                            ms if !is(Functions, ms) => vec![program("c", "helper", &[])],
+                            _ => vec![program("c", "helper", functions)],
+                        });
+                        let start = Instant::now();
+                        let hears = async {
+                            for (n, heard) in heard.iter().enumerate() {
+                                let when = start + Duration::from_millis(at(n));
+                                tokio::time::sleep_until(when).await;
+                                match heard {
+                                    Name => comes(&known, "c"),
+                                    Left => leaves(&known, "c"),
+                                    // Nobody says so: it has to be asked for.
+                                    Functions => {}
+                                }
+                            }
+                        };
+                        let calls = async {
+                            tokio::time::sleep(Duration::from_millis(called)).await;
+                            let name = is(Name, called).then_some("helper");
+                            tell(by("c", name), &known, &ask).await
+                        };
+                        let told = tokio::join!(hears, calls).1;
+                        let order = (&heard[..call], "the call", &heard[call..]);
+                        assert_eq!(told, wanted, "{order:?}, {before} and {after} ms apart");
+                    }
+                }
+            }
+        }
     }
 
     /// The names a step gives its worker, and what its connection looks like
