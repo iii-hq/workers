@@ -83,7 +83,7 @@ pub struct Live {
     /// What was answered to its last question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answered: Option<Answered>,
-    /// Whether the problem is gone, once what the agent changed serves.
+    /// Whether the problem was seen again, once what the agent changed serves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verify>,
 }

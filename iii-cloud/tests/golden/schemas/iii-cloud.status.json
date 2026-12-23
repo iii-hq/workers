@@ -1547,6 +1547,104 @@
         ],
         "type": "object"
       },
+      "Doubt": {
+        "description": "Something a person should weigh beside what was seen: one fact, with its numbers.",
+        "properties": {
+          "kind": {
+            "$ref": "#/definitions/DoubtKind"
+          },
+          "text": {
+            "description": "One or two sentences, ready to show. In `new_error` they quote the log: an agent gets them without its words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "DoubtKind": {
+        "oneOf": [
+          {
+            "description": "It took longer to show the first time than it was looked at now.",
+            "enum": [
+              "took_longer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It shows so seldom that it may only not have shown yet.",
+            "enum": [
+              "rare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing that could show it came: no request, or no message through its queue.",
+            "enum": [
+              "unused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Requests failed in the minutes that can't be put before or after the change.",
+            "enum": [
+              "around"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Requests fail, a queue has messages to try again, or more of them wait.",
+            "enum": [
+              "still_failing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The log says an error that it did not say before the first change, or says one ten times as often. Any worker's.",
+            "enum": [
+              "new_error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something restarted, or was scaled, and the agent did not ask for it.",
+            "enum": [
+              "restarted"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No request and no queue failed with it: a schedule may start it, and iii cloud doesn't say when one ran.",
+            "enum": [
+              "no_cause"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The newest line of the log was old: it comes late, or nothing was written for a while.",
+            "enum": [
+              "late_log"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud did not count the requests until the end, or they could not be read.",
+            "enum": [
+              "not_counted"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another version, or another value, took the place of what the agent changed: it is not looked at any more.",
+            "enum": [
+              "replaced"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "EnvironmentBrief": {
         "properties": {
           "branch": {
@@ -2054,7 +2152,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether the problem is gone, once what you changed serves."
+            "description": "Whether the problem was seen again, once what you changed serves."
           },
           "worktree": {
             "anyOf": [
@@ -3170,6 +3268,25 @@
         ],
         "type": "string"
       },
+      "RequestsBefore": {
+        "properties": {
+          "counted": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counted",
+          "failed"
+        ],
+        "type": "object"
+      },
       "ResourceConfirmation": {
         "properties": {
           "alias": {
@@ -3516,6 +3633,15 @@
           "level": {
             "$ref": "#/definitions/LogLevel"
           },
+          "quiet_s": {
+            "description": "The longest it went without being said between those two, in seconds, as far as that is known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "raised": {
             "description": "An error by its words: iii cloud gave it no level, and keeps it as an ordinary line.",
             "type": "boolean"
@@ -3741,6 +3867,139 @@
           "failed"
         ],
         "type": "string"
+      },
+      "Seen": {
+        "description": "What was seen of the problem since what the agent changed serves. Only facts, and each is absent when it was not read.",
+        "properties": {
+          "from": {
+            "description": "The time that was looked at, without a gap: all that is said of the problem is said of it.",
+            "type": "string"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SeenLog"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queue": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SeenQueue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requests": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SeenRequests"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "description": "As far as the last look could see. The log comes a little late, so this is a little before that look.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "SeenLog": {
+        "properties": {
+          "whole": {
+            "description": "Every line was read. When not, iii cloud was asked for the problem's own words.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "whole"
+        ],
+        "type": "object"
+      },
+      "SeenQueue": {
+        "description": "The queue that failed when the problem was there: only one of the worker the problem is about.",
+        "properties": {
+          "failed": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The function it calls.",
+            "type": "string"
+          },
+          "out": {
+            "description": "Messages that went through, and tries that failed, since the change.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "waiting": {
+            "description": "Messages that wait now.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "name",
+          "out",
+          "waiting"
+        ],
+        "type": "object"
+      },
+      "SeenRequests": {
+        "description": "The requests of the minutes that iii cloud counted wholly after the change. It counts every 5 minutes, so `from` is later than the change, and `to` is when it last counted.",
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RequestsBefore"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hour before the version that had the problem went live. Absent when that is not known."
+          },
+          "counted": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Of those, answered with a 5xx.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "counted",
+          "failed",
+          "from",
+          "to"
+        ],
+        "type": "object"
       },
       "Selected": {
         "properties": {
@@ -4062,8 +4321,23 @@
               "null"
             ]
           },
+          "doubts": {
+            "default": [],
+            "description": "What a person should weigh. There may be none, and two of one kind.",
+            "items": {
+              "$ref": "#/definitions/Doubt"
+            },
+            "type": "array"
+          },
+          "next_look_at": {
+            "description": "It is looked at again then, for a day at most. The next look can still find it: `came_back`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "note": {
-            "description": "What came back, or why it is not known.",
+            "description": "With `came_back`, what came back. With `not_known`, why it could not be looked for. Never with `not_seen`: there `seen` says it.",
             "type": [
               "string",
               "null"
@@ -4080,6 +4354,17 @@
             ],
             "description": "The restart that brought it."
           },
+          "seen": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Seen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was seen, and from when to when. With `verifying`, so far."
+          },
           "since": {
             "description": "When what the agent changed went live.",
             "type": "string"
@@ -4088,7 +4373,7 @@
             "$ref": "#/definitions/VerifyState"
           },
           "until": {
-            "description": "Until when the sign is read.",
+            "description": "The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes.",
             "type": "string"
           }
         },
@@ -4108,9 +4393,9 @@
             "type": "string"
           },
           {
-            "description": "The problem stayed away while it was used, for as long as it took to show, and nothing else is wrong.",
+            "description": "The problem was looked for in all of the time from `seen.from` to `seen.to`, and was not there. It doesn't say that it is gone: `doubts` says what to weigh.",
             "enum": [
-              "held"
+              "not_seen"
             ],
             "type": "string"
           },
@@ -4122,7 +4407,7 @@
             "type": "string"
           },
           {
-            "description": "Nobody can say. `note` says why: what is missing to say that it is gone.",
+            "description": "It could not be looked for. `note` says why.",
             "enum": [
               "not_known"
             ],

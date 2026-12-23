@@ -12,17 +12,19 @@ use serde::{Deserialize, Serialize};
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
 use crate::fold::crash;
-use crate::held::{
-    COUNTS_MINUTES, Counts, Fact, MOST_MINUTES, Missing, Proofs, Queue, Times, Verdict, WORSE, are,
-    later, names, never, new_error, unread, verdict, without_words,
-};
 use crate::moment::{self, Evidence, Moment, stamp, time};
 use crate::redact::HIDDEN;
 use crate::said::{
     CapReason, Crashed, LogLevel, Said as Log, SaidGroup, SaidRequest, SaidState, said_apart,
     sentence_of,
 };
+use crate::seen::{
+    COUNTS_MINUTES, Counts, Fact, MOST_MINUTES, Missing, Proofs, Queue, Times, Verdict, WORSE, are,
+    later, names, never, new_error, unread, verdict, without_words,
+};
 use crate::types::*;
+
+pub use crate::seen::{Doubt, DoubtKind, RequestsBefore, Seen, SeenLog, SeenQueue, SeenRequests};
 
 /// Shorter says nothing.
 const LEAST_MINUTES: i64 = 5;
@@ -52,7 +54,7 @@ pub struct Verify {
     pub state: VerifyState,
     /// When what the agent changed went live.
     pub since: String,
-    /// Until when the sign is read.
+    /// The end of the first watch: it is as long as the problem took to show, from 5 to 30 minutes.
     pub until: String,
     /// The deployment that brought it. Absent for a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,12 +62,22 @@ pub struct Verify {
     /// The restart that brought it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<Restart>,
-    /// What came back, or why it is not known.
+    /// With `came_back`, what came back. With `not_known`, why it could not be looked for. Never with `not_seen`: there
+    /// `seen` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// When the problem was first there again, as iii cloud has it; else when it was seen. Only with `came_back`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub came_back_at: Option<String>,
+    /// What was seen, and from when to when. With `verifying`, so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
+    /// What a person should weigh. There may be none, and two of one kind.
+    #[serde(default)]
+    pub doubts: Vec<Doubt>,
+    /// It is looked at again then, for a day at most. The next look can still find it: `came_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_look_at: Option<String>,
 }
 
 /// A restart the agent asked for.
@@ -94,11 +106,12 @@ const ENGINE: &str = "engine";
 #[serde(rename_all = "snake_case")]
 pub enum VerifyState {
     Verifying,
-    /// The problem stayed away while it was used, for as long as it took to show, and nothing else is wrong.
-    Held,
+    /// The problem was looked for in all of the time from `seen.from` to `seen.to`, and was not there. It doesn't say
+    /// that it is gone: `doubts` says what to weigh.
+    NotSeen,
     /// The problem is there again, or what runs there is worse than before the change. `note` says which.
     CameBack,
-    /// Nobody can say. `note` says why: what is missing to say that it is gone.
+    /// It could not be looked for. `note` says why.
     NotKnown,
 }
 
@@ -510,6 +523,9 @@ fn begin(
                 .into()
             }),
             came_back_at: None,
+            seen: None,
+            doubts: vec![],
+            next_look_at: None,
         });
         Some(!nothing)
     });
@@ -1321,6 +1337,7 @@ mod tests {
             count: 1,
             first: t(minute),
             last: t(minute),
+            quiet_s: None,
             state,
         }
     }

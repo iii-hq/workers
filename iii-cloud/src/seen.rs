@@ -14,6 +14,8 @@
 //! Nothing is read here: `verify.rs` reads, and `verdict` says what comes of it.
 
 use chrono::{DateTime, Duration, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::error::CloudError;
 use crate::moment::{
@@ -21,6 +23,95 @@ use crate::moment::{
 };
 use crate::said::{LogLevel, Said as Log, SaidGroup};
 use crate::verify::{Baseline, Sign, VerifyState, failing_at, not_read};
+
+/// What was seen of the problem since what the agent changed serves. Only facts, and each is absent when it was not
+/// read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Seen {
+    /// The time that was looked at, without a gap: all that is said of the problem is said of it.
+    pub from: String,
+    /// As far as the last look could see. The log comes a little late, so this is a little before that look.
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<SeenRequests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<SeenQueue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<SeenLog>,
+}
+
+/// The requests of the minutes that iii cloud counted wholly after the change. It counts every 5 minutes, so `from` is
+/// later than the change, and `to` is when it last counted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SeenRequests {
+    pub counted: u64,
+    /// Of those, answered with a 5xx.
+    pub failed: u64,
+    pub from: String,
+    pub to: String,
+    /// The hour before the version that had the problem went live. Absent when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RequestsBefore>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RequestsBefore {
+    pub counted: u64,
+    pub failed: u64,
+}
+
+/// The queue that failed when the problem was there: only one of the worker the problem is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SeenQueue {
+    /// The function it calls.
+    pub name: String,
+    /// Messages that went through, and tries that failed, since the change.
+    pub out: u64,
+    pub failed: u64,
+    /// Messages that wait now.
+    pub waiting: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SeenLog {
+    /// Every line was read. When not, iii cloud was asked for the problem's own words.
+    pub whole: bool,
+}
+
+/// Something a person should weigh beside what was seen: one fact, with its numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Doubt {
+    pub kind: DoubtKind,
+    /// One or two sentences, ready to show. In `new_error` they quote the log: an agent gets them without its words.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubtKind {
+    /// It took longer to show the first time than it was looked at now.
+    TookLonger,
+    /// It shows so seldom that it may only not have shown yet.
+    Rare,
+    /// Nothing that could show it came: no request, or no message through its queue.
+    Unused,
+    /// Requests failed in the minutes that can't be put before or after the change.
+    Around,
+    /// Requests fail, a queue has messages to try again, or more of them wait.
+    StillFailing,
+    /// The log says an error that it did not say before the first change, or says one ten times as often. Any worker's.
+    NewError,
+    /// Something restarted, or was scaled, and the agent did not ask for it.
+    Restarted,
+    /// No request and no queue failed with it: a schedule may start it, and iii cloud doesn't say when one ran.
+    NoCause,
+    /// The newest line of the log was old: it comes late, or nothing was written for a while.
+    LateLog,
+    /// iii cloud did not count the requests until the end, or they could not be read.
+    NotCounted,
+    /// Another version, or another value, took the place of what the agent changed: it is not looked at any more.
+    Replaced,
+}
 
 /// iii cloud counts the requests this often, and tells them after that.
 pub(crate) const COUNTS_MINUTES: i64 = 5;
@@ -247,7 +338,7 @@ impl Verdict {
 /// From what was read to what is said of it, and nothing else.
 pub(crate) fn verdict(p: &Proofs) -> Verdict {
     p.back().unwrap_or_else(|| match p.proven() {
-        Ok(note) => Verdict::of(VerifyState::Held, note),
+        Ok(note) => Verdict::of(VerifyState::NotSeen, note),
         Err(missing) => Verdict::not_known(missing),
     })
 }
@@ -576,7 +667,7 @@ fn fails_no_more(before: (u64, u64), now: (u64, u64)) -> bool {
 mod tests {
     use super::*;
     use crate::moment::{FlowMinute, Health};
-    use VerifyState::{CameBack, Held, NotKnown};
+    use VerifyState::{CameBack, NotKnown, NotSeen};
 
     /// Minutes after the change, which was made at 12:00. The problem was first there at 11:38, two minutes after the
     /// version before went live, and is looked for until 12:05.
@@ -731,7 +822,7 @@ mod tests {
         type Row = (&'static str, fn(&mut Read), VerifyState, bool, &'static str);
         #[rustfmt::skip]
         let rows: &[Row] = &[
-            ("all of them", |_| (), Held, false, "812 requests, nothing failed."),
+            ("all of them", |_| (), NotSeen, false, "812 requests, nothing failed."),
             // 1. It runs.
             ("12a stopped", |r| r.health.status = Some("stopped".into()), NotKnown, true, STOPPED),
             ("12a down", |r| r.health.status = Some("down".into()), CameBack, true, "iii cloud says it is down."),
@@ -746,7 +837,7 @@ mod tests {
             ("another is not ready, and wasn't", |r| {
                 r.health.all.push(worker("mail", false));
                 r.then.workers.push(worker("mail", false));
-            }, Held, false, "812 requests, nothing failed."),
+            }, NotSeen, false, "812 requests, nothing failed."),
             ("looked at before the end", |r| r.health.checked_at = Some(at(4)), NotKnown, true, NOT_LOOKED),
             // 2. It is what was changed.
             ("05a another version", |r| r.serves.0 = Some("d3"), NotKnown, false, ANOTHER),
@@ -759,14 +850,14 @@ mod tests {
             ("counted for as long", |r| {
                 r.sign.took = Some(Duration::minutes(6));
                 r.now = counted(11, &[(5, 0, 812), (10, 0, 90)]);
-            }, Held, false, "902 requests, nothing failed."),
+            }, NotSeen, false, "902 requests, nothing failed."),
             ("07b never counted", |r| r.now.as_of = None, NotKnown, true, NOT_COUNTED),
             // 4. It was used.
             ("01 by nobody", |r| r.now = counted(6, &[(5, 0, 0)]), NotKnown, true, UNUSED),
             ("before the change only, maybe", |r| r.now = counted(6, &[(0, 0, 90)]), NotKnown, true, UNUSED),
             ("what failed before iii cloud counted again may be from before", |r| {
                 r.now = counted(9, &[(2, 40, 50), (5, 0, 812)]);
-            }, Held, false, "812 requests, nothing failed."),
+            }, NotSeen, false, "812 requests, nothing failed."),
             ("13 a restart, by nobody", |r| {
                 r.sign.restarted = Some((None, None));
                 r.now = counted(6, &[]);
@@ -774,10 +865,10 @@ mod tests {
             ("a restart that no request caused", |r| {
                 queue(r, vec![]);
                 r.sign.restarted = Some((None, None));
-            }, Held, false, "812 requests, nothing failed."),
+            }, NotSeen, false, "812 requests, nothing failed."),
             ("15 a schedule's", |r| queue(r, vec![]), NotKnown, false, NO_CAUSE),
-            ("counted late: a request failed with it", |r| r.sign.requests = false, Held, false, "812 requests, nothing failed."),
-            ("08a a queue's", |r| queue(r, vec![flow("label", 14, 0, 0)]), Held, false, "14 messages went through the queue that failed, and none failed."),
+            ("counted late: a request failed with it", |r| r.sign.requests = false, NotSeen, false, "812 requests, nothing failed."),
+            ("08a a queue's", |r| queue(r, vec![flow("label", 14, 0, 0)]), NotSeen, false, "14 messages went through the queue that failed, and none failed."),
             ("15 a queue's, and nothing came", |r| queue(r, vec![flow("label", 0, 0, 0)]), NotKnown, true, "No message went through label in that time, so nobody knows."),
             ("nothing came to one of two", |r| queue(r, vec![flow("label", 14, 0, 0), flow("pay", 0, 0, 0)]), NotKnown, true, "No message went through pay in that time, so nobody knows."),
             // 5. Nothing fails.
@@ -786,7 +877,7 @@ mod tests {
             ("no larger a share than before", |r| {
                 r.now = counted(6, &[(5, 5, 500)]);
                 r.before = counted(6, &[(-50, 1, 100), (-25, 30, 90)]);
-            }, Held, false, "5 of 500 requests failed, no more than before the problem."),
+            }, NotSeen, false, "5 of 500 requests failed, no more than before the problem."),
             ("the share of a few is none", |r| {
                 r.now = counted(6, &[(5, 1, 49)]);
                 r.before = counted(6, &[(-50, 9, 100)]);
@@ -813,7 +904,7 @@ mod tests {
             ("09 it took six hours", |r| r.sign.took = Some(Duration::minutes(361)), NotKnown, false, "It took 6 hours to show, and was watched for 30 minutes."),
             ("nobody knows how long", |r| r.sign.took = None, NotKnown, false, NO_TIME),
             ("16 it started again", |r| r.health.events = vec![restart(4, "orders")], NotKnown, false, "It restarted once since the change."),
-            ("another did", |r| r.health.events = vec![restart(4, "mail")], Held, false, "812 requests, nothing failed."),
+            ("another did", |r| r.health.events = vec![restart(4, "mail")], NotSeen, false, "812 requests, nothing failed."),
             ("10, 11 the problem is that it restarts", |r| {
                 r.sign.restarted = Some((Some("web".into()), None));
                 r.health.events = vec![restart(4, "orders")];
@@ -872,7 +963,7 @@ mod tests {
             assert_eq!(verdict(&p), Verdict::not_known(why(n)));
             read_it(&mut p, &read);
         }
-        assert_eq!(verdict(&p).state, Held);
+        assert_eq!(verdict(&p).state, NotSeen);
     }
 
     #[test]

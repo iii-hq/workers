@@ -322,36 +322,48 @@ in the hand-off (`acts`), with the version to go back to (`undo`), and
 over (`started_by`), when it went wrong (`moment`), what was answered to its question
 (`answered`) and how many deployments it has left (`deploys`).
 
-Once its change serves, the worker looks for the same problem for as long as it took to
-show, 5 to 30 minutes. It says that it `held` only when all of this was read, at the end:
+Once its change serves, the worker looks for the same problem (`verify`), and says what it saw. It
+never says that the problem is gone: nobody can see that by watching.
 
-1. The environment and its engine run, with the worker of the problem in it.
-2. What serves is the version that was changed.
-3. iii cloud has counted the requests until the end, and for as long. It counts every 5 minutes, and is given 6 more.
-4. It was used: requests came, or messages went through the queue that had failed.
-5. Nothing fails: no request, or no larger a share than before the problem (of at least 50); no
-   message of that queue, none waits to be tried again, and no more wait than before.
-6. The problem isn't there: nothing restarted by itself, and the log doesn't say it, at any level.
-   All of the log was read, or iii cloud was asked for the problem's own words. The log's clock is right.
-   A line that is the same but for a part that is hidden may be the problem, so it isn't told as gone.
-7. The worker's log has no error that it didn't have before the change.
-8. It was looked at for as long as the problem took to show. One that took longer than 30 minutes isn't told as gone.
+| `verify.state` | It means |
+|---|---|
+| `verifying` | It is being looked for, for as long as it took to show the first time: 5 to 30 minutes. |
+| `not_seen` | It was looked for in all of the time from `seen.from` to `seen.to`, what was changed served there, and it was not there. |
+| `came_back` | It is there again, or what runs there is worse than before the change. `note` says which, `came_back_at` when. |
+| `not_known` | It could not be looked for. `note` says why. |
 
-When the problem is there again, or the environment is worse than before the change, it
-`came_back`. For everything else it isn't known, and `note` says what is missing: `Nobody
-used it in that time, so nobody knows.` A problem that a schedule caused isn't known: iii
-cloud doesn't say whether a schedule ran. Three things it can't see: requests that failed
-in the first minutes after the change, before iii cloud counted again, for it counts them
-with those from before; a problem written by one machine whose clock is more than 2 hours
-behind, while the others are right; and a new error that iii cloud keeps as an ordinary
-line, in a log too long to read all of it.
+`seen` has the numbers, each only when it was read: the requests that iii cloud counted wholly after
+the change and how many failed (`requests`, with those from `before` the version that had the
+problem), the messages of the queue that had failed (`queue`), and whether every line of the log was
+read or only the problem's own words were looked for (`log.whole`).
+
+`doubts` has what to weigh beside that, each a fact with its numbers, ready to show (`text`):
+
+| `kind` | For example |
+|---|---|
+| `took_longer` | It took 38 minutes to show the first time. |
+| `rare` | It was said every 10 minutes. |
+| `unused` | No request came since the change. |
+| `around` | 5 of 8 requests failed in the minutes around the change. |
+| `still_failing` | 3 of 812 requests failed. Before the problem, 1 of 900 did. |
+| `new_error` | mail said 200 times what it did not say before: “orders::label not found”. An agent gets it without the words of the log. |
+| `restarted` | web restarted once, 4 minutes after the change. |
+| `no_cause` | No request and no queue failed with it, so a schedule may start it. iii cloud doesn't say when one ran. |
+| `late_log` | The newest line of the log was 3 minutes old. |
+| `not_counted` | iii cloud counted the requests of the first 5 minutes only. |
+| `replaced` | Not seen in 2 hours, until #59 took its place. |
+
+It keeps looking: about 1, 2, 4, 8, 16 and 24 hours after the change (`next_look_at`), until it was
+watched for twice as long as the problem took to show, and twice as long as it ever went without
+showing, or for a day. Each look moves `seen.to` on, and each can still find it.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,
 as this page does.
 
 When the agent is done, what it could do in production ends. It has it again when the
-problem comes back, within the same 3 deployments, or when you give it again.
+problem comes back while it still waits for that, within the same 3 deployments, or when you
+give it again. One that comes back later is told to you, and starts no agent.
 
 A hand-off acts on production only in a chat of iii's own agent. One in Claude Code, or in
 another agent, does not say which chat a call is from, so there the agent prepares

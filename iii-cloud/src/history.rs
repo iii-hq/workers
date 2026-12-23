@@ -76,7 +76,7 @@ pub struct HandoffRow {
     /// What it measured last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measure: Option<Measure>,
-    /// Whether its problem is gone, once what it changed serves.
+    /// Whether its problem was seen again, once what it changed serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verify>,
     /// How it ended. Absent while it goes.
@@ -87,8 +87,8 @@ pub struct HandoffRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffResult {
-    /// The problem did not come back for as long as it took to show.
-    Held,
+    /// The problem was not seen again for as long as it was looked at: `verify` says how long, and what to weigh.
+    NotSeen,
     CameBack,
     /// It changed something, and nobody said yet that it helped.
     Changed,
@@ -302,7 +302,7 @@ pub fn row(h: &Handoff) -> HandoffRow {
 fn result(h: &Handoff) -> Option<HandoffResult> {
     let over = matches!(h.agent.state, AgentPhase::Stopped | AgentPhase::Done);
     match h.live.verify.as_ref().map(|v| v.state) {
-        Some(VerifyState::Held) if over => return Some(HandoffResult::Held),
+        Some(VerifyState::NotSeen) if over => return Some(HandoffResult::NotSeen),
         Some(VerifyState::CameBack) if over => return Some(HandoffResult::CameBack),
         _ => {}
     }
@@ -391,7 +391,7 @@ fn take_out(v: &mut serde_json::Value, ids: &[String]) {
                     *t = t.replace(id.as_str(), "").replace(short, "another");
                 }
             }
-            *t = crate::held::without_words(std::mem::take(t));
+            *t = crate::seen::without_words(std::mem::take(t));
         }
         serde_json::Value::Array(all) => all.iter_mut().for_each(|v| take_out(v, ids)),
         serde_json::Value::Object(all) => all.values_mut().for_each(|v| take_out(v, ids)),

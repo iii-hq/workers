@@ -241,6 +241,9 @@ pub struct Said {
     pub count: u64,
     pub first: String,
     pub last: String,
+    /// The longest it went without being said between those two, in seconds, as far as that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_s: Option<u64>,
     /// Against the log before this version went live: `new`, `more`, `same`, or `unknown` when that can't be told.
     pub state: SaidState,
 }
@@ -895,6 +898,7 @@ fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
         count: g.count,
         first: g.first,
         last: g.last,
+        quiet_s: None,
         state: g.state,
     }
 }
@@ -1194,6 +1198,7 @@ mod tests {
             count: n as u64,
             first: String::new(),
             last: String::new(),
+            quiet_s: None,
             state: SaidState::Unknown,
         };
         e.written_by_others.said = (0..400).map(said).collect();

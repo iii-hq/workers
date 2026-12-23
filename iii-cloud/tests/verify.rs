@@ -191,7 +191,7 @@ async fn it_held_when_the_sign_stayed_away() {
     b.says("mail", "no connection in the pool after 3 s");
     b.puts(700, "info", "the pool is ready after 3 s");
     let v = b.over().await;
-    assert_eq!((v.state, v.note.as_deref()), (VerifyState::Held, FINE));
+    assert_eq!((v.state, v.note.as_deref()), (VerifyState::NotSeen, FINE));
     assert_eq!(v.came_back_at, None);
     assert!(Utc::now().to_rfc3339() >= v.until);
     assert!(b.news().is_empty());
@@ -203,12 +203,12 @@ async fn it_held_when_the_sign_stayed_away() {
             .lock()
             .unwrap()
             .iter()
-            .any(|e| e.kind == EventKind::Handoff && e.record["verify"]["state"] == "held");
+            .any(|e| e.kind == EventKind::Handoff && e.record["verify"]["state"] == "not_seen");
     assert!(told);
     let mut h = b.s.handoff(&b.id);
     assert_eq!(row(&h).result, None, "its agent is still at it");
     h.agent.state = AgentPhase::Done;
-    assert_eq!(row(&h).result, Some(HandoffResult::Held));
+    assert_eq!(row(&h).result, Some(HandoffResult::NotSeen));
 }
 
 #[tokio::test]
@@ -332,7 +332,7 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
             VerifyState::NotKnown,
             "The log has the problem again, with a time",
         ),
-        (None, VerifyState::Held, "812 requests"),
+        (None, VerifyState::NotSeen, "812 requests"),
     ] {
         let (s, id, chat) = prepared().await;
         let b = served_in_silence(s, id, chat).await;
@@ -367,7 +367,7 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
         .lines
         .push(line(before, "error", AGAIN));
     let v = b.over().await;
-    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+    assert_eq!(v.state, VerifyState::NotSeen, "{:?}", v.note);
 
     // And one that is ahead: what comes back is written as from after the window.
     let b = back().await;
@@ -438,7 +438,7 @@ fn said(at: chrono::DateTime<Utc>, message: &str) -> Line {
 #[tokio::test]
 async fn an_app_with_nothing_to_say_held_when_it_was_used() {
     let v = quiet(|_| ()).await.over().await;
-    assert_eq!((v.state, v.note.as_deref()), (VerifyState::Held, FINE));
+    assert_eq!((v.state, v.note.as_deref()), (VerifyState::NotSeen, FINE));
     // Its log doesn't come: iii's own lines are not there either.
     let v = quiet(|c| c.mute = true).await.over().await;
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
@@ -466,7 +466,10 @@ async fn one_that_nobody_used_is_not_known() {
         }
         let v = b.over().await;
         let is = match writes {
-            true => (VerifyState::Held, Some("1 request, and it did not fail.")),
+            true => (
+                VerifyState::NotSeen,
+                Some("1 request, and it did not fail."),
+            ),
             false => (
                 VerifyState::NotKnown,
                 Some("Nobody used it in that time, so nobody knows."),
@@ -501,7 +504,7 @@ async fn a_problem_that_no_request_caused_needs_its_own_trigger() {
         // It failed while the problem was there, and what came since went through.
         (
             vec![("label", ago(18), 14)],
-            VerifyState::Held,
+            VerifyState::NotSeen,
             "14 messages went through the queue that failed, and none failed.",
         ),
         (
@@ -541,7 +544,7 @@ async fn an_app_with_nothing_to_say_and_a_clock_nobody_knows() {
     for (behind, early) in [(1000, 0), (0, 1000)] {
         let b = quiet(|c| (c.behind, c.early) = (ms(behind), ms(early))).await;
         let v = b.over().await;
-        assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+        assert_eq!(v.state, VerifyState::NotSeen, "{:?}", v.note);
     }
     // One more: a second is a little more than a look is late by.
     let b = quiet(|c| c.behind = ms(1000)).await;
@@ -556,7 +559,7 @@ async fn an_app_with_nothing_to_say_and_a_clock_nobody_knows() {
 /// that the clock is right; what it wrote a while before doesn't.
 #[tokio::test]
 async fn an_app_with_nothing_to_say_whose_log_from_before_is_too_long() {
-    for (early, state) in [(400, VerifyState::Held), (1000, VerifyState::NotKnown)] {
+    for (early, state) in [(400, VerifyState::NotSeen), (1000, VerifyState::NotKnown)] {
         let (s, id, chat) = prepared().await;
         {
             let mut c = s.cloud.lock().unwrap();
@@ -577,7 +580,7 @@ async fn an_app_with_nothing_to_say_whose_log_from_before_is_too_long() {
 #[tokio::test]
 async fn an_app_with_nothing_to_say_after_a_restart() {
     for (mute, state, says) in [
-        (false, VerifyState::Held, "812 requests, nothing failed."),
+        (false, VerifyState::NotSeen, "812 requests, nothing failed."),
         (true, VerifyState::NotKnown, "Nothing was written"),
     ] {
         let (s, id, chat) = prepared().await;
@@ -635,7 +638,11 @@ async fn about(line: impl Into<Option<&'static str>>) -> Back {
 async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
     let b = back().await;
     b.says_more_than_is_read("warn");
-    assert_eq!(b.over().await.state, VerifyState::Held, "asked by itself");
+    assert_eq!(
+        b.over().await.state,
+        VerifyState::NotSeen,
+        "asked by itself"
+    );
     let b = back().await;
     b.says_more_than_is_read("warn");
     b.s.cloud.lock().unwrap().blind = true;
@@ -654,13 +661,13 @@ async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
 async fn it_held_when_only_other_lines_were_not_read() {
     let b = back().await;
     b.says_more_than_is_read("info");
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 }
 
 #[tokio::test]
 async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
     let b = about("listening").await;
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
     let b = about("listening").await;
     b.says_more_than_is_read("info");
     b.s.cloud.lock().unwrap().down.insert("search");
@@ -719,7 +726,7 @@ async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() 
     let b = started().await;
     again(&b, "printing: no label for order 91, the next one has it");
     let v = b.over().await;
-    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+    assert_eq!(v.state, VerifyState::NotSeen, "{:?}", v.note);
     // The search finds nothing, not even where the line is: nothing was looked for.
     let b = started().await;
     again(&b, &LINE.replace("57", "91"));
@@ -752,7 +759,7 @@ async fn a_line_with_a_secret_in_it_is_looked_for_by_the_rest() {
         (
             true,
             None,
-            VerifyState::Held,
+            VerifyState::NotSeen,
             "812 requests, nothing failed.",
         ),
         (
@@ -770,7 +777,7 @@ async fn a_line_with_a_secret_in_it_is_looked_for_by_the_rest() {
         (
             false,
             None,
-            VerifyState::Held,
+            VerifyState::NotSeen,
             "812 requests, nothing failed.",
         ),
         (
@@ -923,7 +930,7 @@ async fn a_crash_that_came_after_the_last_search_never_held() {
         let v = b.over().await;
         let state = match back {
             true => VerifyState::CameBack,
-            false => VerifyState::Held,
+            false => VerifyState::NotSeen,
         };
         assert_eq!(v.state, state, "{:?}", v.note);
         // The searches for crashes find it: it isn't looked for by its own words too, but where it was.
@@ -1007,7 +1014,7 @@ async fn a_crash_without_a_level_is_looked_for_as_an_error() {
         let v = b.over().await;
         let state = match back {
             true => VerifyState::CameBack,
-            false => VerifyState::Held,
+            false => VerifyState::NotSeen,
         };
         assert_eq!(v.state, state, "{:?}", v.note);
     }
@@ -1064,7 +1071,7 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
     }
     assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
     b.s.cloud.lock().unwrap().down.clear();
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 }
 
 /// Two logs are read at a time in this worker. A look that got no turn saw nothing, and that is no silence.
@@ -1092,7 +1099,7 @@ async fn a_log_that_got_its_turn_late_is_read() {
     assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
     drop(turns);
     let v = b.ends().await;
-    assert_eq!((v.state, v.note.as_deref()), (VerifyState::Held, FINE));
+    assert_eq!((v.state, v.note.as_deref()), (VerifyState::NotSeen, FINE));
 }
 
 /// The log can't be read, and the requests say it by themselves.
@@ -1156,7 +1163,7 @@ async fn a_failure_with_a_cause_is_known_by_its_first_line() {
     // It was found at the start: that it stays away counts.
     let b = about("java.lang.IllegalStateException: no ink").await;
     let v = b.over().await;
-    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+    assert_eq!(v.state, VerifyState::NotSeen, "{:?}", v.note);
 }
 
 /// The evidence reads every line and the look only what went wrong: the same failure is the same sentence in both.
@@ -1239,6 +1246,9 @@ async fn a_restart_of_the_worker_goes_on_with_it() {
             restart: None,
             note: None,
             came_back_at: None,
+            seen: None,
+            doubts: vec![],
+            next_look_at: None,
         });
     });
     iii_cloud::handoff::resume(&s.h.ctx);
@@ -1250,7 +1260,7 @@ async fn a_restart_of_the_worker_goes_on_with_it() {
     };
     b.goes_on();
     b.is_used(812, 0);
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 }
 
 #[tokio::test]
@@ -1300,7 +1310,10 @@ async fn its_agent_waits_with_it_and_is_done_after() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert_eq!(row(&b.s.handoff(&b.id)).result, Some(HandoffResult::Held));
+    assert_eq!(
+        row(&b.s.handoff(&b.id)).result,
+        Some(HandoffResult::NotSeen)
+    );
 }
 
 // ------------------------------------------------------------- held is more than the sign
@@ -1381,7 +1394,7 @@ async fn failed_requests_are_read_whatever_the_sign_was() {
     assert_eq!(
         (v.state, v.note.as_deref()),
         (
-            VerifyState::Held,
+            VerifyState::NotSeen,
             Some("5 of 500 requests failed, no more than before the problem.")
         )
     );
@@ -1404,7 +1417,7 @@ async fn a_worker_that_does_not_get_ready_did_not_hold() {
     }
     assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
     b.s.cloud.lock().unwrap().health["workers"] = json!([worker("orders", true, false)]);
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 }
 
 #[tokio::test]
@@ -1415,7 +1428,7 @@ async fn what_was_broken_before_and_is_another_problem_does_not_count() {
         json!([worker("orders", true, false), worker("mail", false, true)]);
     let (id, chat) = s.trusted().await;
     let b = served(s, id, chat).await;
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 }
 
 #[tokio::test]
@@ -1551,7 +1564,7 @@ async fn an_ordinary_fix_held_unless_the_problem_took_long_to_show() {
         all.into_iter().zip(ended)
     };
     for (what, v) in Box::pin(ends(true)).await {
-        assert_eq!(v.state, VerifyState::Held, "{what}: {:?}", v.note);
+        assert_eq!(v.state, VerifyState::NotSeen, "{what}: {:?}", v.note);
     }
     for (what, v) in Box::pin(ends(false)).await {
         let note = v.note.unwrap();
@@ -1743,7 +1756,7 @@ async fn the_restart_it_asked_for_is_not_the_problem() {
     assert!(v.since > asked, "it starts from when it is ready again");
     b.restarts_at(asked);
     let v = b.over().await;
-    assert_eq!((v.state, v.note.as_deref()), (VerifyState::Held, FINE));
+    assert_eq!((v.state, v.note.as_deref()), (VerifyState::NotSeen, FINE));
     assert!(b.news().is_empty());
     // One after it was ready is not its own, though nobody told of that one.
     let b = restarting().await;
@@ -1777,7 +1790,7 @@ async fn a_restart_that_nobody_sees_is_taken_for_done_and_one_that_never_ends_is
     // Nothing shows it, and all is ready: the look starts all the same.
     let b = restarting().await;
     b.looks().await;
-    assert_eq!(b.over().await.state, VerifyState::Held);
+    assert_eq!(b.over().await.state, VerifyState::NotSeen);
 
     let b = restarting().await;
     b.readies(false);
