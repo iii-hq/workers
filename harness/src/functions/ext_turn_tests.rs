@@ -39,6 +39,8 @@ pub(crate) struct Data {
     pub(crate) fail_messages: bool,
     /// Listing the ask store answers an error.
     pub(crate) fail_ask_list: bool,
+    /// Listing the queued messages answers an error.
+    pub(crate) fail_queue_list: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -140,7 +142,8 @@ impl Data {
                 Ok(json!({}))
             }
             "state::list" | "harness::state::list"
-                if self.fail_ask_list && scope == crate::ask_store::SCOPE =>
+                if (self.fail_ask_list && scope == crate::ask_store::SCOPE)
+                    || (self.fail_queue_list && scope == crate::state::QUEUE_SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -2512,6 +2515,51 @@ async fn an_end_whose_open_questions_cannot_be_counted_announces_one() {
     let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
     assert_eq!(ends.len(), 1, "{ends:?}");
     assert_eq!(ends[0]["open_asks"], 1);
+}
+
+// Prevents: the end of a turn that is never announced (a parent agent waiting
+// on its sub-agent, a board card and a runner are never told) because the
+// queue could not be read after the turn was written as ended. The worker's
+// resend is answered `stale`, so nothing announced it later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_whose_queue_cannot_be_read_is_announced_and_keeps_its_messages() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    start(&stack, "second").await;
+    let waiting = queued_entries(&stack).await;
+    assert_eq!(waiting.len(), 1);
+
+    stack.data.lock().unwrap().fail_queue_list = true;
+    let ack = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    stack.data.lock().unwrap().fail_queue_list = false;
+
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    // No queued message starts now, so nothing continues the turn.
+    assert_eq!(ends[0]["terminal"], true);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+    // The message is kept: it starts when the session's next turn ends.
+    assert_eq!(queued_entries(&stack).await, waiting);
+
+    let third = start(&stack, "third").await;
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": third, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[2]["user_entry_id"], waiting[0].as_str());
+    assert!(queued_entries(&stack).await.is_empty());
 }
 
 // Prevents: an ended turn's card left open and answerable because a page of

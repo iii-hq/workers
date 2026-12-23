@@ -223,6 +223,12 @@
 
 ### Fixed
 
+- **The end of a turn in another harness is announced when its queue cannot be read.** The end
+  reads the session's queued messages after the turn is written as ended, and a read that failed
+  there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
+  that its sub-agent ended, and the worker's resend was answered as stale, so nothing announced
+  it later. The end now goes out as `terminal: true`, and the queued messages, which could not be
+  read, start when the session's next turn ends.
 - **A turn in another harness that ended on a question is not announced with none open.** The end
   of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
   that could not be read went out as `open_asks: 0`: the board moved the card on while its agent
