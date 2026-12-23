@@ -407,7 +407,7 @@ impl RefineJob {
         if let Some(live) = self.live
             && let Some(text) = live.text().await
         {
-            return Pass::Heard(text);
+            return Pass::Heard(text.into());
         }
         let Some(refiner) = &self.refiner else {
             return Pass::Absent;
@@ -2210,7 +2210,7 @@ pub(crate) mod tests {
         let late = session.so_far(0, "Why five".into()).unwrap();
         assert_eq!((late.segment, late.text.as_str()), (0, "Why five"));
         assert!(session.so_far(1, "And".into()).is_none());
-        let events = session.settle(first.index, Pass::Heard("Why five tries?".into()));
+        let events = session.settle(first.index, heard("Why five tries?"));
         assert_eq!(events[0].text, "Why five tries?");
         let next = session.so_far(1, "And not".into()).unwrap();
         assert_eq!((next.segment, next.seq), (1, events[0].seq + 1));
