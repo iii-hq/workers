@@ -268,6 +268,38 @@ async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
     assert_eq!(b.over().await.state, VerifyState::CameBack);
 }
 
+/// A crash that says no level is an error, though iii cloud keeps it as an ordinary line: it is looked for by itself, so
+/// a log too long to read all of it says whether it stayed away.
+#[tokio::test]
+async fn a_crash_without_a_level_is_looked_for_as_an_error() {
+    let crash = |b: &str| format!("TypeError: Cannot read properties of undefined (reading '{b}')");
+    for back in [true, false] {
+        let s = setup().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+            for l in c.lines.iter_mut().filter(|l| l.message.contains("pool")) {
+                (l.level, l.message) = ("info", crash("weight"));
+            }
+        }
+        let mut asked = fix_production();
+        asked.moment.as_mut().unwrap().line.as_mut().unwrap().text = crash("weight");
+        let made = s.start(asked).await;
+        let b = served(s, made.id, made.session_id.unwrap()).await;
+        b.says_more_than_is_read("info");
+        if back {
+            b.says("orders", &crash("weight"));
+            b.s.cloud.lock().unwrap().lines.last_mut().unwrap().level = "info";
+        }
+        let v = b.over().await;
+        let state = match back {
+            true => VerifyState::CameBack,
+            false => VerifyState::Held,
+        };
+        assert_eq!(v.state, state, "{:?}", v.note);
+    }
+}
+
 /// It was found in what was read. How often is not known.
 #[tokio::test]
 async fn what_came_back_in_a_part_of_the_log_was_said_at_least_that_often() {

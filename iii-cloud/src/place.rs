@@ -383,9 +383,12 @@ pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf>
     }
 }
 
-/// Bytes read of all the `.env` files of a project, and the folders in it that are looked in.
+/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, and
+/// the names looked at in each.
 const ENV_BYTES: u64 = 2 << 20;
+const ENV_FILES: usize = 200;
 const FOLDERS: usize = 100;
+const NAMES: usize = 5_000;
 
 /// What is hidden in the lines and the files of an environment.
 #[derive(Default)]
@@ -397,7 +400,7 @@ pub struct Hidden {
 }
 
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
-/// those of the project's `.env` files, but for the ordinary ones (`LOG_LEVEL=info`), which would
+/// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
 /// hide the words of half the lines.
 pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
     hidden(ctx, folder).values
@@ -409,16 +412,21 @@ pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
-    for dir in env_dirs(ctx, folder) {
+    let mut files = 0;
+    for file in env_dirs(ctx, folder).iter().flat_map(|dir| env_files(dir)) {
         let max = room.min(crate::values::MAX_ENV_FILE);
-        let file = dir.join(".env");
-        let (text, more) = match own(&file, max) {
-            Own::Absent => continue,
-            Own::Bytes(text, more) => (text, more),
-            Own::Unread => (Vec::new(), true),
+        let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
+            true => (Vec::new(), true),
+            false => match own(&file, max) {
+                Own::Absent => continue,
+                Own::Bytes(text, more) => (text, more),
+                Own::Unread => (Vec::new(), true),
+            },
         };
+        files += 1;
         if more {
             let name = folder.and_then(|f| file.strip_prefix(f).ok());
+            let name = name.or(file.file_name().map(Path::new));
             let name = name.unwrap_or(Path::new(".env")).to_string_lossy();
             unread.push(crate::error::cut(&format!("`{name}`"), 100));
         }
@@ -442,6 +450,33 @@ pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
         values: out,
         unread,
     }
+}
+
+/// Stands for the files of a folder with more names than are looked at.
+const EVERY: &str = ".env.*";
+
+/// The `.env` files of a folder: that one, and those for one environment or one machine beside it. Not a
+/// sample, which holds nothing.
+fn env_files(dir: &Path) -> Vec<PathBuf> {
+    let mut names = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut found: Vec<PathBuf> = names
+        .by_ref()
+        .take(NAMES)
+        .map(|e| e.file_name())
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            name.to_ascii_lowercase().contains(".env")
+                && name != ".env"
+                && crate::version::holds_secrets(&name)
+        })
+        .map(|name| dir.join(name))
+        .collect();
+    found.sort();
+    if names.next().is_some() {
+        found.push(dir.join(EVERY));
+    }
+    found.insert(0, dir.join(".env"));
+    found
 }
 
 /// The folders whose `.env` is the project's: its own, those in it, and where the environment in use
