@@ -22,7 +22,8 @@ use std::sync::OnceLock;
 /// program to become.
 const PROGRAM_ENV: &str = "III_BROWSER_OWN_GROUP_PROGRAM";
 
-static WORKER_BINARY: OnceLock<PathBuf> = OnceLock::new();
+/// Unset in a process that is no worker; None when it could not be found.
+static WORKER_BINARY: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Call first thing in `main`, before any thread. Becomes the program a
 /// worker asked for, with the arguments this process got; otherwise notes
@@ -51,9 +52,7 @@ pub fn init() {
         eprintln!("cannot run {program}: {error}");
         std::process::exit(127);
     }
-    if let Ok(binary) = std::env::current_exe() {
-        let _ = WORKER_BINARY.set(binary);
-    }
+    let _ = WORKER_BINARY.set(std::env::current_exe().ok());
 }
 
 /// Windows has no process groups that signals go to.
@@ -61,16 +60,37 @@ pub fn init() {
 pub fn init() {}
 
 /// What to start so that `program` runs in a group of its own: the executable
-/// and the environment entry it needs. `program` itself when that cannot be
-/// arranged (the worker's binary was removed under it by an update).
+/// and the environment entry it needs. `program` itself, with a warning, when
+/// that cannot be arranged: a browser that may lose a login beats none.
 pub fn command(program: &Path) -> (PathBuf, Option<(&'static str, String)>) {
-    match (WORKER_BINARY.get(), resolve(program).to_str()) {
-        (Some(binary), Some(program)) if binary.is_file() => (
-            binary.clone(),
-            Some((PROGRAM_ENV, format!("{}:{program}", std::process::id()))),
+    match WORKER_BINARY.get().map(|worker| through(worker, program)) {
+        Some(Ok((binary, asked))) => return (binary, Some((PROGRAM_ENV, asked))),
+        Some(Err(why)) => tracing::warn!(
+            why,
+            "Chromium starts in the worker's own process group: a login made shortly before the \
+             worker is stopped may be lost"
         ),
-        _ => (program.to_path_buf(), None),
+        None => {}
     }
+    (program.to_path_buf(), None)
+}
+
+/// Why `program` cannot have a group of its own, if so. For `browser::doctor`.
+pub fn unprotected(program: &Path) -> Option<&'static str> {
+    through(WORKER_BINARY.get()?, program).err()
+}
+
+/// The worker's binary, and what to ask it to become.
+fn through(worker: &Option<PathBuf>, program: &Path) -> Result<(PathBuf, String), &'static str> {
+    let worker = worker
+        .as_ref()
+        .filter(|binary| binary.is_file())
+        .ok_or("the worker's program file is gone, as after an update; restart the worker")?;
+    let program = resolve(program);
+    let program = program
+        .to_str()
+        .ok_or("the path of Chromium is not UTF-8; put it at one that is")?;
+    Ok((worker.clone(), format!("{}:{program}", std::process::id())))
 }
 
 /// chromiumoxide resolves what it starts, since a Chromium reached through a
@@ -130,6 +150,25 @@ mod tests {
     fn without_a_worker_binary_the_program_starts_directly() {
         let program = Path::new("/opt/chrome");
         assert_eq!(command(program), (program.to_path_buf(), None));
+        assert_eq!(unprotected(program), None);
+    }
+
+    #[test]
+    fn what_keeps_chromium_in_the_workers_group_is_named() {
+        let program = Path::new("/opt/chrome");
+        let worker = std::env::current_exe().unwrap();
+        let (binary, asked) = through(&Some(worker.clone()), program).unwrap();
+        assert_eq!(binary, worker);
+        assert!(asked.ends_with(":/opt/chrome"), "{asked}");
+        for gone in [None, Some(worker.join("gone"))] {
+            assert!(through(&gone, program).unwrap_err().contains("restart"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff"));
+            assert!(through(&Some(worker), odd).unwrap_err().contains("UTF-8"));
+        }
     }
 
     #[cfg(unix)]

@@ -93,10 +93,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   dies without a clean stop can lose the last minute or so, since Chromium
   writes its cookies only now and then. Chromium runs in a process group of
   its own, so a supervisor that signals the worker's group does not end it
-  before the worker has closed it. A worker that is killed takes its Chromium
-  along on Linux (not one installed as a snap, nor one started by a wrapper
-  script that does not `exec` it); otherwise the next worker ends it when it
-  starts.
+  before the worker has closed it. When that cannot be arranged, as when an
+  update removed the running worker's program file, `browser::doctor` says so.
+  A worker that is killed takes its Chromium along on Linux (not one installed
+  as a snap, nor one started by a wrapper script that does not `exec` it);
+  otherwise the next worker ends it when it starts.
 - **Who can read them.** Whoever can read `data_dir` is signed in wherever
   its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
   At every start the worker makes `data_dir`, and the profile, downloads and

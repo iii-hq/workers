@@ -6112,7 +6112,14 @@ mod tests {
                 shared.close(CLOSE_GRACE).await;
             }
             pump.abort();
-            std::fs::remove_dir_all(profile).unwrap();
+            // Chromium's helpers may write a moment longer than it runs.
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while std::fs::remove_dir_all(&profile).is_err() && profile.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the profile can be removed once Chromium is gone");
             assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
             assert!(std::net::TcpListener::bind(address).is_ok());
             assert!(stale.browser.lock().await.try_wait().unwrap().is_some());

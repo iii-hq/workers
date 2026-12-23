@@ -2413,6 +2413,19 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let unprotected = chromium_path
+                    .as_deref()
+                    .filter(|_| cfg.engine == crate::config::BrowserEngine::Chromium)
+                    .and_then(crate::own_group::unprotected);
+                if let Some(why) = unprotected {
+                    issues.push(doctor::DoctorIssue {
+                        what: "a login made shortly before the worker is stopped may be lost: the \
+                               next Chromium starts in the worker's own process group"
+                            .to_string(),
+                        enable_how: why.to_string(),
+                    });
+                }
+
                 let active_sessions = sx.live_count() as u64;
                 if active_sessions >= cfg.max_sessions {
                     issues.push(doctor::DoctorIssue {
