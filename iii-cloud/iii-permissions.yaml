@@ -26,6 +26,12 @@
 version: 1
 
 rules:
+  # What calls a function later, from the queue worker's own connection: the mark that says an agent asked is gone by
+  # then, so it would reach every function denied below.
+  - '!engine::queue::enqueue'
+  - '!iii::durable::publish'
+  - '!iii::queue::redrive'
+  - '!iii::queue::redrive_message'
   # Takes a secret value: the person types it on the page (a console call
   # bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'
