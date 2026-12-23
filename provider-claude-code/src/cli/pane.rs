@@ -789,7 +789,12 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
         "NotebookEdit" => &["notebook"],
         other => &[other],
     };
-    let shown = letters(dialog);
+    // An MCP tool's words are in the title: an argument may say another's.
+    let title = dialog
+        .find("(MCP)")
+        .filter(|_| tool.starts_with("mcp__"))
+        .map_or(dialog, |end| &dialog[..end]);
+    let shown = letters(title);
     words
         .iter()
         .map(|w| letters(w))
@@ -868,11 +873,11 @@ fn shows_value(rows: &[&str], value: &Value) -> bool {
     }
     match value {
         Value::String(text) if rows[0].trim().is_empty() => {
-            let drawn: String = rows[1..]
+            let drawn: Option<String> = rows[1..]
                 .iter()
-                .map(|r| solid(r.strip_prefix('│').unwrap_or(r)))
+                .map(|r| r.strip_prefix('│').map(solid))
                 .collect();
-            rows.len() > 1 && drawn == solid(text)
+            rows.len() > 1 && drawn == Some(solid(text))
         }
         Value::String(text) => {
             let drawn = solid(&rows.concat());
@@ -1804,6 +1809,17 @@ pub(crate) mod tests {
                 "{body} {text}"
             );
         }
+        // An argument whose text goes on as another one would.
+        assert!(!dialog_asks(
+            &titled(&format!(" body:\n{}\n edits: 5", rows(&long))),
+            TOOL,
+            &json!({ "body": format!("{long}\nedits: 5") })
+        ));
+        // An argument with the words of another tool of the server.
+        assert!(!dialog_names_tool(
+            &titled(" slug: \"read all comments\""),
+            "mcp__claude-artifacts__read_all_comments"
+        ));
         // A list or an object is not compared: never known by it.
         assert!(!dialog_asks(
             &titled(" slug: \"0000-demo\"\n edits: [{ old: \"a\" }]"),

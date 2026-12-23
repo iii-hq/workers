@@ -266,10 +266,27 @@ impl Worker {
     /// same way ([`Self::asked_about`]).
     pub fn raised_dialog(&self, id: &str, tool: &str, input: &Value) -> Option<String> {
         let dialog = pane::permission_dialog(&self.pane(id)?.screen())?;
-        let about = self.asked_about(id, &dialog);
-        let own = about.is_empty() || about.iter().any(|a| a.tool == tool && a.input == *input);
-        (own && pane::dialog_asks(&dialog, tool, input) && !split(&about))
+        (self.may_be_about(id, &dialog, tool, input) && !split(&self.asked_about(id, &dialog)))
             .then(|| pane::dialog_identity(&dialog))
+    }
+
+    /// Whether `dialog` may be about the call of `tool` with `input`: not
+    /// when it shows other calls asked for, and not this one.
+    fn may_be_about(&self, id: &str, dialog: &str, tool: &str, input: &Value) -> bool {
+        let about = self.asked_about(id, dialog);
+        let own = about.is_empty() || about.iter().any(|a| a.tool == tool && a.input == *input);
+        own && pane::dialog_asks(dialog, tool, input)
+    }
+
+    /// Whether a permission card waits whose call is not among those kept: a
+    /// dialog may then be about a call the worker cannot tell it from.
+    fn untold_waits(&self, id: &str) -> bool {
+        self.with(id, |s| {
+            s.asks
+                .iter()
+                .any(|(q, _)| q.starts_with("cc_p_") && !s.asked.iter().any(|a| a.question == *q))
+        })
+        .unwrap_or(false)
     }
 
     /// Keeps that Claude Code asks for the call of `tool` with `input` in
@@ -423,7 +440,7 @@ impl Worker {
             Ok(failed) => failed.dialog.as_deref(),
             Err(raised) => raised.as_deref(),
         };
-        let Some(dialog) = self.still_asked(id, &pane, tool, expected).await else {
+        let Some(dialog) = self.still_asked(id, question, &pane, tool, expected).await else {
             // A first relay's dialog another took the place of meanwhile
             // (not gone): what the terminal shows, never the answer.
             let screen = pane.screen();
@@ -492,6 +509,7 @@ impl Worker {
         let same = |screen: &str| {
             pane::permission_dialog(screen).is_some_and(|d| {
                 pane::dialog_identity(&d) == identity
+                    && !self.untold_waits(id)
                     && self.asked_about(id, &d).iter().all(|a| {
                         a.answer
                             .as_ref()
@@ -641,10 +659,13 @@ impl Worker {
     /// its call when it does not name the tool, [`pane::dialog_asks`]), the
     /// terminal still shows once Claude Code had time to take the hook's
     /// answer: the same all along, with no card waiting that it may be about
-    /// (a dialog drawn after has a card of its own).
+    /// (a dialog drawn after has a card of its own), and not one that shows
+    /// another call asked for than the card `question`'s (its own answer
+    /// goes to it, [`Self::terminal_tick`]).
     async fn still_asked(
         &self,
         id: &str,
+        question: &str,
         pane: &Pane,
         tool: &str,
         expected: Option<&str>,
@@ -654,10 +675,12 @@ impl Worker {
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let dialog = pane::permission_dialog(&pane.screen())?;
-            if expected != Some(pane::dialog_identity(&dialog).as_str())
-                && !pane::dialog_names_tool(&dialog, tool)
-            {
-                return None;
+            if expected != Some(pane::dialog_identity(&dialog).as_str()) {
+                let about = self.asked_about(id, &dialog);
+                let anothers = !about.is_empty() && about.iter().all(|a| a.question != question);
+                if anothers || !pane::dialog_names_tool(&dialog, tool) {
+                    return None;
+                }
             }
             match &first {
                 None => first = Some(dialog),
@@ -672,6 +695,7 @@ impl Worker {
                 first.as_deref().is_some_and(|d| {
                     expected == Some(pane::dialog_identity(d).as_str())
                         && self.answered_call(id, d).is_some()
+                        && !self.untold_waits(id)
                 })
             };
             if self.with(id, |s| s.asks.is_empty()) != Some(true) && !own() {
@@ -704,7 +728,7 @@ impl Worker {
             };
             let screen = pane.screen();
             match pane::permission_dialog(&screen) {
-                Some(dialog) if pane::dialog_asks(&dialog, tool, input) => {
+                Some(dialog) if self.may_be_about(id, &dialog, tool, input) => {
                     seen = Some(dialog);
                     gone = 0;
                 }
@@ -776,13 +800,15 @@ impl Worker {
             let dialog = pane::open_dialog(&screen);
             // Claude Code's prompt and no dialog: it asks for none of the
             // calls answered any more (the last answer had time to reach it).
-            if pane::shows_prompt(&screen) && !pane::shows_dialog(&screen) {
+            // One whose hook is in flight may not have its card yet.
+            if dialog.is_none() && pane::shows_prompt(&screen) {
                 let now = now_ms();
                 self.with(&id, |s| {
+                    let asking = s.hooks_in_flight > 0;
                     let waiting: Vec<&String> = s.asks.iter().map(|(q, _)| q).collect();
                     s.asked.retain(|a| match &a.answer {
                         Some((_, at)) => now.saturating_sub(*at) < TERM_AFTER_MS,
-                        None => waiting.contains(&&a.question),
+                        None => asking || waiting.contains(&&a.question),
                     });
                 });
             }
@@ -1553,6 +1579,79 @@ esac
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
         assert_eq!(chose(root), ["chose Yes"]);
+        w.stop();
+    }
+
+    // Prevents: the third of three calls asked for at once, answered while
+    // the dialog of the second waits for its answer, taken for the one that
+    // dialog asks about: its relay failed, and neither went on (PR #2554
+    // review).
+    #[tokio::test]
+    async fn a_third_calls_answer_leaves_the_seconds_dialog_to_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        // A tool whose name shows.
+        let named = titled("1111-other").replace("Read this artifact", "Read All Comments");
+        std::fs::write(root.join("held"), named).unwrap();
+        attached(&w).await;
+        asked(&w, "cc_p_2", TOOL, "1111-other", Some(Decision::AllowOnce));
+        let deny = Decision::Deny { message: None };
+        asked(&w, "cc_p_3", TOOL, "2222-third", Some(deny.clone()));
+        let raised = w.raised_dialog("c1", TOOL, &json!({ "slug": "2222-third" }));
+        assert_eq!(raised, None);
+        let outcome = w
+            .relay_permission("c1", "cc_p_3", TOOL, "Read it", deny, raised)
+            .await;
+        assert_eq!(outcome, Relayed::Applied("denied".into()));
+        assert_eq!(chose(root), Vec::<String>::new());
+        assert!(!ticked(&w, root).await, "a terminal card");
+        assert_eq!(chose(root), ["chose Yes"]);
+        w.stop();
+    }
+
+    // Prevents: a dialog that shows another call taken for the card's own by
+    // the tool's name: its close withdrew a card that still waited (PR #2554
+    // review).
+    #[tokio::test]
+    async fn another_calls_dialog_is_not_the_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.with("c1", |s| s.asked.clear());
+        asked(&w, "cc_p_1", TOOL, "0000-demo", None);
+        asked(&w, "cc_p_2", TOOL, "1111-other", None);
+        let shown = titled("0000-demo").replace("Read this artifact", "Read All Comments");
+        let of = |slug: &str| w.may_be_about("c1", &shown, TOOL, &json!({ "slug": slug }));
+        assert!(of("0000-demo"));
+        assert!(!of("1111-other"));
+        w.stop();
+    }
+
+    // Prevents: a call whose card is about to open forgotten, so that its
+    // dialog got the answer of another that reads the same (PR #2554 review).
+    #[tokio::test]
+    async fn a_call_whose_card_is_not_open_yet_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        attached(&w).await;
+        let flight = InFlight::new(&w, "c1");
+        asked(&w, "cc_p_1", SHARED, "0000-demo", None);
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(1));
+        w.with("c1", |s| {
+            s.asks.push((
+                "cc_p_9".into(),
+                crate::cli::sess::Pending {
+                    request: json!({}),
+                    tx: None,
+                },
+            ))
+        });
+        assert!(w.untold_waits("c1"));
+        w.with("c1", |s| s.asks.clear());
+        drop(flight);
+        w.terminal_tick().await;
+        assert_eq!(w.with("c1", |s| s.asked.len()), Some(0));
         w.stop();
     }
 
