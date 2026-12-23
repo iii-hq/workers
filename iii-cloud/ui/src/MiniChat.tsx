@@ -34,6 +34,7 @@ import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { ChatPick, chatScope, scopeWords, usePickState } from './chatContext'
 import { StatePill } from './cloud'
 import { findings, location, needsYou } from './findings'
+import { namedFix, useFixLine } from './fixLine'
 import { useFixWaits } from './fixWaits'
 import { askAgent, canOpenChat, chatOf, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
@@ -179,7 +180,10 @@ export function WithMiniChat({
   const done = available && a?.state === 'done' && !closed && pr?.state !== 'MERGED'
   const envId = status.check?.environment_id ?? status.project?.environment?.id ?? ''
   // What waits in Needs you comes with its own button, the same one here.
-  const fix = useFixWaits(host, status, route && 'env' in route && route.env ? route.env : envId)
+  const shownEnv = route && 'env' in route && route.env ? route.env : envId
+  const waits = useFixWaits(host, status, shownEnv)
+  const line = useFixLine(host, status, shownEnv, waits?.commit)
+  const fix = useMemo(() => namedFix(waits, line), [waits, line])
   const next = useMemo<Next>(
     () =>
       fix?.next ?? {
@@ -189,8 +193,8 @@ export function WithMiniChat({
     [fix, pr?.state, go, envId],
   )
   const value = useMemo(
-    () => ({ open, asks, next: fix?.next ?? (done ? next : null), fix, show }),
-    [open, asks, done, next, fix, show],
+    () => ({ open, asks, next: fix?.next ?? (done ? next : null), fix, line, show, go }),
+    [open, asks, done, next, fix, line, show, go],
   )
   return (
     <MiniState.Provider value={value}>

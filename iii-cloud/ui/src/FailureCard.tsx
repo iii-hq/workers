@@ -7,6 +7,7 @@ import { inlineFailureBar } from './agentView'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import * as cl from './cloud'
+import { FixLineCard, GoesWithButton, turnWord, useGoesWith, useNothingLeft, useTurn } from './fixLine'
 import { handOff, type LiveFix } from './handoff'
 import { useLocked } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
@@ -124,9 +125,15 @@ export function FixButton({
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext()
+  const next = useNext(deploy?.id)
+  const goes = useGoesWith(deploy?.id)
+  const turn = useTurn(deploy?.id)
+  const nothing = useNothingLeft(deploy?.id)
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   const kind = live ? 'live_fix' : 'deploy_fix'
+  if (nothing) return null
+  if (goes && deploy) return <GoesWithButton deploy={deploy} />
+  if (turn) return <OnItButton status={status} turn={turnWord(turn.position)} />
   if (deploy ? fixingThis(status, deploy) : activeSameKind(status, kind)) {
     return <OnItButton status={status} />
   }
@@ -306,6 +313,9 @@ export function FailureCard({
   const env = envRow?.name ?? 'the environment'
   const lines = failureTail(deploy)
   const now = useNow(15_000)
+  const nothing = useNothingLeft(deploy.id)
+  // Its fix is ready, here or with another one: there is nothing to say of how the agent would work.
+  const done = [useGoesWith(deploy.id), useNext(deploy.id)].some(Boolean)
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const [retrying, setRetrying] = useState(false)
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
@@ -330,7 +340,7 @@ export function FailureCard({
   const yours = envRow?.production ? 'you merge its pull request here' : 'you confirm the deploy'
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const actNote = host.chat?.compose ? why : NO_CHAT
-  const noteLine = fixing ? null : <p className="iii-cloud-desc">{actNote}</p>
+  const noteLine = fixing || nothing || done ? null : <p className="iii-cloud-desc">{actNote}</p>
   // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
   const fix = fixCheck(status, deploy)
   const line = fix ? (
@@ -455,6 +465,7 @@ export function FailureCard({
         actions={narrow ? null : act}
       />
       {bar ? <AgentBar {...bar} /> : null}
+      <FixLineCard host={host} status={status} here={deploy.id} />
       {next}
       <cl.Panel
         title="Where it stopped"

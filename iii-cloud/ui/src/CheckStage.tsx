@@ -53,6 +53,7 @@ import {
   needsYou,
   valuesLine,
 } from './findings'
+import { FixLineCard } from './fixLine'
 import { type FixWaits, isFixOf } from './fixWaits'
 import { askAgent, canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
@@ -3042,6 +3043,7 @@ export function CheckStage(props: CheckStageProps) {
       {host.chat?.compose || replaced || !(lines.length || decide.length || askPr) ? null : <NoChatNote />}
 
       {bar && !floating ? <AgentBar {...bar} /> : null}
+      <FixLineCard host={host} status={s} />
 
       {/* A stage opened from the strip (or the one in trouble when nothing was found) shows its detail here. */}
       {!replaced && sel.startsWith('stage:') ? (
