@@ -8,10 +8,11 @@ use std::time::Instant;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::Instrument;
 
 use crate::config::{FunctionSearchJudgeQuestion, FunctionSearchMode, SharedConfig, SkillsConfig};
+use crate::functions::catalog_refresh::CatalogRefresh;
 use crate::functions::registry::{
     self, RegistryCache, Worker, WorkerInfoInput, WorkerInfoOutput, WorkerListInput,
 };
@@ -30,8 +31,6 @@ mod judge_tests;
 
 /// Timeout for one engine catalog call during a refresh.
 const CATALOG_TIMEOUT_MS: u64 = 5_000;
-/// Function ids per `functions::info` batch — the engine's documented max.
-const CATALOG_INFO_BATCH: usize = 32;
 /// Workers returned by one batch. A batch with more than three lanes may
 /// return two workers per lane instead, so every capability keeps its
 /// runner-up worker (see `select_preordered_ids`).
@@ -137,7 +136,7 @@ const SESSION_BAGGAGE_KEY: &str = "iii.session.id";
 /// OTel baggage key a namespace-aware harness stamps with its own engine
 /// namespace; its presence turns on the namespace fields of a search.
 const OWN_NAMESPACE_BAGGAGE_KEY: &str = "iii.own_namespace";
-static CATALOG_RELOAD: Mutex<()> = Mutex::const_new(());
+static CATALOG_REFRESH: CatalogRefresh = CatalogRefresh::new();
 
 /// The live catalog: one row per distinct copy of an id, the rows of one id
 /// naming disjoint namespaces. A search ranks one row per id
@@ -2362,8 +2361,10 @@ async fn benchmark_installed(deps: &Deps, capabilities: &[String]) -> BenchmarkO
 
 /// The `(namespace, id)` pairs `engine::functions::list` returns, in listed
 /// order. A row without a namespace (an engine before namespaces) is in
-/// `default`. The same id may appear once per namespace.
-fn listed_functions(value: &Value) -> Result<Vec<(String, String)>, String> {
+/// `default`. The same id may appear once per namespace. Private and internal
+/// functions are left out here already: one that just became that must not
+/// keep its old contract while its new one gets no answer.
+pub(super) fn listed_functions(value: &Value) -> Result<Vec<(String, String)>, String> {
     let items = match value {
         Value::Array(items) => items,
         Value::Object(object) => object
@@ -2373,8 +2374,12 @@ fn listed_functions(value: &Value) -> Result<Vec<(String, String)>, String> {
             .ok_or_else(|| "catalog list response was malformed".to_string())?,
         _ => return Err("catalog list response was malformed".into()),
     };
+    let hidden = |item: &&Value| {
+        item["private"] == json!(true) || item["metadata"]["internal"] == json!(true)
+    };
     let mut listed = items
         .iter()
+        .filter(|item| !hidden(item))
         .map(|item| {
             let id = item
                 .as_str()
@@ -2399,14 +2404,13 @@ fn listed_functions(value: &Value) -> Result<Vec<(String, String)>, String> {
 /// Pool one `functions::info` batch response's entries by `(namespace, id)`.
 /// Each entry is either a FunctionDetail or `{ function_id, error }` for an
 /// id this caller cannot see; both carry the id, so association survives
-/// any ordering.
-fn pool_info_entries(
+/// any ordering. A malformed response answers for no id.
+pub(super) fn pool_info_entries(
     namespace: &str,
     response: &Value,
     pool: &mut HashMap<(String, String), Value>,
 ) {
     let Some(functions) = response.get("functions").and_then(Value::as_array) else {
-        tracing::warn!("catalog info batch response was malformed; skipping batch");
         return;
     };
     for entry in functions {
@@ -2445,7 +2449,7 @@ fn copy_key(tool: &ToolSchema) -> (String, Vec<&str>) {
     )
 }
 
-fn catalog_from_entries(
+pub(super) fn catalog_from_entries(
     listed: &[(String, String)],
     entries: &HashMap<(String, String), Value>,
 ) -> Vec<ToolSchema> {
@@ -2515,70 +2519,8 @@ fn catalog_from_entries(
     catalog
 }
 
-pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
-    let list = iii
-        .call(CallRequest {
-            function_id: "engine::functions::list".into(),
-            payload: json!({}),
-            action: None,
-            timeout_ms: Some(CATALOG_TIMEOUT_MS),
-        })
-        .await
-        .map_err(|_| "catalog list failed".to_string())?;
-    let listed = listed_functions(&list)?;
-    let mut by_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (namespace, id) in &listed {
-        by_namespace
-            .entry(namespace.clone())
-            .or_default()
-            .push(id.clone());
-    }
-    // Contracts arrive in `functions::info` batches (`function_ids`, engine
-    // max 32 per call, one namespace per call) fired concurrently — fan-out is
-    // bounded to ceil(ids/32) in-flight calls per namespace, each under the
-    // same per-call timeout.
-    let mut batches = tokio::task::JoinSet::new();
-    for (namespace, ids) in by_namespace {
-        for chunk in ids.chunks(CATALOG_INFO_BATCH) {
-            let iii = iii.clone();
-            let namespace = namespace.clone();
-            let payload = json!({ "function_ids": chunk, "namespace": namespace });
-            batches.spawn(async move {
-                let result = iii
-                    .call(CallRequest {
-                        function_id: "engine::functions::info".into(),
-                        payload,
-                        action: None,
-                        timeout_ms: Some(CATALOG_TIMEOUT_MS),
-                    })
-                    .await;
-                (namespace, result)
-            });
-        }
-    }
-    let mut entries: HashMap<(String, String), Value> = HashMap::with_capacity(listed.len());
-    while let Some(joined) = batches.join_next().await {
-        match joined {
-            Ok((namespace, Ok(response))) => pool_info_entries(&namespace, &response, &mut entries),
-            Ok((_, Err(error))) => {
-                tracing::warn!(%error, "catalog info batch failed; skipping its functions")
-            }
-            Err(error) => {
-                tracing::warn!(%error, "catalog info batch task failed; skipping its functions")
-            }
-        }
-    }
-    let catalog = catalog_from_entries(&listed, &entries);
-    // A listed-but-empty catalog means every batch failed: erroring keeps
-    // the previous catalog live instead of activating an empty one.
-    if catalog.is_empty() && !listed.is_empty() {
-        return Err("catalog info failed for every function".into());
-    }
-    Ok(catalog)
-}
-
 /// Swap the catalog cell when the fingerprint changed; `true` = changed.
-async fn activate_catalog(
+pub(super) async fn activate_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
     tools: Vec<ToolSchema>,
@@ -2596,6 +2538,7 @@ async fn activate_catalog(
     true
 }
 
+/// Refresh the catalog from the engine ([`CatalogRefresh`]); `true` = changed.
 pub async fn refresh_catalog(
     iii: &IIIClient,
     cell: &CatalogCell,
@@ -2605,11 +2548,22 @@ pub async fn refresh_catalog(
     let cell = cell.clone();
     let semantic = semantic.clone();
     match tokio::spawn(async move {
-        let _reload = CATALOG_RELOAD.lock().await;
-        let tools = fetch_catalog(&iii)
+        let call = move |function_id: &'static str, payload| {
+            let iii = iii.clone();
+            async move {
+                iii.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(CATALOG_TIMEOUT_MS),
+                })
+                .await
+            }
+        };
+        CATALOG_REFRESH
+            .refresh(call, cell, semantic)
             .await
-            .map_err(|_| "catalog_fetch_failed".to_string())?;
-        Ok(activate_catalog(&cell, &semantic, tools).await)
+            .map_err(|_| "catalog_fetch_failed".to_string())
     })
     .await
     {
@@ -3118,7 +3072,7 @@ mod tests {
         assert_eq!(route(&["alpha"], &["laptop"]), None);
     }
 
-    /// A catalog built the way `fetch_catalog` builds it, from
+    /// A catalog built the way a refresh builds it, from
     /// `(namespace, id, description)` copies.
     fn catalog_of(copies: &[(&str, &str, &str)]) -> Vec<ToolSchema> {
         let listed: Vec<(String, String)> = copies
