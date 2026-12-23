@@ -205,7 +205,12 @@ async fn look(worker: Arc<Worker>, ask: LookRequest) -> Res<LookResponse> {
             }
             Err(refusal) => (Err(refusal), Ok(None)),
         };
-        let checked = Checked::new(board.id.clone(), board.title.clone(), findings, measured);
+        let unmeasured = !board.is_picture() && matches!((&seen, &measured), (Ok(_), Ok(None)));
+        let mut checked = Checked::new(board.id.clone(), board.title.clone(), findings, measured);
+        if unmeasured {
+            let all = "all of it: this page doesn't let itself be measured";
+            checked.cant_tell.push(all.to_string());
+        }
         let mut said = format!(
             "{} ({}), {} by {}",
             board.id,

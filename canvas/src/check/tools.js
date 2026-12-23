@@ -1,13 +1,22 @@
 // What `measure.js` works with. It reads a page through functions of its own, whatever the page has done to its elements.
+//
+// The browser is whichever the engine's machine has. What an older one doesn't have is missed where it is used, and
+// costs only the check that does (`check` in `measure.js`): nothing is taken from it while these are made.
 (() => {
   // An element's name can hide a property (<form><input name="id">), so those are read from the prototypes.
   const reads = (proto, name) => {
-    const { get } = Object.getOwnPropertyDescriptor(proto, name)
-    return (it) => get.call(it)
+    const own = Object.getOwnPropertyDescriptor(proto, name)
+    return (it) => {
+      if (!own) throw new TypeError(`it has no ${name}`)
+      return own.get.call(it)
+    }
   }
   const calls = (proto, name) => {
     const does = proto[name]
-    return (it, ...args) => does.apply(it, args)
+    return (it, ...args) => {
+      if (!does) throw new TypeError(`it has no ${name}`)
+      return does.apply(it, args)
+    }
   }
   const idOf = reads(Element.prototype, 'id')
   const tagOf = reads(Element.prototype, 'localName')
@@ -17,24 +26,49 @@
   const parentOf = reads(Node.prototype, 'parentElement')
   const nodesOf = reads(Node.prototype, 'childNodes')
   const textOf = reads(Node.prototype, 'textContent')
-  const boxOf = calls(Element.prototype, 'getBoundingClientRect')
+  const rectOf = calls(Element.prototype, 'getBoundingClientRect')
   const attr = calls(Element.prototype, 'getAttribute')
   const matches = calls(Element.prototype, 'matches')
   const closest = calls(Element.prototype, 'closest')
   const checkVisibility = calls(Element.prototype, 'checkVisibility')
+  /** Whether it shows; undefined where nobody can be asked, before Chromium 105. Until 120 two of these had another name. */
+  const showing = (it) =>
+    Element.prototype.checkVisibility &&
+    checkVisibility(it, {
+      visibilityProperty: true,
+      checkVisibilityCSS: true,
+      opacityProperty: true,
+      checkOpacity: true,
+      contentVisibilityAuto: true,
+    })
   const holds = calls(Node.prototype, 'contains')
   const find = calls(Element.prototype, 'querySelector')
   const findAll = calls(Element.prototype, 'querySelectorAll')
-  const all = (selector) => [...Document.prototype.querySelectorAll.call(document, selector)]
-  const stackAt = (x, y) => Document.prototype.elementsFromPoint.call(document, x, y)
-  const topAt = (x, y) => Document.prototype.elementFromPoint.call(document, x, y)
+  const everyone = calls(Document.prototype, 'querySelectorAll')
+  const all = (selector) => [...everyone(document, selector)]
+  const stack = calls(Document.prototype, 'elementsFromPoint')
+  const stackAt = (x, y) => stack(document, x, y)
+  const top = calls(Document.prototype, 'elementFromPoint')
+  const topAt = (x, y) => top(document, x, y)
+  let zooms = null
+  /** A box of this element, or of the words in it, as it is on the screen: before Chromium 128 one says it without `zoom`. */
+  const onScreen = (it, box) => {
+    zooms ??= !('currentCSSZoom' in Element.prototype) && all('*').some((other) => getComputedStyle(other).zoom !== '1')
+    if (!zooms) return box
+    let by = 1
+    for (let at = it; at; at = parentOf(at)) by *= Number(getComputedStyle(at).zoom) || 1
+    return { left: box.left * by, top: box.top * by, right: box.right * by, bottom: box.bottom * by }
+  }
+  const boxOf = (it) => onScreen(it, rectOf(it))
   const root = reads(Document.prototype, 'documentElement')(document)
   /** The families of letters the page brings, in small letters. One that broke isn't there. */
-  const brought = new Set(
-    [...FontFaceSet.prototype.values.call(reads(Document.prototype, 'fonts')(document))]
-      .filter(({ status }) => status !== 'error')
-      .map(({ family }) => family.replace(/^["']|["']$/g, '').toLowerCase()),
-  )
+  const bringing = () => {
+    const fonts = reads(Document.prototype, 'fonts')(document)
+    // By its own prototype: `FontFaceSet` is no global in Chromium 149, nor in any before it.
+    const faces = [...calls(Object.getPrototypeOf(fonts), 'values')(fonts)]
+    const whole = faces.filter(({ status }) => status !== 'error')
+    return new Set(whole.map(({ family }) => family.replace(/^["']|["']$/g, '').toLowerCase()))
+  }
   const body = reads(Document.prototype, 'body')(document) ?? root
 
   const round = (n) => Math.round(n * 10) / 10
@@ -97,12 +131,13 @@
     return path || tagOf(element)
   }
 
-  const pixel = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
+  let pixel = null
   const colours = new Map()
   /** Any colour CSS can say, as [red, green, blue, how opaque]. */
   const colour = (text) => {
     let rgba = colours.get(text)
     if (!rgba) {
+      pixel ??= new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })
       pixel.clearRect(0, 0, 1, 1)
       pixel.fillStyle = '#000'
       pixel.fillStyle = text
@@ -133,8 +168,7 @@
     attr,
     body,
     boxOf,
-    brought,
-    checkVisibility,
+    bringing,
     classOf,
     closest,
     colour,
@@ -147,6 +181,7 @@
     matches,
     meet,
     nodesOf,
+    onScreen,
     over,
     parentOf,
     place,
@@ -156,6 +191,7 @@
     round,
     says,
     selectorOf,
+    showing,
     stackAt,
     tagOf,
     textOf,

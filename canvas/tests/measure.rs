@@ -195,7 +195,7 @@ const CASES: &[Case] = &[
         name: "a tight line isn't cut, nor what fades out, nor a closed panel",
         size: PHONE,
         html: "<div style='overflow:hidden;font:700 40px/1 sans-serif'>Agpqy</div>
-            <div style='width:200px;height:50px;overflow:hidden;mask-image:linear-gradient(#000,transparent)'>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</div>
+            <div style='width:200px;height:44px;overflow:hidden;-webkit-mask-image:linear-gradient(#000,transparent);mask-image:linear-gradient(#000,transparent)'>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</div>
             <div style='height:0;overflow:hidden'>What is in the closed panel</div>",
         said: &[],
     },
@@ -264,6 +264,13 @@ const CASES: &[Case] = &[
         size: PHONE,
         html: "<style>body{margin:0;height:844px;position:relative}button{position:absolute;bottom:20px;left:20px;width:350px;height:52px}</style><h1>Payment</h1><button>Pay</button>",
         said: &[],
+    },
+    Case {
+        name: "words that a zoom takes past the right edge, and a button it makes large enough",
+        size: PHONE,
+        html: "<style>body{margin:0}div{zoom:2}p{width:190px;margin:0;white-space:nowrap;font:14px sans-serif}button{width:30px;height:24px;border:0}</style>
+            <div><p>Bring your bike to the shop today</p><button>Ask</button></div>",
+        said: &["overflow: points past the right edge"],
     },
     // ---- letters ----
     Case {
@@ -521,6 +528,8 @@ fn measure(pages: &[Value]) -> Option<Vec<Value>> {
             "--disable-gpu",
             "--hide-scrollbars",
             "--window-size=1600,1000",
+            // One before 112 closes at once when it has nothing to do.
+            "--remote-debugging-port=0",
         ])
         .args([
             "--no-first-run",
@@ -556,6 +565,130 @@ fn page(size: (i32, i32), html: &str, points: &[(f64, f64)]) -> Value {
     json!({ "w": w, "h": h, "html": format!("<!doctype html>{html}"), "script": script(w, h, false, points) })
 }
 
+/// All that is said of a page, a line each, with its kind first.
+fn said(answer: &Value) -> Vec<String> {
+    let failed = answer["failed"].as_str();
+    let mut said: Vec<String> = failed
+        .map(|why| format!("failed: {why}"))
+        .into_iter()
+        .collect();
+    for finding in answer["found"].as_array().into_iter().flatten() {
+        said.push(format!(
+            "{}: {}",
+            finding["what"].as_str().unwrap(),
+            finding["detail"].as_str().unwrap()
+        ));
+    }
+    for (kind, name) in [
+        ("missed", "missed"),
+        ("unsure", "unsure"),
+        ("remark", "remarks"),
+    ] {
+        for line in answer[name].as_array().into_iter().flatten() {
+            said.push(format!("{kind}: {}", line.as_str().unwrap()));
+        }
+    }
+    said
+}
+
+/// The browser is whichever the engine's machine has: each of these is one
+/// that has something less. What it takes with it, and what is said of that.
+#[test]
+fn what_a_browser_doesnt_have_costs_only_its_own_check() {
+    const FAULTS: &str = "<style>body{margin:0;font:16px sans-serif}p{margin:12px}</style>
+        <p style='white-space:nowrap'>A line that nobody broke and that goes on and on past the edge of the phone</p>
+        <p style='color:#ccc'>Pale</p><p style='font-size:9px'>Small</p><p style='height:12px;overflow:hidden'>Cut<br>off</p>
+        <p style='visibility:hidden;color:#eee'>Hidden</p><p style='margin-top:-30px'>One</p><p style='margin-top:-30px'>Two</p>
+        <button style='width:20px;height:20px;border:0'>x</button>";
+    // `(what it lacks, the kinds that go, what is missed)`.
+    let less: [(&str, &[&str], &[&str]); 9] = [
+        ("", &[], &[]),
+        // No global but in the newest ones: CI's has none.
+        ("delete window.FontFaceSet", &[], &[]),
+        ("delete Element.prototype.checkVisibility", &[], &[]),
+        (
+            "delete Document.prototype.fonts",
+            &["remark: letters"],
+            &["letters the page doesn't bring"],
+        ),
+        (
+            "delete window.OffscreenCanvas",
+            &["low_contrast", "text_over_text"],
+            &["the contrast of the words", "words over words"],
+        ),
+        (
+            "delete Document.prototype.elementsFromPoint",
+            &["low_contrast", "text_over_text"],
+            &[
+                "the contrast of the words",
+                "words over words",
+                "what is under a point",
+            ],
+        ),
+        (
+            "delete Document.prototype.elementFromPoint",
+            &["small_target"],
+            &[
+                "words under a bar that stays",
+                "what lies over a button",
+                "the size of what is pressed",
+            ],
+        ),
+        (
+            "delete window.CSSStyleSheet",
+            &[],
+            &["what lets a press through"],
+        ),
+        (
+            "delete Range.prototype.getClientRects",
+            &[
+                "low_contrast",
+                "text_over_text",
+                "small_text",
+                "cut_text",
+                "overflow",
+                "remark",
+            ],
+            &["the words of the page"],
+        ),
+    ];
+    let pages = less.map(|(lacks, _, _)| {
+        let html = format!("<script>{lacks}</script>{FAULTS}");
+        page(PHONE, &html, &[(0.5, 0.1)])
+    });
+    // Nobody read its words: that isn't to say that it has none.
+    let unread = "<script>delete Range.prototype.getClientRects</script><p>Hello</p>";
+    let pages = [&pages[..], &[page(PHONE, unread, &[])]].concat();
+    let Some(all) = measure(&pages) else {
+        return;
+    };
+    let whole = said(&all[0]);
+    let has = |kind: &str| whole.iter().any(|line| line.starts_with(kind));
+    for kind in less.iter().flat_map(|(_, gone, _)| *gone) {
+        assert!(has(kind), "{kind}: {whole:#?}");
+    }
+    for ((lacks, gone, missed), answer) in less.iter().zip(&all) {
+        let mut left = whole.clone();
+        left.retain(|line| !gone.iter().any(|kind| line.starts_with(kind)));
+        let (told, rest): (Vec<_>, Vec<_>) = said(answer)
+            .into_iter()
+            .partition(|line| line.starts_with("missed: "));
+        assert_eq!(rest, left, "{lacks}");
+        let expected = missed
+            .iter()
+            .map(|what| format!("missed: {what}, which the engine's browser"));
+        let all_told = expected
+            .clone()
+            .all(|line| told.iter().any(|told| told.starts_with(&line)));
+        assert!(all_told && told.len() == missed.len(), "{lacks}: {told:#?}");
+    }
+    let unread = said(&all[less.len()]);
+    assert!(
+        unread.len() == 1 && unread[0].starts_with("missed: "),
+        "{unread:#?}"
+    );
+}
+
 #[test]
 fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
     let pages: Vec<Value> = CASES
@@ -567,29 +700,12 @@ fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
     };
     let mut wrong = Vec::new();
     for (case, answer) in CASES.iter().zip(&all) {
-        let mut said: Vec<String> = Vec::new();
-        if let Some(failed) = answer["failed"].as_str() {
-            said.push(format!("failed: {failed}"));
-        }
-        for finding in answer["found"].as_array().into_iter().flatten() {
-            said.push(format!(
-                "{}: {}",
-                finding["what"].as_str().unwrap(),
-                finding["detail"].as_str().unwrap()
-            ));
-        }
-        for unsure in answer["unsure"].as_array().into_iter().flatten() {
-            said.push(format!("unsure: {}", unsure.as_str().unwrap()));
-        }
-        for remark in answer["remarks"].as_array().into_iter().flatten() {
-            let remark = remark.as_str().unwrap();
-            // Most of these pages have a line or two, in the machine's letters.
-            let usual = (remark.contains("is empty") && !case.name.starts_with("a lower half"))
-                || (remark.contains("doesn't bring") && !case.name.starts_with("letters the page"));
-            if !usual {
-                said.push(format!("remark: {remark}"));
-            }
-        }
+        let mut said = said(answer);
+        // Most of these pages have a line or two, in the machine's letters.
+        said.retain(|line| {
+            (!line.contains("is empty") || case.name.starts_with("a lower half"))
+                && (!line.contains("doesn't bring") || case.name.starts_with("letters the page"))
+        });
         let mut rest = said.clone();
         let missing: Vec<&str> = case
             .said

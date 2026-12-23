@@ -54,9 +54,8 @@ futures-util = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The tz database, compiled in: the times of an answer on the clock of who reads it.
 chrono-tz = "0.10"
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# Its pure-Rust backend, named here as `browser` does.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Deflate alone, in pure Rust.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 # Folders are opened one from the other, so that no link leads outside.

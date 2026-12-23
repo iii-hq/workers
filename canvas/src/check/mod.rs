@@ -82,7 +82,8 @@ pub struct Checked {
     /// Findings left out.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: usize,
-    /// What nobody can tell without looking: colours over a picture.
+    /// What nobody can tell without looking: colours over a picture, or what
+    /// the engine's browser has no way to check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cant_tell: Vec<String>,
     /// What is as it should be if you meant it: a page that goes on below the
@@ -129,7 +130,8 @@ impl Checked {
                     .collect();
                 findings.extend(new);
                 more = measured.more;
-                (cant_tell, remarks) = (measured.unsure, measured.remarks);
+                cant_tell = [measured.missed, measured.unsure].concat();
+                remarks = measured.remarks;
             }
             Err(refusal) => why_not = Some(refusal.message),
         }
@@ -239,6 +241,7 @@ mod tests {
                 wont_load("https://a.test/x.png", "a script asked for it"),
                 wont_load("https://a.test/y.png", "a script asked for it"),
             ],
+            missed: vec!["words over words".into()],
             unsure: vec!["the contrast of \"Hi\"".into()],
             remarks: vec!["the page goes on below: fine if you meant it".into()],
             more: 2,
@@ -251,7 +254,7 @@ mod tests {
             [ScriptError, WontLoad, WontLoad, DeadLink]
         );
         assert_eq!((checked.findings.len(), checked.more), (MOST, 25));
-        assert_eq!((checked.cant_tell.len(), checked.why_not), (1, None));
+        assert_eq!((checked.cant_tell.len(), checked.why_not), (2, None));
         assert_eq!(checked.remarks.len(), 1, "a remark is no finding");
     }
 }

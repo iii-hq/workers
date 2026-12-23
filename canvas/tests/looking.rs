@@ -75,6 +75,9 @@ async fn a_page_that_cant_be_measured_has_its_picture_all_the_same() {
     inside["bytes"] = json!(true);
     let looked = desk.call("canvas::look", inside).await;
     assert_eq!(pictures(&looked).len(), 2);
+    let cant_tell = |board: usize| looked["details"]["boards"][board]["cant_tell"].to_string();
+    assert_eq!(cant_tell(0), "null");
+    assert!(cant_tell(1).contains("doesn't let itself be measured"));
     let checked = desk.call("canvas::check", ask).await;
     assert_eq!(checked["measured"], false);
     assert_eq!(checked["boards"][0]["why_not"], Value::Null);

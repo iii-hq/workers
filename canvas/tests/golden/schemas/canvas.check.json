@@ -41,7 +41,7 @@
             "type": "string"
           },
           "cant_tell": {
-            "description": "What nobody can tell without looking: colours over a picture.",
+            "description": "What nobody can tell without looking: colours over a picture, or what the engine's browser has no way to check.",
             "items": {
               "type": "string"
             },

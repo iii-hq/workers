@@ -183,6 +183,11 @@ What is wrong only if nobody meant it is said apart, in `remarks`: a page that
 goes on below the screen, a button or a list cut there, a button whose
 words aren't in its middle, a lower half with nothing in it.
 
+It is measured in whichever browser the engine's machine has: Chromium 114 or
+later does all of it. What another one has no way to check costs only that
+check, and `cant_tell` says which it was, beside what only somebody who looks
+can tell.
+
 `canvas::check` says the same of up to 40 screens, without the pictures.
 
 When a round ends, the pictures nobody asked for yet are made, one at a time and
@@ -329,7 +334,7 @@ III_URL=ws://127.0.0.1:49200 iii call canvas::list
 
 `tests/measure.rs` runs what `canvas::check` measures in a real Chromium, and is
 skipped where there is none; `CANVAS_TEST_REQUIRE_CHROMIUM=1` makes it fail
-instead. `UPDATE_GOLDENS=1 cargo test --test schemas` writes the schemas in
+instead, and `CANVAS_TEST_CHROMIUM=<path>` says which to use. `UPDATE_GOLDENS=1 cargo test --test schemas` writes the schemas in
 `tests/golden/` again.
 
 The screens are in [`native-ui/`](native-ui): `pnpm --dir canvas/native-ui

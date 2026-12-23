@@ -13,7 +13,7 @@ const MEASURE: &str = include_str!("measure.js");
 const TOOLS: &str = include_str!("tools.js");
 /// Raised with every change of what it finds: what an older one kept is
 /// measured again.
-const EDITION: u32 = 6;
+const EDITION: u32 = 7;
 
 /// From here a screen is a computer's, which has a pointer: a tablet lying
 /// down is 1180 wide, and under a finger.
@@ -33,6 +33,9 @@ pub struct Under {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Measured {
     pub findings: Vec<Finding>,
+    /// The checks this browser has no way to do.
+    #[serde(default)]
+    pub missed: Vec<String>,
     /// What the script couldn't tell.
     pub unsure: Vec<String>,
     /// What is wrong only if nobody meant it.
@@ -55,6 +58,8 @@ pub fn script(w: u32, h: u32, grow: bool, points: &[(f64, f64)]) -> String {
 #[derive(Deserialize)]
 struct Answer {
     found: Vec<Finding>,
+    #[serde(default)]
+    missed: Vec<String>,
     unsure: Vec<String>,
     #[serde(default)]
     remarks: Vec<String>,
@@ -97,6 +102,7 @@ pub fn understand(
     }));
     let measured = Measured {
         findings,
+        missed: answer.missed.into_iter().map(line).collect(),
         unsure: answer.unsure.into_iter().map(line).collect(),
         remarks: answer.remarks.into_iter().map(line).collect(),
         more: answer.more,
@@ -133,9 +139,10 @@ impl Measured {
         .into_bytes()
     }
 
+    /// What was missed is looked for again: the browser may be another by now.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let kept: Kept = serde_json::from_slice(bytes).ok()?;
-        (kept.edition == EDITION).then_some(kept.measured)
+        (kept.edition == EDITION && kept.measured.missed.is_empty()).then_some(kept.measured)
     }
 }
 
@@ -188,7 +195,10 @@ mod tests {
         assert_eq!(under[0].as_ref().unwrap().selector, "p q");
 
         let kept = measured.to_bytes();
-        assert_eq!(Measured::from_bytes(&kept), Some(measured));
+        assert_eq!(Measured::from_bytes(&kept), Some(measured.clone()));
+        let missed = vec!["the size of the letters".into()];
+        let missed = Measured { missed, ..measured };
+        assert_eq!(Measured::from_bytes(&missed.to_bytes()), None);
         let older = String::from_utf8(kept).unwrap();
         let older = older.replace(&format!("\"edition\":{EDITION}"), "\"edition\":0");
         assert_eq!(Measured::from_bytes(older.as_bytes()), None);
