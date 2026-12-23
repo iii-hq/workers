@@ -96,7 +96,7 @@ it('offers manual refresh if subscribing to changes fails', async () => {
 })
 
 function section() {
-  const settings = { version: 3, speed: 1, presets: { a: { chain: [{ model: 'a' }] } }, languages: {}, modes: [], cleanup: {} }
+  const settings = { worker_instance: 'boot', version: 3, speed: 1, presets: { a: { chain: [{ model: 'a' }] } }, languages: {}, modes: [], cleanup: {} }
   const call = vi.fn().mockResolvedValueOnce(settings)
   const host = { iii: { call } } as unknown as Host
   const view = () => {
@@ -122,11 +122,11 @@ it('treats a failed catalog lookup as unknown when carrying provider settings fo
 it('asks storage for changes and previews the displayed revision', async () => {
   const { view, call } = section()
   await Promise.resolve()
-  expect(call).toHaveBeenCalledWith('voice::settings::get', { refresh: true })
+  expect(call).toHaveBeenCalledWith('voice::settings::get', { refresh: true, with_instance: true })
   call.mockResolvedValueOnce({ model: 'a' })
   view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
   expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
-    preset: 'a', if_speech_version: 3, max_attempts: 1,
+    preset: 'a', if_speech_version: 3, if_instance: 'boot', max_attempts: 1,
   }), { timeoutMs: 130_000 })
 })
 
@@ -141,4 +141,17 @@ it.each([false, true])('synchronizes the speed after saving (further edit %s)', 
   if (edit) speed().onChange({ target: { value: '1.75' } })
   await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
   expect(speed().value).toBe(edit ? '1.75' : '2')
+})
+
+it('keeps a second language typed during the first save', async () => {
+  const { view, call, settings } = section()
+  await Promise.resolve()
+  const language = () => view().find(({ props }) => props['aria-label'] === 'Language tag')!.props
+  language().onChange({ target: { value: 'de' } })
+  call.mockResolvedValueOnce({ version: 4 }).mockResolvedValueOnce({ ...settings, version: 4, languages: { de: {} } })
+  view().find((item) => item.type === 'form' && elements(item).some(({ props }) =>
+    props['aria-label'] === 'Language tag'))!.props.onSubmit({ preventDefault: vi.fn() })
+  language().onChange({ target: { value: 'fr' } })
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
+  expect(language().value).toBe('fr')
 })

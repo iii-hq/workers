@@ -13,6 +13,8 @@ import {
   presetProblem,
   routerVoices,
   savePreset,
+  saveSpeechSettings,
+  removePreset,
   type SpeechSettings,
   voiceOptions,
   withDefaultLanguage,
@@ -137,6 +139,24 @@ describe('presets', () => {
     )
   })
 
+  it('keeps the worker instance outside stored settings and binds every edit to it', async () => {
+    const call = vi.fn().mockResolvedValue({ version: 5 })
+    const iii = { call } as unknown as ExtensionIii
+    await saveSpeechSettings(iii, { ...settings, worker_instance: 'boot' })
+    await savePreset(iii, 'english', settings.presets.english, 4, 'boot')
+    await removePreset(iii, 'english', 4, 'boot')
+    expect(call.mock.calls[0][1].settings).toStrictEqual(settings)
+    for (const [, request] of call.mock.calls) {
+      expect(request).toMatchObject({ if_version: 4, if_instance: 'boot' })
+    }
+  })
+
+  it('requires a provider for nonempty settings on a rendered entry', () => {
+    const entry = { model: 'tts', settings: { stability: 1 } }
+    expect(presetProblem('a', { chain: [entry] })).toContain('provider::model')
+    expect(presetProblem('a', { chain: [{ ...entry, model: 'p::tts' }] })).toBeNull()
+  })
+
   it('writes a preset against the version it read', async () => {
     const call = vi.fn().mockResolvedValue({ version: 5 })
     await savePreset({ call } as unknown as ExtensionIii, 'english', settings.presets.english, 4)
@@ -155,6 +175,9 @@ describe('router voices', () => {
     // A voice tied to no model belongs to every model of its provider, when the provider is named.
     expect(voiceOptions(voices, 'elevenlabs::eleven_v3', '').map((o) => o.value)).toEqual(['', 'v1', 'v2'])
     // A named provider only gets its own voices, even when another provider has a model of that name.
+    const literal = [{ provider: 'local', model: 'odd::id', name: 'A', id: 'A' }]
+    expect(voiceOptions(literal, 'local::odd::id', '').map((o) => o.value)).toEqual(['', 'A'])
+    expect(voiceOptions(literal, 'odd::id', '').map((o) => o.value)).toEqual([''])
     const shared = [...voices, { provider: 'other', model: 'edge', id: 'X', name: 'X' }]
     expect(voiceOptions(shared, 'edge::edge', '').map((o) => o.value)).toEqual(['', 'Andrew', 'Katja'])
     expect(voiceOptions(voices, 'edge::edge', '')[1].description).toBe('male · en-US')

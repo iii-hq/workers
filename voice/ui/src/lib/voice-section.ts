@@ -20,6 +20,7 @@ export class SettingsReads {
   private started = 0
   private first = 0
   private accepted: number | null = null
+  private instance?: string
   private lastSuccess = 0
   private lastError = 0
 
@@ -34,12 +35,21 @@ export class SettingsReads {
   }
 
   /** `accept`: show this record (and sync the speed draft); `clearError`: drop the shown error. */
-  succeeded(read: number, version: number): { accept: boolean; clearError: boolean } {
+  succeeded(read: number, version: number, instance?: string): { accept: boolean; clearError: boolean } {
     if (read < this.first) return { accept: false, clearError: false }
+    if (this.accepted !== null && this.instance !== instance) {
+      throw new Error('Voice restarted. Press Refresh to review the restored settings.')
+    }
+    this.instance = instance
     const accept = this.accepted === null || version >= this.accepted
     if (accept) this.accepted = version
     this.lastSuccess = Math.max(this.lastSuccess, read)
     return { accept, clearError: read > this.lastError }
+  }
+
+  /** A result ignored after manual Refresh cannot confirm a save. */
+  covers(minimum: number, instance?: string): boolean {
+    return this.accepted !== null && this.accepted >= minimum && this.instance === instance
   }
 
   /** Whether this read's error should show. */

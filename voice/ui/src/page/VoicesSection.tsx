@@ -60,7 +60,7 @@ import { PresetEditor } from './PresetEditor'
 const SAMPLE = 'The build finished. Three tests failed in the billing module; the rest passed.'
 
 /** The preset being edited, the record version it was opened at, and the ids taken then (checked while its save is in flight, when the record already holds it). */
-type Editing = { id: string | null; preset: Preset; version: number; taken: string[] } | null
+type Editing = { id: string | null; preset: Preset; version: number; instance?: string; taken: string[] } | null
 
 export function VoicesSection({
   host,
@@ -77,8 +77,8 @@ export function VoicesSection({
   // `undefined` while loading, `null` when the router lists no voices.
   const [voices, setVoices] = useState<RouterVoice[] | null | undefined>(undefined)
   const [editing, setEditing] = useState<Editing>(null)
-  const [removing, setRemoving] = useState<{ id: string; version: number } | null>(null)
-  const [removingLanguage, setRemovingLanguage] = useState<{ tag: string; version: number } | null>(null)
+  const [removing, setRemoving] = useState<{ id: string; version: number; instance?: string } | null>(null)
+  const [removingLanguage, setRemovingLanguage] = useState<{ tag: string; version: number; instance?: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [sample, setSample] = useState(SAMPLE)
   const [previewing, setPreviewing] = useState<string | null>(null)
@@ -94,19 +94,19 @@ export function VoicesSection({
   const playback = useBrowserPlayback()
 
   /** Read the record again; `false` (with the reason in `loadError`) when that failed. */
-  const load = useCallback(async (minimum = 0, manual = false) => {
+  const load = useCallback(async (minimum = 0, manual = false, instance?: string) => {
     const read = reads.current.begin(manual)
     try {
       const next = await speechSettings(host.iii)
       if (next.version < minimum) throw new Error('The saved revision is not available yet. Refresh to try again.')
       // The speed field follows the same accepted read as the record.
-      const { accept, clearError } = reads.current.succeeded(read, next.version)
+      const { accept, clearError } = reads.current.succeeded(read, next.version, next.worker_instance)
       if (accept) {
         setSettings(next)
         setSpeedDraft((draft) => speedOnRead(draft, next.speed))
       }
       if (clearError) setLoadError(null)
-      return true
+      return minimum > 0 ? reads.current.covers(minimum, instance) : accept
     } catch (err) {
       if (reads.current.failed(read)) setLoadError(errorMessage(err))
       return false
@@ -131,7 +131,7 @@ export function VoicesSection({
   const editingPreset = editing && editing.id !== null ? (settings?.presets[editing.id] ?? null) : undefined
   const editingStale =
     editing !== null && settings !== null && (
-      settings.version < editing.version ||
+      settings.worker_instance !== editing.instance || settings.version < editing.version ||
       (editingPreset !== undefined && JSON.stringify(editingPreset) !== JSON.stringify(editing.preset))
     )
   useEffect(() => {
@@ -154,7 +154,7 @@ export function VoicesSection({
       failure = errorMessage(err)
       lastFailure.current = failure
     }
-    const reloaded = await load(minimum)
+    const reloaded = await load(minimum, false, settings?.worker_instance)
     if (failure === null && reloaded) onNotice({ kind: 'success', text: done })
     else if (failure === null)
       onNotice({ kind: 'error', text: 'Saved, but reading the speech settings again failed; refresh the page.' })
@@ -208,7 +208,7 @@ export function VoicesSection({
       const preset = settings.presets[id]
       const attempts = preset.fallback === 'fail' ? 1 : preset.chain.filter((entry) => entry.where !== 'device').length
       const reply = await speak(host.iii, {
-        text: sample, text_format: 'plain', preset: id, if_speech_version: settings.version,
+        text: sample, text_format: 'plain', preset: id, if_speech_version: settings.version, if_instance: settings.worker_instance,
       }, attempts)
       // Stopped or restarted meanwhile: this reply no longer describes what plays.
       if (previews.current.isCurrent(run)) setHeard((all) => ({ ...all, [id]: reply }))
@@ -235,7 +235,7 @@ export function VoicesSection({
           }
           onCancel={() => setEditing(null)}
           onSave={(id, preset) =>
-            void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`, () =>
+            void write(savePreset(host.iii, id, preset, editing.version, editing.instance), `${presetName(id, preset)} is saved.`, () =>
               setEditing(null),
             )
           }
@@ -258,6 +258,7 @@ export function VoicesSection({
                 id: null,
                 preset: { chain: [{ model: '' }], fallback: 'chain' },
                 version: settings.version,
+                instance: settings.worker_instance,
                 taken: presetIds,
               })
             }}
@@ -339,7 +340,7 @@ export function VoicesSection({
                         disabled={busy}
                         onClick={() => {
                           stopPreview()
-                          setEditing({ id, preset, version: settings.version, taken: presetIds })
+                          setEditing({ id, preset, version: settings.version, instance: settings.worker_instance, taken: presetIds })
                         }}
                       >
                         <Pencil /> Edit
@@ -351,7 +352,7 @@ export function VoicesSection({
                         aria-label={`Remove ${presetName(id, preset)}`}
                         disabled={busy || reads.length > 0}
                         aria-describedby={reads.length > 0 ? `voice-preset-${id}-in-use` : undefined}
-                        onClick={() => setRemoving({ id, version: settings.version })}
+                        onClick={() => setRemoving({ id, version: settings.version, instance: settings.worker_instance })}
                       >
                         <Trash2 /> Remove
                       </ShadcnButton>
@@ -414,7 +415,7 @@ export function VoicesSection({
                       label={`Remove ${languageName(tag)}`}
                       disabled={busy || blocked !== null}
                       aria-describedby={blocked ? blockedId : undefined}
-                      onClick={() => setRemovingLanguage({ tag, version: settings.version })}
+                      onClick={() => setRemovingLanguage({ tag, version: settings.version, instance: settings.worker_instance })}
                     >
                       <Trash2 />
                     </IconButton>
@@ -433,7 +434,7 @@ export function VoicesSection({
                 const tag = newLanguage.trim()
                 if (!isLanguageTag(tag) || existingLanguage(settings, tag)) return
                 void saveRecord(withLanguage(settings, tag), `${languageName(tag)} is added.`).then((saved) => {
-                  if (saved) setNewLanguage('')
+                  if (saved) setNewLanguage((current) => current === newLanguage ? '' : current)
                 })
               }}
             >
@@ -538,7 +539,7 @@ export function VoicesSection({
       </SectionCard>
 
       <ConfirmDialog
-        open={removing?.version === settings.version}
+        open={removing?.version === settings.version && removing.instance === settings.worker_instance}
         onOpenChange={(open) => {
           if (!open) setRemoving(null)
         }}
@@ -550,14 +551,14 @@ export function VoicesSection({
         busyLabel="Removing…"
         tone="danger"
         onConfirm={async () => {
-          if (!removing || removing.version !== settings.version) return
-          const ok = await write(removePreset(host.iii, removing.id, removing.version), 'The preset is removed.')
+          if (!removing || removing.version !== settings.version || removing.instance !== settings.worker_instance) return
+          const ok = await write(removePreset(host.iii, removing.id, removing.version, removing.instance), 'The preset is removed.')
           if (!ok) throw new Error(lastFailure.current ?? 'The preset was not removed.')
           setRemoving(null)
         }}
       />
       <ConfirmDialog
-        open={removingLanguage?.version === settings.version}
+        open={removingLanguage?.version === settings.version && removingLanguage.instance === settings.worker_instance}
         onOpenChange={(open) => {
           if (!open) setRemovingLanguage(null)
         }}
@@ -571,7 +572,7 @@ export function VoicesSection({
         busyLabel="Removing…"
         tone="danger"
         onConfirm={async () => {
-          if (!removingLanguage || removingLanguage.version !== settings.version) return
+          if (!removingLanguage || removingLanguage.version !== settings.version || removingLanguage.instance !== settings.worker_instance) return
           const { tag } = removingLanguage
           const blocked = languageRemovalBlock(settings, tag)
           if (blocked) throw new Error(blocked)

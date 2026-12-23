@@ -58,6 +58,21 @@ describe('overlapping settings reads', () => {
     expect(reads.succeeded(reads.begin(), 5).accept).toBe(true)
   })
 
+  it('requires a fresh accepted read after a superseding manual refresh fails', () => {
+    const reads = new SettingsReads()
+    reads.succeeded(reads.begin(), 3, 'old')
+    const afterSave = reads.begin()
+    const refresh = reads.begin(true)
+    expect(reads.failed(refresh)).toBe(true)
+    expect(reads.succeeded(afterSave, 4, 'old').accept).toBe(false)
+    expect(reads.covers(4, 'old')).toBe(false)
+    reads.succeeded(reads.begin(), 5, 'old')
+    expect(reads.covers(4, 'old')).toBe(true)
+    expect(() => reads.succeeded(reads.begin(), 5, 'new')).toThrow('restarted')
+    reads.succeeded(reads.begin(true), 5, 'new')
+    expect(reads.covers(4, 'old')).toBe(false)
+  })
+
   it('does not let a slow manual refresh replace a newer accepted read', () => {
     const reads = new SettingsReads()
     reads.succeeded(reads.begin(), 9)

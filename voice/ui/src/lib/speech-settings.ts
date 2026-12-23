@@ -32,6 +32,8 @@ export interface LanguageSettings {
 }
 
 export interface SpeechSettings {
+  /** Returned on request, sent separately from the record on writes. */
+  worker_instance?: string
   version: number
   speed: number
   default_language?: string
@@ -57,11 +59,14 @@ export const SPEED_MIN = 0.25
 export const SPEED_MAX = 4
 
 export function speechSettings(iii: ExtensionIii): Promise<SpeechSettings> {
-  return iii.call<SpeechSettings>('voice::settings::get', { refresh: true })
+  return iii.call<SpeechSettings>('voice::settings::get', { refresh: true, with_instance: true })
 }
 
 export function saveSpeechSettings(iii: ExtensionIii, settings: SpeechSettings): Promise<{ version: number }> {
-  return iii.call<{ version: number }>('voice::settings::set', { settings, if_version: settings.version })
+  const { worker_instance, ...record } = settings
+  return iii.call<{ version: number }>('voice::settings::set', {
+    settings: record, if_version: settings.version, if_instance: worker_instance,
+  })
 }
 
 export function savePreset(
@@ -69,16 +74,18 @@ export function savePreset(
   id: string,
   preset: Preset,
   ifVersion: number,
+  instance?: string,
 ): Promise<{ version: number }> {
-  return iii.call<{ version: number }>('voice::presets::set', { id, preset, if_version: ifVersion })
+  return iii.call<{ version: number }>('voice::presets::set', { id, preset, if_version: ifVersion, if_instance: instance })
 }
 
 export function removePreset(
   iii: ExtensionIii,
   id: string,
   ifVersion: number,
+  instance?: string,
 ): Promise<{ removed: boolean; version: number }> {
-  return iii.call<{ removed: boolean; version: number }>('voice::presets::remove', { id, if_version: ifVersion })
+  return iii.call<{ removed: boolean; version: number }>('voice::presets::remove', { id, if_version: ifVersion, if_instance: instance })
 }
 
 /**
@@ -97,7 +104,7 @@ export async function routerVoices(iii: ExtensionIii): Promise<RouterVoice[] | n
 /** The router form of a voice's model, as chain entries name it. */
 export function voiceModel(voice: Pick<RouterVoice, 'provider' | 'model'>): string | null {
   if (!voice.model) return null
-  return voice.model.includes('::') ? voice.model : `${voice.provider}::${voice.model}`
+  return `${voice.provider}::${voice.model}`
 }
 
 /**
@@ -263,6 +270,14 @@ export function presetProblem(id: string, preset: Preset): string | null {
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) return 'The id takes 1 to 64 letters, digits, -, _ or .'
   if (preset.chain.length === 0) return 'Add at least one voice.'
   if (preset.chain.some((entry) => !entry.model.trim())) return 'Every voice needs a model.'
+  for (const entry of preset.chain) {
+    if (entry.where === 'device' || !entry.settings || !Object.keys(entry.settings).length) continue
+    const model = entry.model.trim()
+    const at = model.indexOf('::')
+    if (at < 1 || at !== providerOf(model).length || !model.slice(at + 2).trim()) {
+      return 'Use provider::model for a voice with provider settings.'
+    }
+  }
   if (preset.tags && !preset.tags.tag.trim()) return 'Type the tag, or choose No tag.'
   return null
 }
