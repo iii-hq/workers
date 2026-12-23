@@ -619,6 +619,26 @@ export function answer(w: World, method: string, path: string, query: Json = {},
     // As iii cloud: the same key is the same change.
     if (!w.writes.some((x) => x.key === key)) {
       w.writes.push(change)
+      const again = /\/environments\/([^/]+)\/deployments$/.exec(path)
+      if (again) {
+        const [, env] = again
+        const all = w.deployments[env]
+        const { commit: sha } = sent as { commit: string }
+        const same = all.find((d) => (d.commit as Json).sha === sha) as Json
+        if (same.status === 'needs_action') same.status = 'replaced'
+        all.unshift(
+          deployment({
+            n: Math.max(...all.map((d) => Number(d.number))) + 1,
+            env,
+            asked: NOW,
+            by: 'Ana',
+            sha,
+            message: String((same.commit as Json).message).split('\n')[0],
+            status: 'in_progress',
+            stage: 1,
+          }),
+        )
+      }
       const back = /\/environments\/([^/]+)\/deployments\/([^/]+)\/rollback$/.exec(path)
       if (back) {
         const [, env, id] = back

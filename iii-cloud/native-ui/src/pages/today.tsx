@@ -218,7 +218,7 @@ function EnvLine(props: {
         >
           <Column gap={2}>
             <Show when={marks().length}>
-              <Marks small versions={marks()} span={span()} hue={props.hue} serving={current()?.id ?? null} />
+              <Marks small versions={marks()} span={span()} serving={current()?.id ?? null} />
             </Show>
             <DayBars
               testTag={`bars:${props.env.id}`}
@@ -235,15 +235,7 @@ function EnvLine(props: {
                   <Text role="small" tone="muted" maxLines={1}>
                     {memoryTitle(g())}
                   </Text>
-                  <Memory
-                    usage={usage().value}
-                    vitals={vitals()}
-                    span={span()}
-                    at={props.at}
-                    hue={props.hue}
-                    group={g()}
-                    height={36}
-                  />
+                  <Memory usage={usage().value} vitals={vitals()} span={span()} at={props.at} group={g()} height={36} />
                 </Column>
               )}
             </Show>
@@ -251,7 +243,7 @@ function EnvLine(props: {
         </Show>
       </Column>
       <Column width={COUNT} gap={2}>
-        <Show when={current()}>{(d) => <ReleaseTag number={d().number} state="live" hue={props.hue} />}</Show>
+        <Show when={current()}>{(d) => <ReleaseTag number={d().number} state="live" />}</Show>
         <Text role="small" tone={failed() ? 'danger' : 'muted'} maxLines={2}>
           {failed() ?? (isCounted(bars()) ? `${grouped(sum(bars().requests))} requests` : '')}
         </Text>
@@ -272,7 +264,6 @@ function EnvLine(props: {
                   <Stages
                     done={g().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
                     of={g().stages.length}
-                    hue={props.hue}
                     label={doing(g())}
                   />
                 </Column>
@@ -292,9 +283,7 @@ function EnvLine(props: {
               <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
                 {n().detail}
               </Text>
-              <Row gap={8} align="center" wrap>
-                <NeedActions need={n()} world={props.world} commits={props.commits} small />
-              </Row>
+              <NeedActions need={n()} world={props.world} commits={props.commits} small />
             </Card>
           )}
         </Show>

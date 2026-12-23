@@ -24,7 +24,6 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { page } from '../actions'
 import type { Env } from '../model/api'
 import { inOrder } from '../model/versions'
 import { bytes, lasting, why } from '../model/words'
@@ -51,10 +50,11 @@ import {
   StateLine,
   Steps,
   usePlaceOf,
+  Waits,
   Walk,
   WorkersNow,
 } from '../ui/moment'
-import { Each, EnvTag, huesOf, room, Silence } from '../ui/parts'
+import { Each, huesOf, room, Silence } from '../ui/parts'
 import { EnvRow } from './home'
 
 export function EnvPage(props: { params: JsonObject }) {
@@ -76,26 +76,10 @@ export function EnvPage(props: { params: JsonObject }) {
       <Show when={env()?.url}>
         {(url) => <IconButton testTag="copy" icon="link" label="Copy its address" onPress={() => void copy(url())} />}
       </Show>
-      <Show when={env() && page(world.look().value?.url, env() as Env)}>
-        {(url) => (
-          <IconButton
-            testTag="console"
-            icon="external-link"
-            label="Open in iii cloud"
-            onPress={() => void iii.openUrl(url()).catch(() => undefined)}
-          />
-        )}
-      </Show>
     </>
   )
   return (
-    <Page
-      testTag="env"
-      title={env()?.project ?? 'iii cloud'}
-      subtitle={env()?.name ?? null}
-      actions={actions()}
-      top={<Silence world={world} />}
-    >
+    <Page testTag="env" title={env()?.project ?? 'iii cloud'} actions={actions()} top={<Silence world={world} />}>
       <Gate world={world}>
         <Show
           when={env()}
@@ -185,16 +169,8 @@ export function MomentView(props: {
     <Column weight={1} testTag="moment-view">
       <Scroll weight={1}>
         <Column gap={18} padding={[16, 16, 24, 16]}>
-          <Show when={props.named}>
-            <Row gap={8} align="center">
-              <StatusDot hue={p.hue()} />
-              <Text role="strong" maxLines={1}>
-                {p.env().project}
-              </Text>
-              <EnvTag env={p.env()} />
-            </Row>
-          </Show>
           <StateLine place={p} />
+          <Waits place={p} />
           <Show
             when={!empty()}
             fallback={
@@ -326,7 +302,8 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
       when={p.env().current}
       fallback={
         <Column weight={1} padding={24} gap={12}>
-          <StateLine place={p} large />
+          <StateLine place={p} />
+          <Waits place={p} />
           <Text tone="muted" testTag="never">
             {p.env().branch
               ? `Push to ${p.env().branch}, and its first version goes up here.`
@@ -339,8 +316,9 @@ function DeskView(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
       <Scroll weight={1} testTag="day">
         <Column gap={20} padding={[20, 24]}>
           <Row gap={16} align="start">
-            <Column weight={1}>
+            <Column weight={1} gap={12}>
               <StateLine place={p} />
+              <Waits place={p} small />
             </Column>
             <HoursPick place={p} />
           </Row>

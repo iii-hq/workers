@@ -1,4 +1,5 @@
 /** What the screens say, from what iii cloud answers: every rule is a pure function. */
+import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   type Bars,
@@ -6,6 +7,7 @@ import {
   type Env,
   type Project,
   readCommits,
+  readDeployment,
   readDeployments,
   readGroups,
   readLines,
@@ -16,8 +18,10 @@ import {
   readVitals,
 } from '../src/model/api'
 import { badStretches, beganAt, failingNow, heightOf, lastHours, stateOf, stories, thenSaid } from '../src/model/day'
-import { around, foldLines, fullest, happenedIn, momentAt } from '../src/model/moment'
-import { headline, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
+import { around, foldLines, fullest, happenedIn, killedAt, momentAt } from '../src/model/moment'
+import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
+import { picture } from '../src/model/png'
+import { edgeOf } from '../src/model/release'
 import { reuse } from '../src/model/same'
 import { aheadOf, between, inOrder, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
 import { lasting, needsOf, shareText, speaksOfMoney, why } from '../src/model/words'
@@ -415,3 +419,74 @@ describe('an answer that is not what was expected', () => {
   })
 })
 const ONE = { n: 1, env: 'x', asked: NOW, by: 'Ana', sha: 'abc', message: 'One' }
+
+describe('what is drawn as boxes', () => {
+  it('is a picture a host can read, as wide as it is drawn', () => {
+    const src = picture(4, 6, [{ x: 0, y: 0, w: 4, h: 6, edge: 1 }], '#808080')
+    const bytes = Buffer.from(src.replace('data:image/png;base64,', ''), 'base64')
+    expect(bytes.subarray(1, 4).toString()).toBe('PNG')
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([12, 18])
+    // Decoded: an edge of one dp, and nothing inside it.
+    const at = bytes.indexOf('IDAT')
+    const raw = inflateSync(bytes.subarray(at + 4, at + 4 + bytes.readUInt32BE(at - 4)))
+    const row = (y: number) => {
+      const line = raw.subarray(y * 3 + 1, y * 3 + 3)
+      return [...line]
+        .map((b) => b.toString(2).padStart(8, '0'))
+        .join('')
+        .slice(0, 12)
+    }
+    expect([row(0), row(8)]).toEqual(['111111111111', '111000000111'])
+  })
+  it('fills one on its way from the ground, as far as it came', () => {
+    const [dot, body, full] = edgeOf('large', 0.5)
+    expect([dot.edge, body.edge, full.edge]).toEqual([1, 1, undefined])
+    expect(full.y + full.h).toBe(body.y + body.h)
+    expect(full.h / body.h).toBeCloseTo(0.5, 1)
+    expect(edgeOf('large', 0)).toHaveLength(2)
+    expect(edgeOf('large', 7)[2].h).toBe(body.h)
+  })
+})
+
+describe('the readings a restart ended', () => {
+  const span = [0, 5 * MINUTE] as const
+  it('are the full ones, not the low one of the worker that began again', () => {
+    // 4 is the end of a life, 5 has the first minutes of the next.
+    expect([...killedAt([4, 5, 6, 8, 9, 2, 4], [27 * MINUTE], ...span)]).toEqual([4])
+    // It died late in a stretch: that stretch is the full one.
+    expect([...killedAt([4, 5, 6, 8, 9, 2, 4], [24 * MINUTE], ...span)]).toEqual([4])
+  })
+  it('say nothing where nothing was read, or nothing restarted', () => {
+    expect(killedAt([null, null, null], [7 * MINUTE], ...span).size).toBe(0)
+    expect(killedAt([4, 5], [], ...span).size).toBe(0)
+    expect(killedAt([], [MINUTE], ...span).size).toBe(0)
+  })
+})
+
+describe('what a version waits for', () => {
+  it('is each secret once, and only secrets', () => {
+    const d = readDeployment({
+      id: 'd',
+      number: 1,
+      status: 'needs_action',
+      created_at: '2026-12-18T00:00:00Z',
+      plan_issues: ['A', 'A', 'B']
+        .map((n) => ({
+          code: 'SECRET_MISSING',
+          severity: 'block',
+          location: { path: `containers.x.environment.${n}` },
+        }))
+        .concat([{ code: 'RESOURCE_CONFIRM', severity: 'block', location: { path: 'x' } }]),
+    })
+    expect(missingOf(d as Deployment)).toEqual(['A', 'B'])
+  })
+})
+
+describe('a reason that sends a person elsewhere', () => {
+  it('loses that sentence', () => {
+    expect(why({ code: 'X', message: 'The plan has blocks. Open https://cloud.example/x to answer.' })).toBe(
+      'The plan has blocks',
+    )
+    expect(why({ code: 'X', message: 'Do it in the console.' })).toBe('iii cloud gave no reason')
+  })
+})

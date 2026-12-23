@@ -30,7 +30,8 @@ export const DESK = { windowClass: 'wide', width: 1440, height: 900 } as const
 
 export async function app(w: Worker, { env, ...options }: Partial<TestHostOptions> = {}): Promise<TestHost> {
   const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {
-    'iii-cloud::status': () => w.status,
+    // What it says it has is what it has, unless a test says otherwise.
+    'iii-cloud::status': () => ({ can: Object.keys(answers).filter((fn) => !w.without.has(fn)), ...w.status }),
     'iii-cloud::api': (p) => {
       if (p.method !== 'GET') throw new HostError('PERSON_ONLY', 'iii-cloud::api only reads')
       return answer(w.cloud, 'GET', String(p.path), (p.query ?? {}) as Json)
@@ -48,6 +49,14 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       if (!p.repository) throw new HostError('invalid', 'missing field `repository`')
       return { path: `/home/ana/work/${String(p.repository).split('/').pop()}` }
     },
+    'iii-cloud::secret::provide': (p) => ({
+      id: 'ask-1',
+      name: p.name,
+      environment_id: p.environment_id,
+      state: 'set',
+      cloud: 'set',
+      local: 'set',
+    }),
     'iii-cloud::connect': () => ({}),
     'iii-cloud::stream::follow': (p) => ({ follow_id: p.follow_id }),
     'iii-cloud::stream::unfollow': () => ({}),
@@ -82,7 +91,8 @@ export function read(host: TestHost, target?: string): string[] {
     if (!node || node.props?.visible === false) return
     for (const name of ['title', 'text', 'subtitle', 'headline', 'detail', 'description', 'badge']) {
       const value = node.props?.[name]
-      if (typeof value === 'string' && value) out.push(value)
+      // The "i" of a version is drawn with two blocks: a screen reader hears its label.
+      if (typeof value === 'string' && value && !/^[ ▃█\n]+$/.test(value)) out.push(value)
     }
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
   }
@@ -108,4 +118,13 @@ export function tagged(host: TestHost, prefix: string): string[] {
   }
   walk(host.tree())
   return out
+}
+
+/** A finger that stays on something for so long. */
+export async function hold(host: TestHost, tag: string, ms = 1000): Promise<void> {
+  await host.hold(tag, ['start'])
+  await host.tick(ms)
+  // What it did may have taken the button away, with the finger still on it.
+  if (host.findAll(tag).length) await host.hold(tag, ['release'])
+  await host.tick(50)
 }

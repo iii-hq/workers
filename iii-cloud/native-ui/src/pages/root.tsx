@@ -1,7 +1,6 @@
 /** The first page: what needs me on a phone, everybody beside one of them on a fold, everybody's day on a desk. */
 
 import {
-  Chart,
   Column,
   createEffect,
   createMemo,
@@ -24,6 +23,7 @@ import { isCounted, lastHours } from '../model/day'
 import { headline, needsOfAll } from '../model/needs'
 import { many } from '../model/words'
 import { again, useWaiting, useWorld, type World } from '../store'
+import { DayBars } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { Each, huesOf, room, Silence } from '../ui/parts'
 import { worstFirst } from './day'
@@ -46,10 +46,8 @@ export function RootPage() {
     return `${whose} · ${many(world.projects().length, 'project')}, ${many(world.envs().length, 'environment')}`
   }
   const menu = async () => {
-    const url = world.look().value?.url
     const who = world.look().value?.who
-    const items: [string, string, () => unknown][] = [['Read it again', 'refresh-cw', () => again()]]
-    if (url) items.push(['Open iii cloud', 'external-link', () => iii.openUrl(url)])
+    const items: readonly [string, string, () => unknown][] = [['Read it again', 'refresh-cw', () => again()]]
     const i = await iii.ui.actionMenu(more, {
       ...(who ? { title: `Signed in as ${who}` } : {}),
       actions: items.map(([label, icon]) => ({ label, icon })),
@@ -171,25 +169,17 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
 function FoldRow(props: { env: Env; world: World; hue: Hue; selected: boolean; onPress: () => void }) {
   const day = createMemo(() => props.world.bars(props.env))
   const bars = createMemo(() => lastHours(day(), 6))
-  const failed = () => bars().errors.some((n) => n > 0)
   return (
     <Column gap={0}>
       <EnvRow env={props.env} world={props.world} selected={props.selected} onPress={props.onPress} named />
       <Show when={isCounted(bars())}>
         <Row padding={[0, 16, 8, 44]}>
-          <Chart
-            kind="bar"
-            width={-1}
-            height={24}
-            series={
-              failed()
-                ? [bars().requests.map((n, i) => n - bars().errors[i]), [...bars().errors]]
-                : [...bars().requests]
-            }
-            stack={failed() ? 'opposed' : 'beside'}
-            hues={[props.hue]}
-            tones={failed() ? [null, 'danger'] : null}
-            a11yLabel={`${props.env.project} ${props.env.name}, the last six hours`}
+          <DayBars
+            bars={bars()}
+            hue={props.hue}
+            height={28}
+            at={null}
+            label={`${props.env.project} ${props.env.name}, the last six hours`}
           />
         </Row>
       </Show>

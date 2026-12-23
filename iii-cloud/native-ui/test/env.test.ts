@@ -1,7 +1,7 @@
 /** One environment: the moment something began, what was true then, and what a person does about it. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, paths, hold as press, read, tagged, type Worker, worker } from './fake'
 import { at, deployment, HOUR, type Json, MINUTE, NOW, status, world } from './world'
 
 let host: TestHost
@@ -17,20 +17,19 @@ async function open(id: string, w: Worker = worker(world()), options: Parameters
   return w
 }
 const there = (tag: string) => tagged(host, tag).length > 0
-/** A finger stays on it for so long. */
-async function hold(tag: string, ms = 1000) {
-  await host.hold(tag, ['start'])
-  await host.tick(ms)
-  // What it did may have taken the button away, with the finger still on it.
-  if (host.findAll(tag).length) await host.hold(tag, ['release'])
-  await host.tick(50)
-}
+const hold = (tag: string, ms?: number) => press(host, tag, ms)
 const said = () => host.toasts.map((t) => t.text)
 
 describe('something that fails', () => {
   it('opens at the moment it began, with what was true then', async () => {
     await open('cour-prod')
-    expect(read(host, 'state')).toEqual(['Failing since', 'for 1 h 2 min', 'tracker keeps running out of memory'])
+    expect(read(host, 'state')).toEqual([
+      'courier',
+      'production',
+      'Failing since',
+      'for 1 h 2 min',
+      'tracker keeps running out of memory',
+    ])
     expect(host.prop('requests', 'selected')).toBe(7)
     expect(read(host, 'f-requests')).toEqual(['60', 'failed of 1,151'])
     expect(read(host, 'f-memory')).toEqual(['99%', 'of 1 GiB, tracker'])
@@ -49,7 +48,7 @@ describe('something that fails', () => {
 
   it('goes to another moment with a tap on a bar, and back to now', async () => {
     await open('cour-prod')
-    await host.select('requests', 2)
+    await host.select('requests:failed', 2)
     expect(read(host, 'f-serving')[0]).toBe('#56')
     expect(read(host, 'f-requests')[1]).toBe('requests, none failed')
     expect(read(host, 'log')).toContain('It said nothing in this time')
@@ -251,7 +250,7 @@ describe('handing it to an agent', () => {
     w.more = {}
     await host.press('bring')
     await host.tick(300)
-    expect(called(host, 'iii-cloud::clone').filter((p) => p.repository)).toEqual([{ repository: 'acme/courier', path }])
+    expect(called(host, 'iii-cloud::clone')).toEqual([{ repository: 'acme/courier', path }])
     expect(called(host, 'iii-cloud::handoff')).toHaveLength(2)
     expect(host.deck[host.deck.length - 1]?.name).toBe('env')
   })

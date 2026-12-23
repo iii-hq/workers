@@ -2,8 +2,8 @@
 
 import {
   type Accessor,
-  Badge,
   Button,
+  Chip,
   Column,
   type Component,
   createEffect,
@@ -19,6 +19,7 @@ import {
   onCleanup,
   Row,
   Show,
+  StatusDot,
   StatusPanel,
   Text,
   Timestamp,
@@ -117,19 +118,43 @@ export const StateMark = (props: { state: State; size?: number }) => (
 export const toneOf = (state: State): Tone =>
   state === 'failing' ? 'danger' : state === 'waits' || state === 'part' ? 'attention' : 'muted'
 
-/** The environment's name: production is filled, the others are only written. */
-export function EnvTag(props: { env: Pick<Env, 'name' | 'production'> }) {
+const TAG = 24
+/**
+ * The environment's name: production is filled with the ink wherever it is
+ * written, so that nobody touches it by mistake, and the others have only an
+ * edge. A Badge is never filled: what the catalogue has in the ink, with the
+ * page's own color for its words, is a small primary Button.
+ */
+export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?: () => void }) {
   return (
     <Show
       when={props.env.production}
-      fallback={
-        <Text role="small" tone="muted" maxLines={1}>
-          {props.env.name}
-        </Text>
-      }
+      fallback={<Chip testTag="tag:other" text={props.env.name} height={TAG} onPress={props.onPress} />}
     >
-      <Badge text={props.env.name} />
+      <Button
+        testTag="tag:production"
+        kind="primary"
+        small
+        height={TAG}
+        a11yLabel={props.env.name}
+        onPress={props.onPress}
+      >
+        {props.env.name}
+      </Button>
     </Show>
+  )
+}
+
+/** Whose environment it is: the project's dot, its name, and the environment's tag. */
+export function Whose(props: { env: Env; hue: Hue; strong?: boolean; onPress?: () => void }) {
+  return (
+    <Row gap={8} align="center" testTag="whose" wrap={isLong(props.env)}>
+      <StatusDot hue={props.hue} />
+      <Text role={props.strong ? 'strong' : 'small'} maxLines={1}>
+        {props.env.project}
+      </Text>
+      <EnvTag env={props.env} onPress={props.onPress} />
+    </Row>
   )
 }
 

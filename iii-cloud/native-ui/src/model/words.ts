@@ -149,6 +149,13 @@ const CODES: Record<string, string> = {
 /** Whether a sentence speaks of what is paid. */
 export const speaksOfMoney = (text: string): boolean => MONEY.test(text)
 
+/** What a reason says without the sentences that send a person to iii cloud's own pages: these screens open none. */
+const here = (message: string): string =>
+  message
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/https?:\/\/|\bwebsite\b|\bconsole\b/i.test(sentence))
+    .join(' ')
+
 /** Why it didn't work, for a person: no code, no dot at the end, and nothing about what is paid. */
 export function why(error: unknown): string {
   const e = error as { code?: unknown; message?: unknown; status?: unknown } | null
@@ -158,7 +165,7 @@ export function why(error: unknown): string {
   const known = CODES[code]
   if (known) return known
   if (typeof e?.status === 'number' && e.status >= 500) return 'iii cloud has a problem of its own'
-  return message.replace(/\.$/, '')
+  return here(message).replace(/\.$/, '') || 'iii cloud gave no reason'
 }
 
 export const isMissing = (error: unknown): boolean => {

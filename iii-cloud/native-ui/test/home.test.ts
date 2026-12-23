@@ -1,7 +1,7 @@
 /** The first page: what needs me on a phone, everybody beside one of them on a fold, everybody's day on a desk. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
+import { app, DESK, FOLD, paths, read, tagged, type Worker, worker } from './fake'
 import { at, HOUR, MINUTE, NOW, world } from './world'
 
 let host: TestHost
@@ -26,9 +26,9 @@ describe('on a phone', () => {
     expect(read(host, 'headline')).toEqual(['2 need you', 'One is failing, one waits. Five are well.'])
     expect(read(host, 'failing:cour-prod')).toEqual([
       'Failing',
-      'since',
-      'courier',
       'production',
+      'courier,',
+      'since',
       'tracker keeps running out of memory',
       '#57',
       'It began 16 minutes after #57 went live. 1 request in 12 fails.',
@@ -37,11 +37,11 @@ describe('on a phone', () => {
     ])
     expect(read(host, 'held:dep-supp-prod-88')).toEqual([
       'Waits for you',
-      'support',
       'production',
+      'support,',
       '#88 needs a value for CHAT_WEBHOOK_SECRET',
       '#87 serves until then.',
-      'Answer in iii cloud',
+      'Give the value',
       'Look closer',
     ])
     expect(read(host, 'going:dep-shop-prod-214')).toEqual([
@@ -79,14 +79,6 @@ describe('on a phone', () => {
     await host.back()
     await host.press('to-versions')
     expect(top()?.[0]).toBe('versions')
-  })
-
-  it('answers a held version on its own page, never by the project in use', async () => {
-    const opened: string[] = []
-    await open(worker(world()), { ui: { openUrl: (url: string) => opened.push(url) > 0 } })
-    await host.press('console:held:dep-supp-prod-88')
-    expect(opened).toEqual(['https://cloud.example/acme/support/production/deployments/88'])
-    expect(called(host, 'iii-cloud::project::use')).toEqual([])
   })
 
   it('says what production lacks, with how many commits, once nothing else goes there', async () => {
@@ -138,7 +130,7 @@ describe('on a desk', () => {
   it('moves one clock in every row with a tap on one bar', async () => {
     await open(worker(world()), wide)
     expect(host.prop('bars:shop-stg', 'selected') ?? null).toBeNull()
-    await host.select('bars:shop-prod', 5)
+    await host.select('bars:shop-prod:failed', 5)
     for (const id of ['cour-prod', 'supp-prod', 'shop-stg']) expect(host.prop(`bars:${id}`, 'selected')).toBe(5)
     await host.press('open:cour-prod')
     expect(top()?.[1]).toMatchObject({ id: 'cour-prod', at: at(0, 9, 15) + 5.5 * 15 * MINUTE })

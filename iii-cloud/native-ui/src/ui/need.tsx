@@ -12,14 +12,13 @@ import {
   Match,
   Row,
   Show,
-  Spacer,
   StatusDot,
   Text,
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { answer, backKey, goBack, isBusy, openUrl, page, pullRequest } from '../actions'
+import { answer, backKey, goBack, isBusy, openUrl, pullRequest } from '../actions'
 import type { Commit, Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
@@ -27,6 +26,7 @@ import { between, marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
 import type { World } from '../store'
 import { DayBars, Marks } from './clock'
+import { Held } from './held'
 import { EnvTag, HoldButton } from './parts'
 import { Release, Stages } from './release'
 
@@ -36,7 +36,7 @@ export const openEnv = (env: Env, at?: number | null): void =>
 const KIND: Record<Need['kind'], { word: string; icon: IconName; tone: Tone; card: Tone }> = {
   failing: { word: 'Failing', icon: 'square', tone: 'danger', card: 'danger' },
   held: { word: 'Waits for you', icon: 'circle-dashed', tone: 'attention', card: 'attention' },
-  question: { word: 'An agent asks', icon: 'bot', tone: 'attention', card: 'attention' },
+  question: { word: 'An agent asks', icon: 'message-circle-question-mark', tone: 'attention', card: 'attention' },
   failed: { word: 'Didn’t go live', icon: 'square', tone: 'danger', card: 'default' },
   ready: { word: 'Ready to go up', icon: 'arrow-big-up', tone: 'muted', card: 'default' },
 }
@@ -76,11 +76,31 @@ export function BackButton(props: {
   )
 }
 
-/** The actions of a need, the first one the likeliest. */
+/** What answers a need: the fields of a version that waits, then the actions, the likeliest first. */
 export function NeedActions(props: { need: Need; world: World; commits: readonly Commit[] | null; small?: boolean }) {
+  const waits = () => (props.need.kind === 'held' ? props.need.deployment : null)
+  const actions = () => <Actions need={props.need} world={props.world} commits={props.commits} small={props.small} />
+  return (
+    <Show
+      when={waits()}
+      fallback={
+        <Row gap={8} align="center" wrap>
+          {actions()}
+        </Row>
+      }
+    >
+      {(d) => (
+        <Held env={props.need.env} deployment={d()} world={props.world} small={props.small}>
+          {actions()}
+        </Held>
+      )}
+    </Show>
+  )
+}
+
+function Actions(props: { need: Need; world: World; commits: readonly Commit[] | null; small?: boolean }) {
   const n = () => props.need
   const env = () => n().env
-  const console = () => page(props.world.look().value?.url, env(), `deployments/${n().deployment?.number ?? ''}`)
   const closer = (kind: 'outline' | 'primary' = 'outline') => (
     <Button testTag={`open:${n().key}`} kind={kind} small={props.small} onPress={() => openEnv(env(), null)}>
       Look closer
@@ -92,22 +112,7 @@ export function NeedActions(props: { need: Need; world: World; commits: readonly
         <BackButton env={env()} deployments={props.world.known(env().id).deployments} small={props.small} />
         {closer()}
       </Match>
-      <Match when={n().kind === 'held'}>
-        <Show when={console()}>
-          {(url) => (
-            <Button
-              testTag={`console:${n().key}`}
-              kind="primary"
-              small={props.small}
-              trailingIcon="arrow-up-right"
-              onPress={() => openUrl(url())}
-            >
-              Answer in iii cloud
-            </Button>
-          )}
-        </Show>
-        {closer()}
-      </Match>
+      <Match when={n().kind === 'held'}>{closer()}</Match>
       <Match when={n().kind === 'question'}>
         <Button
           testTag={`answer:${n().key}`}
@@ -165,28 +170,25 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
     <Card testTag={n().key} tone={kind().card} gap={12}>
       <Row gap={8} align="center">
         <Icon name={kind().icon} tone={kind().tone} size={16} />
-        <Text role="smallStrong" tone={kind().tone} maxLines={1}>
+        <Text role="smallStrong" tone={kind().tone} maxLines={1} weight={1}>
           {kind().word}
         </Text>
-        <Spacer weight={1} />
+        <EnvTag env={env()} onPress={() => openEnv(env(), null)} />
+      </Row>
+      <Row gap={6} align="center">
+        <StatusDot hue={props.hue} />
+        <Text role="small" maxLines={1} overflow="middle">
+          {`${env().project},`}
+        </Text>
         <Show
           when={n().kind === 'failing' && n().since}
           fallback={<Timestamp at={n().since} style="relative" role="small" tone="muted" />}
         >
-          <Row gap={4} align="center">
-            <Text role="small" tone="muted">
-              since
-            </Text>
-            <Timestamp at={n().since} style="time" role="codeSmall" tone="muted" />
-          </Row>
+          <Text role="small" tone="muted">
+            since
+          </Text>
+          <Timestamp at={n().since} style="time" role="small" tone="muted" />
         </Show>
-      </Row>
-      <Row gap={8} align="center">
-        <StatusDot hue={props.hue} />
-        <Text role="small" maxLines={1}>
-          {env().project}
-        </Text>
-        <EnvTag env={env()} />
       </Row>
       <Text role="heading" maxLines={4}>
         {titleOfNeed(n(), props.commits)}
@@ -196,7 +198,6 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
           <Marks
             versions={marksIn(props.world.known(env().id).deployments ?? [], span(), span().to)}
             span={span()}
-            hue={props.hue}
             serving={env().current?.id ?? null}
           />
           <DayBars
@@ -213,14 +214,13 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
           {n().detail}
         </Text>
       </Show>
-      <Row gap={8} align="center" wrap>
-        <NeedActions need={n()} world={props.world} commits={props.commits} />
-      </Row>
+      <NeedActions need={n()} world={props.world} commits={props.commits} />
     </Card>
   )
 }
 
 const DONE = (d: Deployment): number => d.stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length
+const share = (d: Deployment): number => DONE(d) / Math.max(1, d.stages.length)
 
 /** A version on its way: how far it came, and for how long. */
 export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue }) {
@@ -228,7 +228,7 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
   return (
     <Card testTag={`going:${d().id}`} gap={10} onPress={() => openEnv(props.env)}>
       <Row gap={12} align="center">
-        <Release state="coming" hue={props.hue} />
+        <Release state="coming" done={share(d())} size="large" />
         <Column weight={1} gap={2}>
           <Text role="strong" maxLines={2}>
             {`#${d().number} is going live on ${props.env.project}${props.env.production ? '' : ` ${props.env.name}`}`}
@@ -242,7 +242,6 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
       <Stages
         done={DONE(d())}
         of={d().stages.length}
-        hue={props.hue}
         label={`${doing(d())}, step ${Math.min(DONE(d()) + 1, d().stages.length)} of ${d().stages.length}`}
       />
     </Card>

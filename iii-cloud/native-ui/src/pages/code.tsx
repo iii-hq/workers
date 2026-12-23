@@ -17,9 +17,9 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { canClone, clone, hand, handKey, isBusy, isReach, type Problem, suggestedPath } from '../actions'
+import { clone, hand, handKey, isBusy, isReach, type Problem, suggestedPath } from '../actions'
 import { num, obj, str } from '../model/api'
-import { useWorld } from '../store'
+import { FN, useWorld } from '../store'
 import { Gate } from '../ui/gate'
 
 const readProblem = (raw: unknown): Problem | null => {
@@ -44,8 +44,7 @@ export function CodePage(props: { params: JsonObject }) {
   const env = createMemo(() => world.env(id))
   const project = createMemo(() => world.projects().find((p) => p.id === env()?.projectId))
   const repository = () => project()?.repository ?? null
-  const [able, setAble] = createSignal<boolean | null>(null)
-  void canClone().then(setAble)
+  const able = () => world.can(FN.clone)
   const [typed, setTyped] = createSignal<string | null>(null)
   const path = () =>
     typed() ??
@@ -79,7 +78,7 @@ export function CodePage(props: { params: JsonObject }) {
     <Page testTag="code" title="Bring the code here">
       <Gate world={world}>
         <Show
-          when={env() && repository() && able() !== false}
+          when={env() && repository() && able()}
           fallback={
             <EmptyState
               testTag="no-clone"
@@ -87,7 +86,7 @@ export function CodePage(props: { params: JsonObject }) {
               title={`${env()?.project ?? 'This project'} has no folder on this computer`}
               description={
                 repository()
-                  ? 'An agent works in the project’s own folder. Open that folder on the iii cloud page of this computer, then hand it over again.'
+                  ? 'An agent works in the project’s own folder. Open that folder on the iii cloud page of this computer’s iii, then hand it over again.'
                   : 'An agent works in the project’s own folder, and this project has no repository to bring it from.'
               }
             />
@@ -125,7 +124,7 @@ export function CodePage(props: { params: JsonObject }) {
                 kind="primary"
                 icon="download"
                 loading={since() !== null}
-                enabled={able() === true && !!path().trim() && iii.env.online && !here()}
+                enabled={!!path().trim() && iii.env.online && !here()}
                 onPress={() => void bring()}
               >
                 Bring it here

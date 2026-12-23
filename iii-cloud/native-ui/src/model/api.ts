@@ -44,8 +44,6 @@ export interface Agent {
 export interface Team {
   id: string
   name: string
-  /** Its part of an address of iii cloud's own pages. */
-  slug: string | null
 }
 
 /** A project's folder on this computer. */
@@ -58,8 +56,8 @@ export interface Look {
   sign: SignIn
   /** Signed in with an environment's key: it opens that environment and nothing else. */
   key: boolean
-  /** Where iii cloud's own pages are. */
-  url: string | null
+  /** The worker's functions a screen may use, so that none is found by calling it. */
+  can: ReadonlySet<string>
   who: string | null
   teams: readonly Team[]
   agents: readonly Agent[]
@@ -106,11 +104,11 @@ export function readLook(raw: unknown): Look {
   return {
     sign: SIGN[String(c.status)] ?? 'out',
     key: c.method === 'api_key',
-    url: str(c.cloud_url)?.replace(/\/+$/, '') ?? null,
+    can: new Set(list(o.can).flatMap((f) => (str(f) ? [`iii-cloud::${String(f).replace(/^iii-cloud::/, '')}`] : []))),
     who: str(user?.name) ?? str(user?.email),
     teams: each(c.teams, (t) => {
       const id = str(t.id)
-      return id ? { id, name: str(t.name) ?? 'A team', slug: str(t.slug) } : null
+      return id ? { id, name: str(t.name) ?? 'A team' } : null
     }),
     agents: each(o.agents, (a) => {
       const handoff = str(a.handoff_id)
@@ -249,8 +247,6 @@ export interface Env {
   teamId: string
   projectId: string
   project: string
-  /** The part of an address of iii cloud's own pages that names it: `team/project/environment`. */
-  page: string | null
   production: boolean
   branch: string | null
   status: 'active' | 'stopped' | 'deleting'
@@ -321,7 +317,6 @@ export function readSummary(raw: unknown, team: Team): Summary | null {
             teamId: team.id,
             projectId: id,
             project: name,
-            page: team.slug && str(p.endpoint_slug) ? `${team.slug}/${p.endpoint_slug}/${envName}` : null,
             production: e.production === true,
             branch: str(e.branch),
             status: among(e.status, ['active', 'stopped', 'deleting'] as const) ?? 'active',
