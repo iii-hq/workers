@@ -1116,6 +1116,8 @@ export function FunctionCallCard({
             </Button>
             {onAlwaysAllow ? (
               <AlwaysAllowButton
+                // Its question is about the hold it was opened on.
+                key={message.pendingAt}
                 functionId={message.functionId}
                 namespace={message.namespace}
                 onConfirm={() => void runResolve('always_allow')}

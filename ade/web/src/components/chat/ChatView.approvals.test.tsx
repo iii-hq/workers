@@ -294,3 +294,29 @@ it('says that an answer decided nothing after the card moved to the next hold', 
   expect(host.textContent).toContain('Nothing was decided: it changed.')
   expect(button('allow once')).toBeDefined()
 })
+
+it('saves the rule of "approve always" only when the answer counted', async () => {
+  const always = async () => {
+    await press('approve always (potentially destructive)')
+    await press('Approve always')
+  }
+  const saved = () =>
+    seen.calls.filter((id) => id === 'approval::approve-always').length
+  await tell(held(1_700))
+  resolve.mockRejectedValueOnce(new Error('Nothing was decided: it changed.'))
+  await always()
+  expect(host.textContent).toContain('Nothing was decided: it changed.')
+  expect(saved()).toBe(0)
+
+  await always()
+  expect(saved()).toBe(1)
+})
+
+it('closes the question of "approve always" when the call is held for something else', async () => {
+  await tell(held(1_700))
+  await press('approve always (potentially destructive)')
+  expect(button('Approve always')).toBeDefined()
+  await tell(held(1_800))
+  expect(button('Approve always')).toBeUndefined()
+  expect(resolve).not.toHaveBeenCalled()
+})
