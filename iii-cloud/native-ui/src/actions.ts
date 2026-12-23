@@ -367,7 +367,7 @@ const NOT_THERE =
 const notGiven = (error: unknown): string =>
   isLost(error)
     ? 'It works on it. Nobody answered whether it may act on production: look at how far it goes.'
-    : `It prepares the fix, and production stays yours: ${why(error)}`
+    : `It prepares the fix, and production stays yours: ${why(error)}.`
 
 /**
  * Hands it over. Only finding out why needs none of the code: it is a
@@ -452,7 +452,7 @@ export const setReach = (h: Hand, reach: Reach): Promise<{ note: string | null }
       return {
         note: isLost(e)
           ? 'Nobody answered. Look at how far it goes before you try again.'
-          : `It goes as far as before: ${why(e)}`,
+          : `It goes as far as before: ${why(e)}.`,
       }
     } finally {
       ofHand(h.handoff)
