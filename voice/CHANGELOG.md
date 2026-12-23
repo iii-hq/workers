@@ -14,6 +14,16 @@
 
 ### Changed
 
+- **A dictation with a step of a pipe in it says why its text stays as it was
+  said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
+  when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
+  nothing.
+- **`voice::choices::list` with a `language` offers the voice of Piper that reads
+  it**, with the sizes of that voice, while something else reads. It was the
+  configured one, in Brazilian Portuguese at first. `voice::choices::set` keeps the
+  configured voice when none is named, so send the one that was shown. Where
+  several read the language as well, Amy, Thorsten and Siwis come first, also in
+  the refusal of a missing voice.
 - **The text of a dictation that a step of `fp::pipe` or `fp::batch` opened or
   ends is not sent to a chat model outside the engine.** It stays as it was said,
   and `cleanup_error` says why. A model on the engine's own machine tidies it as
