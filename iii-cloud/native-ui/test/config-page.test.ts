@@ -101,6 +101,15 @@ describe('a change', () => {
     // And now both are on the screen.
     expect(read(host, 'foot')[0]).toBe('2 changes')
   })
+  it('that stands alone may be turned at once; of two, the one that is tapped', async () => {
+    await open(drafted(['notify', 'near_km', 1]))
+    expect(host.prop('ruler', 'value')).toBe(1)
+    host.dispose()
+    await open(drafted(['notify', 'near_km', 1], ['http', 'timeout_ms', 1000]))
+    expect(host.findAll('ruler')).toEqual([])
+    await host.press('field:http timeout_ms')
+    expect(host.prop('ruler', 'value')).toBe(1000)
+  })
   it('is dropped, back to what is in use', async () => {
     await open(drafted(['notify', 'near_km', 1], ['notify', 'quiet', true]))
     await host.press('drop')

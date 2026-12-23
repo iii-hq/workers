@@ -189,8 +189,12 @@ export function ConfigView(props: {
     const v = last?.version ? versions().find((x) => x.number === last.version) : undefined
     return v ? `${who(v) ?? 'set'}, version ${v.number}` : SOURCE.ui
   }
-  const opened = createMemo(() => fields().find((f) => idOf(f) === open()) ?? null)
   const may = () => props.world.can(FN.write) && mayChange(props.world, env())
+  /** The one that may be turned: the one tapped, else the only one the draft changes. */
+  const opened = createMemo(() => {
+    const only = !view() && drafted().length === 1 ? idOf(drafted()[0]) : null
+    return (may() && fields().find((f) => f.editable && idOf(f) === (open() ?? only))) || null
+  })
   const busy = () => isBusy(configKey(env()))
   const change = (f: Field, value: JsonValue) => void setDraft(env(), { [f.worker]: { [f.key]: value } })
   const seen = () => config() as Config
@@ -403,7 +407,7 @@ export function ConfigView(props: {
                     testTag={`field:${idOf(f())}`}
                     title={f().key}
                     subtitle={setBy(f())}
-                    selected={open() === idOf(f())}
+                    selected={!!opened() && idOf(opened() as Field) === idOf(f())}
                     leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
                     trailing={
                       <Row gap={6} align="center">
@@ -513,7 +517,9 @@ export function ConfigView(props: {
       <Show when={opened()}>
         {(f) => (
           <>
-            <Heading title={`${f().worker} ${f().key}`} />
+            <Show when={!f().changed || drafted().length > 1}>
+              <Heading title={`${f().worker} ${f().key}`} />
+            </Show>
             <Turn f={f} />
           </>
         )}
