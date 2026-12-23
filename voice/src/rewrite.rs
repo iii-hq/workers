@@ -437,7 +437,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         || changed_order
         || lost.iter().any(|word| is(word, &[ASKS]))
         || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
-        || !names_hold(&said, &kept, &still_lost, markers, &hinted)
+        || !names_hold(&said, &kept, &still_lost, &hinted)
         || !numbers_hold(&said, &kept, &was, &is_now, markers, &taken_back)
         || !code_holds(raw, cleaned, &taken_back)
     {
@@ -702,10 +702,10 @@ fn names(words: &[String]) -> Vec<&str> {
             );
             continue;
         }
-        // "I am", and what is left of "it's".
+        // "9 am" and "5 m", and not "I am" nor what is left of "I'm".
         let after_a_number = at > 0
             && (words[at - 1].contains(is_digit) || !number_words(&words[at - 1]).is_empty());
-        if word.len() > 1 && (word != "am" || after_a_number) {
+        if after_a_number || word.len() > 1 && word != "am" {
             names.push(word);
         }
     }
@@ -719,13 +719,7 @@ fn is_named(names: &[&str], name: &str) -> bool {
 
 /// What is counted, the days and the months are the ones that were said, and
 /// no weeks are months now.
-fn names_hold(
-    said: &[String],
-    kept: &[String],
-    lost: &[&str],
-    markers: usize,
-    hinted: &HashSet<String>,
-) -> bool {
+fn names_hold(said: &[String], kept: &[String], lost: &[&str], hinted: &HashSet<String>) -> bool {
     let (was, is_now) = (names(said), names(kept));
     // "12/05", for the twelfth of May.
     let by_number = |name: &str, other: &[String]| {
@@ -754,8 +748,6 @@ fn names_hold(
             || by_number(name, kept)
             || is(name, &[MAY_GO])
             || is(name, &[MINUTES]) && was.iter().any(|name| is(name, &[HOURS]))
-            // "Primeiro o café, segundo o leite."
-            || markers > 0 && !number_words(name).is_empty()
     });
     all_said && none_lost
 }
@@ -1247,18 +1239,13 @@ fn together(
 ) -> impl Iterator<Item = (std::ops::RangeInclusive<usize>, String)> + '_ {
     let is_point = |at: usize| numbers.get(at).is_some_and(Number::is_point);
     let begins = move |at: usize| !is_point(at) && (at == 0 || !is_point(at - 1));
-    let ends = move |at: usize| !is_point(at) && !is_point(at + 1);
     (0..numbers.len())
         .filter(move |from| begins(*from))
         .flat_map(move |from| {
             let mut so_far = vec![String::new()];
             let mut ranges = Vec::new();
             for to in from..(from + NUMBERS_IN_ONE).min(numbers.len()) {
-                // Only the number right before a point has it.
-                if to > from
-                    && (!numbers[to].goes_on
-                        || is_point(to) && to != from + 1 && !is_point(from + 1))
-                {
+                if to > from && !numbers[to].goes_on {
                     break;
                 }
                 let more = |digits: &String| {
@@ -1267,9 +1254,7 @@ fn together(
                         .collect::<Vec<_>>()
                 };
                 so_far = so_far.iter().flat_map(more).take(MOST_READINGS).collect();
-                if ends(to) {
-                    ranges.extend(so_far.iter().map(|digits| (from..=to, bare(digits))));
-                }
+                ranges.extend(so_far.iter().map(|digits| (from..=to, bare(digits))));
             }
             ranges
         })
@@ -1355,6 +1340,7 @@ mod tests {
         assert_eq!(of("um giga e meio, no meio da tela"), ["1", ".5|30"]);
         assert_eq!(of("meia hora ao meio dia"), ["0.5|30", "12"]);
         assert_eq!(of("half past nine"), ["9", "30"]);
+        assert_eq!(of("tres mil millones"), ["3000000000"]);
         assert_eq!(of("in a week, a semana, half a week"), ["0.5|30"]);
     }
 
@@ -1529,6 +1515,10 @@ mod tests {
                 "Usa o Python 3.12 no servidor.",
             ),
             (
+                "o ip é um nove dois ponto um meia oito ponto zero ponto um",
+                "O IP é 192.168.0.1.",
+            ),
+            (
                 "o ip é dez ponto zero ponto zero ponto sete",
                 "O IP é 10.0.0.7.",
             ),
@@ -1588,6 +1578,19 @@ mod tests {
                 "it may rain in may so bring the tent",
                 "It may rain in May, so bring the tent.",
             ),
+            (
+                "a dose é de zero vírgula duzentos e cinquenta gramas",
+                "A dose é de 0,250 g.",
+            ),
+            (
+                "o voo dura três horas e quarenta minutos",
+                "O voo dura 3h40.",
+            ),
+            (
+                "we run the tests everyday at noon",
+                "We run the tests every day at noon.",
+            ),
+            ("i'm free at nine tomorrow", "I am free at 9 tomorrow."),
             (
                 "let's meet on tuesday no wait tuesday is a holiday let's meet on friday",
                 "Let's meet on Friday.",
@@ -1664,6 +1667,22 @@ mod tests {
             (
                 "a reunião é daqui a duas semanas na sala azul",
                 "A reunião é daqui a dois meses na sala azul.",
+            ),
+            (
+                "it costs nine dollars and five cents each",
+                "It costs $9.5 each.",
+            ),
+            (
+                "o backup roda à meia noite todo dia",
+                "O backup roda todo dia.",
+            ),
+            (
+                "espera cinco minutos antes de tentar de novo",
+                "Espera 5 antes de tentar de novo.",
+            ),
+            (
+                "o pedido tem quinze caixas de papel",
+                "O pedido tem 15k caixas de papel.",
             ),
             (
                 "the job runs every fifteen minutes on weekdays",
