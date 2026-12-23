@@ -3,12 +3,15 @@
 > **Never use it on original data. Use test data or a copy of a real data folder.**
 > **Never run two workers on one data folder at the same time**, of any kind. Each one writes whole
 > scopes, and removes what the other one wrote.
+>
+> The one exception for original data is [SWAP.md](SWAP.md): a local project, with the agreement of its owner,
+> and a backup before each switch.
 
 Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0.0.19, to see how the
 language does on a real worker. **Not for production.**
 
 It is a copy of `state` 0.23.0 without the Redis adapter and without telemetry. What `state` got after that
-version is not here. It has the same:
+version is not here: see [SWAP.md](SWAP.md#before-you-start). It has the same:
 
 - functions: `state::set`, `state::get`, `state::delete`, `state::update`, `state::list`,
   `state::list_keys`, `state::list_groups`, `state::compare-and-set`, `state::barrier` and
@@ -108,6 +111,9 @@ written to the scope after the start.
 
 ### Replace `state`
 
+In a local project that `iii compose` starts, follow [SWAP.md](SWAP.md): it switches in both directions, and
+copies the data first. By hand:
+
 **Test data or a copy only, and one worker per data folder.**
 
 1. Stop `state`. The engine must not run its built-in `iii-state` worker: `state-blood` then does not
@@ -182,6 +188,7 @@ worker binaries. We ran them with Node 24.
 | `src/ui.blood`, `src/page.blood` | The console page |
 | `src/marker.blood` | The file that `iii ps` reads |
 | `tools/build-ui.mjs` | Builds the console page into `src/ui_assets.blood` |
+| `tools/swap.sh` | The commands of [SWAP.md](SWAP.md) |
 
 ## What differs from `state`
 
