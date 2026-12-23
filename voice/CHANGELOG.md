@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **A dictation in which no word was understood says so.** `text` is empty as
+  before, and `voice::dictation::stop` now answers `problem` with the code
+  `no_words`. A quick tap without speech stays silent.
 - **A pipe no longer reads aloud, transcribes or starts a dictation through a
   service or another address.** `voice::speak`, `voice::transcribe` and
   `voice::dictation::start` are refused as steps of `fp::pipe` and `fp::batch`
