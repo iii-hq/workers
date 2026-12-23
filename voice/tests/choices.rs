@@ -816,20 +816,27 @@ async fn a_server_of_one_s_own_is_tried_and_heard_before_it_is_chosen() {
     );
 
     // Heard with what was typed, and kept nowhere.
-    let request = voices::SampleRequest {
-        option: "address".into(),
-        voice: "mira".into(),
-        model: Some("kokoro-82m".into()),
-        language: Some("pt-BR".into()),
-        address: Some(address.clone()),
-        key_ref: Some(reference.into()),
-    };
-    let heard = voices::sample(&world.state, request).await.unwrap();
     let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
-    assert_eq!(heard.audio_base64, sound);
-    let spoken = asked.lock().unwrap().last().unwrap().clone();
-    for part in ["\"voice\":\"mira\"", "\"model\":\"kokoro-82m\"", "Olá!"] {
-        assert!(spoken.contains(part), "{spoken}");
+    for (language, begins) in [(Some("pt-BR"), "Olá!"), (None, "Hello!")] {
+        let request = voices::SampleRequest {
+            option: "address".into(),
+            voice: "mira".into(),
+            model: Some("kokoro-82m".into()),
+            language: language.map(str::to_string),
+            address: Some(address.clone()),
+            key_ref: Some(reference.into()),
+        };
+        let heard = voices::sample(&world.state, request).await.unwrap();
+        let heard = serde_json::to_value(heard).unwrap();
+        assert_eq!(heard["audio_base64"], sound);
+        assert_eq!(heard["mime"], "audio/wav");
+        assert!(heard["text"].as_str().unwrap().starts_with(begins));
+        // The words the server got are the ones the answer has.
+        let spoken = asked.lock().unwrap().last().unwrap().clone();
+        let input = format!("\"input\":{}", heard["text"]);
+        for part in ["\"voice\":\"mira\"", "\"model\":\"kokoro-82m\"", &input] {
+            assert!(spoken.contains(part), "{spoken}");
+        }
     }
     assert_eq!(world.bus.asked("configuration::set"), [] as [Value; 0]);
 

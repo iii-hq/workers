@@ -4,6 +4,8 @@
 
 ### Added
 
+- **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
+  screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
   and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` take
   the ids of the services the person said yes to. Any other is refused with
