@@ -2873,6 +2873,10 @@ pub struct PromoteRequest {
     pub from_environment_id: String,
     /// The environment that takes it (production).
     pub to_environment_id: String,
+    /// Only up to this commit of the source branch (7 to 40 hexadecimal digits), not its head: the
+    /// pull request gets a branch of its own, made at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// The pull request `iii-cloud::promote` opened, or found already open.
@@ -2881,7 +2885,7 @@ pub struct Promoted {
     pub number: u64,
     pub url: String,
     pub title: String,
-    /// The `from` environment's branch.
+    /// The `from` environment's branch; with a `commit`, the branch made at it.
     pub head: String,
     /// The `to` environment's branch.
     pub base: String,
