@@ -411,7 +411,8 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         );
         answers.push(answer);
     }
-    // The yes to a pipe is no yes to who hears the person.
+    // The yes to a pipe is no yes to who hears the person, nor to a download,
+    // nor to what a service charges for.
     let step = json!({ "worker_id": "c-fp", "worker_name": "fp" });
     let choice = json!({ "for": "listening", "option": "off" });
     let calls_of_a_step = [
@@ -423,6 +424,29 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "option": "off", "voice": "any" }),
             true,
         ),
+        (
+            "voice::models::download",
+            json!({ "id": "no-such-model" }),
+            true,
+        ),
+        (
+            "voice::models::remove",
+            json!({ "id": "no-such-model" }),
+            true,
+        ),
+        (
+            "voice::call::start",
+            json!({ "session_id": "s_0", "output_function_id": "app::voice-call" }),
+            true,
+        ),
+        // The text would go to the speech service; the sound stays here.
+        ("voice::speak", json!({ "text": "Hi" }), true),
+        (
+            "voice::transcribe",
+            json!({ "path": "/nowhere.wav" }),
+            false,
+        ),
+        ("voice::models::list", json!({}), false),
         ("voice::choices::list", json!({}), false),
     ];
     for (number, (function_id, data, refused)) in (100..).zip(calls_of_a_step) {

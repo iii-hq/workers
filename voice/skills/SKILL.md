@@ -19,6 +19,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
 - Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
+- In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
 - A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
@@ -43,12 +44,12 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
-- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first.
+- `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply). `live_words_from: service:<provider>` shows words by the service itself, which charges for the sound it hears: tell the person its `charges` first. With `download: true` give `size` too: the refusal without a download says it.
 - `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so it is for them to press: send the person to Voice's setup. Called by an agent it is refused, or waits for their yes.
 - `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
 - `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account: leave it to them, as with `check`.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
-- `voice::models::download` — install a local model, checksum-verified.
+- `voice::models::download` — install a local model, checksum-verified. Always give `id` and `size`, the `download_size` of `voice::models::list` ("78 MB"): it is what the person reads when asked to allow the call. Without them it is refused.
 - `voice::models::remove` — delete a downloaded model.
 - `voice::doctor` — backends, model state, open sessions, and `keeps: { sound, words }`: whether the engine's traces keep the sound or the words of a dictation, as configured now. `words` is `true` while the clean-up is on; without `keeps` the worker is older and its traces keep both.
 

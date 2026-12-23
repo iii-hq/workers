@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::engine::Segment;
-use crate::problem::Problem;
+use crate::problem::{Problem, Side};
 use crate::rewrite::FEW_WORDS;
 use crate::session::{SessionSummary, Written};
 
@@ -72,9 +72,13 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         ));
     }
     let language = crate::language_choice::tag(req.language.as_deref())?;
+    let cfg = state.sessions.config().await;
+    state
+        .refuse_paid_step(START_ID, &cfg, Side::Listening)
+        .await?;
     let handle = state
         .sessions
-        .start(req.output_function_id, language)
+        .start_with(cfg, req.output_function_id, language)
         .await?;
     let session = handle.lock().await;
     Ok(StartResponse {

@@ -100,6 +100,16 @@ pub enum SttBackend {
     Off,
 }
 
+impl SttBackend {
+    /// Whether the sound goes to a service or to another server.
+    pub fn is_elsewhere(self) -> bool {
+        match self {
+            Self::Openai | Self::Router => true,
+            Self::Local | Self::WhisperCpp | Self::Off => false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SttConfig {
@@ -314,6 +324,16 @@ pub enum TtsBackend {
     Router,
     /// Read-aloud disabled.
     Off,
+}
+
+impl TtsBackend {
+    /// Whether the text goes to a service or to another server.
+    pub fn is_elsewhere(self) -> bool {
+        match self {
+            Self::Openai | Self::Router => true,
+            Self::Host | Self::Piper | Self::Off => false,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]

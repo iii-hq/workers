@@ -1,0 +1,24 @@
+# Changelog
+
+## Unreleased
+
+### Changed
+
+- **A pipe no longer reads aloud, transcribes or starts a dictation through a
+  service or another address.** `voice::speak`, `voice::transcribe` and
+  `voice::dictation::start` are refused as steps of `fp::pipe` and `fp::batch`
+  while `tts.backend` (reading) or `stt.backend` (listening) is `router` or
+  `openai`, a server of your own included: with a yes to the pipe, the text or
+  the sound went there without a question, and may be charged. A routine that
+  did this stops with an error that says so. To go on, call the function by
+  itself, as the target of the schedule or of the observer instead of a step, or
+  choose a voice or a model on this engine: with those nothing changes.
+- **`voice::models::download` asks for the size outside the ADE and the iii
+  app.** From an agent, `iii call` or another worker it takes `id` and
+  `size` (`iii call voice::models::download id=whisper-tiny size="78 MB"`), as
+  `voice::models::list` has it in `download_size`. Without them it brings
+  nothing and says what to repeat. A script that downloads a model needs the new
+  field.
+- **Models are not downloaded or removed by a step** of `fp::pipe` or
+  `fp::batch`: call `voice::models::download` and `voice::models::remove` by
+  themselves.

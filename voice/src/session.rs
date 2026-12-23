@@ -763,8 +763,19 @@ impl Sessions {
         output_function_id: String,
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
+        let cfg = self.config().await;
+        self.start_with(cfg, output_function_id, language).await
+    }
+
+    /// The same with the settings in `cfg`, which the session keeps.
+    pub async fn start_with(
+        &self,
+        cfg: Arc<WorkerConfig>,
+        output_function_id: String,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
         validate_output_function_id(&output_function_id)?;
-        let max_sessions = self.config().await.max_sessions;
+        let max_sessions = cfg.max_sessions;
         let full = || {
             format!(
                 "{max_sessions} dictation sessions are already open (max_sessions); stop one first"
@@ -774,7 +785,7 @@ impl Sessions {
             return Err(full());
         }
         let handle = self
-            .open(Output::Function(output_function_id), language)
+            .open_with(cfg, Output::Function(output_function_id), language)
             .await?;
         let (id, model) = {
             let session = handle.lock().await;
@@ -808,6 +819,15 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
+        self.open_with(cfg, output_function_id, language).await
+    }
+
+    async fn open_with(
+        &self,
+        cfg: Arc<WorkerConfig>,
+        output_function_id: Output,
+        language: Option<String>,
+    ) -> Result<Arc<Mutex<Session>>, String> {
         if cfg.stt.backend == SttBackend::Off {
             return Err(Problem::off(Side::Listening).into());
         }

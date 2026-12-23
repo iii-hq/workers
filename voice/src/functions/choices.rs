@@ -28,6 +28,7 @@ use crate::events::{ChoiceEvent, ChoiceState, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
 use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
 use crate::problem::{Fault, Problem, Side, WayOut};
+use crate::screens;
 use crate::store::Store;
 use crate::{configuration, language_choice, memory, router, tts, whisper_cpp};
 
@@ -362,6 +363,11 @@ pub struct SetRequest {
     /// The person's yes to the size of what the option still needs.
     #[serde(default)]
     pub download: Option<bool>,
+    /// With `download: true`, that size, as `78 MB`: the refusal of the same
+    /// call without a download says it. Everybody but the person's own screens
+    /// says it, and another size is refused.
+    #[serde(default)]
+    pub size: Option<String>,
     /// Alone: minutes without use after which models leave memory; 0 keeps
     /// them.
     #[serde(default)]
@@ -508,6 +514,11 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         && req.download != Some(true)
     {
         return Err(choices::needs_yes(side, first, total).into());
+    }
+    if let Some(first) = coming.first()
+        && !screens::is_calling()
+    {
+        screens::size_was_said(req.size.as_deref(), first, total, None)?;
     }
 
     let works_now = model.is_none_or(|spec| facts.installed.contains(spec.id))

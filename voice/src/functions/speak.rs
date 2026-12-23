@@ -67,6 +67,7 @@ pub type Response = Spoken;
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    state.refuse_paid_step(ID, &cfg, Side::Reading).await?;
     check_speed(req.speed)?;
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
     let say = Say {

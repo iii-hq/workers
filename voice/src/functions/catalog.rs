@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::AppState;
 use crate::events::EventKind;
-use crate::models::{self, Progress, ProgressSink};
+use crate::memory;
+use crate::models::{self, ModelSpec, Progress, ProgressSink};
+use crate::screens;
 use crate::whisper_cpp;
 
 pub const LIST_ID: &str = "voice::models::list";
@@ -19,8 +21,10 @@ pub const DOWNLOAD_ID: &str = "voice::models::download";
 pub const DOWNLOAD_DESC: &str = "Download a local speech model (the active one when id is omitted), \
                                  verifying every file's checksum, with the program that runs it on \
                                  this computer's graphics card, when there is one (faster_bytes in \
-                                 voice::models::list). Progress arrives as calls of \
-                                 voice::on-model-progress.";
+                                 voice::models::list). An agent, `iii call` and other workers say \
+                                 id and size, as voice::models::list has it in download_size: it \
+                                 is what the person is asked to allow. Progress arrives as calls \
+                                 of voice::on-model-progress.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListRequest {}
@@ -45,6 +49,10 @@ pub struct ModelEntry {
     /// bytes. Absent when there is nothing more to bring.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faster_bytes: Option<u64>,
+    /// What a download brings now, as `size` of voice::models::download
+    /// repeats it. Absent when there is nothing to bring.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_size: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -74,7 +82,9 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
     .map_err(|e| format!("Cannot list custom voice models: {e}"))?;
     let mut entries = Vec::new();
     for spec in models::catalog() {
+        let installed = spec.is_installed(&dir);
         let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
+        let bytes = to_bring(spec, installed, faster_bytes);
         entries.push(ModelEntry {
             id: spec.id.to_string(),
             name: spec.name.to_string(),
@@ -84,8 +94,9 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
             author: spec.author.to_string(),
             source: spec.source.to_string(),
             size_bytes: spec.size_bytes(),
-            installed: spec.is_installed(&dir),
+            installed,
             faster_bytes,
+            download_size: (bytes > 0).then(|| memory::said(bytes)),
         });
     }
     Ok(ListResponse {
@@ -149,9 +160,21 @@ const UNKNOWN_MODEL: &str = "`id` is not a model; voice::models::list names the 
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DownloadRequest {
-    /// Model id from voice::models::list; omit for the active one.
+    /// Model id from voice::models::list. Only the person's own screens omit
+    /// it, for the active one.
     #[serde(default)]
     pub id: Option<String>,
+    /// The size of the download, as `78 MB`: download_size of
+    /// voice::models::list. Everybody but the person's own screens says it,
+    /// and another size is refused.
+    #[serde(default)]
+    pub size: Option<String>,
+}
+
+/// The bytes a download of `spec` brings.
+fn to_bring(spec: &ModelSpec, installed: bool, faster_bytes: Option<u64>) -> u64 {
+    let model = if installed { 0 } else { spec.size_bytes() };
+    model + faster_bytes.unwrap_or(0)
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -165,9 +188,18 @@ pub struct DownloadResponse {
 
 pub async fn download(state: &AppState, req: DownloadRequest) -> Result<DownloadResponse, String> {
     let cfg = state.cfg.read().await.clone();
-    let id = req.id.unwrap_or_else(|| cfg.stt.model.clone());
-    let spec = models::find(&id).ok_or(UNKNOWN_MODEL)?;
+    let id = req.id.as_deref().unwrap_or(&cfg.stt.model);
+    let spec = models::find(id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
+    if !screens::is_calling() {
+        let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
+        let bytes = to_bring(spec, spec.is_installed(&dir), faster_bytes);
+        if bytes > 0 {
+            // Without the id the question would not name the model.
+            let size = req.id.as_ref().and(req.size.as_deref());
+            screens::size_was_said(size, spec, bytes, Some(spec.id))?;
+        }
+    }
     let progress = progress_sink(state);
     let bytes = state.engine.install(spec, &dir, &progress).await?;
     Ok(DownloadResponse {

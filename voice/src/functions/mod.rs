@@ -23,9 +23,11 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
 use crate::call::driver::Calls;
+use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
+use crate::problem::Side;
 use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
@@ -42,6 +44,35 @@ pub struct AppState {
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
     pub desk: Arc<choices::Desk>,
+    /// Tells a step of a pipe from the other calls.
+    pub steps: Steps,
+}
+
+impl AppState {
+    /// An error when the call being answered is a step and `cfg` gives this
+    /// side to a service or to another server: the sound or the text would
+    /// leave, and be paid, with the yes to the pipe. `cfg` is what the call
+    /// then works with, so a choice made meanwhile changes nothing here.
+    async fn refuse_paid_step(
+        &self,
+        id: &str,
+        cfg: &WorkerConfig,
+        side: Side,
+    ) -> Result<(), String> {
+        let what = match side {
+            Side::Listening if cfg.stt.backend.is_elsewhere() => "sound",
+            Side::Reading if cfg.tts.backend.is_elsewhere() => "text",
+            _ => return Ok(()),
+        };
+        let refused = self.steps.refuse(id).await;
+        refused.map_err(|error| {
+            let why = match error {
+                Error::Handler(why) => why,
+                other => other.to_string(),
+            };
+            format!("The {what} would go to a service or another server, which may charge: {why}")
+        })
+    }
 }
 
 /// One entry of the wire surface: what a caller sees for one function.
@@ -144,16 +175,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
 macro_rules! register {
     ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path, $metadata:expr) => {{
         let state = $state.clone();
-        let steps = NOT_AS_A_STEP
-            .contains(&$id)
-            .then(|| Steps::new($iii.clone()));
         $iii.register_function(
             $id,
             RegisterFunction::new_async(move |Checked { request, sent }| {
-                let (state, steps) = (state.clone(), steps.clone());
+                let state = state.clone();
                 async move {
-                    if let Some(steps) = steps {
-                        steps.refuse($id).await?;
+                    if NOT_AS_A_STEP.contains(&$id) {
+                        state.steps.refuse($id).await?;
                     }
                     let answer = $handler(&state, request).await;
                     answer.map_err(|error| Error::Handler(sent.hide(error)))
@@ -166,13 +194,19 @@ macro_rules! register {
     }};
 }
 
-/// Who hears the person, and what may spend from their account, is theirs to
-/// allow one call at a time. A step of a pipe runs with the yes to the pipe.
-const NOT_AS_A_STEP: [&str; 4] = [
+/// Who hears the person, what may spend from their account, and what brings or
+/// deletes a model, is theirs to allow one call at a time. A step of a pipe
+/// runs with the yes to the pipe. What only spends when a service listens or
+/// reads asks [`AppState::refuse_paid_step`] by itself.
+const NOT_AS_A_STEP: [&str; 7] = [
     choices::SET_ID,
     choices::REMOVE_ID,
     choices::CHECK_ID,
     voices::SAMPLE_ID,
+    catalog::DOWNLOAD_ID,
+    catalog::REMOVE_ID,
+    // For a microphone and a speaker, which a pipe has not.
+    call::START_ID,
 ];
 
 /// Functions no worker may observe: they get or answer sound, or the token
