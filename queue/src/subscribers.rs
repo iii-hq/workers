@@ -170,7 +170,8 @@ impl EngineChanges {
 /// What the engine-change target receives: the activation envelope of an
 /// `engine::on-functions-changed` / `engine::on-workers-changed` call, the
 /// change as its `output` (`capture: ['output']`). A change is only a cue to
-/// re-check, so its `functions` are ignored; who left is told to [`Steps`].
+/// re-check, so its `functions` are ignored; who came and who left is told to
+/// [`Steps`].
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EngineChangeEvent {
     #[serde(default)]
@@ -193,11 +194,19 @@ impl EngineChangeEvent {
         self.output.as_ref()?.event.as_deref()
     }
 
-    /// The connection that left, when that is the change.
-    pub fn left(&self) -> Option<&str> {
-        let change = self.output.as_ref()?;
-        (change.event.as_deref() == Some("worker_disconnected"))
-            .then_some(change.worker_id.as_deref())?
+    /// The connection a change of [`WORKERS_CHANGED_FN`] is about.
+    fn connection(&self) -> Option<&str> {
+        self.output.as_ref()?.worker_id.as_deref()
+    }
+
+    /// Passes on who has said its name, and has its functions by then, and who
+    /// left.
+    fn tell(&self, came: impl FnOnce(&str), left: impl FnOnce(&str)) {
+        match (self.event(), self.connection()) {
+            (Some("worker_metadata_updated"), Some(connection)) => came(connection),
+            (Some("worker_disconnected"), Some(connection)) => left(connection),
+            _ => {}
+        }
     }
 }
 
@@ -214,9 +223,9 @@ pub struct EngineChangeAck {
 
 /// Register the internal [`ENGINE_CHANGE_FN_ID`] handler and observe
 /// `engine::on-functions-changed` and `engine::on-workers-changed` with it,
-/// returning the feed it drives. `steps` hears who left. Call once per client. The observers stay
-/// `pending` until the engine hosts the sources; held deliveries then wait
-/// for their own invocation timeout.
+/// returning the feed it drives. `steps` hears who comes and goes. Call once per
+/// client. The observers stay `pending` until the engine hosts the sources; held
+/// deliveries then wait for their own invocation timeout.
 pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
     let events = EngineEvents::default();
     let handler_events = events.clone();
@@ -226,9 +235,7 @@ pub fn observe_engine_events(iii: &IIIClient, steps: Steps) -> EngineEvents {
             let (events, steps) = (handler_events.clone(), steps.clone());
             async move {
                 tracing::debug!(event = ?event.event(), "engine registry changed");
-                if let Some(connection) = event.left() {
-                    steps.left(connection);
-                }
+                event.tell(|who| steps.came(who), |who| steps.left(who));
                 events.notify();
                 Ok::<_, Error>(EngineChangeAck { ok: true })
             }
@@ -844,15 +851,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(event.event(), Some("function_registered"));
-        assert_eq!(event.left(), None);
-        for (change, left) in [
-            ("worker_disconnected", Some("c")),
+        for (change, told) in [
+            // Before it says its name: it may still get its functions.
             ("worker_connected", None),
+            ("worker_metadata_updated", Some("c came")),
+            ("worker_disconnected", Some("c left")),
         ] {
             let event: EngineChangeEvent =
                 serde_json::from_value(json!({ "output": { "event": change, "worker_id": "c" } }))
                     .unwrap();
-            assert_eq!(event.left(), left, "{change}");
+            let heard = std::cell::RefCell::new(None);
+            let hear = |who: &str, what| *heard.borrow_mut() = Some(format!("{who} {what}"));
+            event.tell(|who| hear(who, "came"), |who| hear(who, "left"));
+            assert_eq!(heard.into_inner().as_deref(), told, "{change}");
         }
         let empty: EngineChangeEvent =
             serde_json::from_value(json!({ "status": "error" })).unwrap();

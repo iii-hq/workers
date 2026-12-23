@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::SinkExt;
+use futures::{SinkExt, StreamExt};
 use iii_queue::adapter::QueueAdapter;
 use iii_queue::adapter::SwappableAdapter;
 use iii_queue::adapters::builtin::BuiltinAdapter;
@@ -549,34 +549,69 @@ async fn who_calls_is_told_from_the_first_call_to_the_last_connect_or_skip() {
         let refused = refused.unwrap().expect("a step is not answered");
         assert!(refused.contains("not supported as a step"), "{refused}");
     }
-    // Back, with the calls that waited, and gone again before it says its name.
-    for _ in 0..60 {
-        let mut frames = vec![json!({"type": "registerfunction", "id": "fp::batch"})];
-        frames.extend((0..3).map(|_| {
-            json!({
-                "type": "invokefunction", "invocation_id": Uuid::new_v4(), "namespace": namespace,
-                "function_id": "queue::publish", "data": {"topic": steps, "data": {}},
-            })
-        }));
+    let frame = |function_id: &str, namespace: &str, data: Value| {
+        json!({
+            "type": "invokefunction", "invocation_id": Uuid::new_v4(), "namespace": namespace,
+            "function_id": function_id, "data": data,
+        })
+    };
+    let sent = |topic: &str| {
+        let message = json!({"topic": topic, "data": {}});
+        frame("queue::publish", &namespace, message)
+    };
+    // Without a process, as a page says it.
+    let named = |name: String, namespace: &str| {
+        let who = json!({"name": name, "namespace": namespace, "runtime": "browser"});
+        frame("engine::workers::register", "default", who)
+    };
+    // Sends the frames, and gives what `awaited` is answered.
+    let connect = |frames: Vec<Value>, awaited: Option<Value>| {
         let url = url.clone();
-        calls.spawn(async move {
+        async move {
             let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
             for frame in frames {
                 socket.send(frame.to_string().into()).await.unwrap();
+            }
+            while let Some(id) = &awaited {
+                let said = socket.next().await.expect("an answer").unwrap();
+                let said: Value = serde_json::from_slice(&said.into_data()).unwrap_or_default();
+                if said["invocation_id"] == *id {
+                    return said.get("error").map(|error| error.to_string());
+                }
             }
             socket
                 .close(None)
                 .await
                 .err()
                 .map(|error| error.to_string())
-        });
+        }
+    };
+    // A page that calls as it opens, before it says its name.
+    for n in 0..20 {
+        let call = sent(&people);
+        let id = call["invocation_id"].clone();
+        let frames = vec![call, named(format!("page-{n}"), &namespace)];
+        calls.spawn(connect(frames, Some(id)));
+    }
+    while let Some(refused) = calls.join_next().await {
+        assert_eq!(refused.unwrap(), None);
+    }
+    // Back, with the calls that waited, and gone again: before it says its name,
+    // or once a step gave it one.
+    for n in 0..60 {
+        let mut frames = vec![json!({"type": "registerfunction", "id": "fp::batch"})];
+        frames.extend((0..3).map(|_| sent(&steps)));
+        let name = (n % 2 == 0).then(|| named(format!("gone-{n}"), &format!("gone-{n}")));
+        let id = name.as_ref().map(|name| name["invocation_id"].clone());
+        frames.extend(name);
+        calls.spawn(connect(frames, id));
     }
     while let Some(failed) = calls.join_next().await {
         assert_eq!(failed.unwrap(), None);
     }
     // As long as it takes to give up on a caller that is gone.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    for (topic, depth) in [(&people, 60), (&steps, 0)] {
+    for (topic, depth) in [(&people, 80), (&steps, 0)] {
         assert_eq!(boot.adapter.topic_stats(topic).await.unwrap().depth, depth);
     }
 

@@ -175,7 +175,7 @@ tell. New ids are kebab-case.
 | `queue::replace` | `{ "topic" \| "queue", "message_id", "changes": [{ "path", "value" }] }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with these values in its data, in one step: the same id, its tries counted again, no old copy left. `path` is the fields and positions that lead to the value (`["to"]`, `["items", 0, "sku"]`); what no change names stays as it is stored |
 | `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good, 0 when it was not there |
 | `queue::discard-messages` | `{ "topic" \| "queue", "message_ids", "max_ms"? }` (1 to 300) | `{ queue, discarded, gone, not_found_yet? }`; for good |
-| `queue::publish` | `{ "topic", "data" }` | `null`; the name of a named queue is refused (below) |
+| `queue::publish` | `{ "topic", "data" }` | `null`; the name of a named queue is refused (below). Wait for the answer: a message whose sender leaves before it isn't stored. Who can't wait uses `iii::durable::publish` |
 
 `queue::options` and `queue::native-ui` are the iii app's own (internal).
 
@@ -368,19 +368,40 @@ A step of `fp::pipe` or `fp::batch` runs as `fp`, past the agent's own rule. fp
 refuses the older names, and this worker refuses its own to it, whichever version
 it is: `queue::publish`, `queue::waiting` and what puts back, changes or throws
 away messages. It goes by the connection the call came through and what that one
-has registered, not by a name, which a step can change. The first of these calls
-on a connection takes about 60 ms longer, as a connection that is only just there
-may still get its functions. When the engine can't say who calls, because it
-doesn't answer or the caller is gone, the call does nothing and answers an error
-that says to try again. A step that comes over the mesh from another machine comes
-as the mesh, so there only that machine's fp can refuse it.
+has registered, not by a name, which a step can change.
+
+A connection that has just come may still get its functions, so the first of these
+calls on it waits until it has been there for 60 ms. How long that takes depends on
+the engine:
+
+- One that is slow to answer may be as slow with the functions, and the wait grows
+  with it: 0.2 s when an answer takes 10 ms, 2.3 s when it takes 250 ms.
+- Connections that make their first call at the same moment are looked up sixteen
+  at a time. With 300 it takes about 0.7 s, and 2 s for the last. With 600 it takes
+  about 1.4 s, 3 s for the last, and up to 4 of them were refused.
+- A page can make a call before it has said its name, as often happens when ten or
+  so connect together. It is answered once the engine tells that it has: in about
+  0.2 s, and nearly always within a second.
+
+When the engine can't say who calls, because the caller is gone, an answer fails
+or takes more than 5 s, or the caller doesn't say its name within 5 s, the call
+does nothing and answers an error that says to try again. A step that comes over
+the mesh from another machine comes as the mesh, so there only that machine's fp
+can refuse it.
 
 - A worker that publishes and leaves without waiting for the answer uses
-  `iii::durable::publish`: `queue::publish` looks its caller up first, and by then
-  it is gone. The log has a line for each that was refused so.
+  `iii::durable::publish`: `queue::publish` looks its caller up first, and when
+  that one is gone the message isn't stored. The log has a line for each that was
+  refused so.
+- For two kinds of client trying again doesn't help, as the engine has no way to
+  tell them from an fp that is coming back. One never says a name to the engine
+  (`engine::workers::register`), which every SDK does. The other is a page or a
+  phone (it gives no process id) in a namespace where no worker runs, under a name
+  that somebody in another namespace has too: give it one of its own, as the iii
+  app does.
 - An engine listener with access rules has to let this worker call
-  `engine::workers::info` and `engine::workers::list`, or these functions refuse
-  everybody, and observe `engine::on-workers-changed`.
+  `engine::workers::info`, `engine::workers::list` and `engine::functions::list`,
+  or these functions refuse everybody, and observe `engine::on-workers-changed`.
 
 Sharing `queue` over the mesh also hands over what messages hold
 (`queue::dead`, `queue::find`, `queue::waiting`), which none of the names shared

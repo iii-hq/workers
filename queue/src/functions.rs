@@ -496,7 +496,8 @@ pub fn register_all(
         })
         .description(
             "Send a message to everyone who listens to a topic. Writes: each listener is \
-             called. A named queue is no topic: it is refused",
+             called. A named queue is no topic: it is refused. Wait for the answer: nothing \
+             is stored when the caller leaves before. iii::durable::publish stores it",
         )
         .metadata(json!({ "title": "Send a message to a topic" })),
     );

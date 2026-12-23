@@ -85,7 +85,9 @@ because both serve the same queues.
 - `queue::discard`, `queue::discard-messages`: delete one, or up to 300, for
   good.
 - `queue::publish`: `iii::durable::publish` under this worker's own name, for its
-  screens. An agent is refused both.
+  screens. An agent is refused both. Wait for its answer: when the caller leaves
+  before, nothing is stored. A program that can't wait uses
+  `iii::durable::publish`.
 - `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
   numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.
