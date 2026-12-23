@@ -681,6 +681,113 @@ async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_t
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// D-116: the event that said it stopped was lost. The control plane asks the provider before it
+/// says that it did not.
+#[tokio::test]
+async fn a_stop_whose_event_was_lost_is_found_by_asking_the_provider() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "quiet-worker").await;
+    let manifest = ProviderManifest::new("stub", "1.0.0")
+        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]));
+    let record = |external_id: &str| {
+        let mut r = ActivityRecord::new("default", "stub", "shell.job", external_id, external_id);
+        r.capabilities = vec!["stop".into()];
+        r
+    };
+    let held = Arc::new(Mutex::new(vec![record("j1"), record("j2")]));
+    let handlers = Handlers::new({
+        let held = held.clone();
+        move |request: iii_activity::SnapshotRequest| {
+            // As the contract says: what ended is listed only when asked since before it did.
+            let mut activities = held.lock().unwrap().clone();
+            activities.retain(|r| {
+                r.finished_at
+                    .is_none_or(|at| request.since_ms.is_some_and(|since| at > since))
+            });
+            async move {
+                Ok(SnapshotPage {
+                    activities,
+                    attention: vec![],
+                    cursor: None,
+                })
+            }
+        }
+    })
+    // j1 stops and its event never leaves; j2 says it will and goes on.
+    .command(move |request: CommandRequest| {
+        let mut held = held.lock().unwrap();
+        for record in held.iter_mut().filter(|r| r.external_id == "j1") {
+            if request.external_id == "j1" {
+                record.observed_state = ObservedState::Stopped;
+                record.finished_at = Some(iii_activity::now_ms() + 1);
+            }
+        }
+        async { Ok::<_, Error>(CommandResponse::accepted()) }
+    });
+    let _runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    // The settle time is the default, 30 s: the check runs for that long.
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let id =
+        |external_id: &str| iii_activity::activity_id("default", "stub", "shell.job", external_id);
+    let stop = async |external_id: &str| {
+        let preview = call(
+            &caller,
+            "control-plane::commands::preview",
+            json!({ "action": "stop", "target": { "activity_id": id(external_id) } }),
+        )
+        .await
+        .unwrap();
+        call(
+            &caller,
+            "control-plane::commands::execute",
+            json!({ "preview_id": preview["preview_id"], "idempotency_key": external_id }),
+        )
+        .await
+        .unwrap();
+    };
+    stop("j1").await;
+    stop("j2").await;
+    let failures = until(45, || async {
+        let items = call(&caller, "control-plane::attention::list", json!({}))
+            .await
+            .ok()?;
+        let failures: Vec<Value> = items["items"]
+            .as_array()?
+            .iter()
+            .filter(|i| i["kind"] == "failure")
+            .cloned()
+            .collect();
+        (!failures.is_empty()).then_some(failures)
+    })
+    .await
+    .expect("j2 did not stop");
+    let titles: Vec<&str> = failures
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["j2 did not stop"]);
+    let got = async |external_id: &str| {
+        call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": id(external_id) }),
+        )
+        .await
+        .unwrap()["activity"]
+            .clone()
+    };
+    let (stopped, went_on) = (got("j1").await, got("j2").await);
+    assert_eq!(stopped["observed_state"], "stopped", "{stopped}");
+    assert_ne!(stopped["health"], "degraded", "{stopped}");
+    assert_eq!(went_on["observed_state"], "running", "{went_on}");
+    assert_eq!(went_on["health"], "degraded", "{went_on}");
+}
+
 /// D-75: a stop of a chat and what it started counts the ones that were not running as stopped.
 #[tokio::test]
 async fn what_was_not_running_counts_as_stopped() {

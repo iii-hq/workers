@@ -617,7 +617,10 @@ pub async fn on_meta(deps: &Deps, delivered: Delivered<MetaEvent>) -> Result<Ack
 /// Every session that is not finished, those finished since `since_ms`, and
 /// every session something waits on, as records; the open attention items
 /// with the first page. Ordered by id, paged by offset.
-async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage, HarnessError> {
+pub(crate) async fn snapshot(
+    deps: &Deps,
+    request: SnapshotRequest,
+) -> Result<SnapshotPage, HarnessError> {
     let session = deps.session().await;
     let mut found: HashMap<String, SessionSummary> = HashMap::new();
     scan(&session, json!({ "status": "working" }), None, &mut found).await?;
@@ -661,11 +664,24 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
         .iter()
         .filter_map(|id| found.get(id).cloned())
         .collect();
-    let built = futures_util::stream::iter(page.into_iter().map(|summary| async move {
+    let hub = &deps.activity.inner;
+    let activities = futures_util::stream::iter(page.into_iter().map(|summary| async move {
         let id = summary.session_id.clone();
-        let known = lock(&deps.activity.inner.facts).get(&id).cloned();
+        // An event of this session waits, or it would be undone by what is written here.
+        let _one_at_a_time = hub.locks.guard(&id).await;
+        let known = lock(&hub.facts).get(&id).cloned();
         let mut facts = match known {
-            Some(facts) => facts,
+            Some(mut facts) => {
+                // As an event would say it: one that was lost shows here.
+                let before = facts.status.clone();
+                let status = summary.status.unwrap_or_else(|| "idle".into());
+                let (reason, at) = (summary.status_reason, summary.updated_at);
+                status_changed(deps, &id, &mut facts, status, reason, at).await;
+                if facts.status != before {
+                    facts.usage = usage_of(deps, &id).await.or(facts.usage);
+                }
+                facts
+            }
             None => {
                 let mut facts = facts_of(summary).await;
                 facts.usage = usage_of(deps, &id).await;
@@ -673,22 +689,16 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
             }
         };
         learn_asked(deps, &id, &mut facts).await;
-        (id, facts)
+        let mut record = record::build_record(&id, &facts, waiting_of(deps, &id).await);
+        lock(&hub.facts).insert(id, facts);
+        record.revision = deps.activity.runtime().map_or(0, ProviderRuntime::seq);
+        // What the control plane now holds: later events dedupe against it.
+        lock(&hub.sent).insert(record.id.clone(), record.clone());
+        record
     }))
     .buffered(USAGE_CONCURRENCY)
     .collect::<Vec<_>>()
     .await;
-
-    let mut activities = Vec::with_capacity(built.len());
-    for (session_id, facts) in built {
-        let mut record =
-            record::build_record(&session_id, &facts, waiting_of(deps, &session_id).await);
-        lock(&deps.activity.inner.facts).insert(session_id, facts);
-        record.revision = deps.activity.runtime().map_or(0, ProviderRuntime::seq);
-        // What the control plane now holds: later events dedupe against it.
-        lock(&deps.activity.inner.sent).insert(record.id.clone(), record.clone());
-        activities.push(record);
-    }
 
     let mut attention = Vec::new();
     if offset == 0 {

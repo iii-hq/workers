@@ -6452,3 +6452,25 @@ async fn stopping_that_arrives_after_the_end_does_not_undo_it() {
         assert_eq!(states, ["running", "stopping", "stopped"]);
     }
 }
+
+/// D-116: an event may be lost. Asked for a snapshot, the harness answers what session-manager has,
+/// not what the last event it got said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_snapshot_says_a_session_ended_though_the_event_was_lost() {
+    let told = Told::new().await;
+    let children = BTreeMap::from([(String::new(), vec!["s".to_owned()])]);
+    told.stack.data.lock().unwrap().children = children;
+    told.stored("working", Some("stopping"), 2_000);
+    told.event("working", Some("stopping"), 2_000).await;
+    let (states, _) = told.states(1).await;
+    assert_eq!(states, ["stopping"]);
+    told.stored("done", Some("stopped"), 2_004);
+    let request = serde_json::from_value(json!({ "since_ms": 1_000 })).unwrap();
+    let page = crate::activity::snapshot(&told.stack.deps, request)
+        .await
+        .unwrap();
+    assert_eq!(page.activities.len(), 1, "{page:?}");
+    let record = json!(page.activities[0]);
+    assert_eq!(record["observed_state"], "stopped");
+    assert_eq!(record["finished_at"], 2_004);
+}

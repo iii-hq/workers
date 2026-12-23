@@ -4,6 +4,7 @@
 //! records it.
 
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1359,6 +1360,7 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
     let kept: Vec<&Info> = plan.kept_shared.iter().map(|(i, _)| i).collect();
     let mut results = Vec::new();
     let mut dispatched = Vec::new();
+    let sent_at = now_ms();
     for item in &ordered {
         if changed.contains(&item.id) {
             results.push(result(
@@ -1411,14 +1413,25 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
             plan.action.clone(),
             origin.to_owned(),
         );
-        tokio::spawn(async move { settle(&ctx, &command_id, &action, &origin, dispatched).await });
+        tokio::spawn(async move {
+            settle(&ctx, &command_id, &action, &origin, dispatched, sent_at).await
+        });
     }
 }
 
 /// Waits (bounded by `commands.settle_timeout_s`) for the activities to reach
-/// the state asked for. Those that do not become `degraded` with a `failure`
-/// attention item; nothing is repeated on its own.
-async fn settle(ctx: &Arc<Ctx>, command_id: &str, action: &str, origin: &str, ids: Vec<String>) {
+/// the state asked for. An event may be lost, so the providers of those that
+/// did not are read before anything is said of them (D-116). What still did not
+/// becomes `degraded` with a `failure` attention item; nothing is repeated on
+/// its own.
+async fn settle(
+    ctx: &Arc<Ctx>,
+    command_id: &str,
+    action: &str,
+    origin: &str,
+    ids: Vec<String>,
+    sent_at: i64,
+) {
     let timeout = Duration::from_secs(u64::from(
         crate::config::current(&ctx.policy)
             .commands
@@ -1439,6 +1452,10 @@ async fn settle(ctx: &Arc<Ctx>, command_id: &str, action: &str, origin: &str, id
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !waiting.is_empty() {
+        read_again(ctx, &waiting, sent_at).await;
+        waiting.retain(|id| state_of(id).is_some_and(|state| !reached(action, &state)));
     }
     let stuck = waiting;
     let mut command = ctx
@@ -1466,6 +1483,35 @@ async fn settle(ctx: &Arc<Ctx>, command_id: &str, action: &str, origin: &str, id
     }
     command["status"] = json!(status);
     completed(ctx, command_id, status, origin).await;
+}
+
+/// Reads the providers of `ids`, with what ended since `since`. Boxed: what a
+/// snapshot brings may run a policy's command, which settles too.
+fn read_again<'a>(
+    ctx: &'a Arc<Ctx>,
+    ids: &'a [String],
+    since: i64,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let source_of = |id: &String| {
+            let read = |conn: &Connection| {
+                conn.query_row(
+                    "SELECT namespace, provider FROM activities WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            };
+            ctx.store.with_conn(read).ok()
+        };
+        let sources: HashSet<(String, String)> = ids.iter().filter_map(source_of).collect();
+        for (namespace, provider) in sources {
+            let read =
+                crate::recovery::snapshot_and_reconcile(ctx, &namespace, &provider, Some(since));
+            if let Err(error) = read.await {
+                tracing::warn!(%provider, %error, "could not read what a command left");
+            }
+        }
+    })
 }
 
 /// `adopt` (§5.6): a person takes over an observed activity.
