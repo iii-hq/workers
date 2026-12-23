@@ -145,22 +145,27 @@ mod open {
 
         /// Each of the two takes the other's name, in one go.
         pub(super) fn swap(&self, a: &str, b: &str) -> io::Result<()> {
-            #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-            {
-                use rustix::fs::{RenameFlags, renameat_with};
-                Ok(renameat_with(
-                    &self.0,
-                    a,
-                    &self.0,
-                    b,
-                    RenameFlags::EXCHANGE,
-                )?)
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-            {
-                let _ = (a, b);
-                Err(ErrorKind::Unsupported.into())
-            }
+            self.rename_as(a, b, true)
+        }
+
+        /// In one go, or not at all when there is something of that name.
+        pub(super) fn rename_free(&self, from: &str, to: &str) -> io::Result<()> {
+            self.rename_as(from, to, false)
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        fn rename_as(&self, from: &str, to: &str, swaps: bool) -> io::Result<()> {
+            use rustix::fs::{RenameFlags, renameat_with};
+            let how = match swaps {
+                true => RenameFlags::EXCHANGE,
+                false => RenameFlags::NOREPLACE,
+            };
+            Ok(renameat_with(&self.0, from, &self.0, to, how)?)
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        fn rename_as(&self, _: &str, _: &str, _: bool) -> io::Result<()> {
+            Err(ErrorKind::Unsupported.into())
         }
 
         /// A second name for a file.
@@ -271,6 +276,10 @@ mod open {
         }
 
         pub(super) fn swap(&self, _: &str, _: &str) -> io::Result<()> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        pub(super) fn rename_free(&self, _: &str, _: &str) -> io::Result<()> {
             Err(ErrorKind::Unsupported.into())
         }
 
@@ -425,6 +434,31 @@ impl Held {
         traded
     }
 
+    /// Another name for a file or a folder, never over what has it already:
+    /// then it is `AlreadyExists`.
+    pub fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        match self.rename_free(from, to) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists && !missing(&error) => {
+                self.rename_new_by_link(from, to)
+            }
+            done => done,
+        }
+    }
+
+    /// For disks that can't in one step. A folder has no second name: what
+    /// takes the name after it was looked at is no file, or keeps it.
+    fn rename_new_by_link(&self, from: &str, to: &str) -> io::Result<()> {
+        if self.look(from)?.kind != Kind::Folder {
+            self.link(from, to)?;
+            return self.remove(from);
+        }
+        match self.look(to) {
+            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+            Err(error) if missing(&error) => self.rename(from, to),
+            Err(error) => Err(error),
+        }
+    }
+
     /// In one step. A folder somebody put there since it was looked at goes
     /// back to its place.
     fn swap_files(&self, half: &str, name: &str) -> io::Result<()> {
@@ -518,6 +552,38 @@ mod tests {
             assert_eq!(read(&half), "one");
         }
         assert!(disk.path().join("folder").is_dir());
+    }
+
+    #[test]
+    fn a_new_name_is_never_one_that_is_taken() {
+        let disk = tempfile::tempdir().unwrap();
+        let held = Held::at(disk.path()).unwrap();
+        let place = |name: &str| disk.path().join(name);
+        for rename in [Held::rename_new, Held::rename_new_by_link] {
+            std::fs::write(place("file"), "file").unwrap();
+            std::fs::create_dir(place("folder")).unwrap();
+            std::fs::write(place("folder/notes"), "notes").unwrap();
+            std::fs::write(place("taken"), "theirs").unwrap();
+            std::fs::create_dir(place("taken too")).unwrap();
+            for from in ["file", "folder"] {
+                for to in ["taken", "taken too"] {
+                    let refused = rename(&held, from, to).unwrap_err();
+                    assert_eq!(refused.kind(), ErrorKind::AlreadyExists, "{from} {to}");
+                }
+            }
+            assert_eq!(std::fs::read(place("taken")).unwrap(), b"theirs");
+            rename(&held, "file", "free").unwrap();
+            rename(&held, "folder", "free too").unwrap();
+            assert_eq!(std::fs::read(place("free")).unwrap(), b"file");
+            assert_eq!(std::fs::read(place("free too/notes")).unwrap(), b"notes");
+            assert!(!place("file").exists() && !place("folder").exists());
+            for name in ["free", "taken"] {
+                std::fs::remove_file(place(name)).unwrap();
+            }
+            for name in ["free too", "taken too"] {
+                std::fs::remove_dir_all(place(name)).unwrap();
+            }
+        }
     }
 
     #[test]
