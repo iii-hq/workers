@@ -133,7 +133,8 @@ pub struct PlaceRequest {
 #[serde(deny_unknown_fields)]
 pub struct PlaceOne {
     pub board: String,
-    /// Its left and its top, in points: 80 between two screens is usual.
+    /// Its left and its top, in points: leave 120 between two
+    /// screens, and 300 over a row, where names stand.
     #[serde(default)]
     pub x: Option<i32>,
     #[serde(default)]

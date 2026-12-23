@@ -80,7 +80,9 @@ person will meet, and draw those as boards of their own, in a section such as
 The same page at three sizes is three boards: `inbox-phone` 390 by 844,
 `inbox-fold` 884 by 1104, `inbox-computer` 1440 by 900. Give each screen a
 section of its own ("Inbox") and list the three in this order: they sit in one
-row and are compared at a glance.
+row and are compared at a glance. Leave the places to the canvas. If you do
+choose them (`canvas::board::place`), leave 120 between two boards and 300 over
+a row: the names keep their size on the glass, and on a phone they need it.
 
 - What a thing is stays: same words, same order of importance, same colours,
   and **the same parts**. Something the phone doesn't have is something nobody

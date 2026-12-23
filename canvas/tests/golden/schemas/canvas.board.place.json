@@ -44,7 +44,7 @@
           },
           "x": {
             "default": null,
-            "description": "Its left and its top, in points: 80 between two screens is usual.",
+            "description": "Its left and its top, in points: leave 120 between two screens, and 300 over a row, where names stand.",
             "format": "int32",
             "type": [
               "integer",
