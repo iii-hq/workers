@@ -165,6 +165,24 @@ test('skips what is not the file of a scope', async () => {
   assert.deepEqual(readdirSync(dataDir).sort(), before)
 })
 
+test('the last save names what is lost', async () => {
+  const dataDir = folder()
+  const worker = start(dataDir, 60_000)
+  try {
+    await ready(c, 'blood')
+    await call('set', { scope: 'x'.repeat(300), key: 'k', value: 1 })
+    worker.proc.kill('SIGTERM')
+    const { code } = await worker.exited
+    assert.equal(code, 1, worker.logs)
+    await logged(worker, /left with/)
+    assert.deepEqual(lines(worker, 'left with'), [
+      `state-blood: left with 1 scope(s) not saved to ${dataDir}: "${'x'.repeat(80)}…" (File name too long)`,
+    ])
+  } finally {
+    await worker.stop()
+  }
+})
+
 test('says which scopes it could not save, and why', async () => {
   const dataDir = folder()
   // Such a name is too long for a file.

@@ -121,7 +121,7 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
     let dones: std.sync.Channel<saver.Done> = std.sync.Channel.new(1)
     let stop = std.sync.WaitFlag.new()
     let found: std.sync.Channel<Vec<(str, str)>> = std.sync.Channel.new(1)
-    let (end, failed) = scope {
+    let (end, failed, causes) = scope {
         let writing = fork { saver.run(jobs, dones, dir) }
         let watching = fork { if folder is .Some(path) { ui.watch(path, stop, found) } }
         let writer = Writer { jobs, dones }
@@ -129,20 +129,20 @@ priv fn work(move cfg: session.Config, seed: Option<config.Config>) -> u8
         marker.remove(mark)
         // The connection is closed, so no call can change the store after this save. The signals stay
         // ours until it ends: a second Ctrl+C must not cut it.
-        let failed = save_rest(mut w, writer)
+        let (failed, causes) = save_rest(mut w, writer)
         // The thread waits for a job, and only this ends the wait.
         std.sync.Channel.close(jobs)
         stop.notify_all()
         writing.join_ok()
         watching.join_ok()
-        (end, failed)
+        (end, failed, causes)
     }
     std.sync.WaitFlag.close(move stop)
     std.sync.Channel.release(move found)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move dones)
     try { std.sys.Signals.close(move signals)? } catch { _ => {} }
-    if failed > 0 { note("left with $failed scope(s) not saved to $dir") }
+    if failed > 0 { note("left with $failed scope(s) not saved to $dir: $causes") }
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
 
@@ -429,16 +429,20 @@ priv fn release(mut w: Worker, mut link: session.Session, b: saver.Batch) needs 
     }
 }
 
-/// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed. The
-/// connection is closed, so nobody gets a reply that waits for this.
-priv fn save_rest(mut w: Worker, writer: Writer) -> u64 needs { std.sys.Clock } {
-    if w.kv.in_memory { return 0 }
+/// Ends the save that is running, then saves what changed meanwhile. Returns how many scopes failed, and
+/// which and why. The connection is closed, so nobody gets a reply that waits for this.
+priv fn save_rest(mut w: Worker, writer: Writer) -> (u64, str) needs { std.sys.Clock } {
+    if w.kv.in_memory { return (0, "") }
     w.saver.request(.None)
     loop {
         let failed: u64 = 0
-        for b in send_next(mut w, writer) { failed = b.failed }
-        if !w.saver.busy() { return failed }
-        let .Ok(d) = try writer.dones.recv() else { return 1 }
+        let causes = ""
+        for b in send_next(mut w, writer) {
+            failed = b.failed
+            causes = b.causes()
+        }
+        if !w.saver.busy() { return (failed, causes) }
+        let .Ok(d) = try writer.dones.recv() else { return (1, "the thread that writes the files has ended") }
         w.saver.finished(mut w.store, d)
     }
 }
