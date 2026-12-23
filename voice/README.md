@@ -641,8 +641,10 @@ speech:
   listing it. The console allows 120 seconds per possible
   router attempt in the longest automatic chain, plus ten seconds for the
   reply. Device entries are skipped. A strict chain gets one attempt.
-  The console sends `if_speech_version` and `max_attempts` to `voice::speak`.
-  A report showing only Host or Piper also sets `local_only: true`, which
+  Manual playback sends `if_speech_version` and `max_attempts` to `voice::speak`.
+  Queued chat also limits attempts. It checks the worker instance and
+  reading route so a speed edit can take effect without interrupting a reply.
+  A report showing only Host or Piper sets `local_only: true`, which
   refuses provider synthesis even if the version is unchanged. The worker
   checks these optional fields against the snapshot used for synthesis.
   Review a changed route before retrying. Failed text is never replayed

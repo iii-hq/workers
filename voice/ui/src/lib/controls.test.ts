@@ -276,27 +276,6 @@ describe('chat read-aloud controls use current availability on every attempt', (
     }
   })
 
-  it('follows a speed edit without restarting the stream or changing queued requests', async () => {
-    const call = vi.fn()
-    const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
-    const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
-    const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
-    view(); await Promise.resolve(); await Promise.resolve()
-    const toggle = all(view()).find((node) => isValidElement(node)
-      && (node.props as any)['aria-pressed'] === false) as ReactElement<any>
-    toggle.props.onClick(); view()
-    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
-    stream.onChunk('Before.')
-    const original = await vi.mocked(doctor).mock.results[0].value
-    vi.mocked(doctor).mockResolvedValueOnce({ ...original, speech_version: 4 })
-    vi.mocked(useSettingsChanged).mock.calls.at(-1)![1]()
-    await Promise.resolve(); await Promise.resolve(); view()
-    expect(subscribeAutoReplies).toHaveBeenCalledOnce()
-    stream.onChunk('After.')
-    for (const [synthesize] of playback.enqueue.mock.calls) await synthesize()
-    expect(call.mock.calls.map(([, req]) => req.if_speech_version)).toEqual([3, 4])
-  })
-
   it('turns off automatic reading before a local session can start using a provider', async () => {
     vi.mocked(doctor).mockResolvedValueOnce({
       chat_controls: true, speech_version: 2, tts: { backend: 'host', available: true, playing: 0 },
@@ -336,6 +315,36 @@ describe('chat read-aloud controls use current availability on every attempt', (
     return { view, toggle, change, call }
   }
   const through = (backend: string) => ({ chat_controls: true, speech_version: 2, tts: { backend, available: true, playing: 0 } })
+
+  it.each(['host', 'router'])('keeps queued %s speech on the same route through a speed change', async (backend) => {
+    const base = through(backend)
+    const tts = backend === 'host' ? base.tts : { ...base.tts, presets: { languages: 1, available: true } }
+    const original = { ...base, tts, worker_instance: 'boot', tts_revision: 7 }
+    const { call, change, toggle } = await voiceChat(original)
+    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
+    stream.onChunk('Before.')
+    const current = { ...original, speech_version: original.speech_version + 1 }
+    await change(undefined, current)
+    expect(toggle().props['aria-pressed']).toBe(true)
+    expect(subscribeAutoReplies).toHaveBeenCalledOnce()
+    stream.onChunk('After.')
+    call.mockImplementation(async (_id, req) => {
+      if (req.if_speech_version !== undefined && req.if_speech_version !== current.speech_version) {
+        throw new Error('Speech settings changed')
+      }
+      expect(req.if_instance).toBe('boot')
+      if (backend === 'host') expect(req.local_only).toBe(true)
+      else expect(req.if_tts_revision).toBe(7)
+    })
+    for (const [synthesize] of playback.enqueue.mock.calls) await synthesize()
+    expect(call.mock.calls.map(([, req]) => req.text)).toEqual(['Before.', 'After.'])
+  })
+
+  it.each(['router', 'openai'])('discloses the %s provider even when presets are configured', async (backend) => {
+    const base = through(backend)
+    const { view } = await voiceChat({ ...base, tts: { ...base.tts, presets: { languages: 1, available: true } } })
+    expect(all(view())).toContain('Reading sends chat text to a speech provider.')
+  })
 
   it('stops automatic reading when the service changes behind the same router', async () => {
     const first = { ...through('router'), tts_revision: 1 }
