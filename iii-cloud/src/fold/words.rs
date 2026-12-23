@@ -233,6 +233,7 @@ pub fn before_status(word: &str) -> bool {
     const WORDS: &[&str] = &[
         "answered",
         "answers",
+        "completed",
         "failed",
         "falhou",
         "got",
@@ -303,19 +304,20 @@ pub fn after_status(word: &str) -> bool {
     WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
 }
 
-/// The start of a standard reason phrase: `404 Not Found`.
-pub fn reason(status: &str, after: &str) -> bool {
+/// The start of a standard reason phrase: `404 Not Found`. One of a single word needs `named`, that
+/// the line speaks of a status: `Order 202 Accepted` doesn't.
+pub fn reason(status: &str, after: &str, named: bool) -> bool {
     const PHRASES: &[(&str, &str)] = &[
         ("200", "OK"),
         ("201", "Created"),
         ("202", "Accepted"),
         ("204", "No Content"),
-        ("206", "Partial"),
-        ("301", "Moved"),
+        ("206", "Partial Content"),
+        ("301", "Moved Perm"),
         ("302", "Found"),
         ("304", "Not Modified"),
-        ("307", "Temporary"),
-        ("308", "Permanent"),
+        ("307", "Temporary Redirect"),
+        ("308", "Permanent Redirect"),
         ("400", "Bad Request"),
         ("401", "Unauthorized"),
         ("403", "Forbidden"),
@@ -325,27 +327,23 @@ pub fn reason(status: &str, after: &str) -> bool {
         ("408", "Request Time"),
         ("409", "Conflict"),
         ("410", "Gone"),
-        ("412", "Precondition"),
-        ("413", "Payload"),
+        ("412", "Precondition Failed"),
+        ("413", "Payload Too"),
         ("413", "Content Too"),
         ("413", "Request Entity"),
-        ("415", "Unsupported"),
-        ("422", "Unprocessable"),
+        ("415", "Unsupported Media"),
+        ("422", "Unprocessable "),
         ("425", "Too Early"),
         ("429", "Too Many"),
         ("499", "Client Closed"),
-        ("500", "Internal"),
+        ("500", "Internal Server"),
         ("501", "Not Implemented"),
         ("502", "Bad Gateway"),
-        ("503", "Service"),
-        ("504", "Gateway"),
+        ("503", "Service Unavailable"),
+        ("504", "Gateway Time"),
     ];
     PHRASES.iter().any(|(code, phrase)| {
-        *code == status
-            && after
-                .as_bytes()
-                .get(..phrase.len())
-                .is_some_and(|a| a.eq_ignore_ascii_case(phrase.as_bytes()))
+        *code == status && after.starts_with(phrase) && (named || phrase.contains(' '))
     })
 }
 

@@ -88,8 +88,9 @@ struct Open {
 }
 
 /// The lines as entries, each stream (a copy of a worker) read by itself. `lines` come oldest
-/// first. Frames whose sentence isn't among the lines make no entry.
-pub fn entries(lines: &[Line]) -> Vec<Entry> {
+/// first. Frames whose sentence isn't among the lines make no entry, unless `loose`: the lines are
+/// what a search found, so each stands for itself.
+pub fn entries(lines: &[Line], loose: bool) -> Vec<Entry> {
     let mut entries: Vec<Option<Entry>> = Vec::with_capacity(lines.len());
     let mut open: HashMap<[&str; 4], Open> = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
@@ -113,7 +114,7 @@ pub fn entries(lines: &[Line]) -> Vec<Entry> {
         let said = head(&line.text);
         let mut first = true;
         for physical in said.text.lines() {
-            feed(&mut entries, state, line, index, physical, first);
+            feed(&mut entries, state, line, index, physical, first, loose);
             first &= physical.trim().is_empty();
         }
         if let Some(stack) = said.stack
@@ -150,6 +151,7 @@ fn feed(
     index: usize,
     text: &str,
     first: bool,
+    loose: bool,
 ) {
     let bare = text.trim();
     if bare.is_empty() {
@@ -210,7 +212,7 @@ fn feed(
     }
     settle(entries, state);
     state.entry = entries.len();
-    if matches!(shape, Shape::Frame | Shape::Closer | Shape::Goroutine) {
+    if matches!(shape, Shape::Frame | Shape::Closer | Shape::Goroutine) && !loose {
         entries.push(None);
         state.mode = Mode::Trace;
         return;
@@ -369,7 +371,7 @@ fn tidy(text: &str) -> String {
         .map(|c| if c == '\t' { 4 } else { 1 })
         .sum();
     let mut out = " ".repeat(deep.min(12));
-    out.push_str(&super::sentence::clean(text, 600));
+    out.push_str(&super::sentence::clean(text, 4_000));
     out
 }
 
@@ -393,7 +395,7 @@ mod tests {
     /// Each line of `text` a line of the log, a millisecond apart; then all of it one message.
     fn both(text: &str) -> Vec<(String, usize)> {
         let read = |lines: Vec<Line>| -> Vec<(String, usize)> {
-            entries(&lines)
+            entries(&lines, false)
                 .iter()
                 .map(|e| (Sentence::say(&e.sentence.template), e.body.len()))
                 .collect()
@@ -506,7 +508,7 @@ mod tests {
             .enumerate()
             .map(|(i, l)| line(i as i64, l))
             .collect();
-        let said: Vec<_> = entries(&lines)
+        let said: Vec<_> = entries(&lines, false)
             .into_iter()
             .map(|e| (e.text, e.body.len()))
             .collect();
@@ -528,7 +530,7 @@ mod tests {
             line(1, "    at run (/app/server.js:12:3)"),
             line(2, "Ready"),
         ];
-        let said = entries(&lines);
+        let said = entries(&lines, false);
         assert_eq!(said.len(), 1);
         assert_eq!(said[0].text, "Ready");
     }
@@ -550,13 +552,13 @@ mod tests {
             l.group = Some(copy.into());
             lines.push(l);
         }
-        let said = entries(&lines);
+        let said = entries(&lines, false);
         assert_eq!(said.len(), 2);
         assert_eq!((said[0].body.len(), said[1].body.len()), (2, 1));
         // And a frame long after is nobody's.
         lines.truncate(1);
         lines.push(line(9_000, "    at a (/app/a.js:1:1)"));
         lines[1].group = Some("a".into());
-        assert_eq!(entries(&lines)[0].body.len(), 0);
+        assert_eq!(entries(&lines, false)[0].body.len(), 0);
     }
 }

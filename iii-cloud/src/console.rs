@@ -106,7 +106,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
     }
 }
 
-fn secret_key(key: &str) -> bool {
+pub fn secret_key(key: &str) -> bool {
     let last = key.rsplit('.').next().unwrap_or(key).to_uppercase();
     SECRET_WORDS.iter().any(|w| last.contains(w))
 }

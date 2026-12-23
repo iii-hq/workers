@@ -45,6 +45,8 @@ pub struct Group {
     pub worker: Option<String>,
     pub level: Level,
     pub count: u64,
+    /// Of those, the ones `since` said yes to.
+    pub since: u64,
     pub first: i64,
     pub last: i64,
     pub buckets: [u64; BUCKETS],
@@ -99,8 +101,14 @@ pub fn in_order(lines: &mut [Line]) {
 }
 
 /// The entries of `lines` (oldest first) that begin inside `window`, as groups in no order.
-pub fn groups(lines: &[Line], window: Window) -> (Vec<Entry>, Vec<Group>) {
-    let entries = entries(lines);
+/// `loose` as in `entries`; `since` tells the lines counted apart too.
+pub fn groups(
+    lines: &[Line],
+    window: Window,
+    loose: bool,
+    since: impl Fn(&Line) -> bool,
+) -> (Vec<Entry>, Vec<Group>) {
+    let entries = entries(lines, loose);
     let mut found: HashMap<(&str, &str, Level, &str), usize> = HashMap::new();
     let mut groups: Vec<(Group, Vec<Seen>)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -124,6 +132,7 @@ pub fn groups(lines: &[Line], window: Window) -> (Vec<Entry>, Vec<Group>) {
                     worker: line.worker.clone(),
                     level: entry.level,
                     count: 0,
+                    since: 0,
                     first: line.at,
                     last: line.at,
                     buckets: [0; BUCKETS],
@@ -141,6 +150,7 @@ pub fn groups(lines: &[Line], window: Window) -> (Vec<Entry>, Vec<Group>) {
         });
         let (group, places) = &mut groups[at];
         group.count += 1;
+        group.since += u64::from(since(line));
         group.first = group.first.min(line.at);
         if line.at >= group.last {
             group.last = line.at;
@@ -270,12 +280,12 @@ mod tests {
             .enumerate()
             .map(|(i, text)| line(i as i64 * 60_000_000_000, text))
             .collect();
-        let once = told(groups(&lines, WHOLE).1);
+        let once = told(groups(&lines, WHOLE, false, |_| true).1);
         let mut rng = StdRng::seed_from_u64(57);
         for _ in 0..5 {
             lines.shuffle(&mut rng);
             in_order(&mut lines);
-            assert_eq!(told(groups(&lines, WHOLE).1), once);
+            assert_eq!(told(groups(&lines, WHOLE, false, |_| true).1), once);
         }
         // An id is what it was the day the contract was written.
         assert_eq!(
@@ -298,7 +308,7 @@ mod tests {
             from: 0,
             to: 24 * hour,
         };
-        let (_, found) = groups(&lines, window);
+        let (_, found) = groups(&lines, window, false, |_| true);
         assert_eq!(found.len(), 1);
         let g = &found[0];
         assert_eq!((g.count, g.first, g.last), (4, 0, 24 * hour - 1));
@@ -320,7 +330,7 @@ mod tests {
         let lines: Vec<Line> = (0..60)
             .map(|i| line(i, format!("Order {} packed", i % 9 % 7)))
             .collect();
-        let (_, found) = groups(&lines, WHOLE);
+        let (_, found) = groups(&lines, WHOLE, false, |_| true);
         let place = &found[0].places[0];
         assert_eq!((place.values.len(), place.distinct), (5, 7));
         assert!(
@@ -341,8 +351,11 @@ mod tests {
         ];
         lines[1].level = Level::Warn;
         lines[2].worker = Some("support".into());
-        let ids: std::collections::HashSet<String> =
-            groups(&lines, WHOLE).1.into_iter().map(|g| g.id).collect();
+        let ids: std::collections::HashSet<String> = groups(&lines, WHOLE, false, |_| true)
+            .1
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
         assert_eq!(ids.len(), 4);
     }
 
@@ -408,6 +421,38 @@ mod tests {
         // Twenty-two letters with no digit among them look like a name once in a long while.
         let letters = missed.remove("base62").unwrap_or(0);
         assert!(letters <= 25 && missed.is_empty(), "{letters} {missed:?}");
+    }
+
+    /// A number that could be a status is one only where a line speaks of a status.
+    #[test]
+    fn no_number_of_an_order_is_a_status() {
+        for say in [
+            "Order {} accepted",
+            "Order {} Accepted",
+            "Order {} created",
+            "Order {} not found",
+            "Order {} failed: timeout",
+            "Failed to pack order {}",
+            "error: order {} has no weight",
+            "Packed {} orders",
+            "Got {} orders",
+            "Returned {} rows",
+            "Order {} (error)",
+            "Could not reach shelf {} in time",
+            "Response has {} items",
+            "Retrying order {} after error",
+            "GET /orders took {} tries",
+            "Order {}, 3 items",
+            "order={} done",
+            "[{}] ready",
+            "({}) ready",
+            "Parcel {}: failed",
+        ] {
+            let read: std::collections::HashSet<String> = (0..1_200)
+                .map(|n| sentence(&say.replace("{}", &n.to_string())).template)
+                .collect();
+            assert_eq!(read.len(), 1, "{say}: {read:?}");
+        }
     }
 
     #[test]
@@ -488,7 +533,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, l)| line(i as i64, l))
                 .collect();
-            groups(&lines, WHOLE);
+            groups(&lines, WHOLE, false, |_| true);
         }
     }
 
@@ -503,7 +548,7 @@ mod tests {
             let text = unit.repeat(64 * 1024 / unit.len());
             let lines: Vec<Line> = (0..20).map(|i| line(i, text.clone())).collect();
             let started = Instant::now();
-            groups(&lines, WHOLE);
+            groups(&lines, WHOLE, false, |_| true);
             let each = started.elapsed() / 20;
             assert!(each.as_millis() < 15, "{unit:?} took {each:?} a line");
         }
@@ -522,7 +567,7 @@ mod tests {
             })
             .collect();
         let started = Instant::now();
-        let (_, found) = groups(&lines, WHOLE);
+        let (_, found) = groups(&lines, WHOLE, false, |_| true);
         let took = started.elapsed();
         println!("20,000 lines, {} groups: {took:?}", found.len());
         let limit = if cfg!(debug_assertions) { 6_000 } else { 300 };

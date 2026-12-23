@@ -449,7 +449,8 @@ impl<'a> Scan<'a> {
         }
         let digits = &self.s[from..end];
         let after = self.s[end..].trim_start_matches([' ', ':', ',', '-']);
-        if words::reason(digits, after) {
+        let speaks = word.is_empty() || words::before_status(word) || words::link(word);
+        if words::reason(digits, after, speaks) {
             self.request = false;
             return true;
         }
