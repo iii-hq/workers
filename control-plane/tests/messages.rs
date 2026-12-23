@@ -1193,7 +1193,7 @@ async fn a_reply_goes_through_the_channel_and_closes_the_item_and_a_refusal_keep
     )
     .await
     .unwrap();
-    assert_eq!(activity["activity"]["observed_state"], "running");
+    assert_eq!(activity["activity"]["observed_state"], "completed");
     assert_eq!(activity["activity"]["reason"], "answered");
     // A new message after the answer is a new item of the same thread.
     w.receive(inbound("T:D2", "m3", "Thanks!")).await;
@@ -1492,16 +1492,55 @@ async fn a_draft_is_spent_by_the_answer_and_a_new_message_starts_without_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dismissing_closes_the_item_and_the_next_message_raises_a_new_one() {
-    let Some(w) = world().await else { return };
-    w.receive(inbound("T:D6", "m1", "fyi")).await;
+    let Some(mut w) = world().await else { return };
+    let id = w.receive(inbound("T:D6", "m1", "fyi")).await;
     let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
     let done = w.respond(&item, "dismiss", Value::Null).await;
     assert_eq!(done["status"], "completed", "{done}");
     assert!(w.items("open").await.is_empty());
+    // A conversation is not work in progress (D-103): it is over until the next message.
+    let state = async |w: &World| {
+        let read = call(
+            &w.person,
+            "control-plane::activities::get",
+            json!({ "activity_id": id }),
+        )
+        .await
+        .unwrap();
+        let a = &read["activity"];
+        (
+            a["observed_state"].as_str().unwrap().to_owned(),
+            a["reason"].as_str().unwrap().to_owned(),
+            a["finished_at"].as_i64(),
+        )
+    };
+    let dismissed = state(&w).await;
+    assert_eq!((&*dismissed.0, &*dismissed.1), ("completed", "dismissed"));
+    assert!(dismissed.2.is_some_and(|at| at > 0));
+    // One an older version left as running is put right when the control plane comes up.
+    w.plane.kill();
+    rusqlite::Connection::open(w.data.path().join("control-plane.db"))
+        .unwrap()
+        .execute(
+            "UPDATE activities SET observed_state = 'running', finished_at = NULL WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    w.plane.restart();
+    wait_ready(&w.person).await;
+    until(10, || async {
+        (state(&w).await == dismissed).then_some(())
+    })
+    .await
+    .expect("it is over again, since when it was dismissed");
     w.receive(inbound("T:D6", "m2", "one more thing")).await;
     let open = w.items("open").await;
     assert_eq!(open.len(), 1);
     assert_ne!(open[0]["id"], item.as_str());
+    assert_eq!(
+        state(&w).await,
+        ("waiting".into(), "unanswered".into(), None)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

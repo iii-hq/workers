@@ -48,13 +48,12 @@ pub struct Thread {
     pub draft_by: Option<String>,
     pub opened_at: i64,
     pub last_at: i64,
-    pub ended_at: Option<i64>,
     pub sends_as: Option<String>,
 }
 
 const COLUMNS: &str = "id, channel, channel_label, account, thread_ref, project_id, linked_by, why, place,
     sender_label, context, brief, brief_state, brief_session, brief_turn, draft, draft_state, draft_turn,
-    draft_mode, draft_by, opened_at, last_at, ended_at, sends_as";
+    draft_mode, draft_by, opened_at, last_at, sends_as";
 
 fn parse(text: Option<String>) -> Option<Value> {
     text.and_then(|t| serde_json::from_str(&t).ok())
@@ -96,8 +95,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         draft_by: r.get(19)?,
         opened_at: r.get(20)?,
         last_at: r.get(21)?,
-        ended_at: r.get(22)?,
-        sends_as: r.get(23)?,
+        sends_as: r.get(22)?,
     })
 }
 
@@ -223,11 +221,12 @@ pub fn first_unanswered(conn: &Connection, thread_id: &str) -> rusqlite::Result<
 }
 
 /// Writes the thread's activity from its rows: waiting while an item is open,
-/// running (answered, or dismissed) while it is not, completed once it went
-/// quiet. One writer, so the record's revision is the provider's next number.
+/// completed (answered, or dismissed) while none is, until the next message. A
+/// conversation is never work in progress. One writer, so the record's revision
+/// is the provider's next number.
 pub async fn publish(ctx: &Arc<Ctx>, id: &str) {
     let Some(thread) = get(ctx, id) else { return };
-    let (waiting, last_role): (bool, Option<String>) = ctx
+    let (waiting, last_role, handled_at): (bool, Option<String>, Option<i64>) = ctx
         .store
         .with_conn(|c| {
             let waiting = open_item(c, id)?.is_some();
@@ -238,17 +237,23 @@ pub async fn publish(ctx: &Arc<Ctx>, id: &str) {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok((waiting, last))
+            // When its last item was closed, or the last word if that came later.
+            let handled = c.query_row(
+                "SELECT MAX(at) FROM (
+                     SELECT resolved_at AS at FROM attention WHERE activity_id = ?1 AND kind = ?2
+                     UNION ALL SELECT at FROM messages WHERE thread_id = ?1)",
+                params![id, ITEM_KIND],
+                |r| r.get(0),
+            )?;
+            Ok((waiting, last, handled))
         })
-        .unwrap_or((false, None));
-    let (state, reason) = if thread.ended_at.is_some() {
-        (ObservedState::Completed, "quiet")
-    } else if waiting {
+        .unwrap_or((false, None, None));
+    let (state, reason) = if waiting {
         (ObservedState::Waiting, "unanswered")
     } else if last_role.as_deref() == Some("contact") || last_role.is_none() {
-        (ObservedState::Running, "dismissed")
+        (ObservedState::Completed, "dismissed")
     } else {
-        (ObservedState::Running, "answered")
+        (ObservedState::Completed, "answered")
     };
     let external = external_id(&thread.channel, &thread.thread_ref);
     let mut record = ActivityRecord::new("default", PROVIDER, KIND, &external, title(&thread));
@@ -258,7 +263,11 @@ pub async fn publish(ctx: &Arc<Ctx>, id: &str) {
     record.reason = Some(reason.into());
     record.created_at = thread.opened_at;
     record.started_at = Some(thread.opened_at);
-    record.finished_at = thread.ended_at;
+    record.finished_at = if waiting {
+        None
+    } else {
+        handled_at.or(Some(thread.last_at))
+    };
     record.context.project_id = thread.project_id.clone();
     record.context.started_from = Some(thread.channel.clone());
     record.context.started_from_ref = Some(thread.thread_ref.clone());
@@ -589,32 +598,35 @@ async fn raise_or_touch(ctx: &Arc<Ctx>, thread_id: &str) {
 
 // --- going quiet ------------------------------------------------------------------------------------------
 
-/// Threads with no message for a day and no open item are over.
-pub async fn end_quiet(ctx: &Arc<Ctx>) {
-    let now = now_ms();
-    let quiet: Vec<String> = ctx
+/// An older version kept a conversation nobody waits in as work in progress
+/// (D-103): each one is written again, as what it is.
+pub async fn end_running(ctx: &Arc<Ctx>) {
+    let running: Vec<String> = ctx
         .store
         .with_conn(|c| {
-            let mut statement = c.prepare(
-                "SELECT id FROM message_threads WHERE ended_at IS NULL AND last_at < ?1
-                   AND NOT EXISTS (SELECT 1 FROM attention t WHERE t.activity_id = message_threads.id
-                                   AND t.kind = 'message' AND t.state = 'open')",
-            )?;
-            statement
-                .query_map([now - QUIET_MS], |r| r.get(0))?
+            c.prepare("SELECT id FROM activities WHERE kind = ?1 AND observed_state = 'running'")?
+                .query_map([KIND], |r| r.get(0))?
                 .collect()
         })
         .unwrap_or_default();
-    for id in quiet {
-        let _ = ctx.store.with_conn(|c| {
-            c.execute(
-                "UPDATE message_threads SET ended_at = ?2 WHERE id = ?1",
-                params![id, now],
-            )
-            .map(|_| ())
-        });
+    for id in running {
         publish(ctx, &id).await;
     }
+}
+
+/// Threads with no message for a day and no open item are over: their text goes
+/// some days later ([`purge`]).
+pub fn end_quiet(ctx: &Ctx) {
+    let now = now_ms();
+    let _ = ctx.store.with_conn(|c| {
+        c.execute(
+            "UPDATE message_threads SET ended_at = ?2 WHERE ended_at IS NULL AND last_at < ?1
+               AND NOT EXISTS (SELECT 1 FROM attention t WHERE t.activity_id = message_threads.id
+                               AND t.kind = 'message' AND t.state = 'open')",
+            params![now - QUIET_MS, now],
+        )
+        .map(|_| ())
+    });
 }
 
 /// How many threads ended more than `days` ago go, with their text (D87).
@@ -911,7 +923,6 @@ mod tests {
             draft_by: None,
             opened_at: 0,
             last_at: 0,
-            ended_at: None,
             sends_as: None,
         }
     }

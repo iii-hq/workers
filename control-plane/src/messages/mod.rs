@@ -321,13 +321,16 @@ pub fn start(ctx: &Arc<Ctx>) {
     }
     thread::register_provider(ctx);
     let ctx = ctx.clone();
-    tokio::spawn(async move { brief::recover(&ctx, 0).await });
+    tokio::spawn(async move {
+        thread::end_running(&ctx).await;
+        brief::recover(&ctx, 0).await;
+    });
 }
 
 /// What the minute's maintenance does: the threads that went quiet, and the
 /// briefs a restart or a lost event left behind.
 pub async fn maintain(ctx: &Arc<Ctx>) {
-    thread::end_quiet(ctx).await;
+    thread::end_quiet(ctx);
     brief::recover(ctx, 60_000).await;
 }
 

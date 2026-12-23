@@ -4056,6 +4056,16 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
         closed,
         json!({ "item_id": item, "kind": "message", "state": "done", "resolved_in": "Answered in iii cloud" })
     );
+    // And in what the machine shows, the conversation is over since then, not work in progress (D-103).
+    let view = w.names(json!([])).await;
+    let shown = view["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == thread.as_str())
+        .unwrap_or_else(|| panic!("the conversation is not in the view: {view}"));
+    assert_eq!(shown["observed_state"], "completed", "{shown}");
+    assert!(shown["finished_at"].is_i64(), "{shown}");
     // After the answer the conversation still takes what iii cloud sends through the thread.
     let (msg, sent_again) = w
         .chat(
