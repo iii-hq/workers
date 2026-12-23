@@ -115,7 +115,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -126,7 +126,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -134,7 +134,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -144,7 +144,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -247,7 +247,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -258,7 +258,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -266,7 +266,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -276,7 +276,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -368,7 +368,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -377,7 +377,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -386,7 +386,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -395,7 +395,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -406,7 +406,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -417,7 +417,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -426,7 +426,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -436,7 +436,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -446,7 +446,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -456,7 +456,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -467,7 +467,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -478,7 +478,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -489,7 +489,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -500,7 +500,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -508,17 +508,17 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -572,7 +572,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -583,7 +583,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -591,7 +591,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -601,7 +601,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -641,7 +641,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -650,7 +650,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -659,7 +659,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -668,7 +668,7 @@
             "host": "metadata.google.internal",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -677,7 +677,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -687,7 +687,7 @@
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -698,7 +698,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -707,7 +707,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -717,7 +717,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -727,7 +727,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -737,7 +737,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -748,7 +748,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -759,7 +759,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -767,7 +767,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -775,7 +775,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -784,7 +784,7 @@
             "host": "pubsub.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -793,7 +793,7 @@
             "host": "api.cloudflare.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -802,7 +802,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -810,7 +810,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -818,7 +818,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -826,32 +826,32 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::set",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -904,7 +904,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -913,7 +913,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -922,7 +922,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -931,7 +931,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -942,7 +942,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -951,7 +951,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -961,7 +961,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -971,7 +971,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -982,7 +982,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -993,7 +993,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1001,17 +1001,17 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1087,7 +1087,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1096,7 +1096,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1105,7 +1105,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1114,7 +1114,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1125,7 +1125,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1134,7 +1134,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1144,7 +1144,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -1154,7 +1154,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -1165,7 +1165,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1176,7 +1176,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1184,17 +1184,17 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1234,7 +1234,7 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1326,7 +1326,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1335,7 +1335,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1344,7 +1344,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1353,7 +1353,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1364,7 +1364,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1373,7 +1373,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1383,7 +1383,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -1394,7 +1394,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1405,7 +1405,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1413,12 +1413,12 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1495,7 +1495,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1504,7 +1504,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1513,7 +1513,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1522,7 +1522,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1533,7 +1533,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1542,7 +1542,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1552,7 +1552,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -1563,7 +1563,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1574,7 +1574,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1582,12 +1582,12 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1758,7 +1758,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1833,7 +1833,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1844,7 +1844,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1852,7 +1852,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1950,7 +1950,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1959,7 +1959,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1968,7 +1968,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -1977,7 +1977,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -1988,7 +1988,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1997,7 +1997,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2007,7 +2007,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -2018,7 +2018,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2029,7 +2029,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2037,12 +2037,12 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2161,7 +2161,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2170,7 +2170,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2179,7 +2179,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2188,7 +2188,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2199,7 +2199,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2210,7 +2210,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2219,7 +2219,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2229,7 +2229,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2239,7 +2239,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -2249,7 +2249,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "get",
@@ -2260,7 +2260,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2271,7 +2271,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2282,7 +2282,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2293,7 +2293,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2301,22 +2301,22 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2361,7 +2361,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2372,7 +2372,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2380,7 +2380,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -2419,7 +2419,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2428,7 +2428,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2437,7 +2437,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2446,7 +2446,7 @@
             "host": "metadata.google.internal",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2455,7 +2455,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2465,7 +2465,7 @@
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2476,7 +2476,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2485,7 +2485,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2495,7 +2495,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -2505,7 +2505,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -2515,7 +2515,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -2526,7 +2526,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2537,7 +2537,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2545,7 +2545,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2553,7 +2553,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -2562,7 +2562,7 @@
             "host": "pubsub.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2571,7 +2571,7 @@
             "host": "api.cloudflare.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2580,7 +2580,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2588,7 +2588,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2596,7 +2596,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2604,27 +2604,27 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2944,7 +2944,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2953,7 +2953,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2962,7 +2962,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2971,7 +2971,7 @@
             "host": "metadata.google.internal",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2980,7 +2980,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2990,7 +2990,7 @@
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3001,7 +3001,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3010,7 +3010,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3020,7 +3020,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3030,7 +3030,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -3040,7 +3040,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3051,7 +3051,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3062,7 +3062,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3070,7 +3070,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3078,7 +3078,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3087,7 +3087,7 @@
             "host": "pubsub.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3096,7 +3096,7 @@
             "host": "api.cloudflare.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3105,7 +3105,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -3113,7 +3113,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3121,7 +3121,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3129,27 +3129,27 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -3223,7 +3223,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -3233,7 +3233,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3243,12 +3243,12 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -3321,7 +3321,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -3332,7 +3332,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -3343,7 +3343,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3353,7 +3353,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -3449,7 +3449,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3458,7 +3458,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3467,7 +3467,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3476,7 +3476,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3485,7 +3485,7 @@
             "host": "iamcredentials.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3494,7 +3494,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3502,7 +3502,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -3513,7 +3513,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -3524,7 +3524,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -3535,7 +3535,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -3545,7 +3545,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3555,7 +3555,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -3566,7 +3566,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -3577,7 +3577,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -3588,7 +3588,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -3598,12 +3598,12 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -3694,7 +3694,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3703,7 +3703,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3712,7 +3712,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3721,7 +3721,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3732,7 +3732,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3741,7 +3741,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3751,7 +3751,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -3761,7 +3761,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -3771,7 +3771,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -3782,7 +3782,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3793,7 +3793,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3801,17 +3801,17 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -3927,7 +3927,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3936,7 +3936,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3945,7 +3945,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -3954,7 +3954,7 @@
             "host": "metadata.google.internal",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -3963,7 +3963,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3973,7 +3973,7 @@
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -3984,7 +3984,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3993,7 +3993,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4003,7 +4003,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -4013,7 +4013,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4023,7 +4023,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -4034,7 +4034,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4045,7 +4045,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4056,7 +4056,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4067,7 +4067,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4075,7 +4075,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4083,7 +4083,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -4092,7 +4092,7 @@
             "host": "pubsub.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4101,7 +4101,7 @@
             "host": "api.cloudflare.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4110,7 +4110,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4118,7 +4118,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4126,7 +4126,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4134,32 +4134,32 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::set",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4294,7 +4294,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4303,7 +4303,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4312,7 +4312,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4321,7 +4321,7 @@
             "host": "metadata.google.internal",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4330,7 +4330,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4340,7 +4340,7 @@
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4351,7 +4351,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4360,7 +4360,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4370,7 +4370,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4380,7 +4380,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4390,7 +4390,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -4401,7 +4401,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4412,7 +4412,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4420,22 +4420,22 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "secrets::resolve",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4523,7 +4523,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4533,7 +4533,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4544,7 +4544,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4555,7 +4555,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4563,7 +4563,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4571,7 +4571,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4579,7 +4579,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -4638,7 +4638,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4647,7 +4647,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4656,7 +4656,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4665,7 +4665,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4676,7 +4676,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4686,7 +4686,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4696,7 +4696,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4707,7 +4707,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4718,7 +4718,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4726,7 +4726,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4734,7 +4734,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4742,7 +4742,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4750,7 +4750,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -4807,7 +4807,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4816,7 +4816,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4825,7 +4825,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4834,7 +4834,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4845,7 +4845,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4855,7 +4855,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4865,7 +4865,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4875,7 +4875,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4886,7 +4886,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4897,7 +4897,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4905,7 +4905,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4913,7 +4913,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4921,7 +4921,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4929,12 +4929,12 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5019,7 +5019,7 @@
             "host": "169.254.169.254",
             "port": 80
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5028,7 +5028,7 @@
             "host": "*.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5037,7 +5037,7 @@
             "host": "accounts.google.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5046,7 +5046,7 @@
             "host": "oauth2.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -5057,7 +5057,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5068,7 +5068,7 @@
             "host": "storage.googleapis.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5077,7 +5077,7 @@
             "file": null,
             "config": "buckets.*.credentials_file"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5087,7 +5087,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -5097,7 +5097,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -5107,7 +5107,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -5118,7 +5118,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -5129,7 +5129,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5140,7 +5140,7 @@
             "host": "*.r2.cloudflarestorage.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -5151,7 +5151,7 @@
             "host": "*.amazonaws.com",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5159,7 +5159,7 @@
           "place": {
             "memory": "live-buckets"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5167,7 +5167,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -5175,7 +5175,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5183,12 +5183,12 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     }

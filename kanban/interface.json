@@ -202,7 +202,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -276,7 +276,7 @@
             "config": "agents_path",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -286,12 +286,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "directory::agents::list",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -892,7 +892,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1451,7 +1451,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -1461,12 +1461,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -1479,7 +1479,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -1492,12 +1492,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -1768,7 +1768,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1910,7 +1910,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1990,7 +1990,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2000,12 +2000,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2018,7 +2018,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2031,12 +2031,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2559,7 +2559,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2569,12 +2569,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2587,7 +2587,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2600,12 +2600,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2757,7 +2757,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -2867,7 +2867,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -5339,17 +5339,17 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5466,7 +5466,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5476,12 +5476,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5494,7 +5494,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5507,12 +5507,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5651,7 +5651,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5661,12 +5661,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5679,7 +5679,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5692,12 +5692,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5836,7 +5836,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -5953,7 +5953,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5963,12 +5963,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5981,7 +5981,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -5994,12 +5994,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -6142,7 +6142,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -6152,12 +6152,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -6170,7 +6170,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -6183,12 +6183,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -6268,7 +6268,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -6278,22 +6278,22 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "harness::ask::answer",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -6586,7 +6586,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -6785,7 +6785,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -6795,22 +6795,22 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7051,7 +7051,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -7061,22 +7061,22 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7456,7 +7456,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -7466,17 +7466,17 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7642,7 +7642,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -7652,12 +7652,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -7670,7 +7670,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -7683,12 +7683,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7729,7 +7729,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -7739,12 +7739,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -7757,7 +7757,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -7770,12 +7770,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7937,7 +7937,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -8094,7 +8094,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -8104,12 +8104,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8122,7 +8122,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8135,12 +8135,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -8460,7 +8460,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -8470,12 +8470,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8488,7 +8488,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8501,12 +8501,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -8676,7 +8676,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -8686,12 +8686,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8704,7 +8704,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -8717,12 +8717,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -8842,7 +8842,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -9443,7 +9443,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -9453,12 +9453,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -9471,7 +9471,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -9484,12 +9484,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -9975,7 +9975,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -9985,12 +9985,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -10003,7 +10003,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -10016,12 +10016,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -10510,7 +10510,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -10706,7 +10706,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -10954,7 +10954,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -11058,7 +11058,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -11606,7 +11606,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -11616,12 +11616,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11634,7 +11634,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11647,12 +11647,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12138,7 +12138,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12148,12 +12148,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12166,7 +12166,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12179,12 +12179,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12804,7 +12804,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12814,12 +12814,12 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "harness::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12832,7 +12832,7 @@
         {
           "kind": "call",
           "function": "harness::send",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12845,12 +12845,12 @@
         {
           "kind": "call",
           "function": "kanban::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "kanban::on-comment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },

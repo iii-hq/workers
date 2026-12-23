@@ -154,7 +154,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -164,7 +164,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -174,12 +174,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -220,7 +220,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -230,7 +230,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -240,7 +240,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -250,12 +250,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -338,7 +338,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -348,7 +348,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -358,7 +358,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -368,12 +368,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -456,7 +456,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -466,7 +466,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -476,7 +476,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -486,12 +486,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -756,7 +756,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -766,7 +766,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -776,7 +776,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -786,7 +786,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -796,7 +796,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -806,7 +806,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -816,17 +816,17 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -984,7 +984,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -994,7 +994,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -1004,7 +1004,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -1014,7 +1014,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -1161,7 +1161,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -1171,7 +1171,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -1181,7 +1181,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1191,12 +1191,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -2438,7 +2438,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2448,7 +2448,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -2458,7 +2458,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2468,7 +2468,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2478,7 +2478,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2488,7 +2488,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2498,7 +2498,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2508,7 +2508,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2518,7 +2518,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2528,7 +2528,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2538,7 +2538,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2548,7 +2548,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -2558,7 +2558,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2568,7 +2568,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -2578,7 +2578,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2588,7 +2588,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -2599,7 +2599,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -2610,32 +2610,32 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2648,7 +2648,7 @@
         {
           "kind": "call",
           "function": "compose::add",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2661,7 +2661,7 @@
         {
           "kind": "call",
           "function": "compose::remove",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2674,7 +2674,7 @@
         {
           "kind": "call",
           "function": "compose::operation",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -2754,7 +2754,7 @@
         {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -4091,7 +4091,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4101,7 +4101,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4111,7 +4111,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4121,7 +4121,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4131,7 +4131,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4141,7 +4141,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4151,7 +4151,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4161,7 +4161,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4171,7 +4171,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4181,7 +4181,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4191,7 +4191,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4201,7 +4201,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4211,7 +4211,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4221,7 +4221,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4231,7 +4231,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4241,7 +4241,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4252,7 +4252,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -4263,32 +4263,32 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4301,7 +4301,7 @@
         {
           "kind": "call",
           "function": "compose::add",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4314,7 +4314,7 @@
         {
           "kind": "call",
           "function": "compose::remove",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4327,7 +4327,7 @@
         {
           "kind": "call",
           "function": "compose::operation",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -4447,7 +4447,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -4458,7 +4458,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4468,17 +4468,17 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -4554,7 +4554,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4564,7 +4564,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4574,7 +4574,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -4585,7 +4585,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4595,7 +4595,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4605,12 +4605,12 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -4653,7 +4653,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -4663,12 +4663,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5365,7 +5365,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5375,7 +5375,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5385,7 +5385,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5395,7 +5395,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5405,7 +5405,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -5416,7 +5416,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -5426,12 +5426,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5488,7 +5488,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5498,7 +5498,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -5508,12 +5508,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -5797,7 +5797,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5807,7 +5807,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5817,7 +5817,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5827,7 +5827,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5837,7 +5837,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -5847,7 +5847,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -7056,7 +7056,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -8298,7 +8298,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -8308,7 +8308,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8318,7 +8318,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8328,7 +8328,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -8338,7 +8338,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -8348,7 +8348,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -8359,7 +8359,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -8369,7 +8369,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -8379,22 +8379,22 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -9639,7 +9639,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -9649,7 +9649,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -9659,7 +9659,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -9669,7 +9669,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -9679,7 +9679,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -9689,7 +9689,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -9699,17 +9699,17 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::kits::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -9752,12 +9752,12 @@
             "config": "function_search_model_path",
             "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -9796,17 +9796,17 @@
             "config": "function_search_model_path",
             "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::functions::list",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -10033,7 +10033,7 @@
           "place": {
             "memory": "hinted sessions"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -10423,12 +10423,12 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -10581,7 +10581,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         }
       ]
     },
@@ -10801,7 +10801,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         }
       ]
     },
@@ -10977,7 +10977,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         }
       ]
     },
@@ -11208,7 +11208,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11218,7 +11218,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11228,7 +11228,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11238,7 +11238,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11248,7 +11248,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11258,17 +11258,17 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "engine::observers::list",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "judge::models::list",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11281,7 +11281,7 @@
         {
           "kind": "call",
           "function": "judge::evaluate",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11294,7 +11294,7 @@
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11370,7 +11370,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11380,7 +11380,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11390,7 +11390,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11400,7 +11400,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -11410,7 +11410,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11420,12 +11420,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11438,7 +11438,7 @@
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -11480,7 +11480,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11490,7 +11490,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11500,7 +11500,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11510,7 +11510,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -11520,7 +11520,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -11530,7 +11530,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11540,12 +11540,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11558,7 +11558,7 @@
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -11673,7 +11673,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11683,7 +11683,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11693,7 +11693,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -11704,7 +11704,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11714,7 +11714,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -11724,22 +11724,22 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -11840,7 +11840,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11850,7 +11850,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -11860,7 +11860,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "get",
@@ -11871,7 +11871,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -11881,7 +11881,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -11891,22 +11891,22 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12007,7 +12007,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12017,7 +12017,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12027,7 +12027,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -12038,7 +12038,7 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12048,7 +12048,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -12058,22 +12058,22 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "directory::agents::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12151,7 +12151,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12161,7 +12161,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12171,7 +12171,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12181,7 +12181,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12191,12 +12191,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12245,7 +12245,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12255,7 +12255,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12265,7 +12265,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12275,7 +12275,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12285,12 +12285,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12397,7 +12397,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12407,7 +12407,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12417,7 +12417,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12427,7 +12427,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12437,12 +12437,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12600,7 +12600,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12610,7 +12610,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12620,7 +12620,7 @@
             "config": "global_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12630,7 +12630,7 @@
             "config": "agents_skills_folder",
             "default": ".agents/skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12640,7 +12640,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12650,7 +12650,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -12660,12 +12660,12 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "compose::status",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -12678,7 +12678,7 @@
         {
           "kind": "call",
           "function": "directory::skills::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12738,7 +12738,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12748,7 +12748,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12758,12 +12758,12 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12805,7 +12805,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12815,7 +12815,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -12825,7 +12825,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -12835,12 +12835,12 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -12901,7 +12901,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12911,7 +12911,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -12969,7 +12969,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -12979,7 +12979,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         }
       ]
     },
@@ -13121,7 +13121,7 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -13131,7 +13131,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -13141,7 +13141,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -13151,12 +13151,12 @@
             "config": "local_skills_folder",
             "default": "skills/iii"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "directory::system-prompts::on-change",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -13254,7 +13254,7 @@
             "config": "function_search_model_path",
             "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
           },
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     }

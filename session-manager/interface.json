@@ -504,7 +504,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -514,47 +514,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -626,7 +626,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -652,7 +652,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -699,7 +699,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -733,7 +733,7 @@
         {
           "kind": "call",
           "function": "session::store::commit-append",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -788,7 +788,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1219,7 +1219,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -1229,47 +1229,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1341,7 +1341,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1367,7 +1367,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1414,7 +1414,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1448,7 +1448,7 @@
         {
           "kind": "call",
           "function": "session::store::put-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1503,7 +1503,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1537,7 +1537,7 @@
         {
           "kind": "call",
           "function": "session::store::set-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1764,7 +1764,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1774,47 +1774,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -1886,7 +1886,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -1912,7 +1912,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2106,12 +2106,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2137,7 +2137,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2171,7 +2171,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2310,12 +2310,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2341,7 +2341,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2375,7 +2375,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2651,7 +2651,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2661,47 +2661,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2773,7 +2773,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2799,7 +2799,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2882,7 +2882,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -2892,7 +2892,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -2902,47 +2902,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3014,7 +3014,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3040,7 +3040,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3087,7 +3087,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3147,7 +3147,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3207,7 +3207,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3262,7 +3262,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -3327,7 +3327,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3337,7 +3337,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -3347,12 +3347,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3378,7 +3378,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3425,7 +3425,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3459,7 +3459,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3501,7 +3501,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3543,7 +3543,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3789,7 +3789,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -3799,47 +3799,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -3911,7 +3911,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -3937,7 +3937,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4153,7 +4153,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4163,47 +4163,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4275,7 +4275,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4301,7 +4301,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4348,7 +4348,7 @@
         {
           "kind": "call",
           "function": "session::store::put-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4403,7 +4403,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4437,7 +4437,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4479,7 +4479,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4521,7 +4521,7 @@
         {
           "kind": "call",
           "function": "session::store::set-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4576,7 +4576,7 @@
         {
           "kind": "call",
           "function": "session::store::put-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4602,7 +4602,7 @@
         {
           "kind": "call",
           "function": "session::store::get-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4795,12 +4795,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4922,12 +4922,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4953,7 +4953,7 @@
         {
           "kind": "call",
           "function": "session::store::get-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4979,7 +4979,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5488,12 +5488,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5519,7 +5519,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5884,12 +5884,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5915,7 +5915,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5949,7 +5949,7 @@
         {
           "kind": "call",
           "function": "session::store::stored-sizes",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6061,12 +6061,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6092,7 +6092,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6273,12 +6273,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6304,7 +6304,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6338,7 +6338,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6477,12 +6477,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6508,7 +6508,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -6542,7 +6542,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7126,12 +7126,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7157,7 +7157,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7191,7 +7191,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7233,7 +7233,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7275,7 +7275,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7774,12 +7774,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7805,7 +7805,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7839,7 +7839,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7881,7 +7881,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -7923,7 +7923,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8420,12 +8420,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8451,7 +8451,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8485,7 +8485,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8527,7 +8527,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8569,7 +8569,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8641,7 +8641,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -8651,52 +8651,52 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8722,7 +8722,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8756,7 +8756,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -10891,7 +10891,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -10901,47 +10901,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -11013,7 +11013,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11039,7 +11039,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11309,7 +11309,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -11319,12 +11319,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11350,7 +11350,7 @@
         {
           "kind": "call",
           "function": "session::store::put-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -11549,17 +11549,17 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "document::to-markdown",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",
@@ -11572,7 +11572,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11598,7 +11598,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11632,7 +11632,7 @@
         {
           "kind": "call",
           "function": "session::store::get-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11658,7 +11658,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11953,12 +11953,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -11984,7 +11984,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12018,7 +12018,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12052,7 +12052,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12094,7 +12094,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12175,7 +12175,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12185,12 +12185,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12216,7 +12216,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12263,7 +12263,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12297,7 +12297,7 @@
         {
           "kind": "call",
           "function": "session::store::set-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12445,7 +12445,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -12455,12 +12455,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12486,7 +12486,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12533,7 +12533,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12739,7 +12739,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -12749,47 +12749,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -12861,7 +12861,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -12887,7 +12887,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13103,7 +13103,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -13113,47 +13113,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -13225,7 +13225,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13251,7 +13251,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13362,7 +13362,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -13372,47 +13372,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -13484,7 +13484,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13510,7 +13510,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13633,12 +13633,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13664,7 +13664,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -13698,7 +13698,7 @@
         {
           "kind": "call",
           "function": "session::store::stored-sizes",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -14742,7 +14742,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -14752,12 +14752,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -14783,7 +14783,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -14830,7 +14830,7 @@
         {
           "kind": "call",
           "function": "session::store::commit-append",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -14870,7 +14870,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -14880,12 +14880,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -14911,7 +14911,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -14958,7 +14958,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15001,7 +15001,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -15011,12 +15011,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15042,7 +15042,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15082,12 +15082,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::delete-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15127,7 +15127,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -15137,7 +15137,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -15147,12 +15147,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15178,7 +15178,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-entries",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15218,7 +15218,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -15228,7 +15228,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -15238,12 +15238,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15269,7 +15269,7 @@
         {
           "kind": "call",
           "function": "session::store::delete-meta",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15309,12 +15309,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15340,7 +15340,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15436,12 +15436,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -15913,12 +15913,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15944,7 +15944,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -15978,7 +15978,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entries",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -16444,12 +16444,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -16475,7 +16475,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -16637,12 +16637,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -16724,12 +16724,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -16755,7 +16755,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -17220,12 +17220,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -17251,7 +17251,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -17340,12 +17340,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -17371,7 +17371,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entries",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -17405,7 +17405,7 @@
         {
           "kind": "call",
           "function": "session::store::list-entry-summaries",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -17563,12 +17563,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -17594,7 +17594,7 @@
         {
           "kind": "call",
           "function": "session::store::list-metas",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -17710,42 +17710,42 @@
           "place": {
             "memory": "session-events"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -17828,12 +17828,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::put-attachment",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -18298,7 +18298,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -18308,12 +18308,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18339,7 +18339,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18386,7 +18386,7 @@
         {
           "kind": "call",
           "function": "session::store::put-entry",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -18547,7 +18547,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -18557,12 +18557,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18588,7 +18588,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -18631,7 +18631,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -18641,12 +18641,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18672,7 +18672,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18719,7 +18719,7 @@
         {
           "kind": "call",
           "function": "session::store::set-active-leaf",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -18788,12 +18788,12 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -18819,7 +18819,7 @@
         {
           "kind": "call",
           "function": "session::store::stored-sizes",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
@@ -18990,7 +18990,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -19000,47 +19000,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -19112,7 +19112,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -19138,7 +19138,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -19463,7 +19463,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -19473,47 +19473,47 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "session::on-created",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-added",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-message-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-status-changed",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-meta-updated",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::on-deleted",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::on-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "session::store::publish-events",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -19585,7 +19585,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -19611,7 +19611,7 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -19658,7 +19658,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -19692,7 +19692,7 @@
         {
           "kind": "call",
           "function": "session::store::put-entry",
-          "grade": "in code"
+          "evidence": "in code"
         },
         {
           "kind": "read",

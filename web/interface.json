@@ -366,12 +366,12 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "seen"
+          "evidence": "seen"
         },
         {
           "kind": "unknown",
           "function": "an id not known",
-          "grade": "in code"
+          "evidence": "in code"
         }
       ]
     },
