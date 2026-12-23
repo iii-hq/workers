@@ -7,6 +7,7 @@ use super::AppState;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
+use crate::problem::Service;
 use crate::tts;
 
 pub const ID: &str = "voice::doctor";
@@ -34,6 +35,9 @@ pub struct SttReport {
     pub live_model: String,
     pub live_installed: bool,
     pub live_loaded: bool,
+    /// The service that shows them instead, by its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_ms: Option<u64>,
     pub models_dir: String,
@@ -150,6 +154,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: spec
@@ -171,6 +176,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
+                live_service: None,
                 load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
                 problem: readiness.problem,
@@ -180,27 +186,34 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 final_load_ms: None,
             }
         }
-        SttBackend::Router => SttReport {
-            backend: "router".into(),
-            model: if cfg.stt.router.model.trim().is_empty() {
-                "router picks".into()
-            } else {
-                cfg.stt.router.model.clone()
-            },
-            installed: true,
-            loaded: true,
-            whisper_device: None,
-            live_model: live_model.clone(),
-            live_installed,
-            live_loaded,
-            load_ms: None,
-            models_dir: dir.to_string_lossy().into_owned(),
-            problem: crate::router::problem(&state.iii, "stt").await,
-            final_model: String::new(),
-            final_state: FinalState::Off,
-            final_device: None,
-            final_load_ms: None,
-        },
+        SttBackend::Router => {
+            let live_works = crate::router::writes_live(&state.iii, &cfg).await;
+            SttReport {
+                backend: "router".into(),
+                model: if cfg.stt.router.model.trim().is_empty() {
+                    "router picks".into()
+                } else {
+                    cfg.stt.router.model.clone()
+                },
+                installed: true,
+                loaded: true,
+                whisper_device: None,
+                live_model: live_model.clone(),
+                live_installed,
+                live_loaded,
+                live_service: cfg
+                    .live_service()
+                    .filter(|_| live_works)
+                    .map(|id| Service::of(id).name),
+                load_ms: None,
+                models_dir: dir.to_string_lossy().into_owned(),
+                problem: crate::router::problem(&state.iii, "stt").await,
+                final_model: String::new(),
+                final_state: FinalState::Off,
+                final_device: None,
+                final_load_ms: None,
+            }
+        }
         SttBackend::Off => SttReport {
             backend: "off".into(),
             model: String::new(),
@@ -210,6 +223,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: None,
@@ -227,6 +241,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: cfg

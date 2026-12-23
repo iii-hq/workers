@@ -67,7 +67,7 @@ export function ModelsSection({
     if (report.stt.backend === 'whisper_cpp' && m.kind === 'whisper_ggml' && m.id === report.stt.model)
       return 'transcripts'
     if (report.stt.backend === 'local' && m.id === report.stt.final_model) return 'transcripts'
-    if (m.id === report.stt.live_model) return 'live words'
+    if (m.id === report.stt.live_model && !report.stt.live_service) return 'live words'
     return null
   }
 

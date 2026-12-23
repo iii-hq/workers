@@ -140,6 +140,12 @@ pub struct SttConfig {
     #[serde(default = "default_live_words")]
     pub live_words: bool,
 
+    /// Who shows them: empty for the local streaming model, or
+    /// `service:<provider>` for the service of `router`, which charges for
+    /// the sound it hears while you speak.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_words_from: String,
+
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
     #[serde(default = "default_model")]
@@ -626,6 +632,7 @@ impl Default for SttConfig {
             backend: default_stt_backend(),
             chosen: false,
             live_words: default_live_words(),
+            live_words_from: String::new(),
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -692,6 +699,21 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The provider that shows words as they are said: the one that listens,
+    /// when it was asked to.
+    pub fn live_service(&self) -> Option<&str> {
+        let from = self.stt.live_words_from.trim().strip_prefix("service:")?;
+        let (provider, _) = self.stt.router.model.trim().split_once("::")?;
+        let asked = self.stt.live_words && self.stt.backend == SttBackend::Router;
+        (asked && from == provider).then_some(from)
+    }
+
+    /// A yes to live words, which the service charges for, that is left of one
+    /// that no longer listens.
+    pub fn has_an_old_yes(&self) -> bool {
+        !self.stt.live_words_from.trim().is_empty() && self.live_service().is_none()
+    }
+
     /// The setup of an older version, which settled both sides at once. Once
     /// either was chosen on its own, each speaks for itself.
     pub fn set_up_as_one(&self) -> bool {

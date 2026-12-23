@@ -16,6 +16,7 @@ pub mod host_voices;
 pub mod hotkey;
 pub mod language_choice;
 pub mod line;
+pub mod live;
 pub mod manifest;
 pub mod memory;
 pub mod models;
