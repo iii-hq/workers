@@ -70,12 +70,20 @@ export async function write(
   path: string,
   body?: JsonObject,
   method: 'POST' | 'PATCH' = 'POST',
+  /** What was on the screen: iii cloud refuses it when that changed since. */
+  match?: string | null,
 ): Promise<unknown> {
   try {
     const answer = answered(
       await iii.call(
         FN.write,
-        { method, path, idempotency_key: keyOf(change), ...(body ? { body } : {}) },
+        {
+          method,
+          path,
+          idempotency_key: keyOf(change),
+          ...(body ? { body } : {}),
+          ...(match ? { if_match: match } : {}),
+        },
         { timeoutMs: 30_000 },
       ),
     )
