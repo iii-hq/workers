@@ -113,3 +113,19 @@ What cost time:
 - `WsConn` receives a message in parts, but cannot send one in parts.
 - The build entry names a function, so `state_blood.main` is `fn main` in `namespace state_blood`.
 - `namespace` is a reserved word, which this protocol uses often.
+
+## Fire, set aside
+
+We also looked at [Fire](https://firelang.si/) 0.0.3.12 for the same worker (December 2026). We read its
+documentation and runtime source, but ran nothing.
+
+- Checked Fire, the mode that proves the code, has files, arguments and a clock. It has no network, no
+  wait with a time limit, no signals, and no way to rename or delete a file with a free name.
+- It has no JSON, map or WebSocket library.
+- The `--system` mode can call the operating system, but it skips every proof.
+- So the worker would need a small helper program for the connection, the signals and the renames, with
+  all the logic in Fire. Checked Fire reads and writes any open descriptor, so this looks possible.
+- The repository was 8 days old, with open items about wrong `Float` results. The proofs do not cover
+  the compiler, so the comparison with the Rust worker would still be necessary.
+
+To take it up again, start with a minimal Fire program that answers one call from a real engine.
