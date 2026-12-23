@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Turn;
+use super::{Turn, room};
 use crate::chromium;
 use crate::config::{BrowserEngine, WorkerConfig};
 use crate::pdf_render::RenderProxy;
@@ -31,13 +31,13 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// starts sooner.
 const CLEAN_TIMEOUT: Duration = Duration::from_millis(300);
 const CLEAN_CHECK: Duration = Duration::from_millis(10);
-/// Most memory for one page's browser, all its processes together. An
-/// ordinary screen takes about 200 MiB; 40 megapixels of noise in a canvas,
-/// 1.7 GiB.
-pub(super) const MAX_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+/// Looking at every process takes over a millisecond, and a page with a few
+/// workers takes a gigabyte between two looks; looking at what is free takes
+/// microseconds.
 const MEMORY_CHECK: Duration = Duration::from_millis(200);
+const FREE_CHECK: Duration = Duration::from_millis(5);
 /// Most that a browser may hold over what it started with and still draw
-/// another page, which has [`MAX_MEMORY`] for both.
+/// another page, which has [`room::MOST`] for both.
 const MAX_LEFT: u64 = 256 * 1024 * 1024;
 
 /// How a browser's folder is called, and the file in it that says that it is
@@ -500,7 +500,7 @@ impl Sealed {
             .collect();
         Ok(Held {
             pages,
-            memory: self.client.process_id().and_then(memory),
+            memory: self.memory(),
         })
     }
 
@@ -510,15 +510,31 @@ impl Sealed {
             && executable(config).is_ok_and(|resolved| resolved.path == self.executable)
     }
 
-    /// Ends when the browser's processes hold more than [`MAX_MEMORY`].
-    pub(super) async fn eats_too_much(&self) {
-        loop {
-            tokio::time::sleep(MEMORY_CHECK).await;
-            let held = self.client.process_id().and_then(memory);
-            if held.is_some_and(|held| held > MAX_MEMORY) {
-                return;
+    /// What its processes hold.
+    pub(super) fn memory(&self) -> Option<u64> {
+        self.client.process_id().and_then(memory)
+    }
+
+    /// Ends the browser when its processes hold more than [`room::MOST`], or
+    /// only the tabs' memory is left, and says which.
+    pub(super) async fn eats_too_much(&self) -> String {
+        let mut looked = tokio::time::Instant::now();
+        let why = loop {
+            tokio::time::sleep(FREE_CHECK).await;
+            if room::is_gone(room::free()) {
+                break "the machine has hardly any left".to_string();
             }
-        }
+            if looked.elapsed() < MEMORY_CHECK {
+                continue;
+            }
+            looked = tokio::time::Instant::now();
+            if self.memory().is_some_and(|held| held > room::MOST) {
+                break format!("the page took over {} MiB", room::MOST / (1024 * 1024));
+            }
+        };
+        // At once: it takes on until it is gone.
+        let _ = self.client.close();
+        format!("too_much_memory: {why}")
     }
 }
 

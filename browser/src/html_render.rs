@@ -2,12 +2,13 @@
 //! somebody else wrote, each in a page of its own, in a browser that only
 //! this uses and that has no way out.
 //!
-//! Two pages are drawn at a time, each in its own Chromium. One that drew its
-//! page draws the next, in a new context, once nothing of the page is left in
-//! it; one whose page crashed, never ended or ate the machine's memory is ended
-//! with it.
+//! Two pages are drawn at a time where there is memory for both, each in its
+//! own Chromium. One that drew its page draws the next, in a new context, once
+//! nothing of the page is left in it; one whose page crashed, never ended or
+//! took more memory than it may is ended with it.
 
 mod page;
+mod room;
 mod sealed;
 
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,9 @@ pub struct Rendered {
 pub struct Renderer {
     /// First come, first served.
     turns: Arc<Semaphore>,
+    /// Held by the one that takes the next turn: it may wait for the page
+    /// being drawn to leave it the memory.
+    next: tokio::sync::Mutex<()>,
     idle: Arc<Idle>,
     closed: watch::Sender<bool>,
 }
@@ -65,6 +69,7 @@ impl Default for Renderer {
     fn default() -> Self {
         Self {
             turns: Arc::new(Semaphore::new(AT_ONCE)),
+            next: Default::default(),
             idle: Arc::default(),
             closed: watch::Sender::new(false),
         }
@@ -100,14 +105,13 @@ impl Renderer {
     }
 
     async fn draw(&self, config: &WorkerConfig, job: &Job) -> Result<Rendered, String> {
-        let turn = tokio::time::timeout(QUEUE, self.turns.clone().acquire_owned()).await;
-        let Ok(Ok(turn)) = turn else {
+        let Ok(turn) = tokio::time::timeout(QUEUE, self.turn(room::free)).await else {
             return Err(format!(
                 "busy: other pages took all of {} s; try again",
                 QUEUE.as_secs()
             ));
         };
-        let browser = self.take(config, &Arc::new(turn)).await?;
+        let browser = self.take(config, &turn).await?;
         let mut context = None;
         // All of it in the page's time: a browser that waited here for this
         // page may answer nothing any more.
@@ -117,10 +121,7 @@ impl Renderer {
         };
         let (drawn, spent) = tokio::select! {
             drawn = drawing => (drawn, false),
-            () = browser.eats_too_much() => (Err(format!(
-                "too_much_memory: the page took over {} MiB",
-                sealed::MAX_MEMORY / (1024 * 1024)
-            )), true),
+            eaten = browser.eats_too_much() => (Err(eaten), true),
             () = tokio::time::sleep(Duration::from_millis(job.timeout_ms)) => (Err(format!(
                 "timeout: the page wasn't drawn in {} ms",
                 job.timeout_ms
@@ -138,15 +139,33 @@ impl Renderer {
         drawn
     }
 
+    /// Waits for a turn: beside another page only where `free` has room for
+    /// two, else once that one is done.
+    async fn turn(&self, free: impl Fn() -> Option<u64>) -> Turn {
+        let _next = self.next.lock().await;
+        let turn = self.turns.clone().acquire_owned().await;
+        if !room::fits_two(free()) {
+            let _other = self.turns.acquire().await;
+        }
+        Arc::new(turn.expect("the turns are never closed"))
+    }
+
     async fn take(&self, config: &WorkerConfig, turn: &Turn) -> Result<Sealed, String> {
-        loop {
-            let Some((mut browser, _)) = lock(&self.idle).pop() else {
-                return Sealed::launch(config, turn).await;
-            };
-            if browser.serves(config) {
-                browser.set_turn(Some(turn.clone()));
-                return Ok(browser);
+        let warm = loop {
+            match lock(&self.idle).pop() {
+                Some((browser, _)) if !browser.serves(config) => {}
+                other => break other.map(|(browser, _)| browser),
             }
+        };
+        // What a warm one holds is the page's too.
+        let held = warm.as_ref().and_then(Sealed::memory).unwrap_or(0);
+        room::fits_one(room::free().map(|free| free + held))?;
+        match warm {
+            Some(mut browser) => {
+                browser.set_turn(Some(turn.clone()));
+                Ok(browser)
+            }
+            None => Sealed::launch(config, turn).await,
         }
     }
 
@@ -184,5 +203,41 @@ impl Renderer {
         if tokio::time::timeout(CLOSE_TIMEOUT, all).await.is_err() {
             tracing::warn!("a browser that drew a page didn't end in time");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: two pages that together take more than the machine has.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_waits_for_the_other_where_there_is_no_room_for_two() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let soon = Duration::from_secs(1);
+        let renderer = Renderer::default();
+        let roomy = || Some(16 * GIB);
+        let tight = || Some(3 * GIB);
+        let one = renderer.turn(tight).await;
+        let two = tokio::time::timeout(soon, renderer.turn(roomy)).await;
+        drop(two.expect("there is room for two"));
+        // The one that waits is the next, whatever the later ones find.
+        let mut second = std::pin::pin!(renderer.turn(tight));
+        assert!(tokio::time::timeout(soon, &mut second).await.is_err());
+        let mut third = std::pin::pin!(renderer.turn(roomy));
+        assert!(tokio::time::timeout(soon, &mut third).await.is_err());
+        drop(one);
+        let second = tokio::time::timeout(soon, second).await;
+        assert!(second.is_ok(), "the other page is done");
+        assert!(tokio::time::timeout(soon, third).await.is_ok());
+        // One that gives up leaves the turn to the others.
+        let waits = tokio::time::timeout(soon, renderer.turn(tight)).await;
+        assert!(waits.is_err());
+        drop(second);
+        assert!(
+            tokio::time::timeout(soon, renderer.turn(tight))
+                .await
+                .is_ok()
+        );
     }
 }
