@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::cli::bg;
 use crate::cli::pane;
-use crate::cli::sess::{Sess, Steer, Want};
+use crate::cli::sess::{Sess, Steer, Turn, Want};
 use crate::cli::turns::retry_message;
 use crate::cli::util::now_ms;
 use crate::cli::worker::Worker;
@@ -29,7 +29,14 @@ pub struct Behind {
     /// What its turn wanted `claude` to run with.
     #[serde(default)]
     pub want: Want,
+    /// How many turns failed before they typed it.
+    #[serde(default)]
+    pub tries: u8,
 }
+
+/// The turns that may fail before they type a message: one that never can be
+/// typed would keep the ones after it.
+const TRIES: u8 = 3;
 
 /// How long Claude Code may show neither its prompt nor a dialog the worker
 /// can read, or not be reached, before the messages are given up.
@@ -78,6 +85,7 @@ pub fn keep(s: &mut Sess, turn_id: &str) -> bool {
             .clone()
             .or_else(|| s.owes_unsent.clone())
             .unwrap_or_default(),
+        tries: turn.waited.unwrap_or(0),
     };
     // Sent before any that waits already.
     s.behind.insert(0, first);
@@ -96,14 +104,92 @@ pub fn add(s: &mut Sess, payload: &Value, entry: Option<String>, want: Want) -> 
             message: payload["message"].clone(),
             entry,
             want,
+            tries: 0,
         });
+    } else if payload["retry"] == true
+        && s.behind_failed
+        && let Some(first) = s.behind.first_mut()
+    {
+        // As the person set it since it failed.
+        first.want = want;
     }
+    // This turn tries again, and starts Claude Code if it does not run.
+    s.behind_starts |= std::mem::take(&mut s.behind_failed);
     let (question, dialog) = s.term_card.take()?;
     s.asks.retain(|(q, _)| *q != question);
     s.term_missed = 0;
     // Timed long ago: its card opens at the next look.
     s.dialog_since = Some((0, dialog));
     Some(question)
+}
+
+/// The messages that wait, as saved: with the one its turn took to type and
+/// has not yet.
+pub fn saved(s: &Sess) -> Vec<Behind> {
+    let mut all = s.behind.clone();
+    if let Some(turn) = &s.turn {
+        all.splice(0..0, not_typed(turn, s.unsent.as_ref()));
+    }
+    all
+}
+
+fn not_typed(turn: &Turn, unsent: Option<&Value>) -> Option<Behind> {
+    let tries = turn.waited.filter(|_| turn.untyped)?;
+    Some(Behind {
+        message: unsent?.clone(),
+        entry: turn.entry.clone(),
+        want: turn.want.clone().unwrap_or_default(),
+        tries,
+    })
+}
+
+/// `turn` ended before it typed the message that waited, which the harness
+/// does not have for it: it waits again, for the next turn.
+pub fn put_back(s: &mut Sess, turn: &Turn) {
+    if !turn.borrowed || turn.stopping {
+        return;
+    }
+    if let Some(mut first) = not_typed(turn, s.unsent.as_ref())
+        && first.tries + 1 < TRIES
+    {
+        first.tries += 1;
+        s.unsent = None;
+        s.behind.insert(0, first);
+    }
+    s.behind_failed = !s.behind.is_empty();
+}
+
+/// Whether `turn` takes a message that waits: its own one, a command, a stop
+/// or a restart goes first.
+fn takes(turn: &Turn) -> bool {
+    !(turn.at_its_own() || turn.stopping || turn.recovering)
+}
+
+/// Hands the first message that waits to the running turn, to type it as
+/// its own.
+fn take(s: &mut Sess) -> Option<Next> {
+    let turn = s.turn.as_mut().filter(|t| takes(t))?;
+    if s.behind.is_empty() {
+        return None;
+    }
+    let first = s.behind.remove(0);
+    turn.behind = false;
+    turn.held = false;
+    turn.idle_since = None;
+    turn.slash = false;
+    turn.wake = false;
+    turn.prompt_seen = false;
+    turn.command_seen = false;
+    turn.untyped = true;
+    turn.borrowed = turn.entry.is_none() || turn.entry != first.entry;
+    turn.waited = Some(first.tries);
+    turn.started_at = now_ms();
+    turn.want = Some(first.want.clone());
+    turn.entry = first.entry.clone();
+    s.unsent = Some(first.message.clone());
+    s.behind_looks = 0;
+    s.behind_starts = false;
+    Some(Next::Run(turn.id.clone(), first))
 }
 
 impl Worker {
@@ -129,6 +215,9 @@ impl Worker {
                 || s.term_card.is_some()
                 || s.hooks_in_flight > 0
                 || s.switching > 0
+                || s.behind_failed
+                || s.owes_unsent.is_some()
+                || s.turn.as_ref().is_some_and(|t| !takes(t))
                 || s.launching.try_lock().is_err();
             if held {
                 s.behind_looks = 0;
@@ -140,6 +229,14 @@ impl Worker {
             return;
         };
         let Some(pane) = self.pane(id).filter(|p| p.alive()) else {
+            let next = self.with(id, |s| match (s.behind_starts, &s.turn) {
+                (false, _) => None,
+                (true, None) => Some(Next::Wake),
+                (true, Some(_)) => take(s),
+            });
+            if let Some(next) = next.flatten() {
+                return self.go_on(id, next).await;
+            }
             let Some(bg) = bg else {
                 return self.give_up_behind(id, "Claude Code does not run").await;
             };
@@ -184,33 +281,29 @@ impl Worker {
             if s.behind_looks < 2 {
                 return None;
             }
-            // A command is a prompt of its own: never typed into other work.
-            let alone = crate::cli::steer::message_refusal(&s.behind.first()?.message).is_some();
-            let Some(turn) = s.turn.as_mut() else {
-                return Some(Next::Wake);
-            };
-            // Its own message, a command, a stop or a restart goes first.
-            if turn.at_its_own() || turn.stopping || turn.recovering || (alone && !idle) {
+            // A Stop dropped them since.
+            if s.behind.is_empty() {
                 return None;
             }
-            s.behind_looks = 0;
+            if s.turn.is_none() {
+                return Some(Next::Wake);
+            }
+            // Claude Code runs a message on its way first.
+            if idle && s.steers.is_empty() {
+                return take(s);
+            }
+            // A command is a prompt of its own: never typed into other work.
+            if crate::cli::steer::message_refusal(&s.behind.first()?.message).is_some() {
+                return None;
+            }
+            let turn = s.turn.as_mut().filter(|t| takes(t))?;
             turn.behind = false;
             turn.held = false;
             turn.idle_since = None;
             turn.slash = false;
+            s.behind_looks = 0;
+            s.behind_starts = false;
             let first = s.behind.remove(0);
-            if idle {
-                turn.wake = false;
-                turn.prompt_seen = false;
-                turn.command_seen = false;
-                turn.untyped = true;
-                turn.borrowed = true;
-                turn.started_at = now;
-                turn.want = Some(first.want.clone());
-                turn.entry = first.entry.clone();
-                s.unsent = Some(first.message.clone());
-                return Some(Next::Run(turn.id.clone(), first));
-            }
             s.unsent = None;
             s.typed_entry = first.entry.clone();
             turn.prompt_seen = true;
@@ -246,12 +339,19 @@ impl Worker {
                 );
                 self.give_up_behind(id, "Claude Code shows no prompt").await;
             }
-            Some(Next::Wake) => self.wake(id, WAKES).await,
-            Some(Next::Steer) => {
+            Some(next) => self.go_on(id, next).await,
+        }
+    }
+
+    async fn go_on(self: &Arc<Self>, id: &str, next: Next) {
+        match next {
+            Next::Nothing => {}
+            Next::Wake => self.wake(id, WAKES).await,
+            Next::Steer => {
                 self.save_state();
                 tracing::info!(session = %id, "Claude Code's question is answered: typing the message that waited for it into Claude Code's work");
             }
-            Some(Next::Run(turn_id, b)) => {
+            Next::Run(turn_id, b) => {
                 self.save_state();
                 tracing::info!(session = %id, turn = %turn_id, "Claude Code's question is answered: running the message that waited for it");
                 let (me, sid) = (self.clone(), id.to_string());
@@ -294,5 +394,109 @@ impl Worker {
             self.save_state();
         }
         lost
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn waits(words: &str) -> Behind {
+        serde_json::from_value(json!({ "message": words, "entry": format!("e_{words}") })).unwrap()
+    }
+
+    fn words(all: &[Behind]) -> Vec<&str> {
+        all.iter().map(|b| b.message.as_str().unwrap()).collect()
+    }
+
+    /// A conversation whose turn `t2` answered the card, with `M1` and `M2`
+    /// waiting.
+    fn answered() -> Sess {
+        let mut s = Sess::new("c1", "/w");
+        let mut turn = Turn::new("t2", 1);
+        turn.prompt_seen = true;
+        s.turn = Some(turn);
+        s.behind = vec![waits("M1"), waits("M2")];
+        s
+    }
+
+    // Prevents: a message lost, with no word of it, when the worker restarts
+    // after its turn took it and before it is typed (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_is_saved_until_it_is_typed() {
+        let mut s = answered();
+        assert!(matches!(take(&mut s), Some(Next::Run(..))));
+        assert_eq!(words(&s.behind), ["M2"]);
+        assert_eq!(words(&saved(&s)), ["M1", "M2"]);
+        // Nothing else goes into the turn meanwhile.
+        assert!(take(&mut s).is_none());
+        s.turn.as_mut().unwrap().untyped = false;
+        assert_eq!(words(&saved(&s)), ["M2"]);
+    }
+
+    // Prevents: a retry that types the last of the messages that waited,
+    // when the launch for the first one failed (PR #2556 review); and one
+    // that can never be typed keeping the others for good.
+    #[tokio::test]
+    async fn a_message_that_was_not_typed_waits_for_the_next_turn() {
+        let mut s = answered();
+        for tries in 1..=TRIES {
+            assert!(matches!(take(&mut s), Some(Next::Run(_, b)) if b.message == "M1"));
+            let turn = s.turn.take().unwrap();
+            put_back(&mut s, &turn);
+            assert!(s.behind_failed);
+            let left: &[&str] = if tries < TRIES {
+                &["M1", "M2"]
+            } else {
+                &["M2"]
+            };
+            assert_eq!(words(&s.behind), left);
+            // Retry: no message of its own, and the settings of now.
+            let want = Want {
+                model: Some("claude-opus-5-6".into()),
+                ..Default::default()
+            };
+            add(&mut s, &json!({ "retry": true }), None, want);
+            assert!(!s.behind_failed && s.behind_starts);
+            assert_eq!(words(&s.behind), left);
+            assert_eq!(s.behind[0].want.model.as_deref(), Some("claude-opus-5-6"));
+            let mut turn = Turn::new("t3", 1);
+            turn.prompt_seen = true;
+            s.turn = Some(turn);
+        }
+    }
+
+    // Prevents: an agent told that its sub-agent failed for good, when the
+    // message that waited is the one its turn is for (PR #2556 review).
+    #[tokio::test]
+    async fn a_turn_types_its_own_message_after_the_card() {
+        let mut s = answered();
+        s.turn.as_mut().unwrap().entry = Some("e_M1".into());
+        take(&mut s);
+        assert!(!s.turn.as_ref().unwrap().borrowed);
+        s.turn.as_mut().unwrap().untyped = false;
+        s.turn.as_mut().unwrap().prompt_seen = true;
+        take(&mut s);
+        assert!(s.turn.as_ref().unwrap().borrowed);
+    }
+
+    // Prevents: a stopped turn, or one at a command, typing them.
+    #[tokio::test]
+    async fn a_turn_that_is_stopped_or_at_a_command_takes_none() {
+        for change in [
+            (|t| t.stopping = true) as fn(&mut Turn),
+            |t| t.slash = true,
+            |t| t.prompt_seen = false,
+            |t| t.recovering = true,
+        ] {
+            let mut s = answered();
+            change(s.turn.as_mut().unwrap());
+            assert!(take(&mut s).is_none());
+            assert_eq!(words(&s.behind), ["M1", "M2"]);
+        }
+        let mut s = answered();
+        s.behind.clear();
+        assert!(take(&mut s).is_none());
     }
 }

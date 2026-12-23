@@ -1455,7 +1455,12 @@ impl Worker {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
                         sleep_ms(300).await;
-                        if me.with(&sid, |s| s.turn_id()).flatten().as_deref() == Some(tid.as_str())
+                        // Not one that got a message of its own to type since
+                        // (`behind.rs`).
+                        if me.with(&sid, |s| {
+                            s.behind.is_empty()
+                                && s.turn.as_ref().is_some_and(|t| t.id == tid && !t.untyped)
+                        }) == Some(true)
                         {
                             me.end_turn(&sid, "completed", json!({}), false).await;
                         }
@@ -1671,6 +1676,8 @@ impl Worker {
                         turn.recovering = false;
                     }
                 });
+                // One that waited behind a card is saved until now.
+                self.save_state();
                 // A session resumed as another account asks about it once it
                 // takes the message (`owner.rs`).
                 let me = self.clone();
@@ -1696,6 +1703,18 @@ impl Worker {
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
     pub(crate) async fn trust_then_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+    ) -> Option<String> {
+        self.with(id, |s| s.owes_unsent = Some(want.clone()));
+        let turn = self.trust_and_start(id, turn_id, want).await;
+        self.with(id, |s| s.owes_unsent = None);
+        turn
+    }
+
+    async fn trust_and_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
@@ -1784,10 +1803,7 @@ impl Worker {
             Some(turn_id) => Owner::Turn(turn_id),
             None => Owner::Wake,
         };
-        self.with(id, |s| s.owes_unsent = Some(want.clone()));
-        let started = self.ensure_claude_for(id, want, owner, None).await;
-        self.with(id, |s| s.owes_unsent = None);
-        match started {
+        match self.ensure_claude_for(id, want, owner, None).await {
             Ok(_) => {
                 // The prompt about to be typed is the worker's, in the turn the
                 // answer opened; one that started otherwise (after a Stop,
@@ -1947,6 +1963,9 @@ impl Worker {
                     return None;
                 }
                 let turn = s.turn.take()?;
+                if status != "cancelled" && !keep_cards {
+                    crate::cli::behind::put_back(s, &turn);
+                }
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -2939,7 +2958,9 @@ impl Worker {
                 }
             };
             // A message goes into it next (`behind.rs`).
-            if !turn.at_its_own() && self.with(&id, |s| !s.behind.is_empty()) == Some(true) {
+            if !turn.at_its_own()
+                && self.with(&id, |s| !s.behind.is_empty() && s.steers.is_empty()) == Some(true)
+            {
                 continue;
             }
             if !turn.prompt_seen && !asking && self.prompt_held(&id, &turn, &pane).await {

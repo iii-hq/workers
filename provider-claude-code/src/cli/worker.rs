@@ -389,7 +389,7 @@ impl Worker {
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
-                behind: s.behind.clone(),
+                behind: crate::cli::behind::saved(s),
             });
         }
         SavedState { sessions }

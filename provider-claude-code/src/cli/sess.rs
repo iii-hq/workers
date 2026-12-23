@@ -129,6 +129,9 @@ pub struct Turn {
     /// harness has for this turn: a failure before it is typed is not
     /// `undelivered`, and a retry types it (`unsent`).
     pub borrowed: bool,
+    /// The message it types waited behind a card: how many turns failed
+    /// before they typed it.
+    pub waited: Option<u8>,
 }
 
 impl Turn {
@@ -151,6 +154,7 @@ impl Turn {
             sign_in_label: None,
             behind: false,
             borrowed: false,
+            waited: None,
         }
     }
 
@@ -442,6 +446,11 @@ pub struct Sess {
     pub ready_wait: bool,
     /// Messages typed once Claude Code's question is answered (`behind.rs`).
     pub behind: Vec<crate::cli::behind::Behind>,
+    /// A turn failed before it typed the first of them: they wait for the
+    /// next turn, which starts Claude Code if it does not run.
+    pub behind_failed: bool,
+    /// That next turn came.
+    pub behind_starts: bool,
     /// The launch under way is for the message a folder's card held back
     /// (`unsent`), whatever turn runs, and what that one wanted.
     pub owes_unsent: Option<Want>,
@@ -557,6 +566,8 @@ impl Sess {
             ready_wait: false,
             behind: Vec::new(),
             owes_unsent: None,
+            behind_failed: false,
+            behind_starts: false,
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
