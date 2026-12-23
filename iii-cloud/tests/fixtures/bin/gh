@@ -4,10 +4,16 @@
 D="$(cd "$PWD/../.." && pwd)/fakegh"
 echo "$@" >> "$D/argv.log"
 case "$1 $2" in
-  "pr view") cat "$D/view.json" ;;
+  "pr view")
+    # What GitHub has the pull request's branch at, for one made here.
+    if [ -f "$D/head" ] && [ "$(echo "$*" | grep -c -- '--json headRefOid$')" = 1 ]; then
+      echo "{\"headRefOid\":\"$(git -C "$D/../origin.git" rev-parse "refs/heads/$(cat "$D/head")")\"}"
+    else
+      cat "$D/view.json"
+    fi ;;
   "pr merge") sh "$D/merge.sh" "$@" ;;
   "pr list") cat "$D/list.json" 2>/dev/null || echo '[]' ;;
-  # `opened.json`: what the list has once a pull request was made.
-  "pr create") cp "$D/opened.json" "$D/list.json" 2>/dev/null; cat "$D/create.out" 2>/dev/null || { echo "gh: could not create the pull request" >&2; exit 1; } ;;
+  # `opened.json`: what the list has once a pull request was made. `create.sh`: what happens meanwhile.
+  "pr create") [ -f "$D/create.sh" ] && sh "$D/create.sh"; echo "$6" > "$D/head"; cp "$D/opened.json" "$D/list.json" 2>/dev/null; cat "$D/create.out" 2>/dev/null || { echo "gh: could not create the pull request" >&2; exit 1; } ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac

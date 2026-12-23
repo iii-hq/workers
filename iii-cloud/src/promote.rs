@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::bounded::{self, NETWORK, READ};
+use crate::bounded::{self, Bounds, NETWORK, READ};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place;
+use crate::project::parse_remote;
 use crate::propose::text;
 use crate::tool;
 use crate::types::{EnvironmentBrief, PromoteRequest, Promoted};
@@ -156,7 +157,10 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
     let _one = ONE.lock().await;
     // Up to a commit: a branch of its own, made at it.
     let up_to = match &request.commit {
-        Some(commit) => Some(up_to(dir, &from.branch, base, commit).await?),
+        Some(commit) => {
+            only_of(dir, repo).await?;
+            Some(up_to(dir, &from.branch, base, commit).await?)
+        }
         None => None,
     };
     let own = up_to.as_deref().map(branch_at);
@@ -191,14 +195,18 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
     let found: Vec<Value> = serde_json::from_str(&open)
         .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
     if let Some(pr) = found.first() {
-        return Ok(Promoted {
+        let open = Promoted {
             number: pr.get("number").and_then(Value::as_u64).unwrap_or(0),
             url: text(pr, "url").unwrap_or_default(),
             title: text(pr, "title").unwrap_or_default(),
             head: head.clone(),
             base: base.clone(),
             created: false,
-        });
+        };
+        if let Some(sha) = &up_to {
+            ends_at(&gh_bin, dir, repo, &open, sha).await?;
+        }
+        return Ok(open);
     }
 
     let (commits, until) = match &up_to {
@@ -206,7 +214,10 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
             let until = format!(" up to {}", &sha[..7]);
             (listed(dir, base, sha).await, until)
         }
-        None => (commits_between(dir, base, head).await, String::new()),
+        None => (
+            commits_between(dir, base, head, NETWORK).await,
+            String::new(),
+        ),
     };
     let title = match commits.len() {
         0 => format!("Promote {} to {}{until}", from.name, to.name),
@@ -249,29 +260,59 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
         .next()
         .and_then(|n| n.parse::<u64>().ok())
         .ok_or_else(|| CloudError::new("GH_FAILED", "gh printed no pull request URL."))?;
-    Ok(Promoted {
+    let made = Promoted {
         number,
         url,
         title,
         head: head.clone(),
         base: base.clone(),
         created: true,
-    })
+    };
+    if let Some(sha) = &up_to {
+        ends_at(&gh_bin, dir, repo, &made, sha).await?;
+    }
+    Ok(made)
 }
 
 /// `abc1234 subject` for each commit of `head` that `base` doesn't have, newest first, as origin has them.
 /// Nothing (not an error) when git can't say: the pull request is still worth opening.
-async fn commits_between(dir: &Path, base: &str, head: &str) -> Vec<String> {
-    let _ = tool::git(dir, &["fetch", "--quiet", "origin", base, head]).await;
-    listed(dir, base, &format!("origin/{head}")).await
+async fn commits_between(dir: &Path, base: &str, head: &str, bounds: Bounds) -> Vec<String> {
+    let _ = fetch(dir, head, base, bounds).await;
+    listed(dir, base, &format!("refs/remotes/origin/{head}")).await
 }
 
 async fn listed(dir: &Path, base: &str, tip: &str) -> Vec<String> {
-    let range = format!("origin/{base}..{tip}");
-    match tool::git(dir, &["log", "--format=%h %s", &range, "--"]).await {
-        Ok(log) => log.lines().map(str::to_string).collect(),
-        Err(_) => Vec::new(),
+    let range = format!("refs/remotes/origin/{base}..{tip}");
+    let args = ["log", "--no-notes", "--format=%h %s", &range, "--"];
+    let log = bounded::git_text(dir, &args, READ).await;
+    log.unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Origin's two branches, as it has them now.
+async fn fetch(dir: &Path, head: &str, base: &str, bounds: Bounds) -> Res<()> {
+    let track = |b: &str| format!("+refs/heads/{b}:refs/remotes/origin/{b}");
+    let (heads, bases) = (track(head), track(base));
+    let args = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "origin",
+        &heads,
+        &bases,
+    ];
+    let fetched = bounded::git_remote(Some(dir), &args, bounds).await?;
+    if fetched.ok() {
+        return Ok(());
     }
+    Err(CloudError::new(
+        "GIT_FAILED",
+        format!("git fetch: {}", cut(fetched.why(), 300)),
+    ))
 }
 
 // ── Up to a commit ──────────────────────────────────────────────────────────────────────────────
@@ -287,25 +328,7 @@ fn branch_at(sha: &str) -> String {
 
 /// The full id of `commit`, once origin says it is in `head` and not yet in `base`.
 async fn up_to(dir: &Path, head: &str, base: &str, commit: &str) -> Res<String> {
-    let track = |b: &str| format!("+refs/heads/{b}:refs/remotes/origin/{b}");
-    let (heads, bases) = (track(head), track(base));
-    let fetch = [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-recurse-submodules",
-        "--no-write-fetch-head",
-        "origin",
-        &heads,
-        &bases,
-    ];
-    let fetched = bounded::git_remote(Some(dir), &fetch, NETWORK).await?;
-    if !fetched.ok() {
-        return Err(CloudError::new(
-            "GIT_FAILED",
-            format!("git fetch: {}", cut(fetched.why(), 300)),
-        ));
-    }
+    fetch(dir, head, base, NETWORK).await?;
     let short = &commit[..7];
     let missing = || {
         CloudError::new(
@@ -376,11 +399,117 @@ async fn ancestor(dir: &Path, sha: &str, branch: &str) -> Res<bool> {
     }
 }
 
+/// What is pushed from `dir` goes to `repo`, where the pull request is made: the folder may be another repository's by
+/// now, or push somewhere else.
+async fn only_of(dir: &Path, repo: &str) -> Res<()> {
+    let urls = |args: &'static [&'static str]| async move {
+        let done = bounded::git(dir, args, None, READ).await?;
+        // `config` ends with 1 when there is none.
+        Ok::<_, CloudError>(done.text())
+    };
+    let (own, push, last) = tokio::try_join!(
+        urls(&["config", "--get-all", "remote.origin.url"]),
+        urls(&["config", "--get-all", "remote.origin.pushurl"]),
+        // With the person's own rules for addresses, which may lead to a mirror that has no name of GitHub's.
+        urls(&["remote", "get-url", "--push", "--all", "origin"]),
+    )?;
+    let named = own.lines().chain(push.lines());
+    let named = named.map(|url| parse_remote(url).unwrap_or_else(|| "another place".into()));
+    let ends = last.lines().filter_map(parse_remote);
+    let other = named.chain(ends).find(|r| !r.eq_ignore_ascii_case(repo));
+    let other = match other {
+        None if !own.trim().is_empty() => return Ok(()),
+        other => other.unwrap_or_else(|| "no remote".into()),
+    };
+    Err(CloudError::new(
+        "REPOSITORY_MISMATCH",
+        format!("The project is {repo}, and its folder's `origin` is {other}: nothing was pushed."),
+    )
+    .with_fix(Some(format!(
+        "Point `origin` in the project's folder at {repo}, or use a folder of that repository."
+    ))))
+}
+
+/// `pull` ends at `sha`, as GitHub has it: its branch is a name that anybody who may push can move.
+async fn ends_at(gh_bin: &str, dir: &Path, repo: &str, pull: &Promoted, sha: &str) -> Res<()> {
+    let number = pull.number.to_string();
+    let ask = [
+        "pr",
+        "view",
+        &number,
+        "--repo",
+        repo,
+        "--json",
+        "headRefOid",
+    ];
+    let told = gh(gh_bin, dir, &ask).await;
+    let told = told.and_then(|told| {
+        let told: Option<Value> = serde_json::from_str(&told).ok();
+        told.and_then(|told| text(&told, "headRefOid"))
+            .ok_or_else(|| CloudError::new("GH_FAILED", "gh printed no commit."))
+    });
+    let (short, url) = (&sha[..7], &pull.url);
+    match told {
+        Ok(at) if at == sha => Ok(()),
+        Ok(_) => Err(CloudError::new(
+            "BRANCH_MOVED",
+            format!("Pull request #{number} is open, but it doesn't end at {short}: somebody moved its branch."),
+        )
+        .with_fix(Some(format!("See what is in {url} before you merge or close it.")))),
+        Err(e) => Err(CloudError::new(
+            "GH_FAILED",
+            format!("Pull request #{number} is open, but GitHub didn't say whether it ends at {short}: {}", e.message),
+        )
+        .with_fix(Some(format!("Try again, or see what is in {url} before you merge it.")))),
+    }
+}
+
 /// Make `branch` at `sha` on origin. One that is there at another commit is somebody's: it is
 /// neither moved nor used.
 async fn publish(dir: &Path, sha: &str, branch: &str) -> Res<()> {
     let full = format!("refs/heads/{branch}");
-    let ask = ["ls-remote", "origin", &full];
+    let mut there = at_origin(dir, &full).await?;
+    if there.is_none() {
+        // Only where there is still none: a plain push would move one made meanwhile.
+        let absent = format!("--force-with-lease={full}:");
+        let refspec = format!("{sha}:{full}");
+        let push = [
+            "push",
+            "--quiet",
+            "--no-verify",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &absent,
+            "origin",
+            &refspec,
+        ];
+        let pushed = bounded::git_remote(Some(dir), &push, NETWORK).await?;
+        if pushed.ok() {
+            return Ok(());
+        }
+        there = at_origin(dir, &full).await?;
+        if there.is_none() {
+            return Err(CloudError::new(
+                "GIT_FAILED",
+                format!("git push: {}", cut(pushed.why(), 300)),
+            ));
+        }
+    }
+    if there.as_deref() == Some(sha) {
+        return Ok(());
+    }
+    Err(CloudError::new(
+        "BRANCH_MOVED",
+        format!("`{branch}` is on GitHub at another commit."),
+    )
+    .with_fix(Some(
+        "Delete that branch on GitHub if nobody uses it, then try again.".into(),
+    )))
+}
+
+/// The commit that origin has `full` at.
+async fn at_origin(dir: &Path, full: &str) -> Res<Option<String>> {
+    let ask = ["ls-remote", "origin", full];
     let there = bounded::git_remote(Some(dir), &ask, NETWORK).await?;
     if !there.ok() {
         return Err(CloudError::new(
@@ -389,36 +518,47 @@ async fn publish(dir: &Path, sha: &str, branch: &str) -> Res<()> {
         ));
     }
     let there = there.text();
-    match there.split_whitespace().next() {
-        Some(at) if at == sha => return Ok(()),
-        Some(_) => {
-            return Err(CloudError::new(
-                "BRANCH_MOVED",
-                format!("`{branch}` is on GitHub at another commit."),
-            )
-            .with_fix(Some(
-                "Delete that branch on GitHub if nobody uses it, then try again.".into(),
-            )));
-        }
-        None => {}
-    }
-    let refspec = format!("{sha}:{full}");
-    let push = [
-        "push",
-        "--quiet",
-        "--no-verify",
-        "--no-follow-tags",
-        "--recurse-submodules=no",
-        "origin",
-        &refspec,
-    ];
-    let pushed = bounded::git_remote(Some(dir), &push, NETWORK).await?;
-    if pushed.ok() {
-        Ok(())
-    } else {
-        Err(CloudError::new(
-            "GIT_FAILED",
-            format!("git push: {}", cut(pushed.why(), 300)),
-        ))
+    Ok(there.split_whitespace().next().map(str::to_owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The others wait while it is asked: what never answers is given up, and what is known is listed.
+    #[tokio::test]
+    async fn an_origin_that_never_answers_is_not_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let git = async |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+            let all = [&who[..], args].concat();
+            tool::git(dir, &all).await.unwrap();
+        };
+        git(&["init", "-q", "-b", "main"]).await;
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]).await;
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]).await;
+        git(&["commit", "-q", "--allow-empty", "-m", "Add one"]).await;
+        git(&["update-ref", "refs/remotes/origin/dev", "HEAD"]).await;
+        let silent = dir.join("silent");
+        std::fs::write(&silent, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["remote", "add", "origin", &dir.to_string_lossy()]).await;
+        git(&[
+            "config",
+            "remote.origin.uploadpack",
+            &silent.to_string_lossy(),
+        ])
+        .await;
+        let started = std::time::Instant::now();
+        let bounds = Bounds {
+            limit: Duration::from_secs(1),
+            ..NETWORK
+        };
+        let commits = commits_between(dir, "main", "dev", bounds).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(commits.len(), 1, "{commits:?}");
+        assert!(commits[0].ends_with(" Add one"));
     }
 }
