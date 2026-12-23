@@ -120,7 +120,7 @@ describe('the wall', () => {
     expect(tagged(host, 'value:').slice(0, 2)).toEqual([NAME, 'HTTP_TIMEOUT_MS'])
     answer()
     await host.tick(300)
-    expect(tagged(host, 'value:').slice(0, 3)).toEqual(['WAREHOUSE_URL', NAME, 'HTTP_TIMEOUT_MS'])
+    expect(tagged(host, 'value:').slice(0, 3)).toEqual(['HTTP_TIMEOUT_MS', NAME, 'WAREHOUSE_URL'])
     expect(read(host, 'how')).toContain('Ana changed it')
   })
   it('stands without who set what, and without when it is read', async () => {
