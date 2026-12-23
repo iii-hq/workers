@@ -85,7 +85,10 @@ pub trait Agents: Send + Sync + 'static {
     async fn look(&self, session_id: &str) -> Res<Seen>;
 
     /// Says something to a conversation, which takes a turn for it. Said again
-    /// with the same key, it is heard once.
+    /// with the same key, it is heard once. The harness keeps the keys on disk
+    /// and answers `deduplicated`, for its own agents and for those outside it,
+    /// also after it and the session manager began anew (tried on 2026-12-23):
+    /// so a reminder is said first and written down after.
     async fn say(&self, session_id: &str, text: &str, key: &str) -> Res<()>;
 
     /// Leaves a line in a conversation. It takes no turn for it.
