@@ -369,7 +369,6 @@ export function Deployments({
                 variant="secondary"
                 size="sm"
                 icon={<Bot size={16} aria-hidden />}
-                label="Ask your agent to fix it"
               />
               {rollbackTo('sm')}
             </span>

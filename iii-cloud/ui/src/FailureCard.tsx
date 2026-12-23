@@ -174,7 +174,6 @@ export function FailedActions({
   go,
   onRetry,
   hideAgent = false,
-  agentLabel,
   logsLabel,
   after,
   peek = false,
@@ -186,8 +185,6 @@ export function FailedActions({
   onRetry: (d: Deploy) => void
   /** The agent's bar is on this page: its button would repeat it. */
   hideAgent?: boolean
-  /** The agent button's words, where the page says it another way ("Ask your agent to fix it"). */
-  agentLabel?: string
   /** The logs button's words ("Logs around it"). */
   logsLabel?: string
   /** More buttons after the retry (a row's Roll back, Open in iii cloud). */
@@ -208,7 +205,6 @@ export function FailedActions({
       variant={peek ? 'secondary' : 'primary'}
       size={size}
       icon={peek ? <Bot size={16} aria-hidden /> : undefined}
-      label={agentLabel}
     />
   )
   return (
@@ -579,7 +575,6 @@ export function FailurePeek({
           go={go}
           onRetry={onRetry}
           hideAgent={!!bar}
-          agentLabel="Ask your agent to fix it"
           logsLabel="Logs around it"
           after={after}
           peek

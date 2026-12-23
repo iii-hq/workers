@@ -515,7 +515,7 @@ describe("Deployments in the cloud's look", () => {
     const notice = el.querySelector('[role=alert]')?.textContent ?? ''
     expect(notice).toContain('#7 failed at')
     expect(notice).toContain('#6 is still live')
-    expect(notice).toContain('Ask your agent to fix it')
+    expect(notice).toContain('Fix with your agent')
     expect(notice).toContain('Roll back to #5')
     // The peek: why, the stages, the lines from the error; the actions under it.
     const peek = rowOf(7)?.querySelector('.cl-peek')
@@ -525,13 +525,7 @@ describe("Deployments in the cloud's look", () => {
     const acts = [...(rowOf(7)?.querySelectorAll('.cl-peek-actions button, .cl-peek-actions a') ?? [])].map((b) =>
       b.textContent?.replace(' (opens in a new tab)', ''),
     )
-    expect(acts).toEqual([
-      'Ask your agent to fix it',
-      'Logs around it',
-      'Retry #7',
-      'Roll back to #5',
-      'Open in iii cloud',
-    ])
+    expect(acts).toEqual(['Fix with your agent', 'Logs around it', 'Retry #7', 'Roll back to #5', 'Open in iii cloud'])
     // Diagnosis closes it.
     await click(btn('Diagnosis of #7'))
     expect(rowOf(7)?.querySelector('.cl-peek')).toBeNull()

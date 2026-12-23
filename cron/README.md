@@ -460,7 +460,7 @@ private to the worker: it is observed, never called.
 ## Schedules as activities (the local control plane)
 
 Every observer of `cron::on-tick` is a scheduled task of the local control
-plane (provider `cron`, kind `schedule`, label "Scheduled task"). The worker
+plane (provider `cron`, kind `schedule`, label "Schedule"). The worker
 registers `cron::activities::snapshot` and the private event function
 `cron::activities::on-changed`.
 

@@ -414,7 +414,7 @@ export function HistoryView({ host, projects, onOpen, filters, onFilters }: {
 // --- Policies ---------------------------------------------------------------------
 
 const BAND_WORD = ['Interactive', 'You started', 'Agents started', 'Background', 'Maintenance']
-const BAND_HOLDS = [['Agent session'], ['Shell job'], ['Subagent', 'Workflow run'], ['Worker'], ['Scheduled task']]
+const BAND_HOLDS = [['Agent session'], ['Shell job'], ['Subagent', 'Workflow run'], ['Worker'], ['Schedule']]
 const WHEN_WORD: Record<string, string> = {
   budget_exceeded: 'Passes its budget',
   idle_timeout: 'Sits idle too long',
@@ -445,10 +445,10 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
   return (
     <div className="cp-ui-col">
       <div className="cp-ui-hrow">
-        <b className="cp-ui-weight">This machine's limits</b>
+        <b className="cp-ui-weight">This machine's budget</b>
         <Button className="cp-ui-sp" size="sm" variant="secondary" onClick={edit}>
           <Settings size={16} />
-          Edit limits
+          Edit budget
         </Button>
       </div>
       {warnings.length > 0 && (
@@ -471,7 +471,7 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
           </div>
           <div className="cp-ui-pnl-b">
             {noLimits ? (
-              <EmptyState icon={Minus} {...noLimitsWords(fleet)} action={{ label: 'Set limits', onClick: edit }} compact />
+              <EmptyState icon={Minus} {...noLimitsWords(fleet)} action={{ label: 'Set a budget', onClick: edit }} compact />
             ) : (
               <>
                 {gauges.length > 0 && <BudgetGauges gauges={gauges} />}
@@ -520,7 +520,7 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
         </div>
         {effective.policies.length === 0 ? (
           <div className="cp-ui-pnl-b">
-            <p className="cp-ui-meta">No rule acts on its own. Edit limits adds one.</p>
+            <p className="cp-ui-meta">No rule acts on its own. Edit budget adds one.</p>
           </div>
         ) : (
           <ul className="cp-ui-pnl-b cp-ui-rules">
@@ -528,11 +528,11 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
               const when = `${WHEN_WORD[r.when] ?? r.when}${r.kinds.length > 0 ? ` · ${r.kinds.map(kindWord).join(', ')}` : ''}${r.level ? ` · ${r.level}` : ''}`
               const waits = inactive.filter((x) => x.when === r.when && x.action === r.do).map((x) => kindWord(x.kind))
               return (
-                <li key={`${r.when}-${i}`} className={`cp-ui-rule${waits.length > 0 ? ' is-idle' : ''}`} aria-label={`When it ${when.toLowerCase()}, ${(DO_WORD[r.do] ?? r.do).toLowerCase()}${waits.length > 0 ? '. Waits for a limit.' : ''}`}>
+                <li key={`${r.when}-${i}`} className={`cp-ui-rule${waits.length > 0 ? ' is-idle' : ''}`} aria-label={`When it ${when.toLowerCase()}, ${(DO_WORD[r.do] ?? r.do).toLowerCase()}${waits.length > 0 ? '. Waits for a budget.' : ''}`}>
                   <span className="cp-ui-dchip is-when">{when}</span>
                   <ArrowRight size={16} aria-hidden="true" />
                   <span className="cp-ui-dchip is-then">{DO_WORD[r.do] ?? r.do}</span>
-                  {waits.length > 0 && <span className="cp-ui-meta">Waits until a limit is set for {waits.join(', ')}.</span>}
+                  {waits.length > 0 && <span className="cp-ui-meta">Waits until a budget is set for {waits.join(', ')}.</span>}
                 </li>
               )
             })}
@@ -548,15 +548,15 @@ export function PoliciesView({ host, configurationId, projects }: { host: Host; 
             </Badge>
           </div>
           <div className="cp-ui-pnl-b">
-            {fleet.stale && <StatusPanel variant="warn" headline="Limits across machines are out of date" detail="They stopped counting until iii cloud sends them again. This machine's own limits still apply." />}
+            {fleet.stale && <StatusPanel variant="warn" headline="Budgets across machines are out of date" detail="They stopped counting until iii cloud sends them again. This machine's own budget still applies." />}
             {nested.length === 0 ? (
-              <p className="cp-ui-meta">No limits across machines are set in iii cloud.</p>
+              <p className="cp-ui-meta">No budget across machines is set in iii cloud.</p>
             ) : (
               <>
                 <div className="cp-ui-hrow cp-ui-meta">
                   <span className="cp-ui-key is-here">This machine</span>
                   <span className="cp-ui-key is-all">All my machines</span>
-                  <span>They only tighten this machine's limits.</span>
+                  <span>They only tighten this machine's budget.</span>
                 </div>
                 <div className="cp-ui-gs">
                   {nested.map((n) => (

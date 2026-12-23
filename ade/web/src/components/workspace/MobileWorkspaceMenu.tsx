@@ -12,6 +12,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { SheetPage } from '@/components/ui/SheetNavigation'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
+import { NeedsCount } from '@/components/workspace/NeedsCount'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
@@ -20,6 +21,7 @@ import {
   type TabScreen,
   tabColumns,
   tabLabel,
+  tabNeeds,
 } from '@/lib/workspace-tabs'
 
 interface MobileWorkspaceMenuProps {
@@ -27,6 +29,8 @@ interface MobileWorkspaceMenuProps {
   onOpenChange: (open: boolean) => void
   workspace: UseWorkspaceTabsReturn
   extPageTitles: ReadonlyMap<string, string>
+  /** Page id -> how many things on it need the person. */
+  pageNeeds: ReadonlyMap<string, number>
   settingsOpen: boolean
   onActivate: (tabId: string) => void
   onCloseTab: (tabId: string) => void
@@ -45,6 +49,7 @@ export function MobileWorkspaceMenu({
   onOpenChange,
   workspace,
   extPageTitles,
+  pageNeeds,
   settingsOpen,
   onActivate,
   onCloseTab,
@@ -116,8 +121,11 @@ export function MobileWorkspaceMenu({
                           <PanelsTopLeft className="size-4" />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate font-sans text-base font-medium text-ink">
-                            {name}
+                          <span className="flex items-center gap-2">
+                            <span className="truncate font-sans text-base font-medium text-ink">
+                              {name}
+                            </span>
+                            <NeedsCount count={tabNeeds(tab, pageNeeds)} />
                           </span>
                           {detail ? (
                             <span className="truncate font-sans text-sm text-ink-faint">

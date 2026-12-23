@@ -14,6 +14,7 @@ import type {
   ConfigFormProps,
   ContextSectionRegistration,
   FunctionCallRenderer,
+  MachineDescription,
   MentionRendererRegistration,
   MessageBlockRendererRegistration,
   ObserverActivityRenderer,
@@ -208,6 +209,81 @@ const composerControlsStore = createStore<RegisteredComposerControl>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
+
+/**
+ * What a loaded script says and changes as it goes: one value per script and
+ * key, the last script to load first in line. A script that is replaced takes
+ * only its own with it, so the number of the one that took over stays.
+ */
+interface Said<T> {
+  owner: object
+  key: string
+  value: T
+}
+const NOTHING_SAID: readonly never[] = []
+function say<T>(
+  store: ValueStore<readonly Said<T>[]>,
+  owner: object,
+  key: string,
+  value: T | null,
+): void {
+  const said = store.get()
+  const mine = said.find((s) => s.owner === owner && s.key === key)
+  if (mine?.value === (value ?? undefined)) return
+  if (value === null) store.set(said.filter((s) => s !== mine))
+  else if (mine) store.set(said.map((s) => (s === mine ? { ...s, value } : s)))
+  else store.set([...said, { owner, key, value }])
+}
+const pageNeedsStore = createValueStore<readonly Said<number>[]>(NOTHING_SAID)
+const machineStore =
+  createValueStore<readonly Said<MachineDescription>[]>(NOTHING_SAID)
+
+/** `host.pages.needs`: how many things on a page need the person. */
+export function setPageNeeds(
+  owner: object,
+  pageId: string,
+  count: number | null,
+): void {
+  const whole = Math.floor(count ?? 0)
+  say(pageNeedsStore, owner, pageId, whole > 0 ? whole : null)
+}
+
+/** `host.machine.describe`: which computer this is. */
+export function describeMachine(
+  owner: object,
+  machine: MachineDescription | null,
+): void {
+  say(machineStore, owner, '', machine?.name.trim() ? machine : null)
+}
+
+/** The script is gone, and what it said with it. */
+export function forgetSaid(owner: object): void {
+  for (const store of [pageNeedsStore, machineStore] as ValueStore<
+    readonly Said<unknown>[]
+  >[]) {
+    if (store.get().some((s) => s.owner === owner))
+      store.set(store.get().filter((s) => s.owner !== owner))
+  }
+}
+
+/** Page id → how many things on it need the person. */
+export function usePageNeeds(): ReadonlyMap<string, number> {
+  const said = useSyncExternalStore(
+    pageNeedsStore.subscribe,
+    pageNeedsStore.get,
+    pageNeedsStore.get,
+  )
+  return useMemo(() => new Map(said.map((s) => [s.key, s.value])), [said])
+}
+
+export function useMachine(): MachineDescription | null {
+  const said = useSyncExternalStore(
+    machineStore.subscribe,
+    machineStore.get,
+    machineStore.get,
+  )
+  return said.at(-1)?.value ?? null
+}
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
 
 /**

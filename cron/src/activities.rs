@@ -59,7 +59,7 @@ use crate::schedules::{Chat, HARNESS_DELIVER_FN, whose};
 
 pub const PROVIDER: &str = "cron";
 pub const KIND: &str = "schedule";
-pub const LABEL: &str = "Scheduled task";
+pub const LABEL: &str = "Schedule";
 
 /// A schedule whose next two fires are closer than this carries no
 /// `next_run_at`.
@@ -800,7 +800,7 @@ mod tests {
         let m = manifest();
         assert_eq!((m.provider.as_str(), m.kinds.len()), ("cron", 1));
         assert_eq!(m.kinds[0].kind, "schedule");
-        assert_eq!(m.kinds[0].label, "Scheduled task");
+        assert_eq!(m.kinds[0].label, "Schedule");
         assert_eq!(m.kinds[0].capabilities, ["pause", "resume", "run", "stop"]);
         assert!(!m.kinds[0].process);
         assert_eq!(
@@ -908,7 +908,7 @@ mod tests {
         // D-109: whose a chat's is comes a moment later, and never as an expression.
         let poll = record_of("default", "obs-2", "0 */5 * * * *", HARNESS_DELIVER_FN);
         assert_eq!(poll.name, "A chat’s schedule");
-        assert_eq!(record.label, "Scheduled task");
+        assert_eq!(record.label, "Schedule");
         assert_eq!(record.observed_state, ObservedState::Waiting);
         assert_eq!(record.capabilities, ["run"]);
         assert!(poll.capabilities.is_empty() && record.process.is_none());
@@ -1106,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             (waiting.kind.as_str(), waiting.label.as_str()),
-            ("schedule", "Scheduled task")
+            ("schedule", "Schedule")
         );
         assert_eq!(waiting.name, "Back up Postgres");
         assert_eq!(waiting.observed_state, ObservedState::Waiting);

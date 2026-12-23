@@ -871,7 +871,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     expect(card()?.textContent).toContain(PRESS.production)
     // Check again is the Also card's (canvas Ov4), never the first card's header; the agent's way is the check, run here.
     expect(btn('Check again')).toBeNull()
-    await click(btn('Ask your agent to fix them'))
+    await click(btn('Fix with your agent'))
     // No automatic fix: nothing asks the agent but the check's own hand-off, never a bare check.
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ kind: 'ready' })

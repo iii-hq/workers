@@ -81,7 +81,7 @@ export function TaskDetail({
         </DetailRow>
         {task.expiresAt !== undefined ? <DetailRow label="Expires">{formatTimestamp(task.expiresAt)}</DetailRow> : null}
         <DetailRow label="Created">{formatTimestamp(task.createdAt)}</DetailRow>
-        <DetailRow label="Observer" mono>
+        <DetailRow label="Schedule id" mono>
           {task.observerId}
         </DetailRow>
       </dl>
@@ -146,7 +146,7 @@ export function ObserverDetail({ observer, now }: { observer: SystemCronObserver
         </DetailRow>
         <DetailRow label="Timezone">UTC</DetailRow>
         <DetailRow label="Runs">{observer.fires}</DetailRow>
-        <DetailRow label="Observer" mono>
+        <DetailRow label="Schedule id" mono>
           {observer.id}
         </DetailRow>
       </dl>
@@ -159,8 +159,8 @@ export function ObserverDetail({ observer, now }: { observer: SystemCronObserver
       ) : null}
 
       <p className="cron-ui-detail-note">
-        This observer belongs to the {observer.workerName} worker. It is shown so the schedule is visible in one place;
-        change it where the worker declares it.
+        This schedule belongs to the {observer.workerName} worker. It is shown so every schedule is in one place; change
+        it where the worker declares it.
       </p>
     </div>
   )

@@ -282,7 +282,7 @@ const GLYPH_WORDS: Record<GlyphName, string> = {
   shell: 'Job',
   browser: 'Browser session',
   worker: 'Worker',
-  schedule: 'Scheduled task',
+  schedule: 'Schedule',
   port: 'Process',
   other: 'Activity',
 }

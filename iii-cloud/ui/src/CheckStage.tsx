@@ -2816,7 +2816,7 @@ export function CheckStage(props: CheckStageProps) {
                 }
               >
                 <Bot aria-hidden />
-                {s.agent?.kind === 'ask' ? 'Fix this issue' : sendLabel(s, 'ready', 'Ask your agent to fix it')}
+                {s.agent?.kind === 'ask' ? 'Fix with your agent' : sendLabel(s, 'ready', 'Fix with your agent')}
               </Button>
               {acts}
               <PressNote host={host} status={s} kind="ready" envId={envId} />

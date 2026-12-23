@@ -83,8 +83,8 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
   },
   cron: {
     icon: Clock,
-    description: 'Scheduled jobs.',
-    keywords: ['schedule', 'jobs'],
+    description: 'Work that starts at a time.',
+    keywords: ['cron', 'schedule', 'jobs'],
   },
   'eval-benchmarks': {
     icon: Gauge,

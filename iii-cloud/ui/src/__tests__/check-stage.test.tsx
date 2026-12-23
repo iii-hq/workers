@@ -143,6 +143,12 @@ const lineOf = (name: string) => stageCard(name) as HTMLElement
 const openStage = (name: string) => click(stageCard(name))
 const countOf = (name: string) => region(name)?.querySelector('.iii-cloud-count, .cl-count')?.textContent
 
+/** The row's own button asks for that one problem; any other would be a second way to the agent. */
+const fixButtonsOutsideRow = () =>
+  [...document.querySelectorAll('button')].filter(
+    (b) => b.textContent === 'Fix with your agent' && !b.closest('.iii-cloud-cs-fixask'),
+  ).length
+
 describe('opening the screen', () => {
   it('"never deployed" only for an environment with no ready deployment; unknown is not never', async () => {
     const s = B('deploy-checking')
@@ -340,7 +346,7 @@ describe('Your agent', () => {
 
   it('starts without a click when auto_fix is on: once, when the check it watched ends with problems for it', async () => {
     const h = await stage({ ...B('deploy-checking'), auto_fix: true }, marker)
-    expect(btn('Fix with your agent')).toBeNull()
+    expect(fixButtonsOutsideRow()).toBe(0)
     await fire(h, ended(found))
     await flush()
     expect(handoffs(h)).toHaveLength(1)
@@ -368,8 +374,8 @@ describe('Your agent', () => {
     const click1 = await stage({ ...B('deploy-checking'), auto_fix: false }, marker)
     const clickDraft = draft(click1)
     await fire(click1, ended(found))
-    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS.other)
-    await click(btn('Ask your agent to fix it'))
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.other)
+    await click(btn('Fix with your agent'))
     expect(clickDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
     // Only the click says it was pressed: the page starts the other by itself.
     expect(handoffs(auto).map((c) => c.payload?.pressed)).toEqual([undefined])
@@ -382,7 +388,7 @@ describe('Your agent', () => {
       marker,
     )
     await fire(h, ended(found))
-    expect(btn('Ask your agent to fix it')?.parentElement?.textContent).toContain(PRESS.production)
+    expect(btn('Fix with your agent')?.parentElement?.textContent).toContain(PRESS.production)
   })
 
   it('while "Do it for me" works, the button of a problem says that its agent gets it, and what that agent does', async () => {
@@ -477,7 +483,7 @@ describe('Your agent', () => {
     await flush()
     expect(handoffs(off)).toHaveLength(0)
     // It does not go quiet: the row in evidence offers it.
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     expect(handoffs(off)).toHaveLength(1)
   })
 
@@ -533,7 +539,7 @@ describe('Your agent', () => {
     expect(lines[0].querySelector('[data-mark=work]')).toBeTruthy()
     // Its row in the detail says the same, with the chat one press away: no button to hand it over again.
     expect(pane()?.textContent).toContain('Your agent is fixing this')
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     await click(btn('Open chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
     await click(btn('Stop'))
@@ -778,7 +784,7 @@ describe('when the check cannot finish', () => {
     expect(region('Your agent')?.textContent).toContain(stopped.agent!.note)
     expect(region('Your agent')?.textContent).not.toContain('still its to fix')
     // No second way to the agent in the notice: the head and the detail have theirs.
-    expect(btn('Fix with your agent')).toBeNull()
+    expect(fixButtonsOutsideRow()).toBe(0)
     expect(btn('Check again')).toBeTruthy()
     // No reason given: the problems left; "You stopped" only when the page knows Stop was pressed.
     const quiet = { ...stopped, agent: { ...stopped.agent!, note: null } }
@@ -897,7 +903,7 @@ describe('the review: what a check that is not ready still offers', () => {
     expect(handoffs(h)).toHaveLength(0)
     // The way back is on screen: the stopped agent's bar says it, the head's Do it for me and the detail's button ask.
     expect(region('Your agent')?.textContent).toContain('You stopped your agent')
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     expect(handoffs(h)).toHaveLength(1)
   })
 
@@ -962,11 +968,11 @@ describe('the review: what a check that is not ready still offers', () => {
   it("on a replaced source none of the old check's notices offer work, and Check again checks the picked file", async () => {
     const stopped = B('state-stopped')
     const h = await stageLive(stopped, { 'iii-cloud::check': {} })
-    expect(btn('Ask your agent to fix it')).toBeTruthy()
+    expect(btn('Fix with your agent')).toBeTruthy()
     const env = stopped.check!.environment_id
     hubOf(h.host).setPickedManifest(env, 'api/worker-compose.staging.yaml')
     await h.show({ ...stopped, check_stale: true })
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Bring it into the check')).toBeNull()
     expect(btn('Read what it tried')).toBeNull()
     // The retry checks what was picked with the change, not the old check's file.
@@ -1824,7 +1830,7 @@ describe('the check follows the canvas', () => {
     for (const panel of el.querySelectorAll('[role=status]')) {
       expect(panel.querySelector('button[data-variant=primary]')).toBeNull()
     }
-    // The one primary on the screen is the detail's own "Ask your agent to fix it".
+    // The one primary on the screen is the detail's own "Fix with your agent".
     for (const b of primaries()) expect(pane()?.contains(b)).toBe(true)
   })
 
@@ -3018,7 +3024,7 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     // Not started: there is no bar. Fixing starts in the detail of a row, a secondary button (one primary per view).
     await stage(B('deploy-problems'))
     expect(region('Your agent')).toBeNull()
-    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('secondary')
+    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('secondary')
     expect(btn('Fix all with your agent')).toBeNull()
   })
 
@@ -3499,7 +3505,7 @@ describe('the review fixes', () => {
       code: 'WORKTREE_FAILED',
     })
     const h = await stage(st, { 'iii-cloud::handoff': refused })
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     expect(text()).toContain('A separate copy of your code could not be prepared')
     expect(h.compose).not.toHaveBeenCalled()
@@ -3508,12 +3514,12 @@ describe('the review fixes', () => {
     // A timeout is not a refusal: the worker may have registered the hand-off, so the chat still opens.
     const slow = Object.assign(new Error('request timed out'), { code: 'timeout' })
     const t = await stage(st, { 'iii-cloud::handoff': slow })
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     expect(t.compose).toHaveBeenCalled()
     const missing = Object.assign(new Error('function not found: iii-cloud::handoff'), { code: 'function_not_found' })
     const g = await stage(st, { 'iii-cloud::handoff': missing })
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     expect(g.compose).toHaveBeenCalled()
   })
@@ -3662,7 +3668,7 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
     expect(pane()?.textContent).not.toContain('In the worktree')
     // One way: the words, then one secondary button with its faint note. No tabs.
     expect(el.querySelector('[role=tablist]')).toBeNull()
-    const ask = btn('Ask your agent to fix it')
+    const ask = btn('Fix with your agent')
     expect(ask?.getAttribute('data-variant')).toBe('secondary')
     expect(ask?.parentElement?.textContent).toContain('fix in the repo · Deploy waits for it')
   })
@@ -3683,7 +3689,7 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
       'Copy iii compose build -f api/worker-compose-prod.yaml',
     ])
     const kids = [...(box?.children ?? [])]
-    expect(kids.indexOf(cmds[0])).toBeLessThan(kids.indexOf(btn('Ask your agent to fix it')?.parentElement as Element))
+    expect(kids.indexOf(cmds[0])).toBeLessThan(kids.indexOf(btn('Fix with your agent')?.parentElement as Element))
   })
 
   it('what iii cloud said is folded, with its code in Mono', async () => {
@@ -3710,10 +3716,10 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
 describe('the agent fixes item by item', () => {
   const idle = () => ({ ...B('deploy-problems'), agent: null, handoff_brief: null }) as Status
 
-  it('"Ask your agent to fix it" hands over only this item', async () => {
+  it('"Fix with your agent" hands over only this item', async () => {
     const h = await stage(idle(), marker)
     const first = foundRows()[0]
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     expect(handoffs(h)).toHaveLength(1)
     expect(handoffs(h)[0].payload).toMatchObject({ kind: 'ready', problem_ids: [expect.any(String)] })
@@ -3730,7 +3736,7 @@ describe('the agent fixes item by item', () => {
     } as Status
     const h = await stage(failed, marker)
     await openRow(agentLines()[0])
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
   })
@@ -3739,11 +3745,11 @@ describe('the agent fixes item by item', () => {
     const s = B('deploy-fixing')
     await stage(s, {}, { openScreen: vi.fn() })
     expect(pane()?.textContent).toContain('Your agent is fixing this')
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Open chat')).toBeTruthy()
     // The agent was handed one other item: this row is not in its scope.
     await stage({ ...s, agent: { ...s.agent!, problem_ids: ['some-other-item'] } })
-    expect(btn('Ask your agent to fix it')).toBeTruthy()
+    expect(btn('Fix with your agent')).toBeTruthy()
   })
 })
 
@@ -4080,7 +4086,7 @@ describe('what the page does not promise, or hide', () => {
   it('a row that does not lock Deploy says deploying does not wait for it', async () => {
     const note = { ...rights, code: 'LOCAL_ENGINE_VERSION', severity: 'block' as const }
     await stage({ ...B('deploy-passed'), check: { ...passed, ready: false, problems: [note] }, handoff_brief: null })
-    const ask = btn('Ask your agent to fix it')
+    const ask = btn('Fix with your agent')
     expect(ask?.parentElement?.textContent).toContain("deploying doesn't wait for it")
     expect(ask?.parentElement?.textContent).not.toContain('Deploy waits for it')
   })

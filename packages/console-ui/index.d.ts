@@ -313,6 +313,21 @@ export interface RememberedPage {
   rows: readonly RememberedRow[]
 }
 
+/** The computer the Console is on, from `host.machine.describe`. */
+export interface MachineDescription {
+  /** The name the person gave it. */
+  name: string
+  /** The person's other computers, as one row that leads to them. */
+  others?: {
+    label: string
+    detail: string
+    /** How many things on them need the person. */
+    needs?: number
+    /** An http(s) address, opened in a new tab; null when there is none yet. */
+    href: string | null
+  } | null
+}
+
 export interface PageRegistration {
   /** kebab-case, unique per tab; convention `<worker>-<name>`. Opened as the `ext:<id>` screen; alone at `#/worker/<scope>/<id>`. */
   id: string
@@ -324,6 +339,12 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * The Console opens on this page, as its first tab, when there are no tabs
+   * to come back to. The first page registered with it wins; tabs a person
+   * already has are never touched. Older consoles ignore it.
+   */
+  opensFirst?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
@@ -849,7 +870,20 @@ export interface Host {
      * older consoles; feature-detect.
      */
     remember?(pageId: string, page: RememberedPage | null): void
+    /**
+     * How many things on this page need the person, on every tab that shows it
+     * whatever the person is looking at; 0 or null takes the number off. It
+     * goes with the script. Absent on older consoles; feature-detect.
+     */
+    needs?(pageId: string, count: number | null): void
   }
+  /**
+   * Which computer this Console is, for a worker that knows it: the header
+   * says its name where the engine's address was. The last one said wins and
+   * goes with its script; null takes it back. Absent on older consoles;
+   * feature-detect.
+   */
+  machine?: { describe(machine: MachineDescription | null): void }
   /**
    * The console's remembered working directories, most recent first — the
    * same list its chat composer offers. A page with its own root picker

@@ -404,6 +404,12 @@ async function call(functionId, payload = {}, options) {
     case 'compose::up':
     case 'compose::down':
       return { status: 'ok', changed: true }
+    // The strip of `header=…` (header.jsx).
+    case 'ade::workspace::get':
+      return { value: harness.layout ?? {} }
+    case 'ade::workspace::set':
+      harness.layout = payload.value
+      return { value: payload.value }
     default:
       throw new Error(`Unexpected mocked RPC: ${functionId}`)
   }
@@ -414,7 +420,15 @@ const iii = {
   call,
   on: () => () => {},
   observe: () => () => {},
-  addConnectionStateListener: () => () => {},
+  connection: {
+    wsUrl: 'ws://localhost:3113/ws',
+    namespace: 'default',
+    engineUrl: 'ws://127.0.0.1:49134',
+  },
+  addConnectionStateListener: (listener) => {
+    listener('connected')
+    return () => {}
+  },
 }
 
 export const getIiiClient = async () => iii

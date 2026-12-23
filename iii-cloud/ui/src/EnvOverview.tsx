@@ -182,7 +182,7 @@ export function blockedNext(
     primary: true,
     title: `${br} can't deploy to ${name}`,
     detail: `iii cloud checked ${br}${src?.commit ? ` at ${sha7(src.commit)}` : ''}${src?.manifest ? ` with ${src.manifest}` : ''}: ${plural(n, 'problem')} ${n === 1 ? 'blocks' : 'block'} a deploy. ${they} in the repository, so ${they.toLowerCase()} fixed in your folder and merged into ${br}.`,
-    action: { label: `Ask your agent to fix ${n === 1 ? 'it' : 'them'}`, kind: 'check' },
+    action: { label: 'Fix with your agent', kind: 'check' },
   }
 }
 
@@ -615,7 +615,7 @@ export function NextCard({
   const locked = useLocked(host, status)
   const act = next.action
   const blocked = locked && !!act && (act.kind === 'check' || next.state === 'passed' || next.state === 'held')
-  // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
+  // "Fix with your agent": with no automatic fix, nothing asks it but this hand-off of the check's problems.
   const fixes = act?.kind === 'check' && next.state === 'blocked' && !status.auto_fix
   const press = () => {
     if (act?.kind === 'go') return go(act.to)

@@ -13,6 +13,14 @@
 
 ### Added
 
+- **A worker's page can be the first tab, with a number.** A page registered with `opensFirst` is the
+  first tab for a person with no tabs to come back to, with the chat in a tab beside it. Tabs a
+  person already has stay as they are. `host.pages.needs(pageId, count)` puts how many things need the
+  person on every tab that shows the page, the tab in front too; on a phone a row of tabs shows it
+  under the header.
+- **The machine's name in the header.** A worker that knows which computer this is
+  (`host.machine.describe`) puts its name where the engine's address was. It opens to "You are here",
+  the person's other machines and the address. Without such a worker the header is as before.
 - **A worker's page says how the machine is starting.** While a page's worker is away, its pane shows
   three steps (Engine, Workers "8 of 13", What runs) instead of "Waiting for worker page". A worker
   that did not start appears by name with a way to Workers. A page can leave its last rows with the
