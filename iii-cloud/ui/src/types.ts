@@ -462,11 +462,7 @@ export type DeployFailure = {
   silent?: boolean
   /** The release command from the manifest, for a release failure. */
   release_command?: string | null
-  /** iii cloud's read-only diagnosis of the failure: a lead, not proof. */
-  diagnosis?: Diagnosis | null
 }
-
-export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
 export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
 
@@ -657,7 +653,6 @@ export type HandoffBrief = {
     /** The release command from the manifest, when the failure is the release's. */
     release_command?: string | null
     silent?: boolean
-    diagnosis?: Diagnosis | null
   } | null
   next_step: string
   /** What an automatic hand-off may do (`kind: 'auto'` only); `mode` null: the person has not chosen yet. */
@@ -794,32 +789,6 @@ export type ConfigImportWorker = {
 /** `not_a_worker`: no container iii cloud runs has that config entry; `not_a_plain_file`: a link or outside the
     repository; `too_large`: over 1 MiB; `unreadable`: not a configuration entry (`id`, `name`, `description`, `value`). */
 export type ConfigSkipReason = 'not_a_worker' | 'not_a_plain_file' | 'too_large' | 'unreadable'
-
-/** `GET .../deployments/{id}/diagnoses` (assistant.diagnoses_latest): iii cloud's read-only diagnosis of a failed deployment. */
-export type DiagnosisLocator =
-  | { kind: 'log'; timestamp_ns: number; source: string; worker: string | null }
-  | { kind: 'file'; commit: string; path: string; lines: { start: number; end: number } }
-  | { kind: 'event' | 'commit' | 'health' }
-export type DiagnosisEvidence = {
-  id: string
-  observed_at: string
-  locator: DiagnosisLocator
-  excerpt: string | null
-}
-export type DiagnosisView = {
-  diagnosis: {
-    diagnosis: {
-      state: 'working' | 'done' | 'failed'
-      result:
-        | { kind: 'likely_cause'; cause: { text: string; evidence_ids: string[] }; next_step: string }
-        | { kind: 'no_likely_cause'; next_step: string }
-        | null
-    }
-    evidence: DiagnosisEvidence[]
-  } | null
-}
-/** `GET .../variables`: names only here, never a value. */
-export type VariableNames = { variables: { name: string }[] }
 
 /** `GET /health`: each worker's readiness and restarts, and the restart, crashloop, scale and engine events. */
 export type Health = {

@@ -130,10 +130,7 @@ switches the page the person is on.
 | Who is on the team, who can deploy | `/teams/{team}/members` | `members[]` (`user`, `role`), `invitations[]`, `roles[]`, and `matrix[]` (each `action` with what each role may do) |
 
 A failed deployment: `iii-cloud::watch` brings the evidence, and `E/logs` with
-its `deployment_id` the lines. iii cloud's own diagnosis
-(`GET …/deployments/{id}/diagnoses`, `diagnosis.diagnosis.result` of kind
-`likely_cause`) is a lead, not proof: check it against the log before you say
-it. Null means none yet; `ASSISTANT_NOT_AVAILABLE` means the team's assistant is off.
+its `deployment_id` the lines.
 Say what the data says, with times and numbers; never guess a cause the logs
 don't show. Give times in the person's local time (the machine's time zone),
 not UTC. A route that answers `BROWSER_SESSION_ONLY` is the console's only: say

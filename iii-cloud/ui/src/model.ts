@@ -10,8 +10,6 @@ import type {
   Connection,
   Deploy,
   DeploymentList,
-  DiagnosisEvidence,
-  DiagnosisView,
   HandoffKind,
   Health,
   HeldCall,
@@ -1715,29 +1713,6 @@ export function whatWaits(s: Status): string[] {
     held ? `deploy #${held.number} needs your action` : null,
     typed ? 'what you typed is not saved' : null,
   ].filter((w): w is string => !!w)
-}
-
-export type Diagnosed = { cause: string; nextStep: string; evidence: DiagnosisEvidence[] }
-/** The diagnosis when it has a likely cause and is done; the evidence it names, in the order it names it. */
-export function diagnosed(view: DiagnosisView | null | undefined): Diagnosed | null {
-  const d = view?.diagnosis
-  const r = d?.diagnosis.result
-  if (!d || d.diagnosis.state !== 'done' || r?.kind !== 'likely_cause') return null
-  const evidence = r.cause.evidence_ids.flatMap((id) => d.evidence.filter((e) => e.id === id))
-  return { cause: r.cause.text, nextStep: r.next_step, evidence }
-}
-
-const NOT_SET = /not set|undefined|missing|unset|required|empty/i
-/**
- * The variable a diagnosed failure lacks: a name its cause gives that a log line says is not set and the environment's
- * names do not have. The person's alone to set: the worker (problems.rs `missing_variable`) refuses to hand it to the agent.
- */
-export function missingVariable(d: Diagnosed, names: string[]): string | null {
-  const logs = d.evidence.filter((e) => e.locator.kind === 'log').map((e) => e.excerpt ?? '')
-  const named = (t: string): string[] => t.match(new RegExp(VARIABLE, 'g')) ?? []
-  return (
-    named(d.cause).find((n) => !names.includes(n) && logs.some((l) => NOT_SET.test(l) && named(l).includes(n))) ?? null
-  )
 }
 
 // ---- stage bars, the rollback and the watch (canvas "Next") ----

@@ -579,8 +579,7 @@ async fn evidence_of(
     let (lines, title) = match request.kind {
         HandoffKind::DeployFix => {
             let id = request.deployment_id.as_deref().unwrap_or_default();
-            let (lines, number) =
-                of_deployment(ctx, sel, id, request.worker.as_deref(), &secrets).await?;
+            let (lines, number) = of_deployment(ctx, sel, id, request.worker.as_deref()).await?;
             (lines, format!("Fix #{number} · {env}"))
         }
         HandoffKind::LiveFix => {
@@ -610,10 +609,9 @@ async fn of_deployment(
     sel: &Selected,
     id: &str,
     worker: Option<&str>,
-    secrets: &[String],
 ) -> Res<(Vec<String>, u64)> {
     let env = &sel.env.name;
-    let (mut deploy, _) = crate::watch::read(ctx, sel, id).await?;
+    let (deploy, _) = crate::watch::read(ctx, sel, id).await?;
     let list = ctx
         .call(&Req::get(format!(
             "/teams/{}/environments/{}/deployments",
@@ -653,17 +651,6 @@ async fn of_deployment(
         let (lines, number) = (blocked_by(ctx, sel, &deploy).await?, deploy.number);
         ctx.store.update(|s| s.put_deploy(deploy));
         return Ok((lines, number));
-    }
-    if let Some(d) =
-        crate::handoff::read_diagnosis(ctx, &sel.team_id, &sel.env.id, id, secrets).await
-    {
-        if let Some(name) = crate::handoff::missing_value(ctx, &sel.team_id, &sel.env.id, &d).await
-        {
-            return Err(needs_value(&name, env));
-        }
-        if let Some(f) = deploy.failure.as_mut() {
-            f.diagnosis = Some(d);
-        }
     }
     let all = match &deploy.failure {
         _ if undone => {

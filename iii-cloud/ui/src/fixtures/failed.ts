@@ -1,7 +1,7 @@
-// Next5: a failed deployment with iii cloud's diagnosis. bruno's push #8 failed at Workers (search needs REDIS_URL, dev
-// has no such variable) while #7 still serves; the stage times, the log line and the 14 names are the canvas's.
+// Next5: a failed deployment. bruno's push #8 failed at Workers (search needs REDIS_URL) while #7 still serves; the stage
+// times and the log line are the canvas's.
 
-import type { Deploy, DiagnosisView, Status } from '../types'
+import type { Deploy, Status } from '../types'
 import { apiPath, type Board, base, DEPLOY_BASE, TEAM } from './base'
 import { DEV, devProject } from './deploys'
 
@@ -106,58 +106,9 @@ const listed = (d: Deploy, user: string, current: boolean) => ({
   finished_at: d.finished_at,
 })
 
-export const diagnosis: DiagnosisView = {
-  diagnosis: {
-    diagnosis: {
-      state: 'done',
-      result: {
-        kind: 'likely_cause',
-        cause: {
-          text: 'src/search/cache.ts, new in 5d0e3aa, opens a Redis client from REDIS_URL as the worker starts. dev has no variable with that name, so search exits before it registers its functions.',
-          evidence_ids: ['ev-log', 'ev-file'],
-        },
-        next_step: 'Set REDIS_URL in dev, then deploy #8 again.',
-      },
-    },
-    evidence: [
-      {
-        id: 'ev-log',
-        observed_at: at(16, 12, 31).toISOString(),
-        locator: { kind: 'log', timestamp_ns: at(16, 12, 31).getTime() * 1e6, source: 'worker', worker: 'search' },
-        excerpt: 'search  Error: REDIS_URL is not set',
-      },
-      {
-        id: 'ev-file',
-        observed_at: at(16, 12, 40).toISOString(),
-        locator: { kind: 'file', commit: SHA, path: 'src/search/cache.ts', lines: { start: 7, end: 9 } },
-        excerpt:
-          "import { createClient } from 'redis'\nconst cache = createClient({ url: process.env.REDIS_URL })\nawait cache.connect()",
-      },
-    ],
-  },
-}
-
-// The environment's 14 names, none of them REDIS_URL.
-export const variableNames = [
-  'DATABASE_URL',
-  'LOG_LEVEL',
-  'SESSION_SECRET',
-  'GITHUB_TOKEN',
-  'STORAGE_BUCKET',
-  'STORAGE_REGION',
-  'RESEND_API_KEY',
-  'SENTRY_DSN',
-  'REGISTRY_ORIGIN',
-  'RATE_LIMIT',
-  'SEARCH_INDEX',
-  'WEBHOOK_SECRET',
-  'CACHE_TTL',
-  'FEATURE_FLAGS',
-]
-
 const status: Status = { ...base, project: devProject, check: null, deploys: [dep8, dep7] }
 
-const nextDiagnosis: Board = {
+const nextFailed: Board = {
   status,
   context: { at: 'env', env: DEV.id, deploy: 'dep-8' },
   cloud: {
@@ -168,19 +119,7 @@ const nextDiagnosis: Board = {
     [`/teams/${TEAM.id}/members`]: {
       members: [{ user: { id: 'u-bruno', email: 'bruno@example.com', name: 'bruno' } }],
     },
-    [apiPath('/deployments/dep-8/diagnoses', DEV.id)]: diagnosis,
-    [apiPath('/variables', DEV.id)]: {
-      variables: variableNames.map((name) => ({
-        name,
-        type: 'variable',
-        value: 'x',
-        status: 'set',
-        required_by: [],
-        applies: null,
-        updated_at: null,
-      })),
-    },
   },
 }
 
-export const boards = { 'next-diagnosis': nextDiagnosis }
+export const boards = { 'next-failed': nextFailed }

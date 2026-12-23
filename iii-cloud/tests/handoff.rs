@@ -4301,35 +4301,6 @@ async fn when_the_active_observer_is_on_that_run_it_notifies_the_agent_not_the_w
 
 const FAILED_DEP: &str = "44444444-4444-4444-8444-444444444444";
 
-async fn diagnose(server: &MockServer, cause: &str, log: &str, names: &[&str]) {
-    let ev = |kind: Value, excerpt: &str, id: &str| json!({"id": id, "locator": kind, "excerpt": excerpt});
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/deployments/{FAILED_DEP}/diagnoses")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "correction": null,
-            "diagnosis": {
-                "diagnosis": {"result": {"kind": "likely_cause", "cause": {"text": cause, "evidence_ids": ["e1", "e2"]}, "next_step": "Set it."}},
-                "evidence": [
-                    ev(json!({"kind": "log"}), log, "e1"),
-                    ev(json!({"kind": "file", "path": "src/search/cache.ts", "lines": {"start": 7, "end": 9}}), "const c = createClient({ url: process.env.REDIS_URL })", "e2"),
-                ],
-            },
-        })))
-        .mount(server)
-        .await;
-    let vars: Vec<Value> = names
-        .iter()
-        .map(|n| json!({"name": n, "type": "variable"}))
-        .collect();
-    Mock::given(method("GET"))
-        .and(path(format!(
-            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
-        )))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"variables": vars})))
-        .mount(server)
-        .await;
-}
-
 fn fix_req() -> HandoffRequest {
     HandoffRequest {
         check_id: Some("chk".into()),
@@ -4358,7 +4329,6 @@ async fn failed_deploy(h: &Harness) {
             log_tail: vec![],
             silent: false,
             release_command: None,
-            diagnosis: None,
         }),
         ..dep
     };
@@ -4398,51 +4368,6 @@ async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
         .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].starts_with(&created.marker) && told[0].contains("open no pull request"));
-}
-
-#[tokio::test]
-async fn a_missing_variable_is_never_handed_to_the_agent() {
-    let (h, server, _r, _ws) = setup().await;
-    diagnose(
-        &server,
-        "search opens a client from REDIS_URL as it starts.",
-        "search  Error: REDIS_URL is not set",
-        &["LOG_LEVEL"],
-    )
-    .await;
-    failed_deploy(&h).await;
-    let err = create(&h.ctx, fix_req()).await.unwrap_err();
-    assert_eq!(err.code, "INVALID_REQUEST");
-    assert!(err.message.contains("REDIS_URL") && err.message.contains("never sets or reads"));
-    assert!(h.ctx.store.read(|s| s.handoffs.is_empty()));
-}
-
-#[tokio::test]
-async fn another_diagnosed_failure_starts_the_brief_with_the_diagnosis() {
-    let (h, server, _r, _ws) = setup().await;
-    // REDIS_URL is in the environment's names: the variable is not what is missing.
-    diagnose(
-        &server,
-        "search opens a client from REDIS_URL as it starts.",
-        "search  Error: REDIS_URL is not set",
-        &["REDIS_URL"],
-    )
-    .await;
-    failed_deploy(&h).await;
-    create(&h.ctx, fix_req()).await.unwrap();
-    let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
-        .await
-        .unwrap()
-        .handoff_brief
-        .unwrap();
-    let d = brief.deploy.unwrap().diagnosis.unwrap();
-    assert_eq!(d.next_step, "Set it.");
-    assert_eq!(d.evidence[0], "log: search  Error: REDIS_URL is not set");
-    assert_eq!(
-        d.evidence[1],
-        "file: src/search/cache.ts:7-9 const c = createClient({ url: process.env.REDIS_URL })"
-    );
-    assert!(brief.next_step.contains("diagnosis"));
 }
 
 fn scoped_req(ids: &[&str]) -> HandoffRequest {

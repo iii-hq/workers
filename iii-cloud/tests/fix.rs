@@ -740,6 +740,34 @@ async fn a_first_turn_with_no_answer_never_becomes_a_fix() {
     assert_eq!(w.sent().len(), 1);
 }
 
+/// iii cloud answers 404 to a route it took away: a fix asks only for what is there (D-101). What the
+/// deployment lacks is still the person's, and the agent is told so.
+#[tokio::test]
+async fn a_fix_reads_the_failure_from_what_iii_cloud_answers() {
+    let w = world(&["DATABASE_URL is not set"]).await;
+    let got = w.ask(w.deploy_fix(FAILED)).await;
+    let asked = w.server.received_requests().await.unwrap();
+    let gone: Vec<_> = asked
+        .iter()
+        .map(|r| r.url.path())
+        .filter(|p| p.ends_with("/diagnoses"))
+        .collect();
+    assert!(gone.is_empty(), "{gone:?}");
+    // The turn that may change the code.
+    w.ends(no_risk());
+    w.sends(2).await;
+    let request = HandoffBriefRequest { handoff_id: got.id };
+    let brief = iii_cloud::handoff::brief_for(&w.h.ctx, request)
+        .await
+        .unwrap()
+        .brief;
+    assert!(
+        brief.next_step.contains("only the person sets variables"),
+        "{}",
+        brief.next_step
+    );
+}
+
 /// #42 served, orders crashed in it, and the person went back to #40: the environment is well and
 /// a newer deployment is live, and the code of #42 still needs the fix.
 #[tokio::test]
@@ -1018,32 +1046,6 @@ async fn the_errors_of_two_workers_are_two_fixes() {
     assert_ne!(web.id, api.id);
     let fixes = w.fixes().await;
     assert_eq!(fixes.len(), 2, "{fixes:?}");
-}
-
-#[tokio::test]
-async fn a_variable_that_is_not_set_is_the_persons() {
-    let w = world(&["DATABASE_URL is not set"]).await;
-    get(
-        &w.server,
-        &format!("/teams/{ACME}/environments/{PROD}/deployments/{FAILED}/diagnoses"),
-        json!({"correction": null, "diagnosis": {
-            "diagnosis": {"result": {
-                "kind": "likely_cause", "next_step": "Set it.",
-                "cause": {"text": "The environment variable DATABASE_URL is not set.", "evidence_ids": ["e1"]},
-            }},
-            "evidence": [{"id": "e1", "locator": {"kind": "log"}, "excerpt": "DATABASE_URL is not set"}],
-        }}),
-    )
-    .await;
-    get(
-        &w.server,
-        &format!("/teams/{ACME}/environments/{PROD}/variables"),
-        json!({ "variables": [] }),
-    )
-    .await;
-    let code = w.refused(w.deploy_fix(FAILED)).await;
-    assert_eq!(code, "NEEDS_VALUE");
-    assert!(w.sent().is_empty());
 }
 
 #[tokio::test]

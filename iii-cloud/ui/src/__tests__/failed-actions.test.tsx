@@ -5,7 +5,6 @@ import { nextAction } from '../EnvOverview'
 import { apiPath, base, ENV } from '../fixtures/base'
 import { found } from '../fixtures/check'
 import { DEV } from '../fixtures/deploys'
-import { diagnosis as view } from '../fixtures/diagnosis'
 import { boards } from '../fixtures/index'
 import { WATCHING_AT } from '../fixtures/overview'
 import { chatOf } from '../handoff'
@@ -21,63 +20,32 @@ const settle = async () => {
 const dialog = () => el.querySelector('[role=dialog]')
 const card = () => el.querySelector('section[aria-label=Next]')
 const row = (root: Element | null) => [...(root?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
-const diag = boards['next-diagnosis']
-const names = (...n: string[]) => ({
-  [apiPath('/variables', DEV.id)]: { variables: n.map((name) => ({ name, type: 'variable', status: 'set' })) },
-})
-const withCloud = (extra: Record<string, unknown>) => cloudAnswers({ ...diag.cloud, ...extra })
-const other = () => {
-  const o = structuredClone(view)
-  const r = o.diagnosis?.diagnosis.result
-  if (r?.kind === 'likely_cause') r.cause.text = 'search runs out of memory while it indexes.'
-  return { [apiPath('/deployments/dep-8/diagnoses', DEV.id)]: o }
-}
-
+const failed = boards['next-failed']
+const withCloud = (extra: Record<string, unknown>) => cloudAnswers({ ...failed.cloud, ...extra })
 describe('one row of actions for a failed deployment', () => {
-  it('a missing variable: "Set X" leads, the retry is beside it, on the failure page and on the Next card', async () => {
-    await board('next-diagnosis', { ...ctx(diag.context) })
+  it('the agent, the logs and the retry, on the failure page and on the Next card', async () => {
+    await board('next-failed', { ...ctx(failed.context) }, withCloud({}))
     await settle()
-    const head = el.querySelector('.cl-pagehead-actions')
-    expect(row(head)).toEqual(['Set REDIS_URL in dev', 'Retry #8', 'Do it for me'])
-    expect(btn('Set REDIS_URL in dev')?.getAttribute('data-variant')).toBe('primary')
-    expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('secondary')
-    await mount(diag.status, ctx({ at: 'env', env: DEV.id }, 2), withCloud({}))
-    await settle()
-    expect(row(card())).toEqual(['Set REDIS_URL in dev', 'Retry #8', 'Do it for me'])
-  })
-
-  it('once the variable is set the retry leads and the agent is secondary; its Retry opens the dialog', async () => {
-    await board('next-diagnosis', {}, withCloud(names('REDIS_URL')))
-    await settle()
-    const head = el.querySelector('.cl-pagehead-actions')
-    expect(row(head)).toEqual(['Retry #8', 'Fix with your agent'])
-    expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('primary')
-    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('secondary')
-    expect(dialog()).toBeNull()
-    await click(btn('Retry #8'))
-    await settle()
-    expect(dialog()?.textContent).toContain('Retry')
-  })
-
-  it('another cause: the agent, the logs and the retry, as the Next card has them', async () => {
-    await board('next-diagnosis', { ...ctx(diag.context) }, withCloud(other()))
-    await settle()
-    expect(row(el.querySelector('.cl-pagehead-actions'))).toEqual(['Fix with your agent', "Read #8's logs", 'Retry #8'])
+    const ways = ['Fix with your agent', "Read #8's logs", 'Retry #8']
+    expect(row(el.querySelector('.cl-pagehead-actions'))).toEqual(ways)
     expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('primary')
     await click(btn('Retry #8'))
     await settle()
-    expect(dialog()).not.toBeNull()
+    expect(dialog()?.textContent).toContain('Retry')
+    await mount(failed.status, ctx({ at: 'env', env: DEV.id }, 2), withCloud({}))
+    await settle()
+    expect(row(card())).toEqual(ways)
   })
 })
 
 describe('a deployment that is the one serving', () => {
   it('leaves out "still serves" when the serving number is the failed one', async () => {
-    const list = diag.cloud?.[apiPath('/deployments', DEV.id)] as { deployments: { id: string }[] }
+    const list = failed.cloud?.[apiPath('/deployments', DEV.id)] as { deployments: { id: string }[] }
     const self = {
       ...list,
       deployments: list.deployments.map((d) => ({ ...d, current: d.id === 'dep-8' })),
     }
-    await board('next-diagnosis', {}, withCloud({ [apiPath('/deployments', DEV.id)]: self }))
+    await board('next-failed', {}, withCloud({ [apiPath('/deployments', DEV.id)]: self }))
     await settle()
     expect(text()).not.toContain('still serves')
     expect(text()).not.toContain('Nothing changed for your users')
@@ -142,13 +110,13 @@ describe('its Fix once the agent is done', () => {
 })
 
 describe('"Fix with your agent" is one press (D-90)', () => {
-  const p = diag.status.project
+  const p = failed.status.project
   const target = { path: p?.path, cloud_project_id: p?.cloud_project?.id, environment_id: DEV.id }
   const started = { id: 'ho-5', marker: '[m]', delivered: true, session_id: 's-5', reused: false, asks: false }
   /** The console's chat, with what a draft would use: none of it may be touched. */
-  const press = async (answer: unknown, status = diag.status, more = {}) => {
+  const press = async (answer: unknown, status = failed.status, more = {}) => {
     const h = await mount(status, ctx({ at: 'env', env: DEV.id }, 6), {
-      ...cloudAnswers({ ...diag.cloud, ...other(), ...more }),
+      ...cloudAnswers({ ...failed.cloud, ...more }),
       'iii-cloud::handoff': answer,
     })
     const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
@@ -177,9 +145,9 @@ describe('"Fix with your agent" is one press (D-90)', () => {
       state: 'working' as const,
       kind: 'deploy_fix' as const,
     }
-    let st: Status = diag.status
+    let st: Status = failed.status
     const h = await mount(() => st, ctx({ at: 'env', env: DEV.id }, 6), {
-      ...cloudAnswers({ ...diag.cloud, ...other() }),
+      ...cloudAnswers({ ...failed.cloud }),
       'iii-cloud::handoff': () => {
         st = {
           ...st,
@@ -250,7 +218,7 @@ describe('"Fix with your agent" is one press (D-90)', () => {
 
   it('its first turn reads: "on it", with no "Continue the fix" and no word of a question', async () => {
     const st: Status = {
-      ...diag.status,
+      ...failed.status,
       agent: {
         ...base.agent!,
         handoff_id: 'ho-5',
@@ -263,7 +231,7 @@ describe('"Fix with your agent" is one press (D-90)', () => {
       handoff_brief: { handoff_id: 'ho-5', kind: 'deploy_fix', deploy: { id: 'dep-8' } } as Status['handoff_brief'],
     }
     await mount(st, ctx({ at: 'env', env: DEV.id }, 7), {
-      ...withCloud(other()),
+      ...withCloud({}),
       'iii-cloud::agent::feed': { lines: [], asks: [] },
     })
     await settle()
@@ -278,7 +246,7 @@ describe('"Fix with your agent" is one press (D-90)', () => {
 
 describe('a hand-off draft this tab lost', () => {
   const lost: Status = {
-    ...diag.status,
+    ...failed.status,
     agent: {
       handoff_id: 'ho-lost',
       session_id: null,
@@ -298,7 +266,7 @@ describe('a hand-off draft this tab lost', () => {
 
   it('the bar\'s "Open it again" starts the fix itself: no second draft', async () => {
     expect(chatOf(lost.agent)).toBeNull()
-    const h = await mount(lost, ctx(diag.context), {
+    const h = await mount(lost, ctx(failed.context), {
       ...withCloud({}),
       'iii-cloud::handoff': { id: 'ho-9', marker: '[m]', delivered: true, session_id: 's-9' },
     })
