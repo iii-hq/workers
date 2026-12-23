@@ -221,16 +221,6 @@ export function Week(props: {
     const most = Math.max(1, ...all.map((x) => x ?? 0))
     return all.map((x) => ((x ?? 0) / most) * REQUESTS())
   })
-  /** A number that would lie on the one before it is left out; the one chosen never is. */
-  const named = (i: number) => {
-    const t = slots()[i]
-    return (
-      t?.d.id === props.selected ||
-      !slots()
-        .slice(Math.max(0, i - 3), i)
-        .some((x) => x)
-    )
-  }
   return (
     <Row gap={12} align="start" testTag="week">
       <Column width={84} gap={2}>
@@ -264,7 +254,7 @@ export function Week(props: {
               const place = createMemo(() => numberAt(slots(), i, under()))
               return (
                 <Column width={-1} height={props.height} justify="end">
-                  <Row width={-1} visible={named(i)}>
+                  <Row width={-1} visible={place().free || t.d.id === props.selected}>
                     <Spacer weight={i + 0.5} visible={!place().left} />
                     <Column weight={place().left ? i + 0.5 : SLOTS - i - 0.5} align={place().left ? 'end' : 'start'}>
                       <Text
