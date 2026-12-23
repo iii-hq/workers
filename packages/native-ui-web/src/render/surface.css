@@ -164,6 +164,7 @@
 
 .nui-root .nui-compare-apart > figcaption {
   align-self: stretch;
+  min-height: 1lh;
   text-align: center;
   color: var(--nui-muted);
 }

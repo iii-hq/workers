@@ -221,6 +221,14 @@ describe('Compare, Blocks, Pin', () => {
     expect(slider.getAttribute('aria-valuenow')).toBe('100')
   })
 
+  it('draws both as large when only one of the two has a name', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Compare testTag="side" mode="side" label="A" before={file('a.png')} after={file('b.png')} beforeLabel="Round 3" height={300} aspect={0.5} /></Page> } })`)
+    const frames = [...r.byTag('side').querySelectorAll<HTMLElement>('.nui-compare-frame')]
+    expect(frames.map((f) => f.style.height)).toEqual([frames[0]?.style.height, frames[0]?.style.height])
+    expect([...r.byTag('side').querySelectorAll('figcaption')].map((c) => c.textContent)).toEqual(['Round 3', ''])
+  })
+
   it('says that a picture cannot be shown, with Try again only when it may help', async () => {
     let down = true
     await show(

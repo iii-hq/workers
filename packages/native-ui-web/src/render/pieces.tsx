@@ -284,19 +284,20 @@ function Compare({ p, parent }: NodeProps): ReactNode {
   const attrs = common(p, parent, 'nui-compare')
   const room = tall && bh ? bh : null
 
-  /** One of the two on its own, its name over it (side, fold). */
+  const named = names.before !== null || names.after !== null
+  /** One of the two on its own, its name over it (side, fold); the line of a name that only the other has stays empty. */
   const apart = (side: Side, w: number, style?: CSSProperties) => {
     const name = names[side]
     return (
       <figure key={side} className="nui-compare-apart" style={{ width: w || undefined, ...style }}>
-        {name ? (
+        {named ? (
           <figcaption className="nui-t-small nui-one-line" data-side={side}>
             {name}
           </figcaption>
         ) : null}
         <div
           className="nui-compare-frame"
-          style={{ ...frame(w, room && room - (name ? 26 : 0)), borderRadius: radius }}
+          style={{ ...frame(w, room && room - (named ? 26 : 0)), borderRadius: radius }}
         >
           {picture(side)}
         </div>

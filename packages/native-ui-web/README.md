@@ -89,7 +89,8 @@ A file of the worker (`{fn, payload, key}`) is read part by part through `calls`
 `catalog.json › media` (`src/host/files.ts`); one with a key is asked for once. A Canvas, and the size of an HtmlView's
 page, are worked out with `@iii-dev/native-ui/surface`, the arithmetic of `vectors/surface.json`. What is simpler here
 than in the iii app: a drag has no fling, a walk that is interrupted ends at once, a clipboard file needs no touch of
-the last minute, and a page that stops answering is not noticed.
+the last minute, a page that stops answering is not noticed, and a page is told the browser's light or dark, not the
+preview's `theme`.
 
 A page (an HtmlView's, a Canvas's `playing`) is a document in a sandboxed frame inside another sandboxed frame, which
 has the sealed page's Content-Security-Policy and `frame-src 'none'`. So the page opens no connection, sees nothing of

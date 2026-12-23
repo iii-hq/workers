@@ -57,7 +57,7 @@ function sealed(html: string, theme: string, pass: string): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? ''
   const page = `${doctype}${boot(pass)}${html.slice(doctype.length)}`
   const fill = `position:absolute;inset:0;width:100%;height:100%;border:0;color-scheme:${theme}`
-  return `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${POLICY}"><iframe style="${fill}" sandbox="allow-scripts" srcdoc="${attribute(page)}"></iframe>`
+  return `<!DOCTYPE html><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><iframe style="${fill}" sandbox="allow-scripts" srcdoc="${attribute(page)}"></iframe>`
 }
 
 export interface SealedPageProps {
@@ -79,6 +79,7 @@ export function SealedPage({ html, title, w, h, scale, hidden, ...on }: SealedPa
   const frame = useRef<HTMLIFrameElement>(null)
   const calls = useRef(on)
   calls.current = on
+  const [drawn, setDrawn] = useState('')
   // biome-ignore lint/correctness/useExhaustiveDependencies: another theme alone doesn't load the page again
   const [doc, pass] = useMemo(() => {
     const pass = `${Math.random()}${Math.random()}`
@@ -103,13 +104,18 @@ export function SealedPage({ html, title, w, h, scale, hidden, ...on }: SealedPa
       title={title}
       sandbox="allow-scripts"
       srcDoc={doc}
-      onLoad={() => calls.current.onReady()}
+      onLoad={() => {
+        setDrawn(doc)
+        calls.current.onReady()
+      }}
       style={{
         width: w,
         height: h,
         transform: scale === 1 ? undefined : `scale(${scale})`,
         visibility: hidden ? 'hidden' : undefined,
         colorScheme: theme,
+        // White until it draws; then a page that says it has a dark side has the browser's own dark behind it.
+        background: drawn === doc ? 'Canvas' : undefined,
       }}
     />
   )
