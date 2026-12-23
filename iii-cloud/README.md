@@ -269,9 +269,10 @@ over (`started_by`), when it went wrong (`moment`), what was answered to its que
 serves, the worker looks for the same problem for as long as it took to show, 5 to
 30 minutes, and says whether it held. It also reads whether the workers run and how
 many requests fail: when that is worse than before, or can't be read, it does not
-say that it held. Nor does it when some line that could say the problem again was not
-read (a log too long, or one iii cloud didn't answer for): it isn't known then, and
-it says why.
+say that it held. In a log too long to read all of it, it asks iii cloud at the end for
+the problem's own words, which finds also an error that iii cloud keeps as an ordinary
+line. When that can't tell either, or iii cloud doesn't answer, it isn't known, and it
+says why.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,

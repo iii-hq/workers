@@ -222,6 +222,9 @@ pub struct SaidGroup {
     pub source: String,
     /// `error` for a crash that iii cloud gave no level too.
     pub level: LogLevel,
+    /// That is what it is: iii cloud keeps some of its lines as ordinary ones.
+    #[serde(skip)]
+    pub(crate) raised: bool,
     /// Times said in the window, as far as it was read: a stack trace is one.
     pub count: u64,
     /// The first and the last time it was found.
@@ -2136,6 +2139,7 @@ fn shown(
         worker: g.worker,
         source: g.source,
         level: g.level.into(),
+        raised: g.raised,
         count: g.count,
         first: stamp(g.first),
         last: stamp(g.last),

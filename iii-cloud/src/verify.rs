@@ -33,6 +33,10 @@ const RESTART_GIVE_UP_SECONDS: u64 = 600;
 /// Fewer failed requests than this are told, and judge nothing by themselves.
 const FAILED_LEAST: u64 = 3;
 const SIGNS_MAX: usize = 20;
+/// Sentences looked for one by one, each in all of the window: no more searches than one reading of a log makes.
+const ALONE_MAX: usize = 8;
+/// Letters of a line it is looked for with.
+const PIECE: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verify {
@@ -137,12 +141,64 @@ impl Baseline {
     }
 }
 
+/// A sentence of the evidence, as it is looked for by itself.
+#[derive(Debug, Clone, PartialEq)]
+struct Sought {
+    worker: Option<String>,
+    /// Its line as a sentence, before what caused it.
+    head: String,
+    /// Words of that line that are always the same, as they were written.
+    piece: Option<String>,
+    last: Option<DateTime<Utc>>,
+    marked: bool,
+}
+
+impl Sought {
+    fn of(s: &moment::Said) -> Self {
+        let head = sentence_of(&s.sample);
+        Self {
+            worker: s.worker.clone(),
+            piece: piece_of(&head, &s.sample),
+            head,
+            last: time(&s.last),
+            marked: s.marked(),
+        }
+    }
+
+    /// The same line, whatever caused it.
+    fn is_like(&self, g: &SaidGroup) -> bool {
+        g.worker == self.worker && moment::same_words(&self.head, &sentence_of(&g.sample.text))
+    }
+}
+
+/// The longest words between the values of `head` that `line` has as they are. Only what a program writes the same way
+/// in plain text and in JSON.
+fn piece_of(head: &str, line: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || " _-.:,=()".contains(c);
+    let mut fixed = String::new();
+    let mut rest = head;
+    while let Some((before, hole)) = rest.split_once('{') {
+        fixed.push_str(before);
+        fixed.push('\n');
+        rest = hole.split_once('}').map_or("", |(_, after)| after);
+    }
+    fixed.push_str(rest);
+    fixed
+        .split(|c| !plain(c))
+        .map(|p| p.trim()[..p.trim().len().min(PIECE)].trim_end())
+        .filter(|p| p.bytes().filter(u8::is_ascii_alphabetic).count() >= 3 && line.contains(p))
+        .max_by_key(|p| p.len())
+        .map(str::to_owned)
+}
+
 /// What said that something was wrong, taken from the moment and its evidence.
 #[derive(Debug, Default, PartialEq)]
 struct Sign {
     /// What the log said.
     said: Vec<Words>,
-    /// Some of it may be less than a warning.
+    /// Those of the evidence, each by itself.
+    sought: Vec<Sought>,
+    /// iii cloud may keep some of it as less than a warning.
     quiet: bool,
     /// The line the person pointed at was not found in the evidence.
     unseen: bool,
@@ -165,7 +221,7 @@ impl Sign {
             first.push(time(&line.at));
             for s in said.iter().filter(|s| s.is_line(m, &say)) {
                 out.said.push(Words::Known(s.id.clone()));
-                out.quiet |= s.level < LogLevel::Warn;
+                out.sought.push(Sought::of(s));
                 first.push(time(&s.first));
             }
             if out.said.is_empty() {
@@ -190,6 +246,7 @@ impl Sign {
                 loud = errors(false);
             }
             out.said = loud.iter().map(|s| Words::Known(s.id.clone())).collect();
+            out.sought = loud.iter().map(|s| Sought::of(s)).collect();
             first.extend(loud.iter().map(|s| time(&s.first)));
             let restarts: Vec<_> = e
                 .events
@@ -205,6 +262,7 @@ impl Sign {
                 first.extend(failing_from(e));
             }
         }
+        out.quiet |= out.sought.iter().any(|s| !s.marked);
         out.took = live
             .zip(first.into_iter().flatten().min())
             .map(|(live, first)| first - live)
@@ -444,7 +502,7 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
     let over = Utc::now() >= until + settle;
     let late = Duration::from_std(ctx.secs(GIVE_UP_SECONDS)).unwrap_or_default();
     let given_up = Utc::now() >= until + late;
-    let seen = look(ctx, &h, &sign, window, &v).await;
+    let seen = look(ctx, &h, &sign, window, &v, over).await;
     let first = seen.as_ref().ok().and_then(|s| s.first);
     let (state, note, why) = match seen {
         Ok(Seen {
@@ -670,9 +728,19 @@ fn again<'a>(sign: &Sign, told: &'a Log) -> Vec<&'a SaidGroup> {
     told.groups.iter().filter(is).collect()
 }
 
-/// Every line that could have said it was read.
+/// Every line that could have said it was read. `whole.problems` speaks of the lines that iii cloud marks.
 fn read_whole(sign: &Sign, told: &Log) -> bool {
-    told.whole.problems && (told.whole.others || !sign.quiet)
+    all_read(!sign.quiet, told)
+}
+
+fn all_read(marked: bool, told: &Log) -> bool {
+    told.whole.problems && (told.whole.others || marked)
+}
+
+/// Something is not told that may be it. The gravest are told first: what was left out may be as grave as the last one
+/// that is there.
+fn left_out(marked: bool, told: &Log) -> bool {
+    told.rest.is_some() && (!marked || told.groups.last().is_none_or(|g| g.level >= LogLevel::Warn))
 }
 
 /// Why a sign that was not found may have been said all the same.
@@ -708,10 +776,7 @@ impl Unsure {
                 ),
             });
         }
-        // The gravest are told first: what was left out may be as grave as the last one that is there.
-        let left = told.rest.is_some()
-            && (sign.quiet || told.groups.last().is_none_or(|g| g.level >= LogLevel::Warn));
-        if left {
+        if left_out(!sign.quiet, told) {
             return Some(Self::stays(
                 "The log says too many different things to look through all of them, so nobody can say that the problem is gone.",
             ));
@@ -722,6 +787,96 @@ impl Unsure {
             )
         })
     }
+}
+
+/// What was found of a sign that was looked for by itself.
+enum Alone {
+    Back {
+        times: String,
+        first: Option<DateTime<Utc>>,
+    },
+    Gone,
+    Unsure(Unsure),
+}
+
+/// The sentences of the sign that may have been said in what was not read of a busy log, each looked for by its own
+/// words: iii cloud finds those among all its lines.
+async fn alone(ctx: &Ctx, environment: &str, sign: &Sign, told: &Log, now: Span) -> Alone {
+    let gone = |s: &&Sought| all_read(s.marked, told) && !left_out(s.marked, told);
+    let doubts: Vec<&Sought> = sign.sought.iter().filter(|s| !gone(s)).collect();
+    if let (true, Some(unsure)) = (doubts.len() > ALONE_MAX, Unsure::of(sign, told)) {
+        return Alone::Unsure(unsure);
+    }
+    for s in doubts {
+        let (Some(piece), Some(last)) = (&s.piece, s.last) else {
+            return Alone::Unsure(Unsure::stays(NOT_ALONE));
+        };
+        let read = async |from, to| {
+            let request = SaidRequest {
+                environment_id: environment.into(),
+                from: stamp(from),
+                to: stamp(to),
+                worker: s.worker.clone(),
+                search: Some(piece.clone()),
+                ..Default::default()
+            };
+            let told = said_apart(ctx, request, moment::READ_LOG_FOR, false).await;
+            told.map_err(|e| Unsure {
+                why: unread(&e),
+                stays: false,
+            })
+        };
+        // A search that doesn't find the line where it is known to be says nothing of where it is not.
+        let around = Duration::seconds(1);
+        let then = match read(last - around, last + around).await {
+            Ok(then) => then,
+            Err(unsure) => return Alone::Unsure(unsure),
+        };
+        if !then.groups.iter().any(|g| s.is_like(g)) {
+            return Alone::Unsure(match Unsure::of(sign, &then) {
+                Some(unsure) if !unsure.stays => unsure,
+                _ => Unsure::stays(NOT_ALONE),
+            });
+        }
+        let told = match read(now.0, now.1).await {
+            Ok(told) => told,
+            Err(unsure) => return Alone::Unsure(unsure),
+        };
+        if let Some((times, first)) = times(&again(sign, &told), all_read(false, &told)) {
+            return Alone::Back { times, first };
+        }
+        // What caused it may be on a line without those words.
+        if told.groups.iter().any(|g| s.is_like(g)) {
+            return Alone::Unsure(Unsure::stays(
+                "The log says the same line again, and the log is too long to tell whether for the same cause. Look at it yourself.",
+            ));
+        }
+        let every = Sign {
+            quiet: true,
+            ..Sign::default()
+        };
+        if let Some(unsure) = Unsure::of(&every, &told) {
+            return Alone::Unsure(unsure);
+        }
+    }
+    Alone::Gone
+}
+
+const NOT_ALONE: &str = "The log is too long to read all of it, and this line can't be looked for by itself, so nobody can say that the problem is gone. Look at it yourself.";
+
+/// From when to when.
+type Span = (DateTime<Utc>, DateTime<Utc>);
+
+/// How often it was said, and when first. None: it was not found.
+fn times(said: &[&SaidGroup], whole: bool) -> Option<(String, Option<DateTime<Utc>>)> {
+    let least = if whole { "" } else { "at least " };
+    let times = match said.iter().map(|g| g.count).sum::<u64>() {
+        0 => return None,
+        1 => "once".to_string(),
+        n => format!("{n} times"),
+    };
+    let first = said.iter().filter_map(|g| time(&g.first)).min();
+    Some((format!("The log said the same {least}{times}."), first))
 }
 
 /// Why nothing is known when a read failed.
@@ -741,8 +896,10 @@ async fn look(
     ctx: &Ctx,
     h: &Handoff,
     sign: &Sign,
-    window: (DateTime<Utc>, DateTime<Utc>),
+    window: Span,
     v: &Verify,
+    // The last look: what is not known now stays so.
+    over: bool,
 ) -> Res<Seen> {
     let mut seen = Seen::default();
     let now = (window.0, window.1.min(Utc::now()));
@@ -765,22 +922,19 @@ async fn look(
         };
         match said_apart(ctx, request, moment::READ_LOG_FOR, false).await {
             Ok(told) => {
-                let said = again(sign, &told);
-                let least = match read_whole(sign, &told) {
-                    true => "",
-                    false => "at least ",
-                };
-                let times = match said.iter().map(|g| g.count).sum::<u64>() {
-                    0 => None,
-                    1 => Some("once".to_string()),
-                    n => Some(format!("{n} times")),
-                };
-                match times {
-                    Some(times) => {
-                        seen.back = Some(format!("The log said the same {least}{times}."));
-                        seen.first = said.iter().filter_map(|g| time(&g.first)).min();
-                    }
+                match times(&again(sign, &told), read_whole(sign, &told)) {
+                    Some((times, first)) => (seen.back, seen.first) = (Some(times), first),
                     None => seen.unsure = Unsure::of(sign, &told),
+                }
+                // Each of these makes iii cloud look through all of the window: once, at the end.
+                if over && seen.unsure.is_some() && !sign.unseen {
+                    match alone(ctx, &h.environment_id, sign, &told, now).await {
+                        Alone::Back { times, first } => {
+                            (seen.back, seen.first) = (Some(times), first);
+                        }
+                        Alone::Gone => seen.unsure = None,
+                        Alone::Unsure(unsure) => seen.unsure = Some(unsure),
+                    }
                 }
             }
             // Something else may tell that it is back.
@@ -985,6 +1139,7 @@ mod tests {
             sample: line.into(),
             worker: Some("orders".into()),
             level,
+            raised: false,
             count: 1,
             first: t(minute),
             last: t(minute),
@@ -1145,6 +1300,7 @@ mod tests {
             worker: None,
             source: "worker".into(),
             level: last,
+            raised: false,
             count: 1,
             first: t(1),
             last: t(1),
@@ -1197,6 +1353,45 @@ mod tests {
             (&sign(true, true), told(true, true, Info, false), false),
         ] {
             assert_eq!(Unsure::of(s, &log).is_none(), sure, "{s:?} {log:?}");
+        }
+    }
+
+    /// iii cloud keeps an error it doesn't know as an ordinary line: `whole.problems` says nothing of that one.
+    #[test]
+    fn an_error_iii_cloud_does_not_mark_is_not_among_the_problems() {
+        let mut crash = said("TypeError: no van", LogLevel::Error, 12, SaidState::New);
+        for (raised, sure) in [(false, true), (true, false)] {
+            crash.raised = raised;
+            let sign = Sign::of(&moment(), &evidence(vec![crash.clone()]));
+            let log = told(true, false, LogLevel::Warn, false);
+            assert_eq!(Unsure::of(&sign, &log).is_none(), sure, "{raised}");
+            assert_eq!(
+                Unsure::of(&sign, &told(true, true, LogLevel::Warn, false)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_is_looked_for_with_words_that_are_always_there() {
+        let long = "the van is late ".repeat(20);
+        for (line, piece) in [
+            (
+                "order 57 has no label for ana@acme.test",
+                Some("has no label for"),
+            ),
+            (
+                r#"{"level":50,"time":1765000000000,"msg":"no label for order 57"}"#,
+                Some("no label for order"),
+            ),
+            ("no ink; the van waits", Some("the van waits")),
+            ("57 ok", None),
+            ("não há", None),
+            (&long, Some(long[..PIECE].trim_end())),
+        ] {
+            let found = piece_of(&sentence_of(line), line);
+            assert_eq!(found.as_deref(), piece, "{line} {}", sentence_of(line));
+            assert!(found.is_none_or(|p| line.contains(&p)));
         }
     }
 
