@@ -440,7 +440,14 @@ impl Worker {
         }
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
-            self.with(id, crate::cli::steer::turn_ended);
+            let before = self.with(id, |s| {
+                crate::cli::steer::turn_ended(s);
+                s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
+            });
+            // The work before a message not typed yet: its turn goes on.
+            if before == Some(true) {
+                return;
+            }
             return self.end_turn(id, "cancelled", json!({}), false).await;
         }
         // Messages the Chat sent into the turn, which Claude Code runs as its
@@ -653,6 +660,9 @@ impl Worker {
                 .unwrap_or(crate::cli::steer::Idle::NoTurn)
             {
                 crate::cli::steer::Idle::NoTurn => {}
+                crate::cli::steer::Idle::Before => {
+                    tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
+                }
                 crate::cli::steer::Idle::End => {
                     self.end_turn(id, "completed", json!({}), false).await
                 }
