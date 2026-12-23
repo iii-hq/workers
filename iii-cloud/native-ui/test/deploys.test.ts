@@ -94,7 +94,7 @@ describe('the list', () => {
     await host.tick(200)
     expect(read(host, 'deploys-title')).toEqual(['#212 live for 22 hours'])
     expect(read(host, 'rhythm')).toEqual([
-      '3 of 12 versions failed in 30 days, fixed in 4 h 19 min. Usually live in 4:06.',
+      '3 of 12 versions failed in 30 days, another live in 4 h 19 min. Usually live in 4:06.',
     ])
     expect(tagged(host, 'version:')).toEqual(['212'])
     const detail = read(host, 'version:212')
@@ -114,11 +114,11 @@ describe('the list', () => {
       params: { id: 'shop-prod', deployment: 'dep-shop-prod-209' },
     })
   })
-  it('says why another failed and what fixed it, a tap away', async () => {
+  it('says why another failed and what went live after it, a tap away', async () => {
     await deploys('shop-prod')
     await host.press('turn:209')
     await host.tick(100)
-    expect(read(host, 'failure')).toEqual(['It stopped while building. #212 fixed it 5 h 20 min later.'])
+    expect(read(host, 'failure')).toEqual(['It stopped while building. #212 went live 5 h 20 min later.'])
     await host.press('see-why')
     expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'deploy' })
   })

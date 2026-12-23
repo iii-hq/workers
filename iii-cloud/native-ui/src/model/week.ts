@@ -96,15 +96,16 @@ export function weekOf(
   const of = (went: Went) => bars.filter((b) => b.went === went)
   const [live, failed, waits, going] = [of('live'), of('failed'), of('waits'), of('going')]
   /** How long until one of the same environment went live after it; null: none did yet. */
-  const fixed = failed.map((f) => {
+  const after = failed.map((f) => {
     const next = live.find((b) => b.env.id === f.env.id && b.sent.n > f.sent.n)
     return next ? next.sent.at - f.sent.at : null
   })
-  const open = fixed.filter((ms) => ms === null).length
-  const when = fixed.every((ms) => ms !== null && ms < DAY) ? 'within a day' : 'since'
+  const open = after.filter((ms) => ms === null).length
+  const when = after.every((ms) => ms !== null && ms < DAY) ? ' within a day' : ''
+  // Whether that one mended it nobody says: it may be the version from before, put back.
   const how = !open
-    ? `${failed.length > 1 ? 'each ' : ''}fixed ${when}`
-    : `${open < failed.length ? `${open} not` : open > 1 ? 'none' : 'not'} fixed yet`
+    ? `another went live${failed.length > 1 ? ' after each' : ''}${when || (failed.length > 1 ? '' : ' since')}`
+    : `nothing went live after ${open < failed.length ? `${open} of them` : open > 1 ? 'them' : 'it'} yet`
   const parts = [
     failed.length ? `${failed.length} failed, ${how}.` : live.length && !part ? 'None failed.' : null,
     waits.length || going.length

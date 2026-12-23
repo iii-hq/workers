@@ -36,13 +36,13 @@ import { type History, openBack, openDeploy, useHistory, VersionDetail } from '.
 const AT_ONCE = 8
 const MOST = { phone: 12, fold: 22, desk: 30 } as const
 
-/** `3 of 14 failed in 30 days, fixed in 5 h 21 min. Usually live in 3:59.` */
+/** `3 of 14 failed in 30 days, another live in 5 h 21 min. Usually live in 3:59.` */
 export function rhythm(h: Pick<History, 'stats'>): string | null {
   const s = h.stats()
   const all = s ? s.live + s.failed : 0
   if (!s || !all) return null
   const failed = s.failed
-    ? `${grouped(s.failed)} of ${many(all, 'version')} failed in 30 days${s.fixedIn ? `, fixed in ${lasting(s.fixedIn)}` : ''}.`
+    ? `${grouped(s.failed)} of ${many(all, 'version')} failed in 30 days${s.fixedIn ? `, another live in ${lasting(s.fixedIn)}` : ''}.`
     : `${many(all, 'version')} in 30 days, none failed.`
   return s.usual ? `${failed} Usually live in ${clock(s.usual)}.` : failed
 }

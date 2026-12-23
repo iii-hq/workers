@@ -136,6 +136,16 @@ describe('the two pages that only a widget opens', () => {
     await host.press('week:cour-prod')
     expect(host.deck.at(-1)).toMatchObject({ name: 'env', params: { id: 'cour-prod', tab: 'deploys' } })
   })
+  it('the week says that another went live after what failed, also where that was the one from before, put back', async () => {
+    const w = whole()
+    const all = w.cloud.deployments['cour-prod'].sort((a, b) => Number(a.number) - Number(b.number))
+    const [first, failed, after] = all.slice(-3)
+    failed.status = 'failed'
+    Object.assign(after, { type: 'rollback', rollback_of: first.id })
+    await start(w, [['week', {}]])
+    expect(read(host, 'week:cour-prod').join(' ')).toMatch(/1 failed, another went live within a day/)
+    expect(read(host).join(' ')).not.toMatch(/fixed/)
+  })
   it('the week names the one that can’t be read, and doesn’t count it', async () => {
     const w = whole()
     w.cloud.refused['/cour-prod/deployments'] = { status: 503, code: 'DOWN', message: 'x' }

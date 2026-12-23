@@ -405,12 +405,12 @@ export function Sent(props: { history: History; d: Deployment }) {
   return <Dated words={who() ? `${who()},` : 'Sent'} at={props.d.createdAt} wrap />
 }
 
-/** What a failure came to: where it stopped, and what fixed it. */
+/** What a failure came to: where it stopped, and what went live after it. */
 export const afterFailure = (t: Turn): string => {
   const { d, fixedBy } = t
   const fixed =
     fixedBy?.finishedAt && d.finishedAt
-      ? ` #${fixedBy.number} fixed it ${lasting(fixedBy.finishedAt - d.finishedAt)} later.`
+      ? ` #${fixedBy.number} went live ${lasting(fixedBy.finishedAt - d.finishedAt)} later.`
       : ' Nothing went live after it yet.'
   return `It stopped ${stoppedAt(d)}.${fixed}`
 }

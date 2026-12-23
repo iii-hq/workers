@@ -97,7 +97,7 @@ describe('what the week says', () => {
       { env: b, sent: [sent(8, 3 * HOUR)] },
     ])
     expect(told.title).toBe('3 went live')
-    expect(told.detail).toBe('1 failed, fixed within a day.')
+    expect(told.detail).toBe('1 failed, another went live within a day.')
     expect(told.bars.map((x) => [x.env.id, x.sent.n, x.went])).toEqual([
       ['a', 1, 'live'],
       ['b', 8, 'live'],
@@ -106,22 +106,29 @@ describe('what the week says', () => {
     ])
   })
 
-  it('says fixed only for what was: another environment’s version fixes nothing', () => {
+  it('says what went live after what failed, of the same environment, and never that it was fixed by it', () => {
     const say = (...of: Parameters<typeof weekOf>[0][number][]) => weekOf(of).detail
     // Of what couldn’t be read it says neither that none failed nor that nothing went live.
     const some = (sent: Sent[]) => weekOf([{ env: env('x'), sent }], true)
     expect(some([sent(1, HOUR)])).toMatchObject({ title: 'At least 1 went live', detail: '' })
     expect(some([]).title).toBe('Nothing that was read went live')
-    expect(some([sent(1, HOUR, { status: 'failed' })]).detail).toBe('1 failed, not fixed yet.')
-    expect(say({ env: a, sent: [failed(1, HOUR)] }, { env: b, sent: [sent(9, 0)] })).toBe('1 failed, not fixed yet.')
-    expect(say({ env: a, sent: [failed(2, HOUR), failed(1, 2 * HOUR)] })).toBe('2 failed, none fixed yet.')
+    expect(some([sent(1, HOUR, { status: 'failed' })]).detail).toBe('1 failed, nothing went live after it yet.')
+    expect(say({ env: a, sent: [failed(1, HOUR)] }, { env: b, sent: [sent(9, 0)] })).toBe(
+      '1 failed, nothing went live after it yet.',
+    )
+    expect(say({ env: a, sent: [failed(2, HOUR), failed(1, 2 * HOUR)] })).toBe(
+      '2 failed, nothing went live after them yet.',
+    )
     expect(say({ env: a, sent: [failed(4, HOUR), sent(3, 2 * HOUR), failed(2, 3 * HOUR)] })).toBe(
-      '2 failed, 1 not fixed yet.',
+      '2 failed, nothing went live after 1 of them yet.',
     )
     expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 2 * HOUR), failed(1, 3 * HOUR)] })).toBe(
-      '2 failed, each fixed within a day.',
+      '2 failed, another went live after each within a day.',
     )
-    expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 40 * HOUR)] })).toBe('1 failed, fixed since.')
+    expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 40 * HOUR)] })).toBe('1 failed, another went live since.')
+    expect(say({ env: a, sent: [sent(3, HOUR), failed(2, 40 * HOUR), failed(1, 41 * HOUR)] })).toBe(
+      '2 failed, another went live after each.',
+    )
     expect(say({ env: a, sent: [sent(3, HOUR)] })).toBe('None failed.')
   })
 
