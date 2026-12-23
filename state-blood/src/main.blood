@@ -406,7 +406,7 @@ priv fn save(mut w: Worker, mut link: session.Session, writer: Writer) needs { s
     }
     if writer.dones.try_recv() is .Ok(d) { w.saver.finished(mut w.store, d) }
     for b in send_next(mut w, writer) {
-        if b.failed > 0 { note("could not save ${b.failed} scope(s) to ${w.kv.dir}; next try within ${w.save_ms} ms") }
+        if b.failed > 0 { note("could not save ${b.failed} scope(s) to ${w.kv.dir}: ${b.causes()}; next try within ${w.save_ms} ms") }
         if !b.tickets.is_empty() { release(mut w, mut link, b) }
     }
 }

@@ -164,3 +164,20 @@ test('skips what is not the file of a scope', async () => {
   })
   assert.deepEqual(readdirSync(dataDir).sort(), before)
 })
+
+test('says which scopes it could not save, and why', async () => {
+  const dataDir = folder()
+  // Such a name is too long for a file.
+  const long = (letter) => letter.repeat(300)
+  const shown = (letter) => '"' + letter.repeat(80) + '…" (File name too long)'
+  const said = (worker, what) => waitFor(() => lines(worker, 'could not save ' + what).length > 0, 5000)
+  await withWorker(dataDir, async (worker) => {
+    await call('set', { scope: long('a'), key: 'k', value: 1 })
+    await call('set', { scope: 'good', key: 'k', value: 1 })
+    await said(worker, `1 scope(s) to ${dataDir}: ${shown('a')}; next try within 200 ms`)
+    assert.ok(existsSync(join(dataDir, 'good.bin')))
+    for (const letter of 'bcdef') await call('set', { scope: long(letter), key: 'k', value: 1 })
+    await said(worker, `6 scope(s) to ${dataDir}: ${['a', 'b', 'c'].map(shown).join(', ')} and 3 more; next try within 200 ms`)
+  })
+  assert.deepEqual(readdirSync(dataDir), ['good.bin'])
+})

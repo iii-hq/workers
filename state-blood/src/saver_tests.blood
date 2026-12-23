@@ -9,7 +9,7 @@ priv fn sent(mut v: saver.Saver, mut s: store.Store) -> str {
 }
 
 priv fn wrote(mut v: saver.Saver, mut s: store.Store, scope: str, ok: bool) {
-    v.finished(mut s, saver.Done { scope: scope.clone(), ok })
+    v.finished(mut s, saver.Done { scope: scope.clone(), why: if ok { .None } else { .Some("no space") } })
 }
 
 /// The failures and the tickets of the save that ended.
@@ -62,6 +62,34 @@ test "a failed scope is marked again and a newer write wins" {
     assert !s.is_dirty()
 }
 
+test "a batch names the first scopes that failed, and counts the others" {
+    let s = new_store()
+    let v = saver.Saver.new()
+    let scopes: Vec<str> = ["good", "a \"b\"\n", "é".repeat(200), "c", "d", "e"]
+    for scope in scopes { let _ = s.set(scope, "k", kept("1")?) }
+    v.request(.None)
+    for scope in scopes {
+        let _ = sent(mut v, mut s)
+        wrote(mut v, mut s, scope, scope == "good")
+    }
+    let .Some(b) = v.take_batch() else {
+        assert false
+        return
+    }
+    assert b.failed == 5
+    assert b.causes() == "\"a \\\"b\\\"\\n\" (no space), \"${"é".repeat(40)}…\" (no space), \"c\" (no space) and 2 more"
+    v.request(.None)
+    for scope in scopes[1..6] {
+        let _ = sent(mut v, mut s)
+        wrote(mut v, mut s, scope, scope != "c")
+    }
+    let .Some(b) = v.take_batch() else {
+        assert false
+        return
+    }
+    assert b.failed == 1 && b.causes() == "\"c\" (no space)"
+}
+
 test "a ticket waits for a batch that starts after it" {
     let s = new_store()
     let v = saver.Saver.new()
@@ -102,8 +130,8 @@ test "a scope that became empty is a delete" {
     assert sent(mut v, mut s) == "a absent"
 }
 
-/// Saves everything that changed, with the writer in this same task, and says how it ended.
-priv fn save_all(mut s: store.Store) -> str needs { std.sys.Fs } {
+/// Saves everything that changed, with the writer in this same task.
+priv fn save_all(mut s: store.Store) -> saver.Batch needs { std.sys.Fs } {
     let v = saver.Saver.new()
     v.request(.None)
     while v.next(mut s) is .Some(job) {
@@ -116,7 +144,7 @@ priv fn save_all(mut s: store.Store) -> str needs { std.sys.Fs } {
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move dones)
     }
-    ended(mut v)
+    v.take_batch() ?? saver.Batch { failed: 99, named: [], tickets: [] }
 }
 
 test "the writer saves changed scopes and deletes empty ones" {
@@ -124,12 +152,12 @@ test "the writer saves changed scopes and deletes empty ones" {
         let s = new_store()
         let _ = s.set("s", "b", kept("1")?)
         let _ = s.set("s", "a", kept("2")?)
-        assert save_all(mut s) == "failed 0, tickets []"
+        assert save_all(mut s).failed == 0
         let back = store.Store.from_loaded(disk.load("/d")?)
         assert back.keys("s") == ["b", "a"]
         let _ = s.remove("s", "a")
         let _ = s.remove("s", "b")
-        assert save_all(mut s) == "failed 0, tickets []"
+        assert save_all(mut s).failed == 0
         assert !std.sys.Fs.exists("/d/s.bin")?
     }
 }
@@ -137,9 +165,11 @@ test "the writer saves changed scopes and deletes empty ones" {
 test "the writer reports a failure and goes on" {
     let s = new_store()
     for scope in ["a", "b"] { let _ = s.set(scope, "k", kept("1")?) }
-    provide { std.sys.Fs.Empty } { assert save_all(mut s) == "failed 2, tickets []" }
+    provide { std.sys.Fs.Empty } {
+        assert save_all(mut s).causes() == r#""a" (Permission denied), "b" (Permission denied)"#
+    }
     provide { std.sys.MemFs } {
-        assert save_all(mut s) == "failed 0, tickets []"
+        assert save_all(mut s).failed == 0
         assert std.sys.Fs.exists("/d/a.bin")? && std.sys.Fs.exists("/d/b.bin")?
     }
 }
