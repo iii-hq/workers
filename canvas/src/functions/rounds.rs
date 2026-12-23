@@ -10,7 +10,7 @@ use super::view::{self, NoteView, PictureRef, RoundHead, notes, round_head};
 use crate::caller::Caller;
 use crate::error::{Res, codes, refuse};
 use crate::folder::model::{ChangeKind, Note, Round, Scene};
-use crate::folder::rounds::Finish;
+use crate::folder::rounds::{Finish, place};
 use crate::folder::{Canvas, line};
 use crate::worker::Worker;
 use crate::zone::{Clock, viewer};
@@ -34,14 +34,17 @@ pub struct StartResponse {
     pub title: String,
 }
 
+fn title_from(title: Option<String>) -> Res<Option<String>> {
+    let title = title
+        .map(|title| line(&title, 60, "the title"))
+        .transpose()?;
+    Ok(title.filter(|title| !title.is_empty()))
+}
+
 async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
     let caller = Caller::now();
     let session = caller.session();
-    let title = ask
-        .title
-        .map(|title| line(&title, 60, "the title"))
-        .transpose()?;
-    let title = title.filter(|title| !title.is_empty());
+    let title = title_from(ask.title)?;
     let begin = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let round = canvas.start_round(&ask.about, title, None)?;
@@ -59,6 +62,10 @@ async fn start(worker: Arc<Worker>, ask: StartRequest) -> Res<StartResponse> {
 #[serde(deny_unknown_fields)]
 pub struct FinishRequest {
     pub canvas_id: String,
+    /// Two or three words for the round, as in canvas::rounds::start. Missing:
+    /// it keeps the one it has.
+    #[serde(default)]
+    pub title: Option<String>,
     /// One or two plain sentences for the person: what is different now.
     #[serde(default)]
     pub summary: Option<String>,
@@ -68,6 +75,9 @@ pub struct FinishRequest {
 pub struct FinishResponse {
     pub round: u32,
     pub title: String,
+    /// It had ended already: this is that round again, and nothing was done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already: bool,
     pub changed: Vec<Changed>,
     /// Notes that got no answer: the person sees "Not answered".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,10 +141,12 @@ async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> 
         .map(|summary| line(&summary, 1_000, "the summary"))
         .transpose()?;
     let summary = summary.filter(|summary| !summary.is_empty());
+    let title = title_from(ask.title)?;
     let end = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
-        let round = match canvas.finish(summary)? {
-            Finish::Closed(round) => round,
+        let (round, already) = match canvas.finish(title, summary)? {
+            Finish::Closed(round) => (round, false),
+            Finish::Already(round) => (round, true),
             // Said outside: a refusal here would forget that it was said.
             Finish::Unanswered(n, open) => return Ok(Err((n, brief(&open)))),
         };
@@ -145,6 +157,7 @@ async fn finish(worker: Arc<Worker>, ask: FinishRequest) -> Res<FinishResponse> 
         Ok(Ok(FinishResponse {
             round: round.n,
             title: round.title(),
+            already,
             changed: changed(&round),
             unanswered: brief(&round.unanswered()),
             not_drawn: undrawn.cloned().collect(),
@@ -191,9 +204,25 @@ pub struct RoundsResponse {
     pub rounds: Vec<RoundHead>,
     /// There are older ones: ask again with `before`.
     pub more: bool,
+    /// The ones among them that can't be read, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<UnreadableRound>,
+    /// Nothing can be written to the engine's disk, and why: this is how the
+    /// canvas was the last time something could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
     /// For its times, when `viewer_timezone` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
+}
+
+/// A round whose file somebody or something spoiled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UnreadableRound {
+    pub round: u32,
+    /// The file, on the engine's machine.
+    pub file: String,
+    pub why: String,
 }
 
 async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
@@ -204,11 +233,16 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
         let mut numbers = canvas.round_numbers()?;
         numbers.retain(|n| ask.before.is_none_or(|before| *n < before));
         let more = numbers.len() > limit;
-        let mut rounds = Vec::new();
+        let (mut rounds, mut unreadable) = (Vec::new(), Vec::new());
         for n in numbers.into_iter().rev().take(limit) {
             // One that can't be read doesn't hide the others.
-            if let Ok(round) = canvas.round(n) {
-                rounds.push(round_head(round, watch));
+            match canvas.round(n) {
+                Ok(round) => rounds.push(round_head(round, watch)),
+                Err(refusal) => unreadable.push(UnreadableRound {
+                    round: n,
+                    file: canvas.path(&place(n)).display().to_string(),
+                    why: refusal.message,
+                }),
             }
         }
         let clock = zone.map(|zone| {
@@ -218,10 +252,12 @@ async fn list(worker: Arc<Worker>, ask: RoundsRequest) -> Res<RoundsResponse> {
         Ok(RoundsResponse {
             rounds,
             more,
+            unreadable,
+            disk_trouble: canvas.disk_trouble.clone(),
             clock,
         })
     };
-    worker.on(&ask.canvas_id, look).await
+    worker.look(&ask.canvas_id, look).await
 }
 
 // ---- get ----
@@ -249,6 +285,10 @@ pub struct RoundResponse {
     /// The bytes of its screens were dropped: it can't be brought back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// Nothing can be written to the engine's disk, and why: this is how the
+    /// canvas was the last time something could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
     /// For its times, when `viewer_timezone` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
@@ -323,9 +363,10 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
             items,
             boards,
             dropped: round.status.is_over() && versions().any(|version| !canvas.is_kept(version)),
+            disk_trouble: canvas.disk_trouble.clone(),
         })
     };
-    worker.on(&ask.canvas_id, look).await
+    worker.look(&ask.canvas_id, look).await
 }
 
 // ---- bring back ----
@@ -346,6 +387,9 @@ pub struct BringBackRequest {
 pub struct BringBackResponse {
     /// The new round it made. Nothing after the old one is lost.
     pub round: RoundHead,
+    /// The screens are back, and not all that goes with them could be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
 }
 
 async fn bring_back(worker: Arc<Worker>, ask: BringBackRequest) -> Res<BringBackResponse> {
@@ -357,6 +401,7 @@ async fn bring_back(worker: Arc<Worker>, ask: BringBackRequest) -> Res<BringBack
         let round = canvas.bring_back(ask.round, only, Some(caller.by()))?;
         Ok(BringBackResponse {
             round: round_head(&round, canvas.watch()),
+            disk_trouble: canvas.disk_trouble.clone(),
         })
     };
     worker.on(&ask.canvas_id, back).await
@@ -367,7 +412,8 @@ pub fn write_down(book: &mut impl Book) {
         "canvas::rounds::start",
         "Begin a round",
         "Begins a round for something the person asked in the conversation, so that what you change now is kept together, \
-         with what was asked. Not for notes: canvas::notes::read begins theirs.",
+         with what was asked. A round that is open and has nothing drawn yet, as after canvas::create with `boards`, \
+         takes these words and goes on. Not for notes: canvas::notes::read begins theirs.",
         start,
     );
     book.function(

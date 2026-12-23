@@ -23,11 +23,17 @@ pub struct ReadRequest {
     /// Missing: the ones that wait, else those of the round being drawn.
     #[serde(default)]
     pub round: Option<u32>,
+    /// The pictures in the answer itself, in base64, and no files: only if you
+    /// can't open files of the engine's machine. An agent of the harness gets
+    /// them so by itself.
+    #[serde(default)]
+    pub bytes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ReadResponse {
-    /// The notes in words, then a picture of each place they point at.
+    /// The notes in words, with where the picture of each place is, or the
+    /// pictures themselves after them.
     pub content: Vec<Block>,
     pub details: ReadDetails,
 }
@@ -51,6 +57,10 @@ pub struct NoteRead {
     /// What is under the point.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub under: Option<Under>,
+    /// The picture on the engine's machine: the place, with a pink ring on the
+    /// point, or the whole screen. Missing when it is in `content`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 /// The piece of a screen a note points at.
@@ -80,7 +90,9 @@ fn asked(canvas: &mut Canvas, note: &NoteView, round: &Round) -> Option<String> 
 }
 
 pub async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
-    let session = Caller::now().session();
+    let caller = Caller::now();
+    let inside = ask.bytes || caller.sees;
+    let session = caller.session();
     let read = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         let round = canvas.read_notes(ask.round, None)?;
@@ -89,6 +101,7 @@ pub async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
             answers: asked(canvas, &note, &round),
             note,
             under: None,
+            picture: None,
         });
         let notes: Vec<NoteRead> = notes.collect();
         let agreed = canvas.agreed().unwrap_or_default();
@@ -108,16 +121,17 @@ pub async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
     };
     let (mut details, sights) = worker.on(&ask.canvas_id, read).await?;
     let notes: Vec<NoteView> = details.notes.iter().map(|read| read.note.clone()).collect();
-    let (pictures, mut under) = places::of(&worker, sights, &notes).await;
+    let mut places = places::of(&worker, sights, &notes, inside).await;
     for read in &mut details.notes {
-        read.under = under.remove(&read.note.id).map(|under| Under {
+        read.picture = places.files.remove(&read.note.id);
+        read.under = places.under.remove(&read.note.id).map(|under| Under {
             selector: under.selector,
             text: under.text,
             html: under.html,
         });
     }
     let mut content = vec![Block::text(in_words(&details))];
-    content.extend(pictures);
+    content.extend(places.blocks);
     Ok(ReadResponse { content, details })
 }
 
@@ -135,6 +149,7 @@ fn in_words(details: &ReadDetails) -> String {
         note,
         answers,
         under,
+        picture,
     } in &details.notes
     {
         let place = match (&note.board, &note.board_title) {
@@ -167,6 +182,13 @@ fn in_words(details: &ReadDetails) -> String {
                 under.selector,
                 quoted(&under.html)
             ));
+        }
+        if let Some(picture) = picture {
+            let what = match note.x {
+                Some(_) => "The place, with a pink ring on the point",
+                None => "The screen",
+            };
+            text.push_str(&format!("{what}: {picture}\n"));
         }
     }
     if !details.agreed.is_empty() {

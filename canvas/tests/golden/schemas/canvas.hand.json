@@ -55,6 +55,14 @@
       "canvas_id": {
         "type": "string"
       },
+      "request_id": {
+        "default": null,
+        "description": "Up to 64 letters of the caller's own, new for each time a canvas is given. The same one within a day gets the first answer again, and starts no other conversation.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "to": {
         "$ref": "#/definitions/HandTo"
       },

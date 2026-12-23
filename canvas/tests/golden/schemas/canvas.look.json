@@ -1,5 +1,5 @@
 {
-  "description": "Pictures of the screens as the person sees them, with what looks wrong in each. Look at every screen after you draw it, and fix what you see before you go on. Each picture is also a file on the engine's machine (`path`).",
+  "description": "Pictures of the screens as the person sees them, with what looks wrong in each. Look at every screen after you draw it, and fix what you see before you go on. Each picture is a file on the engine's machine (`path`): open it.",
   "function_id": "canvas::look",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -12,6 +12,11 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "bytes": {
+        "default": false,
+        "description": "The pictures in the answer itself, in base64: only if you can't open files of the engine's machine. An agent of the harness gets them so by itself.",
+        "type": "boolean"
       },
       "canvas_id": {
         "type": "string"
@@ -167,6 +172,20 @@
             "type": "string"
           },
           {
+            "description": "Words drawn over other words.",
+            "enum": [
+              "text_over_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that something else is over.",
+            "enum": [
+              "covered"
+            ],
+            "type": "string"
+          },
+          {
             "description": "Letters under 11 points.",
             "enum": [
               "small_text"
@@ -203,6 +222,13 @@
               "$ref": "#/definitions/Looked"
             },
             "type": "array"
+          },
+          "disk_trouble": {
+            "description": "Nothing can be written to the engine's disk, and why: these are the screens as they were the last time something could.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "more": {
             "description": "Screens left out: name them in another call.",
@@ -245,6 +271,13 @@
               "string",
               "null"
             ]
+          },
+          "remarks": {
+            "description": "What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "title": {
             "type": "string"
@@ -304,7 +337,7 @@
     },
     "properties": {
       "content": {
-        "description": "For each screen its name with what looks wrong, then its picture.",
+        "description": "For each screen its name with what looks wrong, then where its picture is, or the picture itself.",
         "items": {
           "$ref": "#/definitions/Block"
         },

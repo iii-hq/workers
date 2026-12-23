@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::dir::Stat;
+use super::once::Answered;
 
 fn no(value: &bool) -> bool {
     !value
@@ -64,6 +65,9 @@ pub struct CanvasFile {
     /// The files under `assets/` the screens use, as they were when read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, Seen>,
+    /// What requests that say which one they are were answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<Answered>,
     /// What a later version of this worker wrote: kept as it is.
     #[serde(flatten)]
     pub more: Map<String, Value>,
@@ -306,6 +310,9 @@ pub struct Round {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     pub created_at: i64,
+    /// The requests that sent its notes, when they said which ones they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
     /// When the round that was in its way ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_at: Option<i64>,

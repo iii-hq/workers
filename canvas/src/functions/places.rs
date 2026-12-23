@@ -11,7 +11,7 @@ use super::looks::{PATIENCE, Seen, Sight, in_time, late, picture};
 use super::view::NoteView;
 use crate::check::measured::Under;
 use crate::crop::Picture;
-use crate::error::{Res, codes, refuse};
+use crate::error::{Res, codes};
 use crate::folder::Canvas;
 use crate::worker::Worker;
 
@@ -34,13 +34,25 @@ pub fn sights<'a>(canvas: &Canvas, notes: impl Iterator<Item = &'a NoteView>) ->
     sights
 }
 
-/// A picture for each note, and what is under it, by the note's id. Notes
-/// never wait for pictures: where there is none, the words say why.
+/// What there is at the places of the notes, by the id of each note.
+#[derive(Default)]
+pub struct Places {
+    pub under: HashMap<String, Under>,
+    /// Where each picture is, when they aren't in the blocks.
+    pub files: HashMap<String, String>,
+    /// The pictures, or why there is none.
+    pub blocks: Vec<Block>,
+}
+
+/// A picture for each note, and what is under it. Notes never wait for
+/// pictures: where there is none, the words say why. `inside`: they go in the
+/// answer; else each is a file on this machine.
 pub async fn of(
     worker: &Arc<Worker>,
     sights: Vec<Sight>,
     notes: &[NoteView],
-) -> (Vec<Block>, HashMap<String, Under>) {
+    inside: bool,
+) -> Places {
     let works = sights.into_iter().map(|sight| {
         let on: Vec<NoteView> = notes
             .iter()
@@ -49,12 +61,12 @@ pub async fn of(
             .collect();
         let worker = worker.clone();
         async move {
-            let made = board(&worker, sight, &on).await;
+            let made = board(&worker, sight, &on, inside).await;
             (on, made)
         }
     });
     let works: Vec<_> = works.collect();
-    let mut pictures: HashMap<String, Res<(&'static str, Vec<u8>)>> = HashMap::new();
+    let mut pictures: HashMap<String, Res<Shot>> = HashMap::new();
     let mut under = HashMap::new();
     let mut late_ones = false;
     for done in in_time(works, PATIENCE).await {
@@ -76,14 +88,14 @@ pub async fn of(
             }
         }
     }
-    let mut blocks = Vec::new();
+    let (mut blocks, mut files) = (Vec::new(), HashMap::new());
     let mut whole: Vec<&str> = Vec::new();
     let mut shown = 0;
     for note in notes {
         let Some(board) = note.board.as_deref() else {
             continue;
         };
-        if point(note).is_none() {
+        if inside && point(note).is_none() {
             // The screen itself: once is enough.
             if whole.contains(&board) {
                 continue;
@@ -96,11 +108,14 @@ pub async fn of(
             None => continue,
         };
         match picture {
-            Ok(_) if shown == MOST => blocks.push(Block::text(format!(
+            Ok(Shot::Bytes(..)) if shown == MOST => blocks.push(Block::text(format!(
                 "Note {}: no picture here, there are {MOST} already. See {board} with canvas::look.",
                 note.n
             ))),
-            Ok((mime, bytes)) => {
+            Ok(Shot::File(path)) => {
+                files.insert(note.id.clone(), path);
+            }
+            Ok(Shot::Bytes(mime, bytes)) => {
                 shown += 1;
                 blocks.push(Block::text(match point(note) {
                     Some(_) => format!("Note {}, on {board}: it points at the pink ring.", note.n),
@@ -114,44 +129,82 @@ pub async fn of(
             ))),
         }
     }
-    (blocks, under)
+    Places {
+        under,
+        files,
+        blocks,
+    }
+}
+
+enum Shot {
+    Bytes(&'static str, Vec<u8>),
+    File(String),
 }
 
 struct Place {
-    picture: Res<(&'static str, Vec<u8>)>,
+    picture: Res<Shot>,
     under: Option<Under>,
 }
 
 /// The places of one screen, in the order of its notes.
-async fn board(worker: &Arc<Worker>, sight: Sight, notes: &[NoteView]) -> Res<Vec<Place>> {
+async fn board(
+    worker: &Arc<Worker>,
+    sight: Sight,
+    notes: &[NoteView],
+    inside: bool,
+) -> Res<Vec<Place>> {
     let points: Vec<(f64, f64)> = notes.iter().filter_map(point).collect();
     let Seen {
-        bytes, mime, under, ..
+        bytes,
+        mime,
+        path,
+        under,
+        ..
     } = picture(worker, &sight, None, &points).await?;
     let size = (sight.board.w, sight.board.h);
     let at: Vec<Option<(f64, f64)>> = notes.iter().map(point).collect();
-    let cut = move || {
+    let version = sight.screen.version_id.clone();
+    let cut = move |canvas: &mut Canvas| {
         let mut under = under.into_iter();
         let open = match points.is_empty() {
             true => None,
             false => Some(Picture::open(&bytes)),
         };
-        let place = |at: Option<(f64, f64)>| match (at, &open) {
+        let mut place = |at: Option<(f64, f64)>| match (at, &open) {
             (Some(at), Some(open)) => Place {
                 picture: match open {
-                    Ok(open) => open.around(at, size).map(|bytes| ("image/png", bytes)),
+                    Ok(open) => open.around(at, size).and_then(|bytes| match inside {
+                        true => Ok(Shot::Bytes("image/png", bytes)),
+                        false => match keep(canvas, &version, at, &bytes) {
+                            // The disk takes nothing: here it is.
+                            Err(refusal) if refusal.code == codes::DISK => {
+                                Ok(Shot::Bytes("image/png", bytes))
+                            }
+                            kept => kept.map(Shot::File),
+                        },
+                    }),
                     Err(refusal) => Err(refusal.clone()),
                 },
                 under: under.next().flatten(),
             },
             _ => Place {
-                picture: Ok((mime, bytes.clone())),
+                picture: Ok(match &path {
+                    Some(path) if !inside => Shot::File(path.clone()),
+                    _ => Shot::Bytes(mime, bytes.clone()),
+                }),
                 under: None,
             },
         };
-        at.into_iter().map(place).collect()
+        Ok(at.into_iter().map(&mut place).collect())
     };
-    tokio::task::spawn_blocking(cut)
-        .await
-        .map_err(|error| refuse(codes::BROKEN, format!("this picture can't be cut: {error}")))
+    worker.look(&sight.screen.canvas_id, cut).await
+}
+
+/// The picture of a place, beside those of its screen: it goes when they do.
+fn keep(canvas: &Canvas, version: &str, (x, y): (f64, f64), bytes: &[u8]) -> Res<String> {
+    let part = |at: f64| (at * 10_000.0).round();
+    let name = format!("shots/{version}-at-{}-{}.png", part(x), part(y));
+    let name = crate::folder::rel(&name);
+    canvas.dir.write(&name, bytes)?;
+    Ok(canvas.dir.root().join(name.as_str()).display().to_string())
 }

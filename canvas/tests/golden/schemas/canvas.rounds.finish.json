@@ -23,6 +23,14 @@
           "string",
           "null"
         ]
+      },
+      "title": {
+        "default": null,
+        "description": "Two or three words for the round, as in canvas::rounds::start. Missing: it keeps the one it has.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -108,6 +116,10 @@
       }
     },
     "properties": {
+      "already": {
+        "description": "It had ended already: this is that round again, and nothing was done.",
+        "type": "boolean"
+      },
       "changed": {
         "items": {
           "$ref": "#/definitions/Changed"

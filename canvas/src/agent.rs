@@ -91,6 +91,7 @@ pub trait Agents: Send + Sync + 'static {
     /// Leaves a line in a conversation. It takes no turn for it.
     async fn note(&self, session_id: &str, line: &str, key: &str) -> Res<()>;
 
-    /// Starts a conversation with `text`, and says which one it is.
-    async fn begin(&self, new: &New, text: &str) -> Res<String>;
+    /// Starts a conversation with `text`, and says which one it is. Asked
+    /// again with the same key, it is the one that was started then.
+    async fn begin(&self, new: &New, text: &str, key: &str) -> Res<String>;
 }

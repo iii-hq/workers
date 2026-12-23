@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::boards::PHONE;
+use super::dir::Half;
 use super::model::{Board, Brought, By, Kind, Round, Scene, Shown, Status, compare};
 use super::names::Rel;
 use super::sync::board_place;
@@ -83,20 +84,14 @@ impl Canvas<'_> {
             .map(|(shown, _)| shown.id.as_str())
             .collect();
 
+        let mut leaving: Vec<Rel> = Vec::new();
         if only.is_none() {
-            let gone: Vec<Board> = {
-                let boards = std::mem::take(&mut self.file.boards);
-                let stays = |b: &Board| b.version.is_none() || ids.contains(b.id.as_str());
-                let (here, gone) = boards.into_iter().partition(stays);
-                self.file.boards = here;
-                gone
-            };
-            for place in gone
-                .iter()
-                .filter_map(|board| board_place(board.file.as_deref()?))
-            {
-                self.dir.remove(&place)?;
-            }
+            let boards = std::mem::take(&mut self.file.boards);
+            let stays = |b: &Board| b.version.is_none() || ids.contains(b.id.as_str());
+            let (here, gone): (Vec<_>, Vec<_>) = boards.into_iter().partition(stays);
+            self.file.boards = here;
+            let gone = gone.iter().filter_map(|board| board.file.as_deref());
+            leaving.extend(gone.filter_map(board_place));
             self.file.sections = scene.sections.clone();
         }
         // Files the screens that stay as they are use: they aren't touched.
@@ -107,8 +102,21 @@ impl Canvas<'_> {
             .filter(|board| !ids.contains(board.id.as_str()))
             .flat_map(|board| board.uses.iter().cloned())
             .collect();
+        // All of them are on the disk before any takes its place.
+        let mut halves: BTreeMap<Rel, Half> = BTreeMap::new();
         for (shown, version) in &versions {
-            self.restore(shown, version, &kept, only.is_none(), &scene)?;
+            let whole = only.is_none();
+            leaving.extend(self.restore(shown, version, &kept, whole, &scene, &mut halves)?);
+        }
+        self.room()?;
+        leaving.retain(|place| !halves.contains_key(place));
+        for half in halves.into_values() {
+            half.land()?;
+        }
+        self.files_are_in();
+        for place in leaving {
+            let gone = self.dir.remove(&place).map(drop);
+            self.go_on(gone)?;
         }
         if only.is_none() {
             let order: BTreeMap<&str, usize> = scene
@@ -134,7 +142,8 @@ impl Canvas<'_> {
             }
         }
         for index in 0..self.file.boards.len() {
-            self.look_again(index)?;
+            let seen = self.look_again(index);
+            self.go_on(seen)?;
         }
         self.arrange();
         self.prune_files();
@@ -156,9 +165,12 @@ impl Canvas<'_> {
             after: Some(after),
             ..Round::default()
         });
+        self.save_rest()?;
         self.round(n).cloned()
     }
 
+    /// Puts a screen back as it was. Its files wait in `halves`; the one it
+    /// has now, if it is another, is to go.
     fn restore(
         &mut self,
         shown: &Shown,
@@ -166,7 +178,8 @@ impl Canvas<'_> {
         kept: &BTreeSet<String>,
         whole: bool,
         scene: &Scene,
-    ) -> Res<()> {
+        halves: &mut BTreeMap<Rel, Half>,
+    ) -> Res<Option<Rel>> {
         let bytes = |sha: &str| objects::get(&self.dir, sha)?.ok_or_else(dropped);
         let mut source = bytes(version.source.sha())?;
         let mut assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -216,7 +229,9 @@ impl Canvas<'_> {
                 let style = String::from_utf8_lossy(&bytes);
                 bytes = point_at(&style, at.folder(), &moved).0.into_bytes();
             }
-            self.dir.write(&at, &bytes)?;
+            if !halves.contains_key(&at) {
+                halves.insert(at.clone(), self.dir.half(&at, &bytes)?);
+            }
         }
         if !moved.is_empty() && matches!(version.source, Source::Page(_)) {
             let page = String::from_utf8_lossy(&source).into_owned();
@@ -262,21 +277,18 @@ impl Canvas<'_> {
             .cloned()
             .unwrap_or_else(|| format!("{}.{ext}", shown.id));
         if let Some(place) = board_place(&file) {
-            self.dir.write(&place, &source)?;
+            let half = self.dir.half(&place, &source)?;
+            halves.insert(place, half);
         }
-        if let Some(old) = old
-            .filter(|old| *old != file)
-            .and_then(|old| board_place(&old))
-        {
-            self.dir.remove(&old)?;
-        }
+        let old = old.filter(|old| *old != file);
+        let old = old.as_deref().and_then(board_place);
         board.file = Some(file);
         self.file.away.retain(|away| away.id != shown.id);
         match known {
             Some(index) => self.file.boards[index] = board,
             None => self.file.boards.push(board),
         }
-        Ok(())
+        Ok(old)
     }
 }
 

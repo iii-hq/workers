@@ -388,7 +388,7 @@ impl Agents for Harnesses {
         self.call("session::append", ask, ASK_MS).await.map(|_| ())
     }
 
-    async fn begin(&self, new: &New, text: &str) -> Res<String> {
+    async fn begin(&self, new: &New, text: &str, key: &str) -> Res<String> {
         let known = self.known().await?;
         let row = known.iter().find(|row| row["id"] == *new.harness);
         let row = row.ok_or_else(|| {
@@ -402,9 +402,9 @@ impl Agents for Harnesses {
         }
         let model = self.model(new).await?;
         let family = row["account_family"].as_str();
-        let answer = self
-            .call("harness::send", beginning(new, family, model, text), DO_MS)
-            .await?;
+        let mut ask = beginning(new, family, model, text);
+        ask["idempotency_key"] = json!(key);
+        let answer = self.call("harness::send", ask, DO_MS).await?;
         answer["session_id"]
             .as_str()
             .map(str::to_string)

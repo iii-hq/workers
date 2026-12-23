@@ -14,7 +14,9 @@ pub mod model;
 pub mod names;
 pub mod notes;
 pub mod objects;
+pub mod once;
 pub mod rounds;
+pub mod saving;
 pub mod sync;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -138,6 +140,11 @@ pub struct Canvas<'a> {
     changed_rounds: BTreeSet<u32>,
     changed: bool,
     events: Vec<Event>,
+    /// Files were changed beside `canvas.json`.
+    files_in: bool,
+    /// What the disk refused, said to a person: what is looked at is how it
+    /// was before, or what was asked is in and not all that goes with it.
+    pub disk_trouble: Option<String>,
 }
 
 impl Store {
@@ -176,32 +183,6 @@ impl Store {
 
     pub fn folder_of(&self, id: &str) -> PathBuf {
         self.root.root().join(id)
-    }
-
-    /// Runs `work` on a canvas, alone, and writes what it changed. What
-    /// happened is told once it is on disk, and nothing is when it fails.
-    pub fn with<T>(&self, id: &str, work: impl FnOnce(&mut Canvas) -> Res<T>) -> Res<T> {
-        let (value, events) = {
-            let gate = self.gate(id)?;
-            let _alone = lock(&gate);
-            let mut canvas = self.open(id)?;
-            canvas.heard = self.heard_of(id);
-            canvas.settle()?;
-            canvas.sync()?;
-            // What was found on disk stays true if `work` is refused.
-            canvas.save()?;
-            self.leave(&canvas);
-            let found = std::mem::take(&mut canvas.events);
-            match work(&mut canvas).and_then(|value| canvas.save().map(|()| value)) {
-                Ok(value) => {
-                    self.leave(&canvas);
-                    (Ok(value), [found, canvas.events].concat())
-                }
-                Err(refusal) => (Err(refusal), found),
-            }
-        };
-        self.tell(events);
-        value
     }
 
     fn tell(&self, events: Vec<Event>) {
@@ -269,8 +250,11 @@ impl Store {
         canvas.changed(What::Canvas);
         // Nothing is on disk while it can still be refused.
         let value = work(&mut canvas)?;
-        std::fs::create_dir(canvas.dir.root()).map_err(disk(&id))?;
-        canvas.save()?;
+        let made = std::fs::create_dir(canvas.dir.root()).map_err(disk(&id));
+        if let Err(refusal) = made.and_then(|()| canvas.save()) {
+            let _ = self.root.remove_folder(&id);
+            return Err(canvas.unkept(refusal));
+        }
         self.leave(&canvas);
         let events = canvas.events;
         self.tell(events);
@@ -377,7 +361,14 @@ impl<'a> Canvas<'a> {
             changed_rounds: BTreeSet::new(),
             changed: false,
             events: Vec::new(),
+            files_in: false,
+            disk_trouble: None,
         }
+    }
+
+    /// Where a file of it is on this machine.
+    pub fn path(&self, place: &Rel) -> PathBuf {
+        self.dir.root().join(place.as_str())
     }
 
     pub fn scene(&self) -> Scene {
@@ -401,25 +392,6 @@ impl<'a> Canvas<'a> {
         self.changed = true;
     }
 
-    /// The rounds first: a crash between the two leaves a round that the next
-    /// one who opens the canvas finds by its name.
-    fn save(&mut self) -> Res<()> {
-        self.save_rounds()?;
-        if std::mem::take(&mut self.changed) {
-            self.dir.write(&rel(CANVAS), &json(&self.file))?;
-        }
-        Ok(())
-    }
-
-    fn save_rounds(&mut self) -> Res<()> {
-        for n in std::mem::take(&mut self.changed_rounds) {
-            if let Some(round) = self.rounds.get(&n) {
-                self.dir.write(&rounds::place(n), &json(round))?;
-            }
-        }
-        Ok(())
-    }
-
     /// `agreed.md`: what the person and the agents settled.
     pub fn agreed(&self) -> Res<String> {
         let found = self.dir.read(&rel("agreed.md"), MAX_AGREED * 4)?;
@@ -435,12 +407,14 @@ impl<'a> Canvas<'a> {
                 format!("what was agreed is over {MAX_AGREED} bytes"),
             ));
         }
+        self.room()?;
         if text.trim().is_empty() {
             self.dir.remove(&rel("agreed.md"))?;
         } else {
             let text = format!("{}\n", text.trim_end());
             self.dir.write(&rel("agreed.md"), text.as_bytes())?;
         }
+        self.files_are_in();
         self.changed(What::Agreed);
         Ok(())
     }

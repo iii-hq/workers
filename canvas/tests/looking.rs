@@ -34,6 +34,10 @@ async fn one_drawing_is_the_picture_and_what_is_wrong_with_it() {
     desk.draw(&canvas, "cart", "<a href=gone.html>x</a>").await;
     let ask = json!({ "canvas_id": canvas });
     let looked = desk.call("canvas::look", ask.clone()).await;
+    // Whoever isn't the harness's gets the picture as a file, and not its bytes.
+    assert!(pictures(&looked).is_empty());
+    let path = looked["details"]["boards"][0]["path"].as_str().unwrap();
+    assert!(words(&looked).contains(&format!("\nPicture: {path}")));
     let findings = &looked["details"]["boards"][0]["findings"];
     assert_eq!(
         (&findings[0]["selector"], &findings[1]["what"]),
@@ -67,7 +71,9 @@ async fn a_page_that_cant_be_measured_has_its_picture_all_the_same() {
     desk.draw(&canvas, "pay", "<p>odd<a href=gone.html>x</a>")
         .await;
     let ask = json!({ "canvas_id": canvas });
-    let looked = desk.call("canvas::look", ask.clone()).await;
+    let mut inside = ask.clone();
+    inside["bytes"] = json!(true);
+    let looked = desk.call("canvas::look", inside).await;
     assert_eq!(pictures(&looked).len(), 2);
     let checked = desk.call("canvas::check", ask).await;
     assert_eq!(checked["measured"], false);
@@ -128,7 +134,9 @@ async fn a_still_screen_is_looked_at_as_it_is() {
     let still = json!({ "canvas_id": canvas, "board": "still", "path": path });
     desk.call("canvas::board::write", still).await;
     let ask = json!({ "canvas_id": canvas });
-    let looked = desk.call("canvas::look", ask.clone()).await;
+    let mut inside = ask.clone();
+    inside["bytes"] = json!(true);
+    let looked = desk.call("canvas::look", inside).await;
     assert_eq!(pictures(&looked).len(), 1);
     let checked = desk.call("canvas::check", ask).await;
     assert_eq!((&checked["measured"], drawings(&desk)), (&json!(true), 0));
@@ -209,6 +217,12 @@ async fn read(desk: &Desk, canvas: &str) -> Value {
     desk.call("canvas::notes::read", payload).await
 }
 
+/// As an agent of the harness gets them.
+async fn read_inside(desk: &Desk, canvas: &str) -> Value {
+    let payload = json!({ "canvas_id": canvas, "session_id": "s-1", "bytes": true });
+    desk.call("canvas::notes::read", payload).await
+}
+
 #[tokio::test]
 async fn each_note_comes_with_the_place_it_points_at() {
     let desk = desk();
@@ -223,7 +237,7 @@ async fn each_note_comes_with_the_place_it_points_at() {
         ],
     )
     .await;
-    let taken = read(&desk, &canvas).await;
+    let taken = read_inside(&desk, &canvas).await;
     let notes = &taken["details"]["notes"];
     assert_eq!(notes[0]["under"]["selector"], "#at-195.0-633.0");
     assert_eq!(notes[1]["under"]["selector"], "#at-39.0-84.4");
@@ -243,6 +257,38 @@ async fn each_note_comes_with_the_place_it_points_at() {
         said.contains("Note 2, on cart: it points at the pink ring."),
         "{said}"
     );
+}
+
+/// The answer is text only: a terminal has no use for a megabyte of letters.
+#[tokio::test]
+async fn whoever_calls_from_outside_gets_each_picture_as_a_file() {
+    let desk = desk();
+    let canvas = noted(
+        &desk,
+        &[
+            json!({ "board": "cart", "x": 0.5, "y": 0.75, "words": "Larger" }),
+            json!({ "board": "pay", "words": "Too much on it" }),
+            json!({ "words": "Prices in euros" }),
+        ],
+    )
+    .await;
+    let taken = read(&desk, &canvas).await;
+    assert!(pictures(&taken).is_empty());
+    let notes = &taken["details"]["notes"];
+    let said = words(&taken);
+    let mut paths = Vec::new();
+    for note in [&notes[0], &notes[1]] {
+        let path = note["picture"].as_str().unwrap();
+        assert!(said.contains(path), "{path} isn't in {said}");
+        assert_eq!(&std::fs::read(path).unwrap()[..4], b"\x89PNG");
+        paths.push(path.to_string());
+    }
+    assert_ne!(paths[0], paths[1]);
+    assert_eq!(notes[2]["picture"], Value::Null);
+    assert!(taken.to_string().len() < 8_000);
+    // Read again, it is the same file.
+    let again = read(&desk, &canvas).await;
+    assert_eq!(again["details"]["notes"][0]["picture"], json!(paths[0]));
 }
 
 #[tokio::test]
@@ -269,7 +315,7 @@ async fn a_model_isnt_given_more_pictures_than_it_reads() {
         .map(|n| json!({ "board": "cart", "x": 0.5, "y": f64::from(n) / 15.0, "words": format!("{n}") }))
         .collect();
     let canvas = noted(&desk, &notes).await;
-    let taken = read(&desk, &canvas).await;
+    let taken = read_inside(&desk, &canvas).await;
     assert_eq!(pictures(&taken).len(), 12);
     assert!(taken["details"]["notes"][14]["under"].is_object());
     assert!(words(&taken).contains("Note 15: no picture here"));

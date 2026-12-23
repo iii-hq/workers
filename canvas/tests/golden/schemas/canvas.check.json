@@ -60,6 +60,13 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "remarks": {
+            "description": "What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           },
@@ -154,6 +161,20 @@
             "description": "Words cut off, and not by an ellipsis meant to be there.",
             "enum": [
               "cut_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words drawn over other words.",
+            "enum": [
+              "text_over_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that something else is over.",
+            "enum": [
+              "covered"
             ],
             "type": "string"
           },

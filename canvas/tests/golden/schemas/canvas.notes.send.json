@@ -8,6 +8,14 @@
       "canvas_id": {
         "type": "string"
       },
+      "request_id": {
+        "default": null,
+        "description": "Up to 64 letters of the caller's own, new for each batch. The same one within a day gets the first answer again, and sends nothing.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "round": {
         "default": null,
         "description": "Tells the agent once more of this round, which nobody read.",
@@ -36,6 +44,10 @@
       },
       "next": {
         "description": "The agent is still drawing the round before: this one is next.",
+        "type": "boolean"
+      },
+      "nothing_new": {
+        "description": "There was nothing to send, and this is the batch that went a moment ago: the button was pressed twice.",
         "type": "boolean"
       },
       "reaches": {

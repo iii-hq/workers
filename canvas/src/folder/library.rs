@@ -10,6 +10,7 @@ use crate::page::Facts;
 /// A folder whose `canvas.json` can't be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unreadable {
+    pub canvas_id: String,
     pub folder: String,
     pub why: String,
 }
@@ -24,7 +25,7 @@ pub struct Found {
 }
 
 impl Store {
-    /// Opens each canvas in turn. One that can't be read is told, and holds
+    /// Looks at each canvas in turn. One that can't be read is told, and holds
     /// none of the others.
     pub fn each<T>(
         &self,
@@ -32,12 +33,13 @@ impl Store {
     ) -> Res<(Vec<T>, Vec<Unreadable>)> {
         let (mut found, mut unreadable) = (Vec::new(), Vec::new());
         for id in self.ids()? {
-            match self.with(&id, &mut work) {
+            match self.look(&id, &mut work) {
                 Ok(value) => found.push(value),
                 Err(refusal) if refusal.code == codes::NOT_FOUND => {}
                 Err(refusal) => unreadable.push(Unreadable {
                     folder: self.folder_of(&id).display().to_string(),
                     why: refusal.message,
+                    canvas_id: id,
                 }),
             }
         }
@@ -60,7 +62,12 @@ impl Store {
     /// Ends the rounds nobody writes in any more, whoever looks. What changed
     /// on disk meanwhile is found too.
     pub fn settle_all(&self) -> Res<()> {
-        self.each(|_| Ok(())).map(|_| ())
+        for id in self.ids()? {
+            if let Err(refusal) = self.with(&id, |_| Ok(())) {
+                tracing::debug!(canvas = %id, "{refusal}");
+            }
+        }
+        Ok(())
     }
 }
 

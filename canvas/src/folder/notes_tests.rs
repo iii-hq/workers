@@ -30,7 +30,10 @@ fn a_note_waits_can_be_changed_and_is_sent_once() {
     assert_eq!((moved.words.as_str(), moved.x), ("Much bigger", Some(1.0)));
     box_.with(|canvas| canvas.remove_note(&second.id)).unwrap();
     box_.heard();
-    assert_eq!(box_.with(|canvas| canvas.send_notes(None)).unwrap(), (2, 1));
+    assert_eq!(
+        box_.with(|canvas| canvas.send_notes(None, None)).unwrap(),
+        (2, 1)
+    );
     assert!(box_.heard().contains(&Event::Notes {
         canvas_id: box_.id.clone(),
         title: "Checkout in one page".into(),
@@ -39,15 +42,19 @@ fn a_note_waits_can_be_changed_and_is_sent_once() {
     }));
     let late = box_.with(|canvas| canvas.edit_note(&first.id, None, None));
     assert!(late.unwrap_err().message.contains("sent already"));
-    let nothing = box_.with(|canvas| canvas.send_notes(None));
+    let nothing = box_.with(|canvas| canvas.send_notes(None, None));
     assert_eq!(nothing.unwrap_err().code, codes::BAD_REQUEST);
     // It can be told again while nobody read it.
     assert_eq!(
-        box_.with(|canvas| canvas.send_notes(Some(2))).unwrap(),
+        box_.with(|canvas| canvas.send_notes(Some(2), None))
+            .unwrap(),
         (2, 1)
     );
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
-    assert!(box_.with(|canvas| canvas.send_notes(Some(2))).is_err());
+    assert!(
+        box_.with(|canvas| canvas.send_notes(Some(2), None))
+            .is_err()
+    );
     assert_eq!(box_.round(2).notes, [moved]);
 }
 
@@ -106,8 +113,8 @@ fn a_question_is_answered_by_another_note() {
     let first = box_
         .with(|canvas| canvas.add_note(note("cart", "Add a tip")))
         .unwrap();
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
-    let early = box_.with(|canvas| canvas.answer(&first.id, "Done", false));
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
+    let early = box_.with(|canvas| canvas.answer(&first.id, Some("Done"), None));
     assert_eq!(early.unwrap_err().code, codes::NOTES_WAIT);
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
     let reply = Note {
@@ -120,14 +127,23 @@ fn a_question_is_answered_by_another_note() {
         "nothing was asked"
     );
     let (n, asked) = box_
-        .with(|canvas| canvas.answer(&first.id, "How much?", true))
+        .with(|canvas| canvas.answer(&first.id, None, Some("How much?")))
         .unwrap();
     assert_eq!((n, asked.question.unwrap().text.as_str()), (2, "How much?"));
     let reply = box_.with(|canvas| canvas.add_note(reply)).unwrap();
     assert_eq!((reply.board.as_deref(), reply.x), (Some("cart"), Some(0.5)));
-    box_.with(|canvas| canvas.answer(&first.id, "Added", false))
+    box_.with(|canvas| canvas.answer(&first.id, Some("Added"), None))
         .unwrap();
     assert_eq!(box_.round(2).notes[0].question, None);
+    // Both: what is done, and what it still asks.
+    box_.with(|canvas| canvas.answer(&first.id, Some("Added"), Some("In reais?")))
+        .unwrap();
+    let both = box_.round(2).notes[0].clone();
+    assert!(both.answer.is_some() && both.question.is_some());
+    assert!(
+        box_.with(|canvas| canvas.answer(&first.id, None, None))
+            .is_err()
+    );
 }
 
 #[test]
@@ -138,7 +154,7 @@ fn notes_sent_while_it_draws_wait_for_its_turn_to_end() {
     let send = |words: &str| {
         box_.with(|canvas| canvas.add_note(note("cart", words)))
             .unwrap();
-        box_.with(|canvas| canvas.send_notes(None)).unwrap()
+        box_.with(|canvas| canvas.send_notes(None, None)).unwrap()
     };
     send("Bigger");
     let first = box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
@@ -166,9 +182,9 @@ fn notes_sent_while_it_draws_wait_for_its_turn_to_end() {
     assert_eq!(same.notes, first.notes);
     box_.heard();
     let id = first.notes[0].id.clone();
-    box_.with(|canvas| canvas.answer(&id, "Done", false))
+    box_.with(|canvas| canvas.answer(&id, Some("Done"), None))
         .unwrap();
-    box_.with(|canvas| canvas.finish(None)).unwrap();
+    box_.with(|canvas| canvas.finish(None, None)).unwrap();
     assert!(
         !box_.heard().iter().any(told),
         "it was answered that they wait"
@@ -206,7 +222,7 @@ fn more_notes_for_an_agent_on_its_way_are_no_other_turn() {
     let send = || {
         box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
             .unwrap();
-        box_.with(|canvas| canvas.send_notes(None)).unwrap()
+        box_.with(|canvas| canvas.send_notes(None, None)).unwrap()
     };
     box_.heard();
     send();
@@ -216,6 +232,7 @@ fn more_notes_for_an_agent_on_its_way_are_no_other_turn() {
         let heard = super::super::watched::Heard {
             agent,
             drawer: agent,
+            ..Default::default()
         };
         box_.store.hear(&box_.id, heard);
     };
@@ -242,7 +259,7 @@ fn a_reminder_is_one_message_however_often_it_is_sent() {
     box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
         .unwrap();
     assert_eq!(reminder(), None);
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     let first = reminder().unwrap();
     assert_eq!(first, reminder().unwrap());
     assert_eq!(first.key, format!("canvas-{}-2", box_.id));
@@ -254,7 +271,8 @@ fn a_reminder_is_one_message_however_often_it_is_sent() {
     box_.with(|canvas| canvas.reminded(2)).unwrap();
     assert_eq!(reminder(), None);
     // The person sends them once more.
-    box_.with(|canvas| canvas.send_notes(Some(2))).unwrap();
+    box_.with(|canvas| canvas.send_notes(Some(2), None))
+        .unwrap();
     assert_eq!(reminder().unwrap().key, format!("canvas-{}-2-2", box_.id));
     box_.with(|canvas| canvas.read_notes(None, None)).unwrap();
     assert_eq!(reminder(), None);
@@ -269,7 +287,7 @@ fn notes_nobody_read_stay_unread_while_somebody_draws() {
     box_.finish();
     box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
         .unwrap();
-    box_.with(|canvas| canvas.send_notes(None)).unwrap();
+    box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     box_.draw("cart", "<p>2");
     assert_eq!(box_.round(2).status, Status::Drawing);
     let unread = || {
@@ -292,7 +310,7 @@ fn notes_dont_wait_for_an_end_nobody_says() {
     let send = || {
         box_.with(|canvas| canvas.add_note(note("cart", "Bigger")))
             .unwrap();
-        box_.with(|canvas| canvas.send_notes(None)).unwrap();
+        box_.with(|canvas| canvas.send_notes(None, None)).unwrap();
     };
     let told = || events(&box_);
     send();

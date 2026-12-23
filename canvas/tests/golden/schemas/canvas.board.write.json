@@ -22,7 +22,7 @@
           },
           "path": {
             "default": null,
-            "description": "A picture on the engine's machine, by its full path.",
+            "description": "A file on the engine's machine, by its full path: CSS, JavaScript, JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture.",
             "type": [
               "string",
               "null"
@@ -159,6 +159,13 @@
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "disk_trouble": {
+        "description": "The page is in its place, and not all that goes with it could be written.",
+        "type": [
+          "string",
           "null"
         ]
       },

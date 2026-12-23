@@ -156,7 +156,10 @@ async fn looking_shows_six_screens_and_names_the_rest() {
         .await;
     }
     let looked = desk
-        .call("canvas::look", json!({ "canvas_id": canvas }))
+        .call(
+            "canvas::look",
+            json!({ "canvas_id": canvas, "bytes": true }),
+        )
         .await;
     let content = looked["content"].as_array().unwrap();
     let pictures = content.iter().filter(|block| block["type"] == "image");
@@ -472,4 +475,68 @@ async fn times_come_with_the_clock_of_who_reads_them() {
         ask["viewer_timezone"] = json!("Mars/Olympus");
         assert_eq!(desk.refused(function, ask).await.code, "INVALID_TIMEZONE");
     }
+}
+
+/// A page's own files come from the disk as pictures do: what they are is
+/// told by what is in them, and not by a name.
+#[tokio::test]
+async fn styles_scripts_and_fonts_come_from_the_disk_too() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    let folder = tempfile::Builder::new().prefix("canvas").tempdir();
+    let folder = folder.unwrap();
+    let put = |name: &str, bytes: &[u8]| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        json!({ "name": name, "path": path })
+    };
+    let assets = [
+        put("shop.css", b"h1 { color: teal }"),
+        put("shop.js", b"document.title = 'Shop'"),
+        put("prices.json", br#"{"bread": 4}"#),
+        put(
+            "logo.svg",
+            b"<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+        ),
+        put("text.woff2", b"wOF2 and the rest"),
+    ];
+    let page = "<link rel=stylesheet href=assets/shop.css><script src=assets/shop.js></script><h1>Shop</h1>";
+    let ask = json!({ "canvas_id": canvas, "board": "shop", "html": page, "assets": assets });
+    let written = desk.call("canvas::board::write", ask).await;
+    assert_eq!(written["wont_load"], Value::Null);
+    let kept = desk.get(&canvas).await["canvas"]["folder"].clone();
+    let kept = std::path::PathBuf::from(kept.as_str().unwrap());
+    assert_eq!(
+        std::fs::read(kept.join("assets/shop.css")).unwrap(),
+        b"h1 { color: teal }"
+    );
+
+    // One that isn't what it says: the page isn't written either.
+    let key = put("fake.woff2", b"-----BEGIN PRIVATE KEY-----");
+    let ask = json!({ "canvas_id": canvas, "board": "other", "html": "<p>x", "assets": [key] });
+    let refused = desk.refused("canvas::board::write", ask).await;
+    assert!(
+        refused.message.ends_with("Nothing was written"),
+        "{refused}"
+    );
+    assert!(!kept.join("boards/other.html").exists());
+    assert!(!kept.join("assets/fake.woff2").exists());
+}
+
+#[tokio::test]
+async fn a_remark_is_told_apart_from_what_is_wrong() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    desk.draw(&canvas, "list", "<h1>Classes</h1>").await;
+    let remark = "the page goes on below to 1200 points: fine if you meant it";
+    desk.around.remarks.lock().unwrap().push(remark.to_string());
+    let ask = json!({ "canvas_id": canvas });
+    let looked = desk.call("canvas::look", ask.clone()).await;
+    let board = &looked["details"]["boards"][0];
+    assert_eq!(board["findings"], json!([]));
+    assert_eq!(board["remarks"], json!([remark]));
+    let said = looked["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains(&format!("- no fault: {remark}")), "{said}");
+    let checked = desk.call("canvas::check", ask).await;
+    assert_eq!(checked["boards"][0]["remarks"], json!([remark]));
 }

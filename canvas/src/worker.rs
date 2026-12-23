@@ -1,6 +1,6 @@
 //! What every function works with.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 use crate::agent::Agents;
 use crate::config::Config;
 use crate::error::{Res, codes, refuse};
-use crate::folder::fonts::{Fonts, on};
+use crate::folder::fonts::{Fonts, look, on};
 use crate::folder::{Canvas, Event, Store};
 use crate::page::fetch::Fetch;
 use crate::pictures::{Browser, Pictures};
@@ -40,6 +40,8 @@ pub struct Worker {
     fonts: Fonts,
     /// Canvases whose fonts are being brought.
     bringing: Mutex<HashSet<String>>,
+    /// Requests that say which one they are, while they are being served.
+    asked: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// An install of the browser is being followed.
     pub following: AtomicBool,
     events: broadcast::Sender<Event>,
@@ -61,6 +63,7 @@ impl Worker {
             settings: RwLock::new(settings),
             fonts: Fonts::new(others.fetch),
             bringing: Mutex::default(),
+            asked: Mutex::default(),
             following: AtomicBool::new(false),
             events,
         }))
@@ -94,6 +97,25 @@ impl Worker {
         on(&self.store, canvas_id, work).await
     }
 
+    /// Only looks at a canvas: it can when nothing can be written.
+    pub async fn look<T: Send + 'static>(
+        &self,
+        canvas_id: &str,
+        work: impl FnOnce(&mut Canvas) -> Res<T> + Send + 'static,
+    ) -> Res<T> {
+        look(&self.store, canvas_id, work).await
+    }
+
+    /// One turn at a time for the requests that say they are the same one.
+    pub async fn turn(&self, request: String) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.retain(|_, turn| Arc::strong_count(turn) > 1);
+            asked.entry(request).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+
     /// Works on all of them.
     pub async fn off_thread<T: Send + 'static>(
         &self,
@@ -108,7 +130,12 @@ impl Worker {
     /// Waits for the fonts a canvas asks for, if they are to be fetched.
     pub async fn with_fonts(&self, canvas_id: &str) -> Res<()> {
         match self.settings().fetch_google_fonts {
-            true => self.fonts.bring(&self.store, canvas_id).await,
+            true => match self.fonts.bring(&self.store, canvas_id).await {
+                // They would be kept for the next time: a page is drawn
+                // without them all the same.
+                Err(refusal) if refusal.code == codes::DISK => Ok(()),
+                brought => brought,
+            },
             false => Ok(()),
         }
     }

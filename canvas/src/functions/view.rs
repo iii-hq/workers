@@ -9,7 +9,7 @@ use crate::folder::model::{
     Board, Brought, By, Change, ChangeKind, Kind, Note, Round, Said, Scene, Shown, Status,
 };
 use crate::folder::rounds::StepState;
-use crate::folder::watched::Watch;
+use crate::folder::watched::{Trouble, Watch};
 use crate::pictures::MOST_PIXELS;
 
 /// Letters of a version that name it in an answer.
@@ -210,7 +210,8 @@ pub enum NoteState {
     /// The agent is on it.
     Doing,
     Done,
-    /// The agent asked something back, and the person hasn't answered.
+    /// The agent asked something back, and the person hasn't answered. It may
+    /// have done a part of it already: then there is an `answer` too.
     Asked,
     /// Its round ended without an answer.
     NotAnswered,
@@ -277,7 +278,9 @@ pub struct RoundHead {
     pub by: Option<By>,
     pub notes: usize,
     pub answered: usize,
-    /// How far the screens it has to draw are, for `Blocks`.
+    /// How far the screens it has to draw are, for `Blocks`: what was planned,
+    /// what its notes are on, and what was drawn besides. A drawn screen that
+    /// is `waiting` is going to change. Once it is over, what it did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
     /// What it changed, once it is over.
@@ -294,6 +297,10 @@ pub struct RoundHead {
     /// Why, in a sentence for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_stuck: Option<String>,
+    /// When it waits for an agent that is busy with something else: since when
+    /// that one is, as far as was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_since: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brought: Option<Brought>,
 }
@@ -327,7 +334,8 @@ pub fn round_head(round: &Round, watch: Watch) -> RoundHead {
         created_at: round.created_at,
         done_at: round.done_at,
         stuck: trouble.is_some(),
-        why_stuck: trouble.map(str::to_string),
+        why_stuck: trouble.map(|trouble| trouble.words(watch.now())),
+        busy_since: trouble.and_then(Trouble::busy_since),
         brought: round.brought.clone(),
     }
 }
@@ -353,9 +361,8 @@ pub fn notes(canvas: &Canvas, notes: &[Note], round: Option<&Round>) -> Vec<Note
         .map(|(index, note)| {
             let state = match status {
                 None => NoteState::Draft,
-                _ if note.answer.is_some() => NoteState::Done,
-                _ if note.question.is_some() && replied(&note.id) => NoteState::Done,
-                _ if note.question.is_some() => NoteState::Asked,
+                _ if note.question.is_some() && !replied(&note.id) => NoteState::Asked,
+                _ if note.is_answered() => NoteState::Done,
                 Some(Status::Done | Status::Stopped) => NoteState::NotAnswered,
                 Some(_) if std::mem::take(&mut doing) => NoteState::Doing,
                 Some(_) => NoteState::Waiting,

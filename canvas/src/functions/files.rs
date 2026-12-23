@@ -57,12 +57,12 @@ async fn bytes(worker: &Arc<Worker>, ask: &FileRequest) -> Res<(Vec<u8>, &'stati
         (None, Some(export)) => {
             let export = export.clone();
             let read = move |canvas: &mut crate::folder::Canvas| canvas.exported(&export);
-            return Ok((worker.on(&ask.canvas_id, read).await?, "application/zip"));
+            return Ok((worker.look(&ask.canvas_id, read).await?, "application/zip"));
         }
         _ => return Err(bad("say which file: `version` or `export`")),
     };
     let (id, version, still) = worker
-        .on(&ask.canvas_id, move |canvas| {
+        .look(&ask.canvas_id, move |canvas| {
             let id = canvas.full_version(&version)?;
             let version = canvas.version(&id)?;
             let still = match &version.source {
@@ -83,14 +83,14 @@ async fn bytes(worker: &Arc<Worker>, ask: &FileRequest) -> Res<(Vec<u8>, &'stati
             version,
         };
         let shot = worker.pictures.shot(&worker.store, &screen, width);
-        let (bytes, _) = shot.await?;
+        let bytes = shot.await?;
         if bytes.len() as u64 > MAX_FILE {
             return Err(refuse(codes::TOO_BIG, "this picture is over 8 MB"));
         }
         return Ok((bytes, "image/png"));
     }
     let whole = worker
-        .on(&ask.canvas_id, move |canvas| canvas.whole(&version))
+        .look(&ask.canvas_id, move |canvas| canvas.whole(&version))
         .await?;
     if whole.chars > MAX_CHARS {
         return Err(refuse(

@@ -12,12 +12,11 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_canvas::check::measured::script;
 use serde_json::{Value, json};
 
-const MEASURE: &str = include_str!("../src/check/measure.js");
-
 /// A page, and what is said of it: `kind: some of its words` each, in any
-/// order, and `unsure: …`.
+/// order, `unsure: …` and `remark: …`.
 struct Case {
     name: &'static str,
     size: (i32, i32),
@@ -71,7 +70,14 @@ const CASES: &[Case] = &[
         name: "a page longer than its screen",
         size: PHONE,
         html: "<body style='margin:0'><div style='height:900px'></div><p>Total to pay</p>",
-        said: &["overflow: make the screen taller"],
+        said: &["remark: the page goes on below to 9"],
+    },
+    Case {
+        name: "a last row cut in half by a screen that hides the rest",
+        size: (390, 300),
+        html: "<style>body{margin:0;height:300px;overflow:hidden}main{height:300px;overflow:hidden}p{margin:0;height:86px;font:40px/86px sans-serif}</style>
+            <main><p>Bread</p><p>Milk</p><p>Honey</p><p>Coffee</p><p>Sugar</p></main>",
+        said: &["remark: the page goes on below to 3"],
     },
     Case {
         name: "a list that scrolls in its own box",
@@ -133,6 +139,58 @@ const CASES: &[Case] = &[
         name: "something fixed isn't cut by the box it is written in",
         size: PHONE,
         html: "<div style='width:50px;height:20px;overflow:hidden'><p style='position:fixed;top:100px;left:20px;margin:0'>A notice about the order</p></div>",
+        said: &[],
+    },
+    // ---- one over the other ----
+    Case {
+        name: "words over words",
+        size: PHONE,
+        html: "<style>.c{position:relative;height:500px}.c b{position:absolute;top:4px;left:60px}</style><div class=c>Total to pay<b>$ 38.00</b></div>
+            <svg width=300 height=60><text x=10 y=30>12 March</text><text x=40 y=32>13 March</text></svg>",
+        said: &[
+            "text_over_text: \"Total to pay\" and \"$ 38.00\" are one over the other",
+            "text_over_text: \"12 March\" and \"13 March\"",
+        ],
+    },
+    Case {
+        name: "words close to words, on a card over them, turned, or for the eye alone",
+        size: PHONE,
+        html: "<style>*{margin:0}h1{font:700 40px/.85 sans-serif}.c{position:relative;height:500px}.d{position:absolute;top:0;left:20px;background:#fff;padding:8px}
+            .t{position:absolute;top:200px;left:40px;transform:rotate(-30deg)}.w{position:absolute;top:0;left:0;font-size:90px;opacity:.08}</style>
+            <h1>A tide for<br>every boat</h1><p>Harbour <sup>2</sup><i style='margin-left:-3px'>now</i></p>
+            <div class=c>Under the card there are words<div class=d>On the card there are more</div><p style='margin-top:180px'>A long line of words that goes under the stamp</p>
+            <span class=t>Paid in full</span><span class=w aria-hidden=true>38</span></div>",
+        said: &["low_contrast: \"38\""],
+    },
+    Case {
+        name: "a button somebody can't reach",
+        size: PHONE,
+        html: "<style>.c{position:relative;height:500px}button{width:200px;height:48px;border:0}.o{position:absolute;top:0;left:0;width:260px;height:60px;background:#eee}</style>
+            <div class=c><button>Pay now</button><div class=o>Your cart was saved</div></div>",
+        said: &["covered: \"Pay now\" can't be pressed: div.o is over it"],
+    },
+    Case {
+        name: "a menu open over buttons, a corner over one, and one that lets the press through",
+        size: PHONE,
+        html: "<style>*{box-sizing:border-box}.c{position:relative;height:500px}button{display:block;width:300px;height:48px;border:0;margin-bottom:10px}
+            .m{position:absolute;top:110px;left:0;width:180px;height:180px;background:#fff}.n{position:absolute;top:0;left:270px;width:44px;height:30px;background:#fdd}
+            .p{position:absolute;top:58px;left:0;width:300px;height:48px;background:rgba(0,0,0,.05);pointer-events:none}</style>
+            <div class=c><button>First of all</button><button>The second</button><button>The third</button><div class=n>New</div><div class=p></div>
+            <div class=m><button>Rename</button><button>Delete</button></div></div>",
+        said: &["unsure: \"The third\", under div.m: fine if that opens over it"],
+    },
+    // ---- room ----
+    Case {
+        name: "a lower half with nothing but the tabs of every screen",
+        size: PHONE,
+        html: "<style>body{margin:0;min-height:844px;background:#fafafa}nav{position:absolute;bottom:0;width:100%;height:60px;display:flex}nav a{flex:1;display:block;height:60px}</style>
+            <h1>Orders</h1><p>Two of them</p><nav><a href=a.html>Home</a><a href=b.html>Orders</a></nav>",
+        said: &["remark: % of the screen is empty: the last thing ends at"],
+    },
+    Case {
+        name: "a lower half with a button where the thumb is",
+        size: PHONE,
+        html: "<style>body{margin:0;height:844px;position:relative}button{position:absolute;bottom:20px;left:20px;width:350px;height:52px}</style><h1>Payment</h1><button>Pay</button>",
         said: &[],
     },
     // ---- letters ----
@@ -345,7 +403,7 @@ fn measure(pages: &[Value]) -> Option<Vec<Value>> {
     let data = |value: Value| value.to_string().replace("</", "<\\/");
     let page = format!(
         "<!doctype html><script>
-        const pages = {}, measure = {};
+        const pages = {};
         onload = async () => {{
           const all = []
           for (const page of pages) {{
@@ -354,8 +412,7 @@ fn measure(pages: &[Value]) -> Option<Vec<Value>> {
             frame.srcdoc = page.html
             await new Promise((done) => {{ frame.onload = done; document.body.append(frame) }})
             try {{
-              const does = frame.contentWindow.eval('(' + measure + ')')
-              all.push(does({{ w: page.w, h: page.h, press: page.press, points: page.points }}))
+              all.push(frame.contentWindow.eval(page.script))
             }} catch (error) {{ all.push({{ failed: String(error.stack ?? error) }}) }}
             frame.remove()
           }}
@@ -363,7 +420,6 @@ fn measure(pages: &[Value]) -> Option<Vec<Value>> {
         }}
         </script>",
         data(json!(pages)),
-        data(json!(MEASURE)),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut browser = Command::new(chromium)
@@ -403,16 +459,16 @@ fn measure(pages: &[Value]) -> Option<Vec<Value>> {
     Some(serde_json::from_slice(&answer.expect("Chromium answers within a minute")).unwrap())
 }
 
-fn page(size: (i32, i32), html: &str, points: Value) -> Value {
-    let press = if size.0 >= 1_024 { 32 } else { 44 };
-    json!({ "w": size.0, "h": size.1, "html": format!("<!doctype html>{html}"), "press": press, "points": points })
+fn page(size: (i32, i32), html: &str, points: &[(f64, f64)]) -> Value {
+    let (w, h) = (size.0.unsigned_abs(), size.1.unsigned_abs());
+    json!({ "w": w, "h": h, "html": format!("<!doctype html>{html}"), "script": script(w, h, false, points) })
 }
 
 #[test]
 fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
     let pages: Vec<Value> = CASES
         .iter()
-        .map(|case| page(case.size, case.html, json!([])))
+        .map(|case| page(case.size, case.html, &[]))
         .collect();
     let Some(all) = measure(&pages) else {
         return;
@@ -432,6 +488,13 @@ fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
         }
         for unsure in answer["unsure"].as_array().into_iter().flatten() {
             said.push(format!("unsure: {}", unsure.as_str().unwrap()));
+        }
+        for remark in answer["remarks"].as_array().into_iter().flatten() {
+            let remark = remark.as_str().unwrap();
+            // Most of these pages have a line or two.
+            if !remark.contains("is empty") || case.name.starts_with("a lower half") {
+                said.push(format!("remark: {remark}"));
+            }
         }
         let mut rest = said.clone();
         let missing: Vec<&str> = case
@@ -469,18 +532,19 @@ fn a_point_leads_to_the_element_somebody_meant() {
         <ul><li><b>Pix</b></li><li>Card <span>ending 1234</span></li><li><b>Boleto</b></li></ul>
         <button id=pay><svg width=20 height=20><path d='M0 0h20v20H0z'/></svg></button>
         <img src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' width=390 height=100><i class=veil></i>";
-    let points = json!([
-        [30, 10],
-        [10, 70],
-        [10, 120],
-        [200, 125],
-        [2, 172],
-        [200, 215],
-        [50, 300],
-        [200, 700],
-        [5000, -3]
-    ]);
-    let Some(all) = measure(&[page(PHONE, html, points)]) else {
+    let points = [
+        (30.0, 10.0),
+        (10.0, 70.0),
+        (10.0, 120.0),
+        (200.0, 125.0),
+        (2.0, 172.0),
+        (200.0, 215.0),
+        (50.0, 300.0),
+        (200.0, 700.0),
+        (5_000.0, -3.0),
+    ]
+    .map(|(x, y)| (x / 390.0, y / 844.0));
+    let Some(all) = measure(&[page(PHONE, html, &points)]) else {
         return;
     };
     let under = all[0]["under"]

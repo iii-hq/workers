@@ -26,6 +26,9 @@ pub struct Caller {
     session: Option<String>,
     /// An agent, whether or not its conversation is known.
     pub agent: bool,
+    /// One of the harness's own, which reads a picture in an answer. Any other
+    /// gets the answer as letters, and opens files with its own tools.
+    pub sees: bool,
 }
 
 impl Caller {
@@ -58,6 +61,7 @@ impl Caller {
         Ok(Self {
             session: stamp.as_str().or(said).map(str::to_string),
             agent: !stamp.is_null() || said.is_some(),
+            sees: !stamp.is_null(),
         })
     }
 
@@ -98,6 +102,7 @@ mod tests {
             let agent = of(stamped.clone(), payload).unwrap();
             assert_eq!(agent.by().who, Who::Agent);
             assert_eq!(agent.session().as_deref(), Some("s-1"));
+            assert!(agent.sees);
         }
         let other = of(stamped, json!({ "session_id": "s-2" }));
         assert_eq!(other.unwrap_err().code, codes::FORBIDDEN);
@@ -112,6 +117,7 @@ mod tests {
         let said = of(json!({ "session_id": " s-3 " })).unwrap();
         assert_eq!(said.session().as_deref(), Some("s-3"));
         assert_eq!(said.by().who, Who::Agent);
+        assert!(!said.sees);
         for nothing in [
             json!({}),
             json!({ "session_id": " " }),

@@ -1,5 +1,5 @@
 {
-  "description": "Keeps what the person decided and every later screen must follow: `add` puts lines at the end, `text` replaces the whole. One plain line for each: \"Prices always with R$\".",
+  "description": "Keeps what the person said or accepted and every later screen must follow: `add` puts lines at the end, `remove` takes lines out, `text` replaces the whole. One plain line for each, with its exceptions: \"Prices always with R$, but in the list\".",
   "function_id": "canvas::agreed::write",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -15,6 +15,14 @@
       },
       "canvas_id": {
         "type": "string"
+      },
+      "remove": {
+        "default": [],
+        "description": "Lines to take out, as `lines` of canvas::agreed::read has them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "session_id": {
         "default": null,

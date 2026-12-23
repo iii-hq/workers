@@ -34,6 +34,8 @@ pub struct Around {
     pub no_browser: Mutex<Option<Refusal>>,
     /// What its pages have wrong with them, as the script says it.
     pub found: Mutex<Vec<Value>>,
+    /// What it would only remark on.
+    pub remarks: Mutex<Vec<String>>,
     /// Pages that contain this can't be measured.
     pub unmeasured: Mutex<Option<&'static str>>,
     /// The folder of the conversation `s-held`.
@@ -53,6 +55,8 @@ pub struct Around {
     pub said: Mutex<Vec<(String, String, String)>>,
     pub noted: Mutex<Vec<(String, String)>>,
     pub begun: Mutex<Vec<(New, String)>>,
+    /// What each beginning was known by.
+    pub keys: Mutex<Vec<String>>,
     /// What happened to conversations, in order.
     pub order: Mutex<Vec<String>>,
     pub saved: Mutex<Vec<Value>>,
@@ -85,9 +89,10 @@ impl Browser for Fake {
             return Err(refuse(UNMEASURED, "x is not a function"));
         }
         let measured = page.measure.as_deref().map(|script| {
-            // `(script)(what it is asked)`.
-            let ask = script.rsplit_once(")(").unwrap().1.trim_end_matches(')');
-            let ask: Value = serde_json::from_str(ask).unwrap();
+            // `(script)(what it is asked, its tools)`.
+            let ask = &script[script.rfind(")({\"").unwrap() + 2..];
+            let ask = serde_json::Deserializer::from_str(ask).into_iter().next();
+            let ask: Value = ask.unwrap().unwrap();
             let points = ask["points"].as_array().unwrap().iter();
             let under = points.map(|point| {
                 json!({ "selector": format!("#at-{}-{}", point[0], point[1]), "text": "Pay", "html": "<b>Pay</b>" })
@@ -99,7 +104,8 @@ impl Browser for Fake {
                 true => vec![json!({ "what": "trouble", "detail": "the page shows nothing" })],
                 false => self.0.found.lock().unwrap().clone(),
             };
-            json!({ "found": found, "unsure": [], "more": 0, "under": under })
+            let remarks = self.0.remarks.lock().unwrap().clone();
+            json!({ "found": found, "unsure": [], "remarks": remarks, "more": 0, "under": under })
         });
         let scale = page.scale.unwrap_or(1.0);
         let side = |points: f64| (points * scale).round() as u32;
@@ -189,10 +195,16 @@ impl Agents for Fake {
         self.0.does(format!("note {session_id}"));
         Ok(())
     }
-    async fn begin(&self, new: &New, text: &str) -> Res<String> {
+    async fn begin(&self, new: &New, text: &str, key: &str) -> Res<String> {
         if new.harness == "nobody" {
             return Err(refuse(codes::NOT_FOUND, "there is no harness \"nobody\""));
         }
+        // As the harness: the same key is the same conversation.
+        let mut keys = self.0.keys.lock().unwrap();
+        if keys.contains(&key.to_string()) {
+            return Ok("s-new".to_string());
+        }
+        keys.push(key.to_string());
         self.0
             .begun
             .lock()

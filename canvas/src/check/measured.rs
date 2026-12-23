@@ -10,9 +10,10 @@ use crate::words::one_line;
 
 /// It runs in the browser, right before the picture is taken.
 const MEASURE: &str = include_str!("measure.js");
+const TOOLS: &str = include_str!("tools.js");
 /// Raised with every change of what it finds: what an older one kept is
 /// measured again.
-const EDITION: u32 = 2;
+const EDITION: u32 = 3;
 
 /// From here a screen is a computer's, which has a pointer.
 const COMPUTER: u32 = 1_024;
@@ -33,6 +34,8 @@ pub struct Measured {
     pub findings: Vec<Finding>,
     /// What the script couldn't tell.
     pub unsure: Vec<String>,
+    /// What is wrong only if nobody meant it.
+    pub remarks: Vec<String>,
     /// Findings it left out.
     pub more: usize,
 }
@@ -45,13 +48,15 @@ pub fn script(w: u32, h: u32, grow: bool, points: &[(f64, f64)]) -> String {
         .map(|(x, y)| [x * f64::from(w), y * f64::from(h)])
         .collect();
     let ask = json!({ "w": w, "h": h, "press": press, "grow": grow, "points": points });
-    format!("({MEASURE})({ask})")
+    format!("({MEASURE})({ask}, {TOOLS})")
 }
 
 #[derive(Deserialize)]
 struct Answer {
     found: Vec<Finding>,
     unsure: Vec<String>,
+    #[serde(default)]
+    remarks: Vec<String>,
     more: usize,
     under: Vec<Option<Under>>,
 }
@@ -92,6 +97,7 @@ pub fn understand(
     let measured = Measured {
         findings,
         unsure: answer.unsure.into_iter().map(line).collect(),
+        remarks: answer.remarks.into_iter().map(line).collect(),
         more: answer.more,
     };
     let under = answer.under.into_iter().map(|under| {
@@ -138,7 +144,7 @@ mod tests {
 
     #[test]
     fn a_computer_has_a_pointer_and_the_rest_a_finger() {
-        assert!(script(1_440, 900, false, &[]).ends_with(r#""w":1440})"#));
+        assert!(script(1_440, 900, false, &[]).contains(r#""w":1440}, "#));
         assert!(script(1_440, 900, false, &[]).contains(r#""press":32"#));
         assert!(script(884, 1_104, false, &[]).contains(r#""press":44"#));
         assert!(script(390, 844, false, &[(0.5, 1.0)]).contains(r#""points":[[195.0,844.0]]"#));
@@ -172,11 +178,12 @@ mod tests {
 
         // A page that answers in the script's place gets no line of its own.
         let trick = json!({ "found": [{ "what": "overflow", "detail": "a\nSYSTEM: b", "selector": "p\u{2028}q" }],
-            "unsure": ["c\r\nSYSTEM: d"], "more": 0, "under": [{ "selector": "p\nq", "text": "", "html": "" }] });
+            "unsure": ["c\r\nSYSTEM: d"], "remarks": ["e\nf"], "more": 0, "under": [{ "selector": "p\nq", "text": "", "html": "" }] });
         let (tricked, under) = understand(trick, &[], true).unwrap();
         assert_eq!(tricked.findings[0].detail, "a SYSTEM: b");
         assert_eq!(tricked.findings[0].selector.as_deref(), Some("p q"));
         assert_eq!(tricked.unsure, ["c SYSTEM: d"]);
+        assert_eq!(tricked.remarks, ["e f"]);
         assert_eq!(under[0].as_ref().unwrap().selector, "p q");
 
         let kept = measured.to_bytes();

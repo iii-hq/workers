@@ -8,10 +8,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Book;
-use super::disk::from_path;
+use super::disk::{For, from_path};
 use super::view::short;
 use crate::caller::Caller;
-use crate::error::{Res, bad, codes, refuse};
+use crate::error::{Refusal, Res, bad, codes, refuse};
 use crate::folder::boards::Draw;
 use crate::folder::model::Board;
 use crate::folder::{Canvas, MAX_FILE};
@@ -69,7 +69,8 @@ pub struct Asset {
     /// Its bytes in base64, or `path`.
     #[serde(default)]
     pub data: Option<String>,
-    /// A picture on the engine's machine, by its full path.
+    /// A file on the engine's machine, by its full path: CSS, JavaScript,
+    /// JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture.
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -95,6 +96,10 @@ pub struct Written {
     /// The page has more letters than can be shown, and what weighs the most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub too_heavy: Option<String>,
+    /// The page is in its place, and not all that goes with it could be
+    /// written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_trouble: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -117,12 +122,27 @@ fn from_base64(data: &str, what: &str) -> Res<Vec<u8>> {
         .map_err(|_| bad(format!("{what} isn't base64")))
 }
 
+/// Whoever is refused isn't left to wonder what the screen is now.
+fn nothing(refusal: Refusal) -> Refusal {
+    if refusal.code == codes::DISK {
+        // It says what became of it.
+        return refusal;
+    }
+    Refusal {
+        message: format!(
+            "{}. Nothing was written",
+            refusal.message.trim_end_matches('.')
+        ),
+        ..refusal
+    }
+}
+
 async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
     let session = Caller::now().session();
     let canvas_id = ask.canvas_id.clone();
     let from_disk = ask.path.is_some() || ask.assets.iter().any(|asset| asset.path.is_some());
     let within = match &session {
-        Some(session) if from_disk => worker.agents.held_to(session).await?,
+        Some(session) if from_disk => worker.agents.held_to(session).await.map_err(nothing)?,
         _ => Vec::new(),
     };
     let draw = move |canvas: &mut Canvas| {
@@ -130,13 +150,13 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
         let bytes = match (ask.html, ask.image, ask.path) {
             (Some(html), None, None) => html.into_bytes(),
             (None, Some(image), None) => from_base64(&image, "`image`")?,
-            (None, None, Some(path)) => from_path(&path, false, &within)?,
+            (None, None, Some(path)) => from_path(&path, For::Screen, &within)?,
             _ => return Err(bad("give one of `html`, `image` and `path`")),
         };
         let assets = ask.assets.into_iter().map(|asset| {
             let bytes = match (&asset.data, &asset.path) {
                 (Some(data), None) => from_base64(data, &asset.name)?,
-                (None, Some(path)) => from_path(path, true, &within)?,
+                (None, Some(path)) => from_path(path, For::Asset, &within)?,
                 _ => return Err(bad(format!("give `data` or `path` for {}", asset.name))),
             };
             Ok((asset.name, bytes))
@@ -152,7 +172,7 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
         })?;
         written(canvas, &board, None)
     };
-    let written = worker.on(&canvas_id, draw).await?;
+    let written = worker.on(&canvas_id, draw).await.map_err(nothing)?;
     worker.bring_fonts(&canvas_id);
     Ok(written)
 }
@@ -161,9 +181,13 @@ async fn write(worker: Arc<Worker>, ask: WriteRequest) -> Res<Written> {
 /// be wrong with it without drawing it.
 fn written(canvas: &Canvas, board: &Board, changed: Option<usize>) -> Res<Written> {
     let id = board.version.as_deref().unwrap_or_default();
-    let version = canvas.version(id)?;
+    let version = match canvas.version(id) {
+        // It couldn't be written: there is no more to say of it.
+        Err(_) if canvas.disk_trouble.is_some() => None,
+        version => Some(version?),
+    };
     let (mut wont_load, mut too_heavy) = (Vec::new(), None);
-    if !board.is_picture() {
+    if let Some(version) = version.filter(|_| !board.is_picture()) {
         let whole = canvas.whole(&version)?;
         let waits = |address: &str| crate::page::fonts::style(address).is_some();
         // A font may still be on its way.
@@ -198,6 +222,7 @@ fn written(canvas: &Canvas, board: &Board, changed: Option<usize>) -> Res<Writte
         changed,
         wont_load,
         too_heavy,
+        disk_trouble: canvas.disk_trouble.clone(),
     })
 }
 
@@ -270,7 +295,7 @@ async fn edit(worker: Arc<Worker>, ask: EditRequest) -> Res<Written> {
         let (board, changed) = canvas.edit(&ask.board, &edits, ask.version)?;
         written(canvas, &board, Some(changed))
     };
-    let written = worker.on(&canvas_id, change).await?;
+    let written = worker.on(&canvas_id, change).await.map_err(nothing)?;
     worker.bring_fonts(&canvas_id);
     Ok(written)
 }
@@ -348,7 +373,7 @@ async fn read(worker: Arc<Worker>, ask: ReadRequest) -> Res<ReadResponse> {
             cut,
         })
     };
-    worker.on(&ask.canvas_id, look).await
+    worker.look(&ask.canvas_id, look).await
 }
 
 pub fn write_down(book: &mut impl Book) {

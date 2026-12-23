@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::check::measured::{self, Measured, Under};
 use crate::error::{Refusal, Res, bad, codes, refuse};
-use crate::folder::fonts::on;
+use crate::folder::fonts::look;
 use crate::folder::names::Rel;
 use crate::folder::{MAX_FILE, Store};
 use crate::page::version::{Source, Version};
@@ -186,15 +186,10 @@ impl Pictures {
         drawn
     }
 
-    /// The picture of a screen at `width` pixels, and where it is on disk.
-    pub async fn shot(
-        &self,
-        store: &Arc<Store>,
-        screen: &Screen,
-        width: u32,
-    ) -> Res<(Vec<u8>, PathBuf)> {
+    /// The picture of a screen at `width` pixels.
+    pub async fn shot(&self, store: &Arc<Store>, screen: &Screen, width: u32) -> Res<Vec<u8>> {
         let drawn = self.draw(store, screen, width, false, &[]).await?;
-        Ok((drawn.bytes, drawn.path))
+        Ok(drawn.bytes)
     }
 
     /// The picture, with what looks wrong and what is under each of the
@@ -252,7 +247,7 @@ impl Pictures {
         };
         let picture = place(format!("{width}.png"))?;
         let report = place("check.json".to_string())?;
-        let path = store.folder_of(canvas_id).join(picture.as_str());
+        let path = Some(store.folder_of(canvas_id).join(picture.as_str()));
         let gate = {
             let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
             making.retain(|_, gate| Arc::strong_count(gate) > 1);
@@ -263,7 +258,7 @@ impl Pictures {
         };
         let _alone = gate.lock().await;
         let at = (picture.clone(), report.clone());
-        let (had, known) = on(store, canvas_id, move |canvas| {
+        let (had, known) = look(store, canvas_id, move |canvas| {
             let had = canvas.dir.read(&at.0, 4 * MAX_FILE)?;
             let known = canvas.dir.read(&at.1, MAX_FILE)?;
             let known = known.and_then(|(bytes, _)| Measured::from_bytes(&bytes));
@@ -286,7 +281,7 @@ impl Pictures {
         }
         let (html, lines) = {
             let version = version.clone();
-            on(store, canvas_id, move |canvas| {
+            look(store, canvas_id, move |canvas| {
                 let whole = canvas.whole(&version)?.html;
                 let Source::Page(sha) = &version.source else {
                     return Ok((whole, false));
@@ -343,17 +338,27 @@ impl Pictures {
             None => decode(&drawn.data)?,
         };
         let kept = (bytes.clone(), measured.clone());
-        on(store, canvas_id, move |canvas| {
-            canvas.dir.write(&picture, &kept.0)?;
-            if let Some(measured) = kept.1 {
-                canvas.dir.write(&report, &measured.to_bytes())?;
+        let is_kept = look(store, canvas_id, move |canvas| {
+            let written = canvas
+                .dir
+                .write(&picture, &kept.0)
+                .and_then(|_| match kept.1 {
+                    Some(measured) => canvas.dir.write(&report, &measured.to_bytes()).map(drop),
+                    None => Ok(()),
+                });
+            match written {
+                // Somebody waits for it, and it is here.
+                Err(refusal) if refusal.code == codes::DISK => {
+                    tracing::warn!(canvas = %canvas.id, "a picture isn't kept: {refusal}");
+                    Ok(false)
+                }
+                written => written.map(|()| true),
             }
-            Ok(())
         })
         .await?;
         Ok(Drawn {
             bytes,
-            path,
+            path: path.filter(|_| is_kept),
             measured,
             under,
         })
@@ -370,7 +375,8 @@ pub struct Screen {
 
 pub struct Drawn {
     pub bytes: Vec<u8>,
-    pub path: PathBuf,
+    /// Missing: it couldn't be written.
+    pub path: Option<PathBuf>,
     /// Missing: the page couldn't be measured.
     pub measured: Option<Measured>,
     /// One for each point, when they could be asked for.

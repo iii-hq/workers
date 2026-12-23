@@ -11,6 +11,8 @@ const MINUTE: i64 = 60_000;
 const FRESH: i64 = 90_000;
 /// When a person should be told that no answer came.
 const UNREAD: i64 = 2 * MINUTE;
+/// And when they should know that their agent is at something else.
+const ELSEWHERE: i64 = 10 * MINUTE;
 const STILL: i64 = 15 * MINUTE;
 
 /// What a conversation is doing.
@@ -39,6 +41,9 @@ impl Talk {
 pub struct Heard {
     /// The one that hears the notes.
     pub agent: Talk,
+    /// Since when that one is busy, as far as anybody saw. In milliseconds
+    /// since 1970.
+    pub busy_since: Option<i64>,
     /// The one that draws the open round.
     pub drawer: Talk,
 }
@@ -94,6 +99,66 @@ struct Row {
     at: i64,
 }
 
+/// Why nothing comes of a round for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nobody has the canvas.
+    NoAgent,
+    /// Who had it is no more.
+    AgentGone,
+    /// It was told, and didn't read.
+    NotRead,
+    /// It is busy with something else, at least since then.
+    Elsewhere(i64),
+    /// Who was drawing is no more.
+    DrawerGone,
+    /// Who was drawing stopped, and didn't say so.
+    Stopped,
+}
+
+impl Trouble {
+    /// In a sentence for the person.
+    pub fn words(self, now: i64) -> String {
+        match self {
+            Self::NoAgent => "No agent has this canvas. Give it to one.".to_string(),
+            Self::AgentGone => {
+                "The conversation that had this canvas is gone. Give it to another agent."
+                    .to_string()
+            }
+            Self::NotRead => "Its agent was told, and didn't read the notes.".to_string(),
+            Self::Elsewhere(since) => format!(
+                "Its agent has been busy with something else for {}. It reads the notes when that ends.",
+                how_long(now - since)
+            ),
+            Self::DrawerGone => {
+                "The conversation that was drawing is gone. Give the canvas to another agent."
+                    .to_string()
+            }
+            Self::Stopped => "Its agent stopped and didn't say that it ended.".to_string(),
+        }
+    }
+
+    /// Since when its agent is busy with something else.
+    pub fn busy_since(self) -> Option<i64> {
+        match self {
+            Self::Elsewhere(since) => Some(since),
+            _ => None,
+        }
+    }
+}
+
+fn how_long(ms: i64) -> String {
+    let several = |count: i64, what: &str| match count {
+        1 => format!("1 {what}"),
+        count => format!("{count} {what}s"),
+    };
+    match ms / MINUTE {
+        minutes @ ..60 => several(minutes.max(1), "minute"),
+        minutes @ 60..2_880 => several(minutes / 60, "hour"),
+        minutes => several(minutes / 1_440, "day"),
+    }
+}
+
 /// What tells whether a round got stuck.
 #[derive(Debug, Clone, Copy)]
 pub struct Watch {
@@ -109,33 +174,40 @@ impl Watch {
     }
 
     /// Notes sent, and not read since then.
-    fn of_sent(&self, since: i64) -> Option<&'static str> {
+    fn of_sent(&self, since: i64) -> Option<Trouble> {
         match self.heard.agent {
-            Talk::Gone => {
-                Some("The conversation that had this canvas is gone. Give it to another agent.")
-            }
-            Talk::Busy => None,
-            _ if self.drawing || !self.is_late(since, UNREAD) => None,
-            _ if !self.has_agent => Some("No agent has this canvas. Give it to one."),
-            _ => Some("Its agent was told, and didn't read the notes."),
+            Talk::Gone => Some(Trouble::AgentGone),
+            // It draws the round before, and that is no other thing.
+            _ if self.drawing => None,
+            // It reads them when it ends what it does: nothing is lost, and
+            // the person may still want to know what they wait for.
+            Talk::Busy => self
+                .is_late(since, ELSEWHERE)
+                .then_some(Trouble::Elsewhere(self.heard.busy_since.unwrap_or(since))),
+            _ if !self.is_late(since, UNREAD) => None,
+            _ if !self.has_agent => Some(Trouble::NoAgent),
+            _ => Some(Trouble::NotRead),
         }
     }
 
-    fn of_drawing(&self, last_sign: i64) -> Option<&'static str> {
+    fn of_drawing(&self, last_sign: i64) -> Option<Trouble> {
         match self.heard.drawer {
-            Talk::Gone => {
-                Some("The conversation that was drawing is gone. Give the canvas to another agent.")
-            }
+            Talk::Gone => Some(Trouble::DrawerGone),
             Talk::Busy => None,
             _ if !self.is_late(last_sign, STILL) => None,
-            _ => Some("Its agent stopped and didn't say that it ended."),
+            _ => Some(Trouble::Stopped),
         }
+    }
+
+    /// When it is.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 }
 
 impl Round {
     /// Why the person has no answer yet, once it is time to say so.
-    pub fn trouble(&self, watch: Watch) -> Option<&'static str> {
+    pub fn trouble(&self, watch: Watch) -> Option<Trouble> {
         match self.status {
             Status::Sent => watch.of_sent(self.told_at.unwrap_or(self.created_at)),
             Status::Drawing => watch.of_drawing(self.last_sign()),
@@ -146,7 +218,7 @@ impl Round {
 
 impl Open {
     /// The same for each round that is open, without going to its folder.
-    pub fn troubles(&self, heard: Heard, now: i64) -> Vec<(u32, Option<&'static str>)> {
+    pub fn troubles(&self, heard: Heard, now: i64) -> Vec<(u32, Option<Trouble>)> {
         let drawing = self.drawing.as_ref();
         let watch = Watch {
             now,

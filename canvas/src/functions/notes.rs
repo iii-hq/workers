@@ -11,13 +11,14 @@ use super::view::{NoteView, notes};
 use crate::caller::Caller;
 use crate::error::{Res, bad};
 use crate::folder::model::{Note, Round};
+use crate::folder::once::request;
 use crate::folder::{Canvas, Event};
 use crate::worker::Worker;
 
 /// How long `canvas::notes::wait` waits at most.
 const LONGEST: u64 = 60 * 60 * 1_000;
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteResponse {
     pub note: NoteView,
 }
@@ -48,10 +49,15 @@ pub struct AddRequest {
     /// The note whose question it answers. It takes that note's place.
     #[serde(default)]
     pub reply_to: Option<String>,
+    /// Up to 64 letters of the caller's own, new for each note. The same one
+    /// within a day gets the first answer again, and writes nothing.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 async fn add(worker: Arc<Worker>, ask: AddRequest) -> Res<NoteResponse> {
     let by = Caller::now().by();
+    let request = request(ask.request_id)?;
     let note = Note {
         board: ask.board,
         x: ask.x,
@@ -62,8 +68,10 @@ async fn add(worker: Arc<Worker>, ask: AddRequest) -> Res<NoteResponse> {
         ..Note::default()
     };
     let keep = move |canvas: &mut Canvas| {
-        let note = canvas.add_note(note)?;
-        draft(canvas, &note.id)
+        canvas.once("canvas::notes::add", request.as_deref(), |canvas| {
+            let note = canvas.add_note(note)?;
+            draft(canvas, &note.id)
+        })
     };
     worker.on(&ask.canvas_id, keep).await
 }
@@ -146,7 +154,7 @@ fn of_round(canvas: &mut Canvas, n: Option<u32>) -> Res<Vec<NoteView>> {
 
 async fn list(worker: Arc<Worker>, ask: ListRequest) -> Res<ListResponse> {
     let look = move |canvas: &mut Canvas| of_round(canvas, ask.round);
-    let notes = worker.on(&ask.canvas_id, look).await?;
+    let notes = worker.look(&ask.canvas_id, look).await?;
     Ok(ListResponse { notes })
 }
 
@@ -159,37 +167,65 @@ pub struct SendRequest {
     /// Tells the agent once more of this round, which nobody read.
     #[serde(default)]
     pub round: Option<u32>,
+    /// Up to 64 letters of the caller's own, new for each batch. The same one
+    /// within a day gets the first answer again, and sends nothing.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SendResponse {
     pub round: u32,
     /// Notes in it.
     pub count: usize,
+    /// There was nothing to send, and this is the batch that went a moment
+    /// ago: the button was pressed twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_new: bool,
     /// The agent is still drawing the round before: this one is next.
     pub next: bool,
     /// A conversation hears of them.
     pub reaches: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
 }
 
+/// How a batch stands with who is to hear of it.
+fn sent(canvas: &Canvas, (round, count): (u32, usize), nothing_new: bool) -> SendResponse {
+    let agent = canvas.file.agent.as_ref();
+    let reaches = agent.is_some_and(|agent| agent.observer_id.is_some());
+    let why_not = match agent {
+        _ if reaches => None,
+        None => Some("no agent has this canvas: give it to one"),
+        Some(_) => Some("nothing tells its agent of notes: give it to another one"),
+    };
+    let drawing = canvas.drawing();
+    SendResponse {
+        round,
+        count,
+        nothing_new,
+        next: drawing.is_some_and(|drawing| drawing.n != round),
+        reaches,
+        why_not: why_not.map(str::to_string),
+    }
+}
+
 async fn send(worker: Arc<Worker>, ask: SendRequest) -> Res<SendResponse> {
+    let request = request(ask.request_id)?;
     let send = move |canvas: &mut Canvas| {
-        let (round, count) = canvas.send_notes(ask.round)?;
-        let agent = canvas.file.agent.as_ref();
-        let reaches = agent.is_some_and(|agent| agent.observer_id.is_some());
-        let why_not = match agent {
-            _ if reaches => None,
-            None => Some("no agent has this canvas: give it to one"),
-            Some(_) => Some("nothing tells its agent of notes: give it to another one"),
-        };
-        Ok(SendResponse {
-            round,
-            count,
-            next: canvas.drawing().is_some(),
-            reaches,
-            why_not: why_not.map(str::to_string),
+        let request = request.as_deref();
+        canvas.once("canvas::notes::send", request, |canvas| {
+            if let Some(known) = request.and_then(|request| canvas.sent_by(request)) {
+                return Ok(sent(canvas, known, false));
+            }
+            if canvas.file.notes.is_empty()
+                && ask.round.is_none()
+                && let Some(known) = canvas.just_sent()
+            {
+                return Ok(sent(canvas, known, true));
+            }
+            let now = canvas.send_notes(ask.round, request)?;
+            Ok(sent(canvas, now, false))
         })
     };
     worker.on(&ask.canvas_id, send).await
@@ -211,7 +247,8 @@ pub struct Answer {
     /// What you did about it, in one plain line: "The total stays in view now".
     #[serde(default)]
     pub text: Option<String>,
-    /// In place of `text`: what you need to know first.
+    /// What you need to know, alone or beside `text`: the note then waits for
+    /// the person.
     #[serde(default)]
     pub question: Option<String>,
 }
@@ -220,6 +257,9 @@ pub struct Answer {
 pub struct AnswerResponse {
     /// Notes of the round that still have no answer.
     pub left: Vec<String>,
+    /// What to do now that none is left.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 async fn answer(worker: Arc<Worker>, ask: AnswerRequest) -> Res<AnswerResponse> {
@@ -230,15 +270,15 @@ async fn answer(worker: Arc<Worker>, ask: AnswerRequest) -> Res<AnswerResponse> 
     let answer = move |canvas: &mut Canvas| {
         canvas.may_draw(session.as_deref())?;
         for one in &ask.answers {
-            let (text, asks) = match (&one.text, &one.question) {
-                (Some(text), None) => (text, false),
-                (None, Some(question)) => (question, true),
-                _ => return Err(bad(format!("give `text` or `question` for {}", one.note))),
-            };
-            canvas.answer(&one.note, text, asks)?;
+            canvas.answer(&one.note, one.text.as_deref(), one.question.as_deref())?;
         }
         let left = canvas.drawing().map(Round::unanswered).unwrap_or_default();
+        let ends = left.is_empty() && canvas.drawing().is_some();
         Ok(AnswerResponse {
+            next: ends.then(|| {
+                "Every note has an answer. End the round: canvas::rounds::finish, with a `title` and a `summary`."
+                    .to_string()
+            }),
             left: left.into_iter().map(|note| note.id).collect(),
         })
     };
@@ -285,7 +325,7 @@ async fn wait(worker: Arc<Worker>, ask: WaitRequest) -> Res<WaitResponse> {
                 title: canvas.file.title.clone(),
             })
         };
-        let now = worker.on(&ask.canvas_id, look).await?;
+        let now = worker.look(&ask.canvas_id, look).await?;
         if now.came {
             return Ok(now);
         }
@@ -340,14 +380,14 @@ pub fn write_down(book: &mut impl Book) {
     book.function(
         "canvas::notes::read",
         "Take the notes and begin",
-        "The notes the person sent, each with its screen, what is under its point and a picture of the place. Reading them \
-         begins their round: draw, answer each one, then canvas::rounds::finish.",
+        "The notes the person sent, each with its screen, what is under its point and a picture of the place, a file to \
+         open. Reading them begins their round: draw, answer each one, then canvas::rounds::finish.",
         super::taking::read,
     );
     book.function(
         "canvas::notes::answer",
         "Answer the notes",
-        "Tells the person what you did about each note, in one plain line, or asks what you need to know first.",
+        "Tells the person what you did about each note, in one plain line, asks what you need to know, or both.",
         answer,
     );
     book.function(

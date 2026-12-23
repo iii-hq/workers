@@ -100,6 +100,13 @@
           "null"
         ]
       },
+      "disk_trouble": {
+        "description": "The page is in its place, and not all that goes with it could be written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "file": {
         "description": "Where it is on the engine's machine: other tools can edit it too.",
         "type": "string"

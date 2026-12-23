@@ -34,6 +34,10 @@ pub enum FindingKind {
     Overflow,
     /// Words cut off, and not by an ellipsis meant to be there.
     CutText,
+    /// Words drawn over other words.
+    TextOverText,
+    /// Something to press that something else is over.
+    Covered,
     /// Letters under 11 points.
     SmallText,
     /// Words too close in colour to what is behind them: under 4.5 to 1, or 3
@@ -81,6 +85,10 @@ pub struct Checked {
     /// What nobody can tell without looking: colours over a picture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cant_tell: Vec<String>,
+    /// What is as it should be if you meant it: a page that goes on below the
+    /// screen, a lower half with nothing in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remarks: Vec<String>,
     /// Why it wasn't drawn and measured, when it wasn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
@@ -98,7 +106,8 @@ impl Checked {
         mut findings: Vec<Finding>,
         measured: Res<Option<Measured>>,
     ) -> Self {
-        let (mut more, mut cant_tell, mut why_not) = (0, Vec::new(), None);
+        let (mut more, mut why_not) = (0, None);
+        let (mut cant_tell, mut remarks) = (Vec::new(), Vec::new());
         match measured {
             Ok(None) => {}
             Ok(Some(measured)) => {
@@ -120,7 +129,7 @@ impl Checked {
                     .collect();
                 findings.extend(new);
                 more = measured.more;
-                cant_tell = measured.unsure;
+                (cant_tell, remarks) = (measured.unsure, measured.remarks);
             }
             Err(refusal) => why_not = Some(refusal.message),
         }
@@ -133,6 +142,7 @@ impl Checked {
             findings,
             more,
             cant_tell,
+            remarks,
             why_not,
         }
     }
@@ -230,6 +240,7 @@ mod tests {
                 wont_load("https://a.test/y.png", "a script asked for it"),
             ],
             unsure: vec!["the contrast of \"Hi\"".into()],
+            remarks: vec!["the page goes on below: fine if you meant it".into()],
             more: 2,
         };
         let checked = Checked::new("a".into(), "A".into(), many, Ok(Some(measured)));
@@ -241,5 +252,6 @@ mod tests {
         );
         assert_eq!((checked.findings.len(), checked.more), (MOST, 25));
         assert_eq!((checked.cant_tell.len(), checked.why_not), (1, None));
+        assert_eq!(checked.remarks.len(), 1, "a remark is no finding");
     }
 }
