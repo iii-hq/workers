@@ -489,12 +489,16 @@ for that of the keys and text before it.
 
 - Answer as soon as the act is done, not when the page it opened has loaded:
   until then what is typed after a press stays on the device.
-- A call without an answer in 15 s counts as answered. What the person did
-  more than 15 s ago isn't sent any more, and everything that waits behind it
-  goes with it, so that what was typed after a press on a field never lands
-  in another one. The app says so once, and what the person does from then on
-  comes as ever. What had already left on a connection that died may still
-  come later.
+- Answer with an error only when the act didn't happen (the press was
+  refused, the tab is gone), never for what came of it: an error throws away
+  everything that already waits behind it, or what was typed after a press on
+  a field would land in another one.
+- The same goes for an act that never left: nothing is sent more than 15 s
+  after the person did it. The app says so once, and what the person does
+  from then on comes as ever.
+- A call that got no answer in 15 s may have happened: it counts as answered,
+  and drops nothing. What had already left on a connection that died may
+  still come later.
 
 ## Checklist
 

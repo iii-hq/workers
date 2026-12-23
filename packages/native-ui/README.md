@@ -198,11 +198,14 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
   done: keys and text once everything before them was answered, a press, a
   long press or a scroll once the keys and the text before it were. So answer
   as soon as the act is done: a press that is answered when its page has
-  loaded holds back what is typed after it. A call without an answer in 15 s
-  counts as answered. Nothing goes out more than 15 s after the person did
-  it: the app drops it, `onLongPress` too, with everything that waits behind
-  it (what was typed after a press on a field must not land in another one),
-  says so once, and sends what the person does from then on.
+  loaded holds back what is typed after it. **Answer with an error only when
+  the act didn't happen**: an error throws away what already waits behind it,
+  or what was typed after a press on a field would land in another one. An
+  act that never left does the same: nothing goes out more than 15 s after
+  the person did it (`onLongPress` isn't called then either). The app says it
+  once, and what the person does from then on goes as ever. A call that got
+  no answer in 15 s may have happened: it counts as answered, and drops
+  nothing.
 
 ### Catalogue 2: Markdown, Lanes, drag and drop, hues, listFill
 
@@ -665,9 +668,10 @@ seen, which a device may let go of after a minute; one let go of opens again
 as new. Out of sight a page is silent, whatever its script starts, and what
 sounded goes on when it is back. No page has `speechSynthesis`; on an iPhone
 or an iPad a frame inside it has no Web Audio either. A page with tabs may
-move along its own history (`pushState`, `replaceState`, back and forward);
-on an iPhone or an iPad `location` stays `about:blank`, so it reads where it
-is from `history.state`. `onLink(href)` is a link the person pressed; it goes
+move along its own history (`pushState` and `replaceState` with a query or a
+place as the address, `?tab=2` or `#costs`, back and forward); on an iPhone
+or an iPad `location` stays `about:blank`, so it reads where it is from
+`history.state`. `onLink(href)` is a link the person pressed; it goes
 nowhere by itself, and any other way the page tries to leave says nothing.
 `onError` may also say `stopped` (the page doesn't answer) or `crashed`. With
 neither `height` nor `weight` it is 400 dp high.
