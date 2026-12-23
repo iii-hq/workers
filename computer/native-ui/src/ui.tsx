@@ -36,7 +36,7 @@ import { menu } from './actions'
 import { box, isLow, readDevice } from './device'
 import { type Group, NEAR_IT, triedText } from './model/acts'
 import { type Act, fileOf, type Picture, type Session, WATCH } from './model/api'
-import { actTitle, ago, asks, outcome, outcomeOn, spotOf, verb, wentNowhere, works } from './model/words'
+import { actTitle, ago, asks, outcome, outcomeOn, sizeOf, spotOf, verb, wentNowhere, works } from './model/words'
 import {
   holds,
   iHold,
@@ -184,6 +184,18 @@ export function pointOf(act: Act | null | undefined): PicturePoint | null {
   return spot && act ? { ...spot, ...(wentNowhere(act) ? { tone: 'attention' } : { hue: 'blue' }) } : null
 }
 
+/**
+ * Where the last press was, on the screen as `shown`: null once the screen took
+ * another shape, for what was under that place is somewhere else since.
+ */
+export function pointOn(s: Session, shown = { width: s.width, height: s.height }): PicturePoint | null {
+  const act = lastPlaced(s)
+  const size = act && sizeOf(act, machineOf(act.computer))
+  if (!size || !shown.width || !shown.height) return pointOf(act)
+  const turned = (size.w * shown.height) / (size.h * shown.width)
+  return Math.abs(turned - 1) < 0.02 ? pointOf(act) : null
+}
+
 /** The part of the screen an act was on. */
 export function regionOf(act: Act | null | undefined, part = NEAR_IT): PictureRegion | null {
   const spot = act ? spotOf(act, machineOf(act.computer)) : null
@@ -258,9 +270,7 @@ export const Thumb = (props: {
             height={props.height ?? Math.round(props.width / shapeOf(p()))}
             fit="cover"
             radius={8}
-            point={
-              props.pointed && p().at >= (lastPlaced(props.of)?.at ?? Infinity) ? pointOf(lastPlaced(props.of)) : null
-            }
+            point={props.pointed && p().at >= (lastPlaced(props.of)?.at ?? Infinity) ? pointOn(props.of, p()) : null}
           />
         )}
       </Show>
@@ -365,7 +375,7 @@ export const LiveScreen = (props: {
           weight={1}
           zoom={!!props.view}
           region={props.view?.region() ?? null}
-          point={pointOf(lastPlaced(props.of))}
+          point={pointOn(props.of)}
           placeholder="Waiting for its screen"
           onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
         />

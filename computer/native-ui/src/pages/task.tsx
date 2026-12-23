@@ -73,7 +73,7 @@ function TaskOn(props: { of: Session }) {
   // A run that began, here or elsewhere, is what there is to see.
   createEffect(
     on(
-      () => run()?.run,
+      createMemo(() => run()?.run),
       () => setAnother(false),
       { defer: true },
     ),

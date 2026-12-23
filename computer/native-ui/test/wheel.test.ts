@@ -250,6 +250,18 @@ describe('at the wheel', () => {
     expect(holds()).toHaveLength(asked + 3)
   })
 
+  it('what is being written stays through news of the computer, and the last press leaves with the shape it was in', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    await host.type('text', 'half a wo')
+    expect(host.prop('wheel-screen', 'point')).toMatchObject({ x: 127 / 1280 })
+    // It takes the shape of the phone: the same computer, with other news.
+    await changes(host, world, 'c2', { screen: { width: 816, height: 784 } }, 'screen')
+    expect(host.prop('text', 'value')).toBe('half a wo')
+    expect(host.prop('wheel-screen', 'point')).toBeFalsy()
+    await changes(host, world, 'c2', { screen: { width: 1280, height: 800 } }, 'screen')
+    expect(host.prop('wheel-screen', 'point')).toMatchObject({ x: 127 / 1280 })
+  })
+
   it('says where what is typed can be read on the way', async () => {
     await open('wheel', { session: 'c3' })
     expect(host.prop('readable', 'text')).toMatch(/isn’t encrypted/)

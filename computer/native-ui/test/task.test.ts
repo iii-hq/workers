@@ -127,6 +127,17 @@ describe('how it ended', () => {
       tasks: { c1: { ...TASK, stage: 'ended', status, reason } },
     })
 
+  it('the next one is written in peace: news of the computer do not take its form away', async () => {
+    const world = ended('done')
+    await task(world)
+    await host.tick(1_000)
+    await host.press('another')
+    await host.type('app', 'Tal')
+    await changes(host, world, 'c1', { name: 'The stock room' }, 'name')
+    expect(read(host).join()).toContain('It uses the screen like a person would')
+    expect(host.prop('app', 'value')).toBe('Tal')
+  })
+
   it.each([
     ['done', 'It says the task is done', 'done'],
     ['max_steps', 'It used all its steps', 'failed'],

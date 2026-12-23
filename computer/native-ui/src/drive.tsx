@@ -31,8 +31,8 @@ import { controls, fits, keys, known, showControls } from './device'
 import { driveWire, FN, type Session, why } from './model/api'
 import { type Chord, faceOf, iconOf, isCap, keysOf, markOf, saidOf, tagOf } from './model/keys'
 import { isSandbox, readable, running } from './model/words'
-import { call, holder, holds, iHold, lastPlaced, loadSessions, nameOf, now, OnScreen, session } from './store'
-import { pointOf, REACTION_MS, type View } from './ui'
+import { call, holder, holds, iHold, loadSessions, nameOf, now, OnScreen, session } from './store'
+import { pointOn, REACTION_MS, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
 const RENEW_MS = 10_000
@@ -235,7 +235,7 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
           weight={1}
           zoom
           region={props.view.region()}
-          point={pointOf(lastPlaced(props.of))}
+          point={pointOn(props.of)}
           placeholder="Waiting for its screen"
           onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
           onError={(message) => {
@@ -386,10 +386,10 @@ export function TypeField(props: {
     else away = setTimeout(() => setWriting(false), KEYBOARD_MS)
   }
   onCleanup(() => focused(false))
-  // Written for one computer: never typed on the next one.
+  // Written for one computer: never typed on the next one, and kept through news of the same one.
   createEffect(
     on(
-      () => props.of.computer,
+      createMemo(() => props.of.computer),
       () => setText(''),
       { defer: true },
     ),
