@@ -1208,7 +1208,7 @@
             "type": "string"
           },
           {
-            "description": "The sign stayed away, and what runs there is well.",
+            "description": "The problem stayed away while it was used, for as long as it took to show, and nothing else is wrong.",
             "enum": [
               "held"
             ],
@@ -1222,7 +1222,7 @@
             "type": "string"
           },
           {
-            "description": "Nobody can say: the sign could not be read, or there is none to read.",
+            "description": "Nobody can say. `note` says why: what is missing to say that it is gone.",
             "enum": [
               "not_known"
             ],

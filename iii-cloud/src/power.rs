@@ -1128,7 +1128,11 @@ pub(crate) struct Serving {
 }
 
 pub(crate) async fn serving(ctx: &Ctx, sel: &Selected) -> Res<Serving> {
-    let base = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    serves(ctx, &sel.team_id, &sel.env.id).await
+}
+
+pub(crate) async fn serves(ctx: &Ctx, team: &str, environment: &str) -> Res<Serving> {
+    let base = format!("/teams/{team}/environments/{environment}");
     let down = |_: CloudError| crate::home::unreadable("what it serves");
     let lost = || crate::home::unreadable("what it serves");
     let body = ctx

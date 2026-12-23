@@ -31,6 +31,8 @@ const TRACE_MAX: usize = 40;
 const SAID_MAX: usize = 60;
 const COMMITS_MAX: usize = 30;
 const FILES_MAX: usize = 80;
+/// Topics whose queues are looked at.
+const TOPICS_MAX: usize = 50;
 const EVENTS_MAX: usize = 30;
 const POINTS_MAX: usize = 48;
 
@@ -603,13 +605,17 @@ async fn between(
     Ok((commits, files))
 }
 
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Health {
     pub status: Option<String>,
+    pub engine: Option<String>,
+    pub checked_at: Option<DateTime<Utc>>,
+    /// Every worker of the version that serves.
+    pub all: Vec<WorkerHealth>,
+    /// Those that are not ready, or that restarted.
     pub workers: Vec<WorkerHealth>,
     pub events: Vec<HealthEvent>,
-    details: Vec<MomentLine>,
-    /// Which group each worker is in.
-    groups: Vec<(String, String)>,
+    pub details: Vec<MomentLine>,
 }
 
 /// How the environment is now, and the restarts and health events of a window.
@@ -621,7 +627,18 @@ pub(crate) async fn health(
 ) -> Res<Health> {
     let body = ctx.call(&Req::get(format!("{base}/health"))).await?;
     let name = |v: &Value, k: &str| text(v, k).filter(|n| plain_name(n));
-    let workers = list(&body, "workers")?;
+    let all: Vec<WorkerHealth> = list(&body, "workers")?
+        .iter()
+        .filter_map(|w| {
+            Some(WorkerHealth {
+                group: name(w, "/group")?,
+                worker: name(w, "/worker")?,
+                ready: w.get("ready").and_then(Value::as_bool)?,
+                restarts: number(w, "restarts"),
+                crashloop: w.get("crashloop").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect();
     let mut events: Vec<(DateTime<Utc>, &Value)> = body
         .get("events")
         .and_then(Value::as_array)
@@ -635,24 +652,15 @@ pub(crate) async fn health(
     let events = &events[skip..];
     Ok(Health {
         status: name(&body, "/status"),
-        groups: workers
+        engine: name(&body, "/engine"),
+        checked_at: text(&body, "/checked_at").and_then(|t| time(&t)),
+        workers: all
             .iter()
-            .filter_map(|w| Some((name(w, "/worker")?, name(w, "/group")?)))
-            .collect(),
-        workers: workers
-            .iter()
-            .filter_map(|w| {
-                Some(WorkerHealth {
-                    group: name(w, "/group")?,
-                    worker: name(w, "/worker")?,
-                    ready: w.get("ready").and_then(Value::as_bool)?,
-                    restarts: number(w, "restarts"),
-                    crashloop: w.get("crashloop").and_then(Value::as_bool) == Some(true),
-                })
-            })
             .filter(|w| !w.ready || w.restarts > 0 || w.crashloop)
             .take(EVENTS_MAX)
+            .cloned()
             .collect(),
+        all,
         events: events
             .iter()
             .filter_map(|(at, e)| {
@@ -736,14 +744,24 @@ async fn usage(
         .collect())
 }
 
-/// The requests of `window` and as long before it.
-pub(crate) async fn traffic(
+/// What iii cloud counted of the requests.
+#[derive(Debug, Clone)]
+pub(crate) struct Counted {
+    /// When it last did. None: it never counted any here.
+    pub as_of: Option<DateTime<Utc>>,
+    /// How long each part is, oldest first.
+    pub step: chrono::Duration,
+    pub buckets: Vec<TrafficPoint>,
+}
+
+/// The requests from `start` to `end`, in parts: one counts when any of it is inside.
+pub(crate) async fn counted(
     ctx: &Ctx,
     base: &str,
-    window: (DateTime<Utc>, DateTime<Utc>),
-) -> Res<TrafficSeen> {
-    let start = window.0 - (window.1 - window.0);
-    let age = Utc::now() - start;
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Res<Counted> {
+    let age = ctx.cloud_time() - start;
     let period = if age <= chrono::Duration::hours(1) {
         "1h"
     } else if age <= chrono::Duration::hours(24) {
@@ -755,32 +773,104 @@ pub(crate) async fn traffic(
         .call(&Req::get(format!("{base}/traffic")).query("period", period))
         .await?;
     let step = chrono::Duration::seconds(number(&body, "step_seconds").clamp(60, 86_400) as i64);
-    let mut out = TrafficSeen {
-        requests: 0,
-        errors: 0,
-        buckets: vec![],
-    };
-    for b in list(&body, "buckets")? {
-        let Some(at) = text(b, "/start").and_then(|t| time(&t)) else {
+    let buckets = list(&body, "buckets")?
+        .iter()
+        .filter_map(|b| Some((time(&text(b, "/start")?)?, b)))
+        .filter(|(at, _)| *at + step > start && *at <= end)
+        .map(|(at, b)| TrafficPoint {
+            start: stamp(at),
+            requests: number(b, "requests"),
+            errors: number(b, "errors"),
+        })
+        .collect();
+    Ok(Counted {
+        as_of: text(&body, "/as_of").and_then(|t| time(&t)),
+        step,
+        buckets,
+    })
+}
+
+/// A function that a queue calls, and its last hour, minute by minute.
+#[derive(Debug, Clone)]
+pub(crate) struct Flow {
+    /// The function, or its queue when that is none's.
+    pub name: String,
+    pub last_failed_at: Option<DateTime<Utc>>,
+    pub retrying: u64,
+    pub waiting: u64,
+    pub minutes: Vec<FlowMinute>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FlowMinute {
+    pub at: DateTime<Utc>,
+    pub out: u64,
+    pub failed_tries: u64,
+    /// At its end.
+    pub waiting: u64,
+}
+
+/// What every queue of the environment did in the last hour. None: there are too many of them.
+pub(crate) async fn flows(ctx: &Ctx, base: &str) -> Res<Option<Vec<Flow>>> {
+    let get = |route: String| Req::get(format!("{base}/resources{route}"));
+    let when = |v: &Value, p: &str| text(v, p).and_then(|t| time(&t));
+    let mut out = vec![];
+    for r in list(&ctx.call(&get(String::new())).await?, "resources")? {
+        let id = text(r, "/id").filter(|_| r.get("kind").is_some_and(|k| k == "queue"));
+        let Some(id) = id.filter(|id| crate::place::id("resource_id", id).is_ok()) else {
             continue;
         };
-        // A bucket counts when any of it is inside.
-        if at + step <= start || at > window.1 {
-            continue;
+        let topics = ctx.call(&get(format!("/{id}/data/topics"))).await?;
+        let topics = list(&topics, "topics")?;
+        if topics.len() > TOPICS_MAX {
+            return Ok(None);
         }
-        let (requests, errors) = (number(b, "requests"), number(b, "errors"));
-        if at + step > window.0 {
-            out.requests += requests;
-            out.errors += errors;
+        for t in topics {
+            let (Some(name), Some(kind)) = (text(t, "/name"), text(t, "/kind")) else {
+                continue;
+            };
+            let topic = get(format!("/{id}/data/topic"))
+                .query("name", name)
+                .query("kind", kind);
+            for f in list(&ctx.call(&topic).await?, "functions")? {
+                let name = text(f, "/function").or(text(f, "/queue"));
+                let named = |n: &String| n.len() <= 120 && n.bytes().all(|b| b.is_ascii_graphic());
+                let minutes = list(f, "history")?.iter().filter_map(|m| {
+                    Some(FlowMinute {
+                        at: when(m, "/at")?,
+                        out: number(m, "out"),
+                        failed_tries: number(m, "failed_tries"),
+                        waiting: number(m, "waiting"),
+                    })
+                });
+                out.push(Flow {
+                    name: name.filter(named).unwrap_or_else(|| "A queue".into()),
+                    last_failed_at: when(f, "/last_failed_at"),
+                    retrying: number(f, "retrying"),
+                    waiting: number(f, "waiting"),
+                    minutes: minutes.collect(),
+                });
+            }
         }
-        out.buckets.push(TrafficPoint {
-            start: stamp(at),
-            requests,
-            errors,
-        });
     }
-    out.buckets = thin(out.buckets);
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// The requests of `window` and as long before it.
+async fn traffic(
+    ctx: &Ctx,
+    base: &str,
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> Res<TrafficSeen> {
+    let start = window.0 - (window.1 - window.0);
+    let Counted { step, buckets, .. } = counted(ctx, base, start, window.1).await?;
+    let inside = |b: &&TrafficPoint| time(&b.start).is_some_and(|at| at + step > window.0);
+    let sum = |of: fn(&TrafficPoint) -> u64| buckets.iter().filter(inside).map(of).sum();
+    Ok(TrafficSeen {
+        requests: sum(|b| b.requests),
+        errors: sum(|b| b.errors),
+        buckets: thin(buckets),
+    })
 }
 
 struct Log {
@@ -974,14 +1064,15 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
             out.workers = h.workers;
             out.events = h.events;
             out.written_by_others.events = h.details;
-            groups = h.groups;
+            groups = h.all;
         }
         Err(e) => say("restarts and health", why(&e)),
     }
     // The group the person named, else the one its worker is in, else every one.
     let group = m.group.clone().or_else(|| {
         let w = m.worker.as_deref()?;
-        groups.iter().find(|(x, _)| x == w).map(|(_, g)| g.clone())
+        let its = groups.iter().find(|x| x.worker == w)?;
+        Some(its.group.clone())
     });
     match usage {
         Ok(all) => {

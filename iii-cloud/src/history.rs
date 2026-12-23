@@ -357,8 +357,8 @@ pub async fn handoffs(ctx: &Arc<Ctx>, request: HandoffsRequest) -> Res<Handoffs>
 }
 
 /// An agent reads what others do, and no id it could act there with: neither the whole one nor its first eight
-/// characters, which are in the hand-off's marker and in the name of its branch. Its own it knows. Every answer with
-/// a hand-off in it goes through here.
+/// characters, which are in the hand-off's marker and in the name of its branch. Its own it knows. Nor does it read here
+/// what a log says. Every answer with a hand-off in it goes through here.
 pub(crate) fn hide<T: Serialize + DeserializeOwned>(ctx: &Ctx, answer: T) -> Res<T> {
     let caller = Caller::now();
     let session = match &caller {
@@ -376,9 +376,6 @@ pub(crate) fn hide<T: Serialize + DeserializeOwned>(ctx: &Ctx, answer: T) -> Res
             .map(|h| h.id.clone())
             .collect()
     });
-    if others.is_empty() {
-        return Ok(answer);
-    }
     let lost = |_| CloudError::new("INTERNAL", "The answer could not be written.");
     let mut value = serde_json::to_value(&answer).map_err(lost)?;
     take_out(&mut value, &others);
@@ -394,6 +391,7 @@ fn take_out(v: &mut serde_json::Value, ids: &[String]) {
                     *t = t.replace(id.as_str(), "").replace(short, "another");
                 }
             }
+            *t = crate::held::without_words(std::mem::take(t));
         }
         serde_json::Value::Array(all) => all.iter_mut().for_each(|v| take_out(v, ids)),
         serde_json::Value::Object(all) => all.values_mut().for_each(|v| take_out(v, ids)),
