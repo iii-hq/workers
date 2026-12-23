@@ -12,6 +12,7 @@ import { type Known, troubleOf } from './needs'
 import { isHidden } from './secret'
 import {
   and,
+  capital,
   DAY,
   failedTitle,
   HOUR,
@@ -411,13 +412,21 @@ export function headOf(
   // One on its way, or that never got there, changed nothing.
   const did = all.filter((e) => e.what !== 'coming' && e.what !== 'failed')
   const fresh = did.filter((e) => e.at !== null && now - e.at < DAY).length
-  const known = envs.every((e) => !['unread', 'failing'].includes(state(e)))
+  const are = (what: State) => capital(and(envs.filter((e) => state(e) === what).map((e) => e.name)))
   const title = fresh
     ? `${many(fresh, 'change')} in the last day`
     : all.length
       ? 'Nothing was changed in the last day'
       : 'Nobody changed anything yet'
-  return { title, text: known ? 'Nothing broke.' : 'Not every environment could be read.', trouble: null }
+  const [failing, unread, part] = [are('failing'), are('unread'), are('part')]
+  const text = failing
+    ? `Something fails now: ${failing}.`
+    : unread
+      ? `How it is now isn’t known: ${unread}.`
+      : part
+        ? `Only partly up: ${part}.`
+        : 'Nothing broke.'
+  return { title, text, trouble: null }
 }
 
 // ── What a settings version changed ─────────────────────────────────────────

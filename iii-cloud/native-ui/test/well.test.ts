@@ -89,6 +89,11 @@ describe('the headline of the first page', () => {
     uncounted.counted = NOW - 3 * HOUR
     await open(worker(uncounted), 'root')
     expect(read(host, 'headline')).toEqual(['The requests of Acme can’t be read', 'Nothing else needs you.'])
+    expect(read(host)).toContain('Up. Its requests aren’t counted now')
+    expect(read(host)).not.toContain('Well')
+    await host.mount('env', { id: 'docs-prod' } as never)
+    await host.tick(500)
+    expect(read(host, 'trouble')).toEqual(['It is up. Its requests aren’t counted now'])
   })
   it('says how old it is once iii cloud stops answering', async () => {
     const w = worker(calm())

@@ -48,7 +48,7 @@ import { at, iso, type Json, MINUTE, NOW, world } from './world'
 
 const of = (more: Json = {}): Hand => readHand(hand(more)) as Hand
 const numbered = (id: string | null) => (id?.startsWith('dep-') ? `#${id.split('-').pop()}` : null)
-const versions = (w = mended()) => readDeployments({ deployments: w.deployments['cour-prod'] })
+const versions = (w = mended()) => readDeployments({ deployments: w.deployments['cour-prod'] }) ?? []
 
 describe('what an answer sends', () => {
   it.each<[string, Answered[]]>([

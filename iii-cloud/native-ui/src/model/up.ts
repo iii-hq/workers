@@ -9,7 +9,7 @@ import { type Commit, type Env, each, type Json, obj, type Project, readAsks, st
 import { type Frame, frameOf } from './begin'
 import { bringsOf, hostOf, type Plan, readPlan, timeText } from './settings'
 import { inOrder, type Ready } from './versions'
-import { and, many, Refusal, why } from './words'
+import { and, capital, many, Refusal, why } from './words'
 
 // ── The ways there are ──────────────────────────────────────────────────────
 
@@ -249,7 +249,6 @@ export function needTitle(to: Env, r: Review | null): string {
   if (r.makes.length || r.replaces.length) return 'It waits there for a yes'
   return `${capital(to.name)} has what it needs`
 }
-const capital = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 
 /** Whether a pull request is between the two: they deploy two branches. */
 export const byPull = (way: Ready): boolean => way.from.branch !== way.to.branch

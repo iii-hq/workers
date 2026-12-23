@@ -9,7 +9,7 @@ import { type Act, type Deployment, type Env, list, obj, str } from './api'
 import { clean } from './logs'
 import { missingOf } from './needs'
 import type { Value, Values } from './values'
-import { and, many } from './words'
+import { and, called, many } from './words'
 
 /** What iii cloud says of a name: when a worker takes another value for it. */
 export interface Reads {
@@ -265,19 +265,21 @@ export function wallTitle(rows: readonly Row[], env: Pick<Env, 'id' | 'name'>): 
   const filled = count(rows, env.id, (p) => p.kind === 'filled').length
   if (filled) return `${filled === 1 ? 'One value is' : `${many(filled, 'value')} are`} only for a try`
   if (rows.length && rows.every((r) => r.plates.get(env.id)?.kind === 'unread')) return 'Its values couldn’t be read'
-  // One of the others may be missing one: the wall under it says so, and this is only about this one.
-  const elsewhere = rows.some((r) => [...r.plates.values()].some((p) => p.kind === 'missing'))
+  // One of the others may be missing one, or can't be read: the wall under it says so, and this is only about this one.
+  const elsewhere = rows.some((r) => [...r.plates.values()].some((p) => p.kind === 'missing' || p.kind === 'unread'))
   return elsewhere ? `Nothing is missing on ${env.name}` : 'Nothing is missing'
 }
 
-/** The same of several projects at once. */
-export function wallsTitle(sections: readonly Section[]): string {
+/** The same of several projects at once, with the environments whose values can't be read. */
+export function wallsTitle(sections: readonly Section[], unread: readonly Env[], reading: boolean): string {
   const all = sections.flatMap((s) => s.rows.flatMap((r) => [...r.plates.values()]))
   const [missing, late] = [all.filter((p) => p.kind === 'missing').length, all.filter((p) => p.late).length]
-  return (
-    [missing && `${missing} missing`, late && `${late} not in use yet`].filter(Boolean).join(', ') ||
-    'Nothing is missing'
-  )
+  const found = [missing && `${missing} missing`, late && `${late} not in use yet`].filter(Boolean).join(', ')
+  if (unread.length) {
+    const who = unread.length > 2 ? many(unread.length, 'environment') : and(unread.map((e) => called(e)))
+    return `${found ? `${found}, and ` : ''}${who} can’t be read`
+  }
+  return found || (reading ? 'Reading what each has…' : 'Nothing is missing')
 }
 
 /** `api takes`, `api and mailer take`. */

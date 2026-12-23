@@ -30,7 +30,7 @@ import { HOUR, MINUTE } from '../src/model/words'
 import { olderActs, pageOfActs, recorded, wrote } from './acts'
 import { at, deployment, type Json, NOW } from './world'
 
-const acts = (of: Json[]): Act[] => readActivity({ entries: of })
+const acts = (of: Json[]): Act[] => readActivity({ entries: of }) ?? []
 const env = (id: string, more: Partial<Env> = {}): Env =>
   ({
     id,
@@ -166,17 +166,15 @@ describe('an entry of the record', () => {
       'Read the plan of worker-compose.yaml again',
     )
     expect(say('support.ended', 'help@iii.example ended support access.')?.title).toBe('somebody ended support access')
-    const [act] = readActivity({
-      entries: [
-        {
-          id: 'x',
-          at: '2026-12-18T10:00:00Z',
-          actor: { type: 'user', id: 'u', name: 'ana@acme.example' },
-          type: 'a.b',
-          summary: 'X',
-        },
-      ],
-    })
+    const [act] = acts([
+      {
+        id: 'x',
+        at: '2026-12-18T10:00:00Z',
+        actor: { type: 'user', id: 'u', name: 'ana@acme.example' },
+        type: 'a.b',
+        summary: 'X',
+      },
+    ])
     expect(act.who).toBe('ana')
   })
 })
@@ -257,9 +255,10 @@ describe('what broke', () => {
       title: '3 changes in the last day',
       text: 'Nothing broke.',
     })
-    expect(headOf(all, [PROD, STG], (e) => (e.id === 'cour-stg' ? 'unread' : 'well'), NOW).text).toBe(
-      'Not every environment could be read.',
-    )
+    const text = (of: Record<string, State>) => headOf(all, [PROD, STG], (e) => of[e.id] ?? 'well', NOW).text
+    expect(text({ 'cour-stg': 'unread' })).toBe('How it is now isn’t known: Staging.')
+    expect(text({ 'cour-prod': 'part', 'cour-stg': 'part' })).toBe('Only partly up: Production and staging.')
+    expect(text({ 'cour-prod': 'failing', 'cour-stg': 'unread' })).toBe('Something fails now: Production.')
     const old = all.filter((e) => (e.at ?? NOW) < at(-1, 12))
     expect(headOf(old, [PROD], () => 'well', NOW).title).toBe('Nothing was changed in the last day')
     expect(headOf([], [PROD], () => 'well', NOW).title).toBe('Nobody changed anything yet')

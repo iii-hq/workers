@@ -435,7 +435,7 @@ export const historyAsk = (e: Place): Ask<readonly Deployment[]> => ({
     let cursor: string | null = null
     for (let page = 0; page < PAGES; page++) {
       const answer = obj(await cloud(`${envPath(e)}/deployments`, cursor ? { cursor } : {}))
-      all.push(...readDeployments(answer))
+      all.push(...sure(readDeployments, answer))
       cursor = str(answer?.next_cursor)
       if (!cursor || (all[all.length - 1]?.createdAt ?? 0) < Date.now() - 28 * DAY) break
     }
@@ -515,7 +515,10 @@ export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<
       const page = readSaidLog(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
       if (page) return { kind: 'said', page }
     }
-    return { kind: 'lines', lines: readLines(await cloud(`${envPath(e)}/logs`, { since: span.from, until: span.to })) }
+    return {
+      kind: 'lines',
+      lines: sure(readLines, await cloud(`${envPath(e)}/logs`, { since: span.from, until: span.to })),
+    }
   },
 })
 
@@ -546,6 +549,13 @@ export interface World {
   /** How what serves is, whatever waits or is on its way. */
   serves: (e: Env) => Serves
 }
+/** The teams nobody has seen yet, because they can't be read: what isn't found may be theirs. */
+export const unseenIn = (world: World): string[] =>
+  world
+    .silent()
+    .filter((s) => s.at === null)
+    .map((s) => s.team.name)
+
 /** How everybody is, in the words of every first page and of Home. */
 export const headOf = (w: World, needs: readonly Need[]): Head =>
   headline({ needs, projects: w.projects(), state: w.state, serves: w.serves, unread: w.unread(), now: now() })
@@ -663,7 +673,9 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
         else if (s.value.projects.length && !s.value.counted)
           out.push({ name: `the requests of ${team.name}`, at: null })
       }
-      if (handoffs().error && !handoffs().value) out.push({ name: 'your agents', at: null })
+      const h = handoffs()
+      if (h.error && (!h.value || (h.at !== null && now() - h.at > FRESH)))
+        out.push({ name: 'your agents', at: h.value ? h.at : null })
       return out
     },
     can,

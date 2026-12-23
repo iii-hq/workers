@@ -252,12 +252,20 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
 }
 
 /** The last quarter of an hour of the log, once for every worker of it. */
-export const talkAsk = (h: House): Ask<readonly LogLine[]> => {
+/** The lines of a quarter of an hour, or the newest of them. */
+export interface Talked {
+  lines: readonly LogLine[]
+  cut: boolean
+}
+export const talkAsk = (h: House): Ask<Talked> => {
   const [e, moment] = [h.place.env(), h.place.moment()]
   return {
     key: `talk ${e.id} ${moment.from}`,
     every: MINUTE,
-    run: async () => (await page(e, { since: iso(moment.from), until: iso(moment.to) })).lines,
+    run: async () => {
+      const got = await page(e, { since: iso(moment.from), until: iso(moment.to) })
+      return { lines: got.lines, cut: got.cursor !== null }
+    },
   }
 }
 
@@ -265,7 +273,7 @@ export const talkAsk = (h: House): Ask<readonly LogLine[]> => {
 export function WorkerView(props: {
   house: House
   worker: string
-  lines: Accessor<Kept<readonly LogLine[]>>
+  lines: Accessor<Kept<Talked>>
   talks: readonly Talk[]
   /** Where there is little room: what it said once. */
   short?: boolean
@@ -281,7 +289,7 @@ export function WorkerView(props: {
         .find((g) => g.workers.includes(props.worker)) ?? null,
   )
   const v = () => stateOf(h(), props.worker)
-  const said = createMemo(() => lastSaid(props.lines().value ?? [], props.worker, props.short ? 1 : 3))
+  const said = createMemo(() => lastSaid(props.lines().value?.lines ?? [], props.worker, props.short ? 1 : 3))
   const beside = () => (m()?.workers ?? []).filter((w) => w !== props.worker)
   const [to, moveTo] = createSignal<string | null>(null)
   createEffect(() => {
@@ -344,7 +352,7 @@ export function WorkerView(props: {
           {props.lines().error
             ? `Couldn’t read the log: ${why(props.lines().error)}`
             : props.lines().value
-              ? 'Nobody wrote in the log for the same request as it, in this quarter of an hour'
+              ? `Nobody wrote in the log for the same request as it, in ${props.lines().value?.cut ? 'the newest lines of this quarter' : 'this quarter'} of an hour`
               : 'Reading the log…'}
         </Small>
       </Column>

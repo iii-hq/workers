@@ -4,6 +4,8 @@ import {
   changedText,
   changeText,
   findingOf,
+  heldText,
+  holds,
   linkOf,
   peakOf,
   readCopies,
@@ -14,6 +16,7 @@ import {
   squaresOf,
   stateText,
   storeName,
+  underIt,
   worstOf,
 } from '../src/model/stores'
 import { DAY, HOUR, MINUTE } from '../src/model/words'
@@ -33,6 +36,50 @@ const day = (now: number, then: number, ago = 3): Bars => {
   requests[95] = 1
   return { from: T - DAY, every: 15 * MINUTE, requests, errors: [], timed: null, quick: null, asOf: T }
 }
+
+describe('what wasn’t read of what is kept', () => {
+  const none = (raw: unknown, more: object = {}) => ({ ...(raw as object), reading: null, ...more })
+  const unread = (raw: unknown, ...names: string[]) => {
+    const reading = { ...((raw as { reading: object }).reading as Record<string, unknown>) }
+    for (const n of names) reading[n] = null
+    return { ...(raw as object), reading }
+  }
+  const second = { ...(postgres(NOW, 3, 20) as object), id: 'store-reports', alias: 'reports' }
+  it('is named beside what has room', () => {
+    expect(title(postgres(NOW, 3, 20), queue(NOW, 0, 0))).toBe('Nothing is close to full')
+    expect(title(postgres(NOW, 3, 20), none(queue(NOW, 0, 0)))).toBe(
+      'Queue wasn’t read yet, nothing else is close to full',
+    )
+    expect(title(queue(NOW, 2, 1), none(second), none(postgres(NOW, 1, 20)))).toMatch(
+      /^Postgres reports and Postgres \w+ weren’t read yet, nothing else is close to full$/,
+    )
+    // How many files there are says nothing of a limit.
+    expect(title(postgres(NOW, 3, 20), none(bucket(NOW, 3)))).toBe('Nothing is close to full')
+    // Somebody else’s machine is never read, and one that isn’t made yet has nothing to read.
+    expect(title(postgres(NOW, 3, 20), none(queue(NOW, 0, 0), { status: 'provisioning' }))).toBe(
+      'Nothing is close to full',
+    )
+    expect(title(none(postgres(NOW, 3, 20)))).toBe('It keeps Postgres')
+  })
+  it('is no zero', () => {
+    const [q] = read([unread(queue(NOW, 128, 0), 'messages_unacknowledged')])
+    expect(findingOf(q, [q], null, T)).toMatchObject({
+      title: '128 messages wait',
+      detail: 'Whether anybody takes them wasn’t read.',
+      tone: 'warning',
+    })
+    const [few] = read([unread(queue(NOW, 3, 0), 'messages_unacknowledged')])
+    expect(findingOf(few, [few], null, T)).toBe(null)
+    const [taken] = read([queue(NOW, 3, 0)])
+    expect(findingOf(taken, [taken], null, T)?.title).toBe('3 messages wait, and nobody takes them')
+    const [never] = read([unread(queue(NOW, 3, 0), 'messages_ready')])
+    expect([holds(never), underIt(never), heldText(never)]).toEqual(['not read yet', '', 'It wasn’t read yet'])
+    const [empty] = read([queue(NOW, 0, 0)])
+    expect([holds(empty), underIt(empty), heldText(empty)]).toEqual(['Empty', 'nothing waits', 'Nothing waits in it'])
+    const [disk] = read([unread(postgres(NOW, 3, 20), 'bytes')])
+    expect(holds(disk)).toBe('not read yet')
+  })
+})
 
 describe('what an environment keeps', () => {
   it('is one database, with a password for each name it goes by', () => {

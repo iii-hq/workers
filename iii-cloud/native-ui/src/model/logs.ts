@@ -341,6 +341,11 @@ export function partText(log: SaidLog): string | null {
   return log.unhidden ? 'A secret may stand in it' : null
 }
 
+/** That nothing went wrong, of what was read: `whole` only where all of it was. */
+export const nothingWrong = (log: Pick<SaidLog, 'whole' | 'read'> | null, hours: number): string =>
+  !log || log.whole.problems
+    ? `Nothing went wrong in ${hours} hours`
+    : `Nothing went wrong in the ${many(log.read, 'line')} that ${log.read === 1 ? 'was' : 'were'} read. There are more`
 /** Whether a sentence may have been said more often than it was found. */
 export const atLeast = (log: Pick<SaidLog, 'whole'>, s: Pick<Sentence, 'level'>): boolean =>
   !(wrong(s.level) ? log.whole.problems : log.whole.others)

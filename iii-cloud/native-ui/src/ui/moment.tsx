@@ -23,7 +23,7 @@ import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
 import { sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
-import { beganAt, isCounted, lastHours, type State, startOf, sum } from '../model/day'
+import { beganAt, isCounted, isUp, lastHours, type State, startOf, sum } from '../model/day'
 import { memoryHeard, problemsHeard } from '../model/heard'
 import { usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
@@ -210,7 +210,7 @@ export function StateLine(props: {
       case 'empty':
         return 'Nothing was deployed here yet'
       case 'unread':
-        return 'iii cloud doesn’t say how it is'
+        return isUp(env) ? 'It is up. Its requests aren’t counted now' : 'iii cloud doesn’t say how it is'
       default:
         return 'It is well'
     }
@@ -369,7 +369,7 @@ export function ProblemsChart(props: { place: Place; height: number }) {
         height={props.height}
         series={(p().problems().value?.warn ?? []).map((n, i) => n + (p().problems().value?.error[i] ?? 0))}
         tones={(p().problems().value?.error ?? []).map((n) => (n > 0 ? 'danger' : 'warning'))}
-        a11yLabel={problemsHeard(p().problems().value?.warn ?? [], p().problems().value?.error ?? [])}
+        a11yLabel={problemsHeard(p().problems().value)}
       />
     </Clocked>
   )
@@ -597,7 +597,14 @@ export function LogCard(props: { place: Place; most: number }) {
         }
       >
         {(all) => (
-          <Show when={all().length} fallback={<Small testTag="log-empty">It said nothing in this time</Small>}>
+          <Show
+            when={all().length}
+            fallback={
+              <Small testTag="log-empty">
+                {capped() ? 'Not all of it could be read, and nothing was found' : 'It said nothing in this time'}
+              </Small>
+            }
+          >
             <For each={all()}>
               {(l) => (
                 <Row gap={8} align="start">

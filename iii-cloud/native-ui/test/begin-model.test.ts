@@ -20,7 +20,7 @@ import { readReview } from '../src/model/up'
 import { begun, file, planOfNew, REPOS, repo } from './begin'
 import { answer, type Json, TEAM, world } from './world'
 
-const repos = (all: Json[] = REPOS) => readRepos({ repositories: all }, TEAM.id)
+const repos = (all: Json[] = REPOS) => readRepos({ repositories: all }, TEAM.id) ?? []
 const [loyalty, warehouse, brand, shop] = repos()
 const projects = (() => {
   const raw = (answer(world(), 'GET', `/teams/${TEAM.id}/projects/summary`) as { body: Json }).body

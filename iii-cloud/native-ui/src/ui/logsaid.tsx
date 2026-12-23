@@ -51,6 +51,7 @@ import {
   oneLine,
   partText,
   type SaidLine,
+  type SaidLog,
   type Section,
   type Sentence,
   saidText,
@@ -488,8 +489,14 @@ function Reading() {
   )
 }
 
-export const nothingSaid = (p: LogPlace): { title: string; description: string } => {
+export const nothingSaid = (p: LogPlace, log: SaidLog | null = null): { title: string; description: string } => {
   const f = p.filter()
+  // Where not all of it was read, none was found in what was.
+  if (log && !(log.whole.problems && (f.problems || log.whole.others)))
+    return {
+      title: `Nothing in the ${many(log.read, 'line')} that ${log.read === 1 ? 'was' : 'were'} read`,
+      description: log.capped?.message ?? 'There are more that couldn’t be read.',
+    }
   if (isGone(p)) return { title: 'It isn’t kept any more', description: 'iii cloud keeps a log for 7 days.' }
   if (!p.env().current && !p.env().latest)
     return { title: 'Nothing was sent here yet', description: 'Its log begins with its first version.' }
@@ -511,7 +518,7 @@ export const nothingSaid = (p: LogPlace): { title: string; description: string }
 }
 
 export function NothingSaid(props: { place: LogPlace }) {
-  const say = () => nothingSaid(props.place)
+  const say = () => nothingSaid(props.place, props.place.said().value)
   const f = () => props.place.filter()
   return (
     <EmptyState

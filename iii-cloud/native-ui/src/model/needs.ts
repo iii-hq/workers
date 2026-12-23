@@ -2,7 +2,7 @@
 
 import { type Hand, stageOf } from './agents'
 import type { Bars, Deployment, Env, Project, Vitals } from './api'
-import { beganAt, failingNow, isBad, isCounted, type Serves, type State, servesOf, stateOf, sum } from './day'
+import { beganAt, failingNow, isBad, isCounted, isUp, type Serves, type State, servesOf, stateOf, sum } from './day'
 import { changeBefore, type Ready, readyOf } from './versions'
 import { and, called, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
 
@@ -232,7 +232,9 @@ export function headline(of: Heard): Head {
   const rest = envs.filter((e) => !urgent.some((u) => u.env.id === e.id))
   const live = rest.filter((e) => e.current && e.status === 'active')
   const are = (how: Serves) => live.filter((e) => serves(e) === how).map(called)
-  const dark = [...unread.filter((u) => u.at === null).map((u) => u.name), ...are('unread')]
+  // Those whose requests alone aren't counted are named by their team.
+  const lost = live.filter((e) => serves(e) === 'unread' && !isUp(e)).map(called)
+  const dark = [...unread.filter((u) => u.at === null).map((u) => u.name), ...lost]
   const old = unread.filter((u) => u.at !== null)
   const since = old.length
     ? `${and(old.map((u) => u.name))} ${old.length > 1 ? 'were' : 'was'} last read ${lasting(now - Math.min(...old.map((u) => u.at ?? 0)))} ago`
@@ -263,7 +265,7 @@ export function headline(of: Heard): Head {
       cant || since
         ? [
             cant && since && `${since}.`,
-            since ? 'Nothing needed you then.' : live.length > are('unread').length && 'Nothing else needs you.',
+            since ? 'Nothing needed you then.' : live.length > lost.length && 'Nothing else needs you.',
             ...some,
           ]
         : all

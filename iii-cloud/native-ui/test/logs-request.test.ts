@@ -150,6 +150,20 @@ describe('its page', () => {
     const [other] = written('shop-prod')
     const one = await open(speaking(), { env: DESK }, { id: 'shop-prod', trace: other.trace, at: other.t })
     expect(read(one, 'near-state')).toEqual(['Nobody else wrote a line while it lasted.'])
+    one.dispose()
+    // Nor is it said that nobody did where there was more than could be read.
+    const api = (p: Json): unknown => {
+      const said = speaking().more['iii-cloud::api'](p, one) as { body: { lines?: Json[]; next_cursor?: string } }
+      const query = (p.query ?? {}) as Json
+      if (said.body.lines && !query.trace_id) said.body.next_cursor = 'more'
+      return said
+    }
+    const cut = await open(
+      speaking({ 'iii-cloud::api': api }),
+      { env: DESK },
+      { id: 'shop-prod', trace: other.trace, at: other.t },
+    )
+    expect(read(cut, 'near-state')).toEqual(['It is only its own lines that could be read: there are too many.'])
     expect(one.items('near-lines')).toEqual([])
   })
   it('goes to what was around it, and to an agent with its times', async () => {

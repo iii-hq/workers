@@ -2,7 +2,7 @@
 
 import { Column, type Hue, ListRow, Row, Scroll, StatusDot, Text } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
-import { type State, WORD } from '../model/day'
+import { isUp, type State, WORD } from '../model/day'
 import { partOf, troubleOf } from '../model/needs'
 import { inOrder, isGoing } from '../model/versions'
 import { needsOf } from '../model/words'
@@ -28,6 +28,8 @@ export function briefly(env: Env, state: State, world: World): string {
           : 'Stopped'
     case 'part':
       return partOf(world.known(env.id))
+    case 'unread':
+      return isUp(env) ? 'Up. Its requests aren’t counted now' : WORD.unread
     default:
       return WORD[state]
   }

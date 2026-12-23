@@ -62,7 +62,7 @@ import {
 import { between, isLive } from '../model/logs-read'
 import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
-import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
+import { type Ask, cloud, envPath, now, OnScreen, sure, useRead, useReads } from '../store'
 import { Axis, Marks, type Span } from './clock'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
@@ -76,6 +76,8 @@ interface Bars {
   hour: Hour
   /** Every stretch of it was read: only then can it be said how often it went wrong. */
   whole: boolean
+  /** iii cloud refused some of them, or all: what isn't counted is said, and not waited for. */
+  refused: 'some' | 'all' | null
 }
 
 export interface Stream {
@@ -139,17 +141,18 @@ export function useStream(p: LogPlace, from: number | null): Stream {
         key: `tally ${e.id} ${at} ${long} ${JSON.stringify(query())}`,
         every: at + long > now() - MINUTE ? 20 * SECOND : HOUR,
         run: async () =>
-          readTally(
+          sure(
+            readTally,
             await cloud(`${envPath(e)}/logs/histogram`, { ...query(), since: iso(at), until: iso(at + long) }),
-          ) ?? { from: at, every: 0, rest: [], warn: [], error: [] },
+          ),
       }))
   })
   const read = useReads<Tally>(asks)
   const bars = createMemo((): Bars => {
     const { long, all } = parts()
-    const known = read()
-      .values()
-      .map((k) => k.value)
+    const answers = read().values()
+    const known = answers.map((k) => k.value)
+    const lost = answers.filter((k) => k.error && k.value === null).length
     const one = known.find((t) => t?.every)
     const every = one?.every ?? long / 24
     // The stretches begin where iii cloud's do.
@@ -160,7 +163,13 @@ export function useStream(p: LogPlace, from: number | null): Stream {
     const to = live ? Math.ceil((w.to - phase) / every) * every + phase : all[all.length - 1] + long
     const count = Math.max(1, Math.round((live ? w.to - w.from : long * all.length) / every))
     const span = { from: to - count * every, to }
-    return { span, every, hour: tallies(known, span.from, every, count), whole: known.every((t) => t !== null) }
+    return {
+      span,
+      every,
+      hour: tallies(known, span.from, every, count),
+      whole: known.every((t) => t !== null),
+      refused: !lost ? null : lost < answers.length ? 'some' : 'all',
+    }
   })
   const [stood, setStood] = createSignal<number | null>(from)
   const at = createMemo(() => {
@@ -299,7 +308,7 @@ export function Trouble(props: {
       a11yLabel={
         layer.top
           ? props.at === null
-            ? `What went wrong, bar by bar: ${timesText(troubles(props.hour).length).toLowerCase()}`
+            ? `What went wrong, bar by bar: ${heardOf(props.hour)}`
             : `What went wrong, bar by bar. Here: ${countsText(props.hour, props.at)}`
           : undefined
       }
@@ -326,6 +335,15 @@ export function Trouble(props: {
 }
 const timesText = (n: number) =>
   n ? `It went wrong ${n === 1 ? 'once' : `${grouped(n)} times`}` : 'Nothing went wrong'
+/** The same to be heard, of bars that may not have been counted. */
+const heardOf = (h: Hour): string => {
+  const n = troubles(h).length
+  return n || h.rest.every((x) => x !== null)
+    ? timesText(n).toLowerCase()
+    : h.rest.some((x) => x !== null)
+      ? 'nothing in what was counted'
+      : 'not counted'
+}
 export const badOf = (h: Hour): (number | null)[] => h.error.map((e, i) => (e === null ? null : e + (h.warn[i] ?? 0)))
 
 /** What went wrong over the hours, on a line of all that was said; a tap goes to that moment. */
@@ -350,7 +368,17 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
   )
 }
 
-const overall = (s: Stream) => (s.bars().whole ? timesText(troubles(s.bars().hour).length) : 'Reading these hours…')
+const overall = (s: Stream): string => {
+  const { whole, refused, hour } = s.bars()
+  if (whole) return timesText(troubles(hour).length)
+  if (!refused) return 'Reading these hours…'
+  return refused === 'all' ? 'Couldn’t count these hours' : 'Couldn’t count all of these hours'
+}
+/** What was said in one bar. */
+const barText = (s: Stream, i: number): string =>
+  s.bars().refused && typeof s.bars().hour.rest[i] !== 'number'
+    ? 'Couldn’t count this time'
+    : countsText(s.bars().hour, i)
 /** To the trouble before and after where a person stands; always in one place, whatever is said beside them. */
 function Steps(props: { stream: Stream }) {
   const s = () => props.stream
@@ -379,7 +407,7 @@ export function Moves(props: { stream: Stream; tight?: boolean }) {
   return (
     <Row gap={8} align="center" testTag="moves">
       <Text role="smallStrong" maxLines={1} visible={!props.tight} testTag="moves-text">
-        {s().at() === null ? overall(s()) : countsText(s().bars().hour, s().at() as number)}
+        {s().at() === null ? overall(s()) : barText(s(), s().at() as number)}
       </Text>
       <Steps stream={s()} />
     </Row>
@@ -406,7 +434,7 @@ export function Standing(props: { place: LogPlace; stream: Stream; tight?: boole
     const at = s().at()
     if (at === null) return overall(s())
     const l = first()
-    if (!l) return countsText(s().bars().hour, at)
+    if (!l) return barText(s(), at)
     const [sentence, log] = [props.place.sentenceOf(l), props.place.said().value]
     const time = sentence && log ? timeText(sentence, log, l.at) : null
     return time ? `${wrongText(l)}, ${time}` : wrongText(l)

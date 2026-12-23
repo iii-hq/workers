@@ -2,7 +2,7 @@
 
 import { among, type Bars, each, list, num, obj, str, strs, time } from './api'
 import { sum } from './day'
-import { and, DAY, grouped, HOUR, lasting, MINUTE, many, OWNER_ASKED } from './words'
+import { and, bytes, DAY, grouped, HOUR, lasting, MINUTE, many, OWNER_ASKED } from './words'
 
 /** How far a new password is: on its way to who uses it, they start again with it, or somebody didn't. */
 export type Turn = 'given' | 'starting' | 'stuck'
@@ -34,7 +34,7 @@ export interface Store {
   /** What it holds, when it was last read; null: it never was. */
   read: {
     at: number
-    bytes: number
+    bytes: number | null
     sessions: number | null
     /** The login nearest to its own limit. */
     login: { open: number; limit: number } | null
@@ -78,11 +78,11 @@ function readOne(r: Record<string, unknown>, env: string): Store | null {
       reading && at !== null
         ? {
             at,
-            bytes: num(reading.bytes) ?? 0,
+            bytes: num(reading.bytes),
             sessions: num(reading.connections),
             login:
-              login && num(login.limit)
-                ? { open: num(login.connections) ?? 0, limit: num(login.limit) as number }
+              login && num(login.limit) && num(login.connections) !== null
+                ? { open: num(login.connections) as number, limit: num(login.limit) as number }
                 : null,
             waiting: num(reading.messages_ready),
             taken: num(reading.messages_unacknowledged),
@@ -257,7 +257,7 @@ export function findingOf(
       `${name} is nearly out of sessions`,
       `${opened(s)} are open. After that, the next one is refused.`,
     )
-  if (r?.waiting && !r.taken)
+  if (r?.waiting && r.taken === 0)
     return say(
       'danger',
       `${many(r.waiting, 'message')} ${r.waiting === 1 ? 'waits' : 'wait'}, and nobody takes them`,
@@ -270,7 +270,11 @@ export function findingOf(
       `${name}: ${opened(s)} are open, about ${peak.open} then, if they grow as the requests did the day before.`,
     )
   if (r?.waiting && r.waiting >= 100)
-    return say('warning', `${grouped(r.waiting)} messages wait`, `${grouped(r.taken ?? 0)} are being worked on.`)
+    return say(
+      'warning',
+      `${grouped(r.waiting)} messages wait`,
+      r.taken === null ? 'Whether anybody takes them wasn’t read.' : `${grouped(r.taken)} are being worked on.`,
+    )
   if (s.logins.some((l) => l.turn))
     return say('default', `${name} gets a new password`, 'The one before works until everybody has it.')
   return null
@@ -284,13 +288,62 @@ export const worstOf = (all: readonly (Finding | null)[]): Finding | null =>
 export const opened = (s: Store): string => (s.read?.login ? `${s.read.login.open} of ${s.read.login.limit}` : '')
 
 const SAID: Record<Store['kind'], string> = { database: 'Postgres', storage: 'files', queue: 'a queue', state: 'Redis' }
+/** How near it is to its end was read: of a database by its sessions, of a queue by what waits. */
+const hasLevel = (s: Store): boolean =>
+  !!s.read && (s.kind === 'queue' ? s.read.waiting !== null : !!s.read.login || s.read.sessions === 0)
 /** The biggest line where nothing is wrong. */
 export function restTitle(all: readonly Store[], now: number): string {
   // What only holds, and says no limit, is not said to have room.
-  const said = all.filter((s) => s.read && (s.read.login || s.read.waiting !== null))
+  const said = all.filter(hasLevel)
   if (!said.length) return `It keeps ${and([...new Set(all.map((s) => SAID[s.kind]))])}`
   const last = Math.min(...said.map((s) => (readLate(s, now) ? (s.read?.at ?? now) : now)))
+  const not = all.filter((s) => (s.kind === 'database' || s.kind === 'queue') && isReady(s) && !hasLevel(s))
+  if (not.length) {
+    const who = and(
+      not.map((s) => storeName(s, all)),
+      3,
+    )
+    const rest =
+      last < now ? `nothing else was close to full ${lasting(now - last)} ago` : 'nothing else is close to full'
+    return `${who} ${not.length > 1 ? 'weren’t' : 'wasn’t'} read yet, ${rest}`
+  }
   return last < now ? `Nothing was close to full ${lasting(now - last)} ago` : 'Nothing is close to full'
+}
+
+const NOT_READ = 'not read yet'
+/** What it holds, as one figure. */
+export const holds = (s: Store): string =>
+  s.external
+    ? 'elsewhere'
+    : s.kind === 'queue'
+      ? s.read?.waiting
+        ? grouped(s.read.waiting)
+        : s.read?.waiting === 0
+          ? 'Empty'
+          : NOT_READ
+      : s.read && s.read.bytes !== null
+        ? bytes(s.read.bytes)
+        : s.memory
+          ? bytes(s.memory)
+          : NOT_READ
+/** What that figure is of. */
+export const underIt = (s: Store): string => {
+  if (s.external) return 'on a machine of its own'
+  if (s.readOnly) return 'takes nothing more'
+  if (s.kind === 'queue') return s.read?.waiting ? 'wait in it' : s.read?.waiting === 0 ? 'nothing waits' : ''
+  if (s.kind === 'state') return 'of memory'
+  if (s.kind === 'storage') return s.read?.files === null || !s.read ? '' : many(s.read.files, 'file')
+  return s.read?.sessions === null || !s.read ? '' : `${grouped(s.read.sessions)} open`
+}
+/** Both in one line: "17 MiB in 38 files". */
+export const heldText = (s: Store): string => {
+  const [much, under] = [holds(s), underIt(s)]
+  if (much === NOT_READ) return 'It wasn’t read yet'
+  if (!under) return much
+  if (s.readOnly) return `${much}, and it ${under}`
+  if (s.kind === 'queue') return s.read?.waiting ? `${much} ${under}` : 'Nothing waits in it'
+  if (s.kind === 'storage') return `${much} in ${under}`
+  return s.kind === 'state' ? `${much} ${under}` : `${much}, ${under}`
 }
 
 /** What there is of it, where it can't be read. */

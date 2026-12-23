@@ -17,6 +17,12 @@ export function memoryOf(usage: Usage, group: string, from: number, to: number):
   return out
 }
 
+/** The end of its newest reading, by iii cloud's clock; null: nothing was read. */
+export function endOf(usage: Usage): number | null {
+  let last: number | null = null
+  for (const g of usage.groups) for (const p of g.points) if (p.memory !== null) last = Math.max(last ?? 0, p.at)
+  return last === null ? null : last + usage.every
+}
 /** How full each group got in the span, the fullest first; one whose size isn't known is last. */
 export function fullest(
   groups: readonly Group[],
@@ -72,11 +78,13 @@ export function momentAt(
     }
   }
   const serving = deployments ? servedAt(deployments, to - 1) : null
+  // What came after iii cloud last counted isn't 0: nobody counted it.
+  const counted = i !== null && bars.asOf !== null && from < bars.asOf ? i : null
   return {
     from,
     to,
-    requests: i === null || bars.asOf === null ? null : bars.requests[i],
-    errors: i === null || bars.asOf === null ? null : bars.errors[i],
+    requests: counted === null ? null : bars.requests[counted],
+    errors: counted === null ? null : bars.errors[counted],
     quick: timed ? percent(bars.quick?.[i as number] ?? 0, timed) : null,
     memory,
     serving,

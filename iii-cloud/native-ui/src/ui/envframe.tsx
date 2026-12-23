@@ -11,7 +11,6 @@ import {
   Column,
   createMemo,
   Divider,
-  EmptyState,
   type Hue,
   IconButton,
   iii,
@@ -28,7 +27,7 @@ import { copy } from '../actions'
 import type { Env } from '../model/api'
 import type { World } from '../store'
 import { Tree } from './envrow'
-import { Gate } from './gate'
+import { Gate, Gone } from './gate'
 import { huesOf, low, room, Silence } from './parts'
 
 /** Every tab, in order, and the page that draws it. */
@@ -144,17 +143,7 @@ export function EnvFrame(props: {
       }
     >
       <Gate world={props.world}>
-        <Show
-          when={env()}
-          fallback={
-            <EmptyState
-              testTag="gone"
-              icon="box"
-              title="It isn’t here any more"
-              description="This environment was deleted, or you can’t open it."
-            />
-          }
-        >
+        <Show when={env()} fallback={<Gone world={props.world} what="environment" />}>
           {(e: Accessor<Env>) => (
             <Row weight={1} align="stretch">
               <Show when={props.tree ?? room() === 'desk'}>

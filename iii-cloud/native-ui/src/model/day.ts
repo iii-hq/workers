@@ -159,8 +159,12 @@ export function servesOf(e: Env, bars: Bars = e.bars): Serves {
   if (h?.status !== 'healthy' && (e.starting || isYoung(e))) return 'starting'
   if (!h || h.old) return 'unread'
   if (h.status === 'degraded') return 'part'
-  return h.status === 'healthy' ? 'well' : 'failing'
+  if (h.status !== 'healthy') return 'failing'
+  // Up, and whether its requests fail nobody counted.
+  return e.uncounted ? 'unread' : 'well'
 }
+/** All of it is up, by a look that is recent: of one that is `unread`, what is known of it all the same. */
+export const isUp = (e: Env): boolean => e.health?.status === 'healthy' && !e.health.old
 
 /** How it is, in one word: what serves, unless something waits for a person or is on its way. */
 export function stateOf(e: Env, bars: Bars = e.bars): State {

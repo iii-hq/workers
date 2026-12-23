@@ -7,17 +7,30 @@ import {
   type Deployment,
   type Env,
   type Project,
+  readActivity,
   readCommits,
   readDeployment,
   readDeployments,
   readGroups,
+  readHandoffs,
   readLook,
   readSummary,
   readTraffic,
   readUsage,
   readVitals,
 } from '../src/model/api'
-import { badStretches, beganAt, failingNow, heightOf, lastHours, stateOf, stories, thenSaid } from '../src/model/day'
+import { readRepos } from '../src/model/begin'
+import {
+  badStretches,
+  beganAt,
+  failingNow,
+  heightOf,
+  indexAt,
+  lastHours,
+  stateOf,
+  stories,
+  thenSaid,
+} from '../src/model/day'
 import { readLines } from '../src/model/logs-lines'
 import { around, foldLines, fullest, happenedIn, killedAt, momentAt } from '../src/model/moment'
 import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
@@ -25,7 +38,7 @@ import { picture } from '../src/model/png'
 import { BOX, edgeOf } from '../src/model/release'
 import { reuse } from '../src/model/same'
 import { crossing } from '../src/model/up'
-import { aheadOf, inOrder, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
+import { aheadOf, inOrder, isWhole, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
 import { lasting, needsOf, shareText, speaksOfMoney, why } from '../src/model/words'
 import {
   answer,
@@ -53,9 +66,9 @@ const projectOf = (w: World, id: string): Project => projectsOf(w).find((p) => p
 const read = (w: World, env: string) => ({
   bars: readTraffic(get(w, `/environments/${env}/traffic`)) as Bars,
   vitals: readVitals(get(w, `/environments/${env}/health`)),
-  deployments: readDeployments(get(w, `/environments/${env}/deployments`)),
+  deployments: readDeployments(get(w, `/environments/${env}/deployments`)) ?? [],
 })
-const commitsOf = (w: World, env: string) => readCommits(get(w, `/environments/${env}/commits`))
+const commitsOf = (w: World, env: string) => readCommits(get(w, `/environments/${env}/commits`)) ?? []
 /** A day of quarters, from what each had: [requests, errors]. */
 const day = (...quarters: [number, number][]): Bars => ({
   from: NOW - quarters.length * 15 * MINUTE,
@@ -377,7 +390,7 @@ describe('a moment', () => {
   const w = world()
   const { bars, vitals, deployments } = read(w, 'cour-prod')
   const usage = readUsage(get(w, '/environments/cour-prod/machines/usage'))
-  const groups = readGroups(get(w, '/environments/cour-prod/machines'))
+  const groups = readGroups(get(w, '/environments/cour-prod/machines')) ?? []
   it('is what was true then', () => {
     const m = momentAt(at(0, 14, 10), bars, deployments, usage, groups)
     expect([m.from, m.to, m.serving?.number, lasting(m.served ?? 0)]).toEqual([
@@ -391,6 +404,12 @@ describe('a moment', () => {
     expect(momentAt(at(0, 13), bars, deployments, usage, groups).serving?.number).toBe(56)
   })
   it('leaves out what it does not know', () => {
+    // iii cloud last counted at 13:40: what came since then isn’t 0.
+    const late = { ...bars, asOf: at(0, 13, 40) }
+    expect(momentAt(at(0, 14, 10), late, null, null, null)).toMatchObject({ requests: null, errors: null })
+    expect(momentAt(at(0, 13, 35), late, null, null, null).requests).toBe(
+      bars.requests[indexAt(bars, at(0, 13, 35)) ?? 0],
+    )
     expect(momentAt(at(0, 14, 10), { ...bars, asOf: null }, null, null, null)).toMatchObject({
       requests: null,
       errors: null,
@@ -413,12 +432,13 @@ describe('a moment', () => {
     })
   })
   it('folds lines that say the same, problems first', () => {
-    const lines = readLines(
-      get(w, '/environments/cour-prod/logs', {
-        since: new Date(at(0, 14)).toISOString(),
-        until: new Date(NOW).toISOString(),
-      }),
-    )
+    const lines =
+      readLines(
+        get(w, '/environments/cour-prod/logs', {
+          since: new Date(at(0, 14)).toISOString(),
+          until: new Date(NOW).toISOString(),
+        }),
+      ) ?? []
     const folded = foldLines(lines, 3)
     expect(folded.map((l) => [l.level, l.count])).toEqual([
       ['error', 1],
@@ -505,7 +525,7 @@ describe('a reading that says the same', () => {
     expect(next.map((p, i) => p === old[i])).toEqual([true, true, false, true])
     expect(next[2].envs.map((e, i) => e === old[2].envs[i])).toEqual([true, false, true])
     // A newer one on top moves nobody.
-    const list = readDeployments(get(w, '/environments/cour-prod/deployments'))
+    const list = readDeployments(get(w, '/environments/cour-prod/deployments')) ?? []
     const more = reuse(list, [{ ...structuredClone(list[0]), id: 'dep-58' }, ...structuredClone(list)])
     expect(more.slice(1).every((d, i) => d === list[i])).toBe(true)
     expect(reuse([1, 2], [1])).toEqual([1])
@@ -513,7 +533,33 @@ describe('a reading that says the same', () => {
   })
 })
 
+describe('a list of versions', () => {
+  it('is all there ever were only when it is shorter than a page, or begins with the first', () => {
+    const some = (n: number, first: number) =>
+      Array.from({ length: n }, (_, i) => ({ number: first + n - 1 - i }) as Deployment)
+    expect([some(3, 29), some(19, 40), some(20, 1), some(64, 1)].map(isWhole)).toEqual([true, true, true, true])
+    expect([some(20, 38), some(64, 12)].map(isWhole)).toEqual([false, false])
+  })
+})
+
 describe('an answer that is not what was expected', () => {
+  it('is no empty list where the list isn’t there', () => {
+    const readers = [readDeployments, readGroups, readCommits, readActivity, readHandoffs, readLines]
+    for (const read of readers) {
+      expect(read({ page: { items: [] } })).toBe(null)
+      expect(read(null)).toBe(null)
+    }
+    expect(readRepos({}, 'team')).toBe(null)
+    expect([
+      readDeployments({ deployments: [] }),
+      readGroups({ groups: [] }),
+      readCommits({ commits: [] }),
+      readActivity({ entries: [] }),
+      readHandoffs({ handoffs: [] }),
+      readLines({ lines: [] }),
+      readRepos({ repositories: [] }, 'team'),
+    ]).toEqual([[], [], [], [], [], [], []])
+  })
   it('costs the entry and not the screen', () => {
     const w = world()
     const raw = get(w, '/projects/summary') as { projects: Json[] }
