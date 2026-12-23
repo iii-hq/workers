@@ -109,7 +109,8 @@ impl Worker {
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
             s.typing.push(Box::pin(async move {
-                me.type_steer(&id, &entry_id, &message).await;
+                me.type_steer(&id, &entry_id, &message, |s| !pane::shows_dialog(s))
+                    .await;
             }));
             Ok(())
         });
@@ -125,7 +126,14 @@ impl Worker {
 
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
-    async fn type_steer(self: &Arc<Self>, id: &str, entry_id: &str, message: &Value) {
+    /// `free`: whether the screen takes it.
+    pub(crate) async fn type_steer(
+        self: &Arc<Self>,
+        id: &str,
+        entry_id: &str,
+        message: &Value,
+        free: fn(&str) -> bool,
+    ) {
         let text = pane::typed_text(&self.prompt_for(id, message).await);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
@@ -147,9 +155,7 @@ impl Worker {
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
         let typed = match self.pane(id).filter(|p| p.alive()) {
-            Some(p) if pane::shows_dialog(&p.screen()) => {
-                Err("Claude Code shows a dialog".to_string())
-            }
+            Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             Some(p) => p
                 .paste_and_enter(&text, || false)
                 .await
@@ -370,6 +376,9 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     if turn.slash {
         return Some("the turn runs a command");
     }
+    if !s.behind.is_empty() {
+        return Some("earlier messages wait for Claude Code's question");
+    }
     None
 }
 
@@ -378,7 +387,7 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
 /// what it queues, and reads a command in it whatever comes before the `/`.
 /// So does one that starts with a `!`: the shell runs it, and what Claude
 /// Code writes for it (`<bash-input>`) doesn't say which message it was.
-fn message_refusal(message: &Value) -> Option<&'static str> {
+pub(crate) fn message_refusal(message: &Value) -> Option<&'static str> {
     let blocks: Vec<Value> = match message {
         Value::String(text) => vec![json!({ "type": "text", "text": text })],
         _ => match &message["content"] {
@@ -555,6 +564,8 @@ fn find_lines(steers: &[Steer], said: &str) -> (Vec<usize>, String) {
 pub(crate) enum Idle {
     /// No Chat turn runs: the one on its way ends as soon as it starts.
     NoTurn,
+    /// The turn's message is not typed yet: what ended came before it.
+    Before,
     /// The Chat turn ends.
     End,
     /// A message sent into the turn is on its way: Claude Code runs it next,
@@ -573,6 +584,14 @@ pub(crate) fn idle(s: &mut Sess) -> Idle {
         s.ended_without_turn = true;
         return Idle::NoTurn;
     };
+    if turn.untyped && !turn.stopping {
+        return Idle::Before;
+    }
+    // Typed next, into this turn (`behind.rs`).
+    if !s.behind.is_empty() && !turn.stopping {
+        turn.held = true;
+        return Idle::Hold;
+    }
     if s.steers.is_empty() {
         return Idle::End;
     }
@@ -940,6 +959,27 @@ mod tests {
         // reached Claude Code.
         assert_eq!(idle(&mut s), Idle::Lost(1));
         assert!(s.steers.is_empty());
+
+        // One that waited for a question, typed next into the turn that
+        // answered it: what ends now is the work the question interrupted.
+        let mut s = running("t1");
+        s.behind.push(
+            serde_json::from_value(json!({ "message": { "role": "user", "content": "go on" } }))
+                .unwrap(),
+        );
+        assert_eq!(idle(&mut s), Idle::Hold);
+        assert_eq!(idle(&mut s), Idle::Hold);
+        assert_eq!(
+            refusal(&s, "t1"),
+            Some("earlier messages wait for Claude Code's question")
+        );
+
+        // The end of the work before the turn's message, not typed yet.
+        let mut s = running("t1");
+        s.turn.as_mut().unwrap().untyped = true;
+        assert_eq!(idle(&mut s), Idle::Before);
+        s.turn.as_mut().unwrap().stopping = true;
+        assert_eq!(idle(&mut s), Idle::End);
 
         let mut s = running("t1");
         s.turn = None;

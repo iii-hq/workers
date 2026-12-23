@@ -58,6 +58,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::models::budget",
             "router::models::supports",
             "router::provider::list",
+            "router::provider::check",
             "router::route",
             "router::provider::register",
             "router::provider::resolve",

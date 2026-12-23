@@ -482,10 +482,11 @@ app does and throws at an answer it could not use, and the second with
 `host.speak(ms)` and `host.recordings`. `packages/native-ui/examples/catalog6/fixtures.mjs`
 has both sides without an engine.
 
-The functions of a `RemoteScreen`'s `input` (in any catalogue) get what the
-person did in the order it was done, and the app waits for their answers:
-keys and text for the answer of everything before them, a press or a scroll
-for that of the keys and text before it.
+The functions of a `RemoteScreen`'s `input` (in any catalogue, from the iii app
+that draws catalogue 6 on) get what the person did in the order it was done,
+and the app waits for their answers: keys and text for the answer of
+everything before them, a press or a scroll for that of the keys and text
+before it.
 
 - Answer as soon as the act is done, not when the page it opened has loaded:
   until then what is typed after a press stays on the device.
@@ -496,9 +497,11 @@ for that of the keys and text before it.
 - The same goes for an act that never left: nothing is sent more than 15 s
   after the person did it. The app says so once, and what the person does
   from then on comes as ever.
-- A call that got no answer in 15 s may have happened: it counts as answered,
-  and drops nothing. What had already left on a connection that died may
-  still come later.
+- An error is one that the function itself answers, its own `timeout` too. A
+  call that got no answer in 15 s, lost its connection once it had left or was
+  ended by the engine may have happened: the app says that once, and it counts
+  as answered and drops nothing. What had already left on a connection that
+  died may still come later.
 
 ## Checklist
 

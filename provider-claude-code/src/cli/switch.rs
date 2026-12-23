@@ -531,7 +531,9 @@ impl Worker {
                 "Claude Code does not trust the folder on this account yet; it asks with your next message".into(),
             ),
             // A message's turn came meanwhile: it starts Claude Code itself.
-            Err(crate::cli::turns::EnsureError::Stopped) => Ok(Start::ByTurn),
+            Err(
+                crate::cli::turns::EnsureError::Stopped | crate::cli::turns::EnsureError::Behind,
+            ) => Ok(Start::ByTurn),
             Err(crate::cli::turns::EnsureError::Failed(reason))
             | Err(crate::cli::turns::EnsureError::Refused(reason)) => Err(reason),
             Err(crate::cli::turns::EnsureError::SignInEnded(failure)) => Err(failure.reason()),
