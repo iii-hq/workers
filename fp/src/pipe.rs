@@ -388,6 +388,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
             | "iii-cloud::handoff::bind"
+            | "iii-cloud::handoff::reach"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
             | "iii-cloud::project::create_environment"

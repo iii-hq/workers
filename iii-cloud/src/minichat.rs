@@ -46,6 +46,7 @@ fn person_text(message: &Value) -> String {
             !l.starts_with("iii-cloud hand-off ")
                 && !l.starts_with("iii-cloud mode: ")
                 && !l.starts_with("iii-cloud context: ")
+                && !l.starts_with("iii-cloud news: ")
                 && !l.starts_with("Log lines the person selected ")
                 && !l.starts_with("> ")
                 && !l.starts_with("Details: iii-cloud::handoff::brief")
@@ -236,7 +237,7 @@ pub async fn feed(ctx: &Arc<Ctx>, request: AgentFeedRequest) -> Res<AgentFeed> {
 }
 
 /// The session's open questions as (question id, its questions).
-async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
+pub(crate) async fn open_asks(ctx: &Ctx, session: &str) -> Res<Vec<(String, Vec<Value>)>> {
     let list = ctx
         .plat
         .call(

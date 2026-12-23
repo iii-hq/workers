@@ -12,6 +12,7 @@ use crate::check::{Selected, differing_keys, fetch_plan, plan_digest, remote_hea
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
+use crate::power::Permit;
 use crate::project::{Way, deploy_way};
 use crate::tool::{self, gh};
 use crate::types::*;
@@ -732,7 +733,7 @@ async fn create_deployment(
 static SENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Frees the environment when the deploy ends, however it ends.
-struct Sending(String);
+pub(crate) struct Sending(String);
 
 impl Drop for Sending {
     fn drop(&mut self) {
@@ -742,25 +743,42 @@ impl Drop for Sending {
 
 /// One deploy of an environment at a time (a second tab's call refuses): two
 /// could read the same manifest and one's switch back would undo the other's.
-pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
-    let _sending = {
-        // Keyed with the store's folder: one worker has one, a test process has many.
-        let key = format!("{}:{}", ctx.store.dir().display(), sel.env.id);
-        let mut busy = SENDING.lock().unwrap();
-        if busy.contains(&key) {
-            return Err(CloudError::new(
-                "DEPLOY_BUSY",
-                format!("A deploy of {} is already being sent.", sel.env.name),
-            ));
-        }
-        busy.push(key.clone());
-        Sending(key)
-    };
-    send(ctx, request, sel).await
+/// Whatever an agent does to the environment waits for it too, and it for that.
+pub(crate) fn take(ctx: &Ctx, env: &EnvironmentInfo) -> Res<Sending> {
+    // Keyed with the store's folder: one worker has one, a test process has many.
+    let key = format!("{}:{}", ctx.store.dir().display(), env.id);
+    let mut busy = SENDING.lock().unwrap();
+    if busy.contains(&key) {
+        return Err(CloudError::new(
+            "DEPLOY_BUSY",
+            format!("A deploy of {} is already being sent.", env.name),
+        ));
+    }
+    busy.push(key.clone());
+    Ok(Sending(key))
 }
 
-async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<Deploy> {
+pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
+    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let _sending = take(ctx, &sel.env)?;
+    send(ctx, request, sel, None).await
+}
+
+/// An agent's deploy, under the permit it was given: asked again before each write.
+pub(crate) async fn deploy_for(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    permit: &Permit,
+) -> Res<Deploy> {
+    send(ctx, request, permit.sel.clone(), Some(permit)).await
+}
+
+async fn send(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    mut sel: Selected,
+    permit: Option<&Permit>,
+) -> Res<Deploy> {
     let cfg = ctx.config().await;
     ctx.credential().await?;
     // 1. The check: deployable, the local run aside (`is_deployable`).
@@ -1483,6 +1501,7 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
     record_.approved_by_worker = approved;
     record_.checked_ready = check.ready;
     record_.check_id = Some(check.id.clone());
+    record_.by = permit.map(Permit::by);
     if record_.environment_id.is_empty() {
         record_.environment_id = sel.env.id.clone();
     }

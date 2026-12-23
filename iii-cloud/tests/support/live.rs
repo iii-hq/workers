@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use iii_cloud::handoff::create;
 use iii_cloud::moment::{Moment, MomentLine};
+use iii_cloud::power::Reach;
 use iii_cloud::project::use_project;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
@@ -316,6 +317,10 @@ fn courier_repo(root: &Path) -> (PathBuf, PathBuf, String, String, String) {
     git(&dir, &["commit", "-qm", &format!("smaller pool. {ORDERS}")]);
     let v2 = git(&dir, &["rev-parse", "HEAD"]);
     git(&dir, &["push", "-q", "-u", "origin", "main"]);
+    git(
+        &dir,
+        &["push", "-q", "origin", "main:refs/heads/iii-cloud/staging"],
+    );
     // What the person has not pushed is theirs.
     std::fs::write(dir.join("draft.txt"), "half done\n").unwrap();
     git(&dir, &["add", "."]);
@@ -536,6 +541,7 @@ pub fn request(kind: HandoffKind) -> HandoffRequest {
         context: None,
         environment_id: Some(COURIER.into()),
         moment: None,
+        reach: None,
     }
 }
 
@@ -546,7 +552,83 @@ pub fn fix() -> HandoffRequest {
     }
 }
 
+/// What the harness writes in the call it makes for an agent's chat.
+pub fn stamp(session: Value) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "iii-cloud::test".into(),
+        invocation_id: "i".into(),
+        caller: None,
+        activation: None,
+        observe_depth: 0,
+        metadata: Some(json!({"__harness_session": session})),
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// `call`, made by the agent of this chat.
+pub async fn as_agent<T>(session: &str, call: impl Future<Output = T>) -> T {
+    iii_sdk::scope(Some(stamp(json!(session))), call).await
+}
+
+/// A live fix whose agent may act on production.
+pub fn fix_production() -> HandoffRequest {
+    HandoffRequest {
+        reach: Some(Reach::Production),
+        ..fix()
+    }
+}
+
+/// The agent's own check found this commit ready.
+pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
+    let id = format!("chk-{}", &commit[..7]);
+    let (plan, _) = iii_cloud::check::plan_part(
+        &json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
+    );
+    s.h.ctx.store.update(|st| {
+        let env = st
+            .handoffs
+            .iter()
+            .find(|h| h.id == handoff)
+            .unwrap()
+            .environment_id
+            .clone();
+        st.put_check_for(
+            Check {
+                id: id.clone(),
+                environment_id: env,
+                commit: commit.into(),
+                base: s.v2.clone(),
+                checked_at: "t".into(),
+                duration_ms: 0,
+                plan,
+                here: HerePart {
+                    problems: 0,
+                    iii_version: None,
+                    accepts_cloud_block: true,
+                },
+                problems: vec![],
+                run: None,
+                ready: true,
+                deployable: true,
+                report: String::new(),
+                manifest: None,
+                handoff_id: Some(handoff.into()),
+                commits: vec![],
+            },
+            false,
+        )
+    });
+    id
+}
+
 impl Setup {
+    /// A started live fix that may act on production, and its chat.
+    pub async fn trusted(&self) -> (String, String) {
+        let made = self.start(fix_production()).await;
+        (made.id, made.session_id.unwrap())
+    }
+
     pub async fn start(&self, r: HandoffRequest) -> HandoffResponse {
         create(&self.h.ctx, r).await.unwrap()
     }

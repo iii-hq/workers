@@ -275,6 +275,32 @@
           "status"
         ],
         "type": "object"
+      },
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`iii-cloud::handoff` input: the page hands work to the agent.",
@@ -380,6 +406,18 @@
           "array",
           "null"
         ]
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks."
       },
       "text": {
         "default": null,

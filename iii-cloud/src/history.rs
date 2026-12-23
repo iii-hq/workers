@@ -1,0 +1,252 @@
+//! Every hand-off the worker has, wherever it was: the ones going, one per environment, and the ones another took the
+//! place of (`State::past_handoffs`). One row each, the same in `iii-cloud::handoffs` and in its events.
+
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::ctx::Ctx;
+use crate::moment::clean;
+use crate::power::{Acted, Reach};
+use crate::store::State;
+use crate::types::*;
+
+/// How many finished ones are kept.
+const PAST_MAX: usize = 60;
+/// How many files a row names.
+const FILES_MAX: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandoffRow {
+    pub id: String,
+    pub kind: HandoffKind,
+    /// What it is about, in a few words. Part of it may be a log line: show it as text.
+    pub title: String,
+    pub environment_id: String,
+    pub environment: Option<String>,
+    pub production: bool,
+    pub team_id: String,
+    pub cloud_project_id: Option<String>,
+    pub project: Option<String>,
+    pub repository: Option<String>,
+    /// Its agent is not done and was not stopped.
+    pub open: bool,
+    pub state: AgentPhase,
+    pub session_id: Option<String>,
+    pub started_at: String,
+    pub last_activity_at: Option<String>,
+    /// What it asks the person.
+    pub question: Option<String>,
+    /// How far it goes now.
+    pub reach: Reach,
+    /// What it did, oldest first.
+    pub acts: Vec<Acted>,
+    pub changed: Option<Changed>,
+}
+
+/// What it changed in the code, as git has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Changed {
+    pub branch: String,
+    pub pull_request: Option<ChangedPr>,
+    /// At most 40; `file_count` is all of them.
+    pub files: Vec<ChangedFile>,
+    pub file_count: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ChangedPr {
+    pub number: u64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ChangedFile {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// The words a hand-off goes by: the person's own, else what it is about.
+pub fn title(
+    s: &State,
+    request: &HandoffRequest,
+    live: &crate::live::Live,
+    secrets: &[String],
+) -> String {
+    let own = request
+        .text
+        .as_deref()
+        .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
+        .map(|t| clean(t, secrets, 120));
+    if let Some(m) = &live.moment {
+        // A click has no words, and what was clicked says more than "Fix this".
+        if let Some(line) = &m.line {
+            return clean(&line.text, secrets, 120);
+        }
+        if let Some(r) = &m.request {
+            return clean(
+                &format!("{} {} answered {}", r.method, r.path, r.status),
+                secrets,
+                120,
+            );
+        }
+        if let Some(own) = own {
+            return own;
+        }
+        return match m.worker.as_ref().or(m.group.as_ref()) {
+            Some(name) => format!("Something is wrong in {name}"),
+            None => "Something is wrong".into(),
+        };
+    }
+    let named = request
+        .problem_ids
+        .iter()
+        .flatten()
+        .find_map(|id| {
+            let check = s.find_check(request.check_id.as_deref()?)?;
+            check.problems.iter().find(|p| p.id == *id)
+        })
+        .map(|p| clean(&p.title, secrets, 120));
+    match request.kind {
+        HandoffKind::Ask => own.unwrap_or_else(|| "A question".into()),
+        HandoffKind::DeployFix => s
+            .deploys
+            .iter()
+            .find(|d| Some(d.id.as_str()) == request.deployment_id.as_deref())
+            .map(|d| format!("#{} failed", d.number))
+            .unwrap_or_else(|| "A deployment failed".into()),
+        HandoffKind::PullRequest => "Open the pull request".into(),
+        HandoffKind::Import => "Add the project".into(),
+        HandoffKind::Auto => "Take it all the way".into(),
+        HandoffKind::Ready | HandoffKind::LiveFix => {
+            named.unwrap_or_else(|| "Get it ready to deploy".into())
+        }
+    }
+}
+
+/// A hand-off as a screen lists it.
+pub fn row(h: &Handoff) -> HandoffRow {
+    let home = h.live.home.as_ref();
+    HandoffRow {
+        id: h.id.clone(),
+        kind: h.kind,
+        title: h.live.title.clone().unwrap_or_default(),
+        environment_id: h.environment_id.clone(),
+        environment: h.env.as_ref().map(|e| e.name.clone()),
+        production: h.env.as_ref().is_some_and(|e| e.production),
+        team_id: h.team_id.clone(),
+        cloud_project_id: home.and_then(|p| p.cloud_project_id.clone()),
+        project: home.and_then(|p| p.project.clone()),
+        repository: home.and_then(|p| p.repository.clone()),
+        open: !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped),
+        state: h.agent.state,
+        session_id: h.agent.session_id.clone(),
+        started_at: h.agent.started_at.clone(),
+        last_activity_at: h.agent.last_activity_at.clone(),
+        question: h.agent.question.clone(),
+        reach: Reach::of(h),
+        acts: h.live.acts.clone(),
+        changed: h.live.changed.clone(),
+    }
+}
+
+/// Tell whoever listens how a hand-off is now.
+pub fn tell(ctx: &Ctx, id: &str) {
+    let Some(row) = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| h.id == id)
+            .map(row)
+            .or_else(|| s.past_handoffs.iter().find(|h| h.id == id).cloned())
+    }) else {
+        return;
+    };
+    let summary = match row.acts.last() {
+        Some(a) => format!("the agent's {:?} is {:?}", a.action, a.outcome).to_lowercase(),
+        None => format!("the hand-off may go as far as {:?}", row.reach).to_lowercase(),
+    };
+    ctx.emit(EventKind::Handoff, id, !row.open, summary, &row);
+}
+
+/// Another hand-off takes this one's place: its row stays.
+pub fn put_away(s: &mut State, environment_id: &str) {
+    let rows: Vec<HandoffRow> = s
+        .handoffs
+        .iter()
+        .filter(|h| h.environment_id == environment_id)
+        .map(|h| HandoffRow {
+            // Nobody works on it any more, whatever it was at.
+            open: false,
+            state: match h.agent.state {
+                AgentPhase::Done => AgentPhase::Done,
+                _ => AgentPhase::Stopped,
+            },
+            question: None,
+            ..row(h)
+        })
+        .collect();
+    s.handoffs.retain(|h| h.environment_id != environment_id);
+    for row in rows {
+        s.past_handoffs.insert(0, row);
+    }
+    s.past_handoffs.truncate(PAST_MAX);
+}
+
+/// What a hand-off's branch changed since the commit its copy started from. None when git can't say.
+pub(crate) async fn changed(h: &Handoff) -> Option<Changed> {
+    let base = h.live.base.as_deref()?;
+    if h.workspace_path.is_empty() || h.branch.is_empty() || !Path::new(&h.workspace_path).is_dir()
+    {
+        return None;
+    }
+    // By its branch: the folder may be another hand-off's by now.
+    let text = crate::tool::git(
+        Path::new(&h.workspace_path),
+        &[
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            base,
+            &format!("refs/heads/{}", h.branch),
+            "--",
+        ],
+    )
+    .await
+    .ok()?;
+    let mut out = Changed {
+        branch: h.branch.clone(),
+        pull_request: h.live.changed.as_ref().and_then(|c| c.pull_request.clone()),
+        ..Default::default()
+    };
+    for line in text.split('\0').filter(|l| !l.is_empty()) {
+        let mut parts = line.splitn(3, '\t');
+        // `-` for a file that is not text.
+        let mut n = || {
+            parts
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let (added, removed) = (n(), n());
+        let Some(path) = parts.next() else { continue };
+        out.file_count += 1;
+        out.added = out.added.saturating_add(added);
+        out.removed = out.removed.saturating_add(removed);
+        if out.files.len() < FILES_MAX {
+            out.files.push(ChangedFile {
+                path: clean(path, &[], 200),
+                added,
+                removed,
+            });
+        }
+    }
+    Some(out)
+}

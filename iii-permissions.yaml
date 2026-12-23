@@ -933,6 +933,7 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
+  - '!iii-cloud::handoff::reach'
   # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'

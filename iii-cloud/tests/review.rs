@@ -93,6 +93,7 @@ fn ready_req() -> HandoffRequest {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     }
 }
 

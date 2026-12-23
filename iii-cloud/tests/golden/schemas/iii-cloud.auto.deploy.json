@@ -6,8 +6,24 @@
     "additionalProperties": false,
     "description": "`iii-cloud::auto::deploy` input.",
     "properties": {
+      "expected_serving": {
+        "default": null,
+        "description": "The deployment you saw serving (its id, or `none`). Required in production.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "type": "string"
+      },
+      "why": {
+        "default": null,
+        "description": "Why, in one plain sentence. The person reads it. Required when the hand-off has a `reach`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -19,6 +35,19 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "DeployBy": {
+        "description": "Who made a deployment, when it was an agent.",
+        "properties": {
+          "agent": {
+            "description": "The hand-off's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
       "DeployCommit": {
         "properties": {
           "message": {
@@ -231,6 +260,17 @@
     "properties": {
       "approved_by_worker": {
         "type": "boolean"
+      },
+      "by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/DeployBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "An agent made it, in this hand-off. Absent: a person did."
       },
       "check_id": {
         "default": null,

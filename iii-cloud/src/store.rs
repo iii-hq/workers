@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The ones another took the place of, newest first (`history`).
+    pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,

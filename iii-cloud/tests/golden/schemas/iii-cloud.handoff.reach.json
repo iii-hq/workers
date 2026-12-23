@@ -1,0 +1,102 @@
+{
+  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.",
+  "function_id": "iii-cloud::handoff::reach",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::handoff::reach` input. The person's call.",
+    "properties": {
+      "handoff_id": {
+        "description": "The hand-off's whole id.",
+        "type": "string"
+      },
+      "reach": {
+        "$ref": "#/definitions/Reach"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "reach"
+    ],
+    "title": "HandoffReachRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Reach": {
+        "description": "How far the person lets an agent go.",
+        "oneOf": [
+          {
+            "description": "It reads.",
+            "enum": [
+              "look"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It works in its own copy of the code, tries it here, and deploys what is not production.",
+            "enum": [
+              "prepare"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "All of it, and production.",
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "handoff_id": {
+        "type": "string"
+      },
+      "reach": {
+        "$ref": "#/definitions/Reach"
+      },
+      "told": {
+        "description": "The agent heard it in its chat. It holds either way.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "reach",
+      "told"
+    ],
+    "title": "HandoffReachResponse",
+    "type": "object"
+  }
+}

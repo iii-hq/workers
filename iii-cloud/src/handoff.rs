@@ -367,6 +367,7 @@ async fn join_active(
     ctx: &Arc<Ctx>,
     env: &str,
     request: &HandoffRequest,
+    reach: Option<crate::power::Reach>,
 ) -> Option<HandoffResponse> {
     let active = ctx.store.read(|s| {
         s.handoffs
@@ -374,6 +375,7 @@ async fn join_active(
             .find(|h| {
                 h.environment_id == env
                     && h.kind == HandoffKind::Ready
+                    && !crate::live::apart(h, reach)
                     && h.agent.state != AgentPhase::Stopped
                     && !retired(ctx, h)
             })
@@ -535,6 +537,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if !asks && request.kind != HandoffKind::Import && sel.home.checkout.is_none() {
         return Err(crate::place::no_folder(&sel.home));
     }
+    let reach = crate::power::asked(&request)?;
+    if reach == Some(crate::power::Reach::Look) {
+        // It reads, until the person says more.
+        intent = Intent::Investigate;
+    }
     let moment = crate::live::moment_of(&request, &secrets)?;
     // Held to the end: a second click waits here, and finds the first one's hand-off.
     let _starting = match live_fix {
@@ -543,7 +550,22 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     };
     let other = match moment.as_ref().filter(|_| live_fix) {
         Some(m) => match crate::live::before(ctx, &sel.env.id, m) {
-            crate::live::Before::Same(h) => return Ok(standing(*h)),
+            crate::live::Before::Same(h) => {
+                // The same start pressed again with another reach: the person's own word on how far it goes.
+                if let Some(r) =
+                    reach.filter(|r| request.reach.is_some() && h.live.reach != Some(*r))
+                {
+                    crate::power::reach(
+                        ctx,
+                        HandoffReachRequest {
+                            handoff_id: h.id.clone(),
+                            reach: r,
+                        },
+                    )
+                    .await?;
+                }
+                return Ok(standing(*h));
+            }
             crate::live::Before::Other(id) => Some(id),
             crate::live::Before::Nothing => None,
         },
@@ -553,11 +575,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(m) => Some(crate::moment::gather(ctx, sel, m, &secrets).await),
         None => None,
     };
-    let live = crate::live::Live {
+    let mut live = crate::live::Live {
         home: (request.kind != HandoffKind::Import).then(|| sel.home.clone()),
         moment,
         evidence,
+        reach,
+        ..Default::default()
     };
+    live.title = Some(
+        ctx.store
+            .read(|s| crate::history::title(s, &request, &live, &secrets)),
+    );
     if asks && let Some(done) = ask_live(ctx, &sel.env.id, &request, intent, &live).await {
         // The journey's chat is open: the question goes there, and its hand-off stays.
         return Ok(done);
@@ -632,16 +660,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             }
         });
     }
+    // What the person gave one agent, for one problem, is not another's: other work never joins it.
+    if !live_fix && !asks && crate::live::going(ctx, &sel.env.id, reach) {
+        return Err(crate::live::busy(&sel.env.name));
+    }
+    let apart = |h: &Handoff| live_fix || crate::live::apart(h, reach);
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
     if request.kind == HandoffKind::Ready
-        && let Some(done) = join_active(ctx, &sel.env.id, &request).await
+        && let Some(done) = join_active(ctx, &sel.env.id, &request, reach).await
     {
         return Ok(done);
-    }
-    // A live fix keeps to its one problem, with the powers the person gave it for that one: other work never joins it.
-    if !live_fix && !asks && crate::live::going(ctx, &sel.env.id) {
-        return Err(crate::live::busy(&sel.env.name));
     }
     // A double click: an equal hand-off for this environment is still starting or
     // working (or was made under 90 s ago with no chat yet). That one stands.
@@ -650,7 +679,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .iter()
             .find(|h| {
                 h.environment_id == sel.env.id
-                    && !live_fix
+                    && !apart(h)
                     && h.kind == request.kind
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
@@ -676,7 +705,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .iter()
                 .find(|h| {
                     h.environment_id == sel.env.id
-                        && !live_fix
+                        && !apart(h)
                         // A fix is never folded into a question: it starts as its own hand-off, in the same chat.
                         && h.kind != HandoffKind::Ask
                         && matches!(
@@ -701,6 +730,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .iter()
                 .find(|h| {
                     h.environment_id == sel.env.id
+                        && !apart(h)
                         && h.kind == request.kind
                         && h.mode == request.mode
                         && h.deployment_id == request.deployment_id
@@ -732,6 +762,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .iter()
             .find(|h| {
                 h.environment_id == sel.env.id
+                    && !apart(h)
                     && h.kind == request.kind
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
@@ -750,7 +781,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let same = same
         .or(idle)
         .or(asking)
-        .filter(|_| request.kind != HandoffKind::Ask && !live_fix);
+        .filter(|_| request.kind != HandoffKind::Ask);
     if let Some(h) = same {
         // A real ask of the agent's is open: deliver nothing (the page's own sentence would read as
         // the answer to it).
@@ -936,8 +967,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         }
     });
     // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
-    // A live fix too: what an older chat was told, or read, is not part of it.
+    // A live fix too, and whatever may reach production: what an older chat was told, or read, is not part of it.
     if !matches!(request.kind, HandoffKind::Auto | HandoffKind::LiveFix)
+        && reach != Some(crate::power::Reach::Production)
         && let (Some((session, asks)), Some(text)) = (previous, text.as_deref())
         && deliver(
             ctx,
@@ -962,13 +994,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         handoff.agent.session_id = Some(session.clone());
         delivered_to = Some(session);
     }
+    handoff.live.chat.clone_from(&delivered_to);
+    handoff.live.base = ctx
+        .store
+        .read(|s| Some(s.worktree_base.get(&handoff.workspace_path)?.1.clone()));
     // One open hand-off per environment: a new one replaces it.
     ctx.store.update(|s| {
-        s.handoffs
-            .retain(|h| h.environment_id != handoff.environment_id);
+        crate::history::put_away(s, &handoff.environment_id);
         s.handoffs.push(handoff.clone());
     });
     emit(ctx, &handoff.agent);
+    crate::history::tell(ctx, &id);
     follow(ctx, id.clone());
     Ok(HandoffResponse {
         id,
@@ -1006,7 +1042,7 @@ pub(crate) fn fixing(h: &Handoff) -> bool {
     ) && h.agent.intent == Intent::Fix
 }
 
-fn not_authorized() -> CloudError {
+pub(crate) fn not_authorized() -> CloudError {
     CloudError::new(
         "NOT_AUTHORIZED",
         "The person asked a question: nothing is changed, checked or deployed until they authorize a fix on the page (Fix, or words that say to fix it). Answer, and say what you would change.",
@@ -1113,6 +1149,10 @@ pub(crate) async fn say(
         x.agent.kind = h.agent.kind;
         x.agent.problem_ids.clone_from(&h.agent.problem_ids);
         x.agent.intent = intent;
+        // Only up from `look`, and only if it still is: a reach the person set meanwhile stays.
+        if x.live.reach == Some(crate::power::Reach::Look) && intent == Intent::Fix {
+            x.live.reach = h.live.reach;
+        }
         if let Some(c) = context {
             x.agent.context = Some(kept_context(c.clone()));
         }
@@ -1464,6 +1504,7 @@ pub(crate) fn fix_anew(
         context: context.cloned(),
         environment_id: Some(h.environment_id.clone()),
         moment,
+        reach: None,
     }))
 }
 
@@ -1481,6 +1522,10 @@ pub(crate) fn authorize_fix(
         _ => None,
     };
     let mut x = h.clone();
+    // It could only look, and the person says to fix it: its own copy, and no further.
+    if x.live.reach == Some(crate::power::Reach::Look) {
+        x.live.reach = Some(crate::power::Reach::Prepare);
+    }
     match target {
         Some((kind, check_id, deployment_id, scope)) => {
             x.kind = kind;
@@ -1598,6 +1643,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
                 )));
             }
             h.bound_session = Some(session.clone());
+            h.live.chat = Some(session.clone());
             Some(Ok(()))
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))??;
@@ -1609,7 +1655,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 34] = [
+const DENY: [&str; 35] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1617,6 +1663,7 @@ const DENY: [&str; 34] = [
     "iii-cloud::secret::provide",
     "iii-cloud::handoff",
     "iii-cloud::handoff::bind",
+    "iii-cloud::handoff::reach",
     "iii-cloud::handoff::stop",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
@@ -1784,6 +1831,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
     let Some(session) = handoff.agent.session_id.clone() else {
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
+            h.live.withdrawn = true;
             h.agent.state = AgentPhase::Stopped;
             h.agent.unreachable = false;
             h.agent.working_on.clear();
@@ -1802,6 +1850,8 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
     let before = ctx.store.update(|s| {
         let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
         let before = h.agent.clone();
+        // Whatever the harness answers: what it could do in the environment is over.
+        h.live.withdrawn = true;
         h.agent.state = AgentPhase::Stopped;
         h.agent.unreachable = false;
         h.agent.working_on.clear();
@@ -1918,6 +1968,7 @@ pub async fn progress(
 
 /// Follow every open hand-off again after a restart.
 pub fn resume(ctx: &Arc<Ctx>) {
+    crate::power::recover(ctx);
     let open: Vec<String> = ctx.store.read(|s| {
         s.handoffs
             .iter()

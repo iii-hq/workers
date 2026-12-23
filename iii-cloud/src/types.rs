@@ -509,6 +509,26 @@ pub struct HandoffRequest {
     /// gathers the evidence of it.
     #[serde(default)]
     pub moment: Option<crate::moment::Moment>,
+    /// How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks.
+    #[serde(default)]
+    pub reach: Option<crate::power::Reach>,
+}
+
+/// `iii-cloud::handoff::reach` input. The person's call.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffReachRequest {
+    /// The hand-off's whole id.
+    pub handoff_id: String,
+    pub reach: crate::power::Reach,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandoffReachResponse {
+    pub handoff_id: String,
+    pub reach: crate::power::Reach,
+    /// The agent heard it in its chat. It holds either way.
+    pub told: bool,
 }
 
 /// What the person authorized the agent to do now. The worker enforces it: the function policy of
@@ -612,6 +632,12 @@ pub enum AutoHow {
 #[serde(deny_unknown_fields)]
 pub struct AutoDeployRequest {
     pub handoff_id: String,
+    /// Why, in one plain sentence. The person reads it. Required when the hand-off has a `reach`.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// The deployment you saw serving (its id, or `none`). Required in production.
+    #[serde(default)]
+    pub expected_serving: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -2065,6 +2091,16 @@ pub struct Deploy {
     /// deployment made elsewhere.
     #[serde(default)]
     pub check_id: Option<String>,
+    /// An agent made it, in this hand-off. Absent: a person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<DeployBy>,
+}
+
+/// Who made a deployment, when it was an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeployBy {
+    /// The hand-off's id.
+    pub agent: String,
 }
 
 impl Deploy {
@@ -2214,6 +2250,8 @@ pub enum EventKind {
     Deploy,
     /// The current alerts changed: the record is `Alerts`.
     Alerts,
+    /// What an agent may do or did changed: the record is a row of `iii-cloud::handoffs`.
+    Handoff,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -2226,7 +2264,7 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts or HandoffRow.
     pub record: Value,
     /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
     /// Events can arrive out of order: a page keeps a record's newest.

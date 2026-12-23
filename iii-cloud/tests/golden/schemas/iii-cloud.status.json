@@ -1062,6 +1062,17 @@
           "approved_by_worker": {
             "type": "boolean"
           },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DeployBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An agent made it, in this hand-off. Absent: a person did."
+          },
           "check_id": {
             "default": null,
             "description": "The check this worker deployed (`deploy {check_id}`); null for a deployment made elsewhere.",
@@ -1194,6 +1205,19 @@
           "stages",
           "status",
           "type"
+        ],
+        "type": "object"
+      },
+      "DeployBy": {
+        "description": "Who made a deployment, when it was an agent.",
+        "properties": {
+          "agent": {
+            "description": "The hand-off's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
         ],
         "type": "object"
       },

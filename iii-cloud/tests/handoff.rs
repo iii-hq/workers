@@ -147,6 +147,7 @@ fn ready_req() -> HandoffRequest {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     }
 }
 
@@ -370,6 +371,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -412,6 +414,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -430,6 +433,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -713,6 +717,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             context: None,
             environment_id: None,
             moment: None,
+            reach: None,
         },
     )
     .await
@@ -738,6 +743,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 context: None,
                 environment_id: None,
                 moment: None,
+                reach: None,
             }
         )
         .await
@@ -888,6 +894,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             context: None,
             environment_id: None,
             moment: None,
+            reach: None,
         },
     )
     .await
@@ -945,6 +952,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1835,6 +1843,7 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     create(&h.ctx, req).await.unwrap();
     let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
@@ -1886,6 +1895,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1970,6 +1980,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     h.ctx
         .store
@@ -2008,6 +2019,7 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -4009,6 +4021,7 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             context: None,
             environment_id: None,
             moment: None,
+            reach: None,
         },
     )
     .await
@@ -4062,6 +4075,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -4112,6 +4126,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 context: None,
                 environment_id: None,
                 moment: None,
+                reach: None,
             }
         }),
     )
@@ -4239,6 +4254,7 @@ fn fix_req() -> HandoffRequest {
         context: None,
         environment_id: None,
         moment: None,
+        reach: None,
     }
 }
 
@@ -5623,6 +5639,7 @@ fn ask_req(text: &str, context: Option<ChatContext>) -> HandoffRequest {
         context,
         environment_id: None,
         moment: None,
+        reach: None,
     }
 }
 

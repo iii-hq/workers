@@ -43,6 +43,7 @@ pub const CHECK_CANCEL_ID: &str = "iii-cloud::check::cancel";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
 pub const HANDOFF_BIND_ID: &str = "iii-cloud::handoff::bind";
+pub const HANDOFF_REACH_ID: &str = "iii-cloud::handoff::reach";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
 pub const HANDOFF_WORKTREE_ID: &str = "iii-cloud::handoff::worktree";
@@ -89,6 +90,7 @@ pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one env
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.";
+pub const HANDOFF_REACH_DESC: &str = "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.";
 pub const HANDOFF_BIND_DESC: &str = "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
@@ -174,6 +176,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<HandoffRequest, HandoffResponse>(HANDOFF_ID, HANDOFF_DESC),
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
         spec::<HandoffBindRequest, AgentSent>(HANDOFF_BIND_ID, HANDOFF_BIND_DESC),
+        spec::<HandoffReachRequest, HandoffReachResponse>(HANDOFF_REACH_ID, HANDOFF_REACH_DESC),
         spec::<HandoffProgressRequest, HandoffProgressResponse>(
             HANDOFF_PROGRESS_ID,
             HANDOFF_PROGRESS_DESC,
@@ -272,6 +275,7 @@ fn register<Req, Resp, F, Fut>(
         let ctx = ctx.clone();
         let handler = handler.clone();
         async move {
+            crate::power::persons_call(id, &crate::power::Caller::now())?;
             let request = parse_request::<Req>(payload)?;
             match handler(ctx, request).await {
                 Ok(response) => Ok::<Resp, Error>(response),
@@ -514,6 +518,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_BIND_DESC,
         false,
         |c, r: HandoffBindRequest| async move { crate::handoff::bind(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        HANDOFF_REACH_ID,
+        HANDOFF_REACH_DESC,
+        false,
+        |c, r: HandoffReachRequest| async move { crate::power::reach(&c, r).await },
     );
     register(
         iii,

@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::history::Changed;
 use crate::moment::{Evidence, Moment};
 use crate::place::{Home, Place};
+use crate::power::{Acted, Reach};
 use crate::types::*;
 
 /// What a hand-off about a running environment keeps beside the rest. One older than this has none of it.
@@ -24,6 +26,30 @@ pub struct Live {
     pub moment: Option<Moment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
+    /// What the hand-off is about, in a few words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The commit its copy of the code started from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// How far the person said it goes. Without it, what its kind always could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+    /// The chat that has that reach: the one the worker started or the page opened for it, never one that only
+    /// carries its marker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    /// The person stopped it. What it could do is over, also when the harness did not stop its turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
+    /// What it did, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<Acted>,
+    /// How many acts there were when the person last said how far it goes: only later ones count.
+    pub counted_from: usize,
+    /// What it changed in the code, when that was last read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
 }
 
 impl Live {
@@ -89,12 +115,20 @@ pub fn before(ctx: &Ctx, env: &str, moment: &Moment) -> Before {
     })
 }
 
-/// A live fix is at work in this environment.
-pub fn going(ctx: &Ctx, env: &str) -> bool {
+/// Other work, or the same with another reach, may not go on in this hand-off: a live fix keeps to its one problem,
+/// and what the person gave for one thing is not given to the next.
+pub fn apart(h: &Handoff, reach: Option<Reach>) -> bool {
+    let given = |r: Option<Reach>| r.unwrap_or(Reach::Prepare);
+    h.kind == HandoffKind::LiveFix || given(h.live.reach) != given(reach)
+}
+
+/// An agent is at work in this environment that this request may not join.
+pub fn going(ctx: &Ctx, env: &str, reach: Option<Reach>) -> bool {
     ctx.store.read(|s| {
         s.handoffs.iter().any(|h| {
             h.environment_id == env
-                && h.kind == HandoffKind::LiveFix
+                && h.kind != HandoffKind::Ask
+                && apart(h, reach)
                 && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
         })
     })

@@ -156,6 +156,7 @@ pub fn to_deploy(
         console_url: console_url(cloud_url, names.0, names.1, names.2, number),
         from_console: false,
         check_id: prev.and_then(|p| p.check_id.clone()),
+        by: prev.and_then(|p| p.by.clone()),
         stages,
         status,
     })
@@ -415,6 +416,7 @@ fn record_with(
     let mut event = deploy.clone();
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
+    crate::power::deployment_moved(ctx, deploy);
 }
 
 /// The last 20 log lines of a deployment, oldest first.
