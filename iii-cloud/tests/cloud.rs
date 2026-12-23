@@ -292,6 +292,27 @@ fn uuid_like(s: &str) -> bool {
     s.len() == 36 && s.matches('-').count() == 4
 }
 
+/// An answer without an end doesn't fill this worker's memory.
+#[tokio::test]
+async fn an_answer_longer_than_is_worth_keeping_is_refused() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    for (route, len) in [("large", 8 << 20), ("larger", 64 << 20)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json("x".repeat(len)))
+            .mount(&server)
+            .await;
+    }
+    let told = h.ctx.call(&Req::get("/large")).await.unwrap();
+    assert_eq!(told.as_str().unwrap().len(), 8 << 20);
+    let e = h.ctx.call(&Req::get("/larger")).await.unwrap_err();
+    assert_eq!(
+        (e.message.as_str(), e.status),
+        (iii_cloud::cloud::TOO_LONG, Some(200))
+    );
+}
+
 #[tokio::test]
 async fn the_error_envelope_becomes_cloud_error_with_status_and_fix() {
     let server = MockServer::start().await;

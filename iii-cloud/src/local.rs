@@ -204,19 +204,10 @@ impl Manifest {
                 .iter()
                 .any(|(_, c)| Self::is_package(c, package))
         };
-        // ponytail: any bucket alias counts (its default comes from the storage worker's lock);
-        // the plan's own SECRET_MISSING still names one the worker does not have.
-        let storage = || {
-            name.strip_prefix("STORAGE_").is_some_and(|rest| {
-                STORAGE_VALUES
-                    .iter()
-                    .any(|v| rest.len() > v.len() + 1 && rest.ends_with(&format!("_{v}")))
-            })
-        };
         self.database_bindings().iter().any(|b| b == name)
             || (name == "STATE_URL" && declares("state"))
             || (name == "QUEUE_URL" && declares("queue"))
-            || (storage() && declares("storage"))
+            || (storage_shaped(name) && declares("storage"))
     }
 
     pub fn database_aliases(&self) -> Vec<(String, Vec<String>)> {
@@ -234,6 +225,23 @@ impl Manifest {
             })
             .collect()
     }
+}
+
+/// `STORAGE_<A>_*`, as iii cloud binds a bucket.
+// ponytail: any bucket alias counts (its default comes from the storage worker's lock);
+// the plan's own SECRET_MISSING still names one the worker does not have.
+fn storage_shaped(name: &str) -> bool {
+    name.strip_prefix("STORAGE_").is_some_and(|rest| {
+        STORAGE_VALUES
+            .iter()
+            .any(|v| rest.len() > v.len() + 1 && rest.ends_with(&format!("_{v}")))
+    })
+}
+
+/// A name iii cloud binds when the compose file declares the worker it is of; which `binds` tells
+/// once the file is read.
+pub fn may_be_bound(name: &str) -> bool {
+    matches!(name, "STATE_URL" | "QUEUE_URL") || storage_shaped(name)
 }
 
 /// `(containers, has a cloud: section)` of a compose file of the repository,

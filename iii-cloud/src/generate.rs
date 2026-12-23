@@ -37,6 +37,9 @@ pub struct SecretGenerate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SecretGenerated {
     pub name: String,
+    /// What couldn't be looked at before it was set, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<String>,
 }
 
 /// What iii cloud has for a name.
@@ -99,10 +102,9 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         )
     };
     let manifest = environment.get("manifest").and_then(Value::as_str);
-    let bound = place::home_of(ctx, &place, &environment)
-        .and_then(|folder| Manifest::load(&folder, manifest))
-        .is_some_and(|m| m.binds(name));
-    if bound {
+    let compose = place::home_of(ctx, &place, &environment)
+        .and_then(|folder| Manifest::load(&folder, manifest));
+    if compose.as_ref().is_some_and(|m| m.binds(name)) {
         return Err(by_cloud());
     }
     // Of two at once for a name, the second finds what the first wrote.
@@ -113,6 +115,12 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
     if before.as_ref().is_some_and(|k| k.builtin) {
         return Err(by_cloud());
     }
+    // Only the compose file tells whether iii cloud sets this one.
+    let unchecked = (compose.is_none() && crate::local::may_be_bound(name)).then(|| {
+        format!(
+            "The project's compose file can't be read on this machine, so it isn't known whether iii cloud sets {name} itself. If it does, the deploy sets it over this value."
+        )
+    });
     if before.as_ref().is_some_and(|k| k.given) && request.replace != Some(true) {
         return Err(CloudError::new(
             "ALREADY_SET",
@@ -159,6 +167,7 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
     settle(ctx, &place, name).await;
     Ok(SecretGenerated {
         name: name.to_string(),
+        unchecked,
     })
 }
 

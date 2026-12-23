@@ -173,8 +173,17 @@ async fn random_bytes_go_to_iii_cloud_and_only_the_name_comes_back() {
     // A line that prints it is hidden from now on.
     assert!(w.h.ctx.known_secrets.lock().unwrap().contains(&first));
 
-    w.generate("OTHER_KEY").await.unwrap();
+    let other = w.generate("OTHER_KEY").await.unwrap();
     assert_ne!(w.values()[1].1, first);
+    assert_eq!(other.unchecked, None);
+    // The project isn't here to tell whether iii cloud sets these: that is said.
+    for name in ["STATE_URL", "QUEUE_URL", "STORAGE_LABELS_BUCKET"] {
+        let told = w.generate(name).await.unwrap().unchecked.unwrap();
+        assert!(
+            told.contains(&format!("whether iii cloud sets {name} itself")),
+            "{told}"
+        );
+    }
 }
 
 #[tokio::test]
