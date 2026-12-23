@@ -7,6 +7,7 @@ pub mod approve_always;
 pub mod clear_settings;
 pub mod evaluate;
 pub mod filesystem_access_watch;
+pub mod fixes;
 pub mod gate;
 pub mod get_pending;
 pub mod get_settings;

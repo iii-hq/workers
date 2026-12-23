@@ -105,6 +105,21 @@
         ],
         "type": "object"
       },
+      "ParentTurn": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      },
       "TextBlock": {
         "properties": {
           "text": {
@@ -147,6 +162,18 @@
           "object",
           "null"
         ]
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "On a sub-agent's turn, the turn that spawned it, as the harness keeps it; an older harness does not say."
       },
       "point": {
         "default": null,
@@ -225,6 +252,25 @@
         "type": "object"
       },
       {
+        "description": "The call goes on because a fix the person began covers it.",
+        "properties": {
+          "annotations": {
+            "$ref": "#/definitions/WithoutOk"
+          },
+          "decision": {
+            "enum": [
+              "continue"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotations",
+          "decision"
+        ],
+        "type": "object"
+      },
+      {
         "properties": {
           "decision": {
             "enum": [
@@ -264,6 +310,41 @@
         },
         "required": [
           "arguments"
+        ],
+        "type": "object"
+      },
+      "Did": {
+        "description": "What a fix does with no approval, as the history of its activity says it.",
+        "enum": [
+          "file_changed_by_the_fix",
+          "sent_by_the_fix"
+        ],
+        "type": "string"
+      },
+      "FixDid": {
+        "properties": {
+          "did": {
+            "$ref": "#/definitions/Did"
+          },
+          "handoff_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "did",
+          "handoff_id"
+        ],
+        "type": "object"
+      },
+      "WithoutOk": {
+        "description": "Why a call went on with no approval, kept with its result (its entry's `origin.without_ok`): the person's press of a fix covers it. It is what the fix did, never what they approved.",
+        "properties": {
+          "without_ok": {
+            "$ref": "#/definitions/FixDid"
+          }
+        },
+        "required": [
+          "without_ok"
         ],
         "type": "object"
       }

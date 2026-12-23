@@ -88,6 +88,8 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::problem::skip",
             "iii-cloud::config::import",
             "iii-cloud::override::choose",
+            // What a fix may do with no approval is for the gate to ask.
+            "iii-cloud::handoff::allows",
         ] {
             assert!(
                 matches!(
@@ -97,7 +99,8 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 "{id} should be denied"
             );
         }
-        // It writes on the person's GitHub: each call waits for them.
+        // It writes on the person's GitHub: no rule lets it through, and only a fix that the person
+        // began on this machine goes without waiting for them (`iii-cloud::handoff::allows`).
         let push = "iii-cloud::handoff::push";
         assert_eq!(
             permissions.check(push, &json!({}), PermissionMode::Manual),

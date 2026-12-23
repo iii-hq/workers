@@ -23,7 +23,8 @@ For maintainers changing this worker. The integration contract lives in
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
 | `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
 | `project_read.rs` | **Pure**: whether a call only reads files of the conversation's project that are open by name. The names are judged by `crates/open-files`, which the `ide` worker's `coder::search` uses too. |
-| `functions/reads.rs` | The gate's last step: which calls that only read pass without a person, alone or as steps of `fp::batch` / `fp::pipe`, and with which arguments. |
+| `functions/reads.rs` | The gate's step after the ladder: which calls that only read pass without a person, alone or as steps of `fp::batch` / `fp::pipe`, and with which arguments. |
+| `functions/fixes.rs` | The gate's last question, for a call nothing decided: does a fix the person began cover it. It asks `iii-cloud::handoff::allows` and holds on anything but a clear yes. |
 | `functions/` | One file per `approval::*` function; `mod.rs` holds `Deps` and the typed registration helper. |
 | `main.rs` | Boot order: register+fetch config (fatal) → event functions → functions → hook/session observers → `observe_config_changes` (last). |
 

@@ -113,7 +113,7 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
-   unless the call only reads (below)
+   unless the call only reads, or a fix the person began covers it (both below)
 
 **What only reads does not ask**, with no rule and no `policy` that decides
 it, in every mode, for a call in the conversation's own namespace.
@@ -161,6 +161,30 @@ fields passes, and one that ends in a write asks.
 The gate goes by the names; the `ide` worker resolves links, refuses what
 leaves the folder and keeps its own list of protected files. To be asked
 about one of these reads, list its function in `always_ask`.
+
+**What a fix the person began does not ask**, when nothing above decided the
+call and it does not only read. Decided on 23/12: the press of "Fix with your
+agent" on this machine is the OK for everything up to an open pull request.
+Two kinds of call are asked about, in the conversation's own namespace:
+
+- `coder::create-file`, `coder::update-file`, `coder::delete-file` and
+  `coder::move`, for the files of the fix's own copy of the code;
+- `iii-cloud::handoff::push`, which sends that fix.
+
+The gate knows nothing of fixes. It asks `iii-cloud::handoff::allows`, with
+the session, the turn and, for a sub-agent, the turn that spawned it, all as
+the harness says them; that worker answers from the record it keeps of the
+fix (its README, "What a fix does without asking"). Only a clear
+`allowed: true` that names the fix lets the call go on. No such worker, an
+error, no answer in 2 seconds or an invalid `rules` list: the call holds, as
+any other. A step of an `fp::batch` or `fp::pipe` is not asked about, so the
+whole asks. `never`, `always_ask`, a rule, the `policy` and what the person
+chose for the conversation come first; to be asked about each of these calls
+again, list its function in `always_ask`.
+
+A call that goes on this way is what the fix did, not what the person
+approved: the hook answers `continue` with `annotations.without_ok`
+(`{ did, handoff_id }`), which the harness keeps with the result.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).

@@ -377,6 +377,34 @@ pub struct HookResult {
     pub details: HookResultDetails,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ParentTurn {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+/// Why a call went on with no approval, kept with its result (its entry's
+/// `origin.without_ok`): the person's press of a fix covers it. It is what
+/// the fix did, never what they approved.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct WithoutOk {
+    pub without_ok: FixDid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct FixDid {
+    pub did: Did,
+    pub handoff_id: String,
+}
+
+/// What a fix does with no approval, as the history of its activity says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Did {
+    FileChangedByTheFix,
+    SentByTheFix,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HookInput {
     #[serde(default)]
@@ -388,6 +416,10 @@ pub struct HookInput {
     /// Sub-agent depth (hooks run for child turns too).
     #[serde(default)]
     pub depth: i64,
+    /// On a sub-agent's turn, the turn that spawned it, as the harness keeps
+    /// it; an older harness does not say.
+    #[serde(default)]
+    pub parent: Option<ParentTurn>,
     /// The per-send tracing metadata (`metadata.fs_scope.root` is the
     /// user-picked session workspace, absolute + canonical).
     #[serde(default)]
@@ -413,6 +445,11 @@ pub enum HookOutput {
     #[serde(rename = "continue")]
     ContinueWith {
         mutations: ArgumentsMutation,
+    },
+    /// The call goes on because a fix the person began covers it.
+    #[serde(rename = "continue")]
+    ContinueFor {
+        annotations: WithoutOk,
     },
     Deny {
         reason: String,

@@ -24,7 +24,7 @@
 //! policy configured, such a call walks the ladder without asking the policy
 //! again: the person's allow stands over it.
 
-use super::{Deps, reads};
+use super::{Deps, fixes, reads};
 use crate::decision;
 use crate::denial::{
     floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
@@ -49,6 +49,13 @@ const HOOK_BUDGET: std::time::Duration =
 /// Kept back from the hook's budget for writing the pending record.
 const WRITE_RESERVE: std::time::Duration =
     std::time::Duration::from_millis(crate::configuration::HOLD_WRITE_RESERVE_MS);
+
+/// What is left of the hook that began at `started`, but for the write.
+pub(super) fn time_left(started: std::time::Instant) -> std::time::Duration {
+    HOOK_BUDGET
+        .saturating_sub(WRITE_RESERVE)
+        .saturating_sub(started.elapsed())
+}
 
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
     // One deadline for the whole hook: what the policy takes, the session
@@ -158,14 +165,18 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             }
             Ok(deny(&reason))
         }
-        // 7. Nothing decided about it: it passes when it only reads.
+        // 7. Nothing decided about it: it passes when it only reads, or when
+        //    the fix that a person began covers it.
         Outcome::Hold(HoldCause::NoRule) => {
             match reads::pass(deps, &cfg, &effective, &view).await {
                 Some(reads::Runs::AsSent) => Ok(HookOutput::Continue),
                 Some(reads::Runs::With(arguments)) => Ok(HookOutput::ContinueWith {
                     mutations: ArgumentsMutation { arguments },
                 }),
-                None => Ok(hold(deps, &input, &call, started).await),
+                None => match fixes::pass(deps, &cfg, &input, &view, started).await {
+                    Some(annotations) => Ok(HookOutput::ContinueFor { annotations }),
+                    None => Ok(hold(deps, &input, &call, started).await),
+                },
             }
         }
         Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
@@ -309,9 +320,7 @@ async fn hold(
     // Whatever the hook has left after keeping back time for the write. With
     // nothing left the harness may already have denied the call: hold nothing
     // that no turn would ever release.
-    let left = HOOK_BUDGET
-        .saturating_sub(WRITE_RESERVE)
-        .saturating_sub(started.elapsed());
+    let left = time_left(started);
     if left.is_zero() {
         let envelope = gate_unavailable_envelope(
             &call.function_id,

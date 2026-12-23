@@ -2,6 +2,8 @@
 //! registered against a real iii engine.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
@@ -704,6 +706,244 @@ async fn a_transform_does_not_ask_and_leaves_the_other_steps_to_be_judged() {
                 "payload": { "id": "chk_1", "path": "README.md" } });
             assert!(!pipe(vec![first(), read.clone()]).await, "{read}");
         }
+    })
+    .await;
+}
+
+const ALLOWS: &str = "iii-cloud::handoff::allows";
+const SENDS: &str = "iii-cloud::handoff::push";
+const CHANGES: [&str; 4] = [
+    "coder::create-file",
+    "coder::update-file",
+    "coder::delete-file",
+    "coder::move",
+];
+
+/// The worker that keeps the fixes, which gives `answer` to whatever it is asked, after `wait`.
+/// The questions it got, in order.
+fn register_fixes(stack: &TestStack, answer: Value) -> Arc<Mutex<Vec<Value>>> {
+    let asked = Arc::new(Mutex::new(vec![]));
+    let questions = asked.clone();
+    stack.iii.register_function(
+        ALLOWS,
+        RegisterFunction::new_async(move |question: Value| {
+            questions.lock().unwrap().push(question);
+            let answer = answer.clone();
+            async move { Ok::<_, Error>(answer) }
+        }),
+    );
+    asked
+}
+
+fn covered() -> Value {
+    json!({ "allowed": true, "handoff_id": "h_1" })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_fix_the_person_began_covers_goes_on_and_says_so() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let questions = register_fixes(&stack, covered());
+        settle().await;
+        let file = json!({ "path": "a.ts" });
+        for (function, did) in CHANGES
+            .map(|function| (function, "file_changed_by_the_fix"))
+            .into_iter()
+            .chain([(SENDS, "sent_by_the_fix")])
+        {
+            let answer = asked(&stack, "s_fix", function, file.clone()).await;
+            assert_eq!(answer["decision"], "continue", "{function}: {answer}");
+            assert_eq!(
+                answer["annotations"],
+                json!({ "without_ok": { "did": did, "handoff_id": "h_1" } })
+            );
+        }
+        // The worker judges by who calls, as the harness says it, and by what the call would change.
+        let mut input = hook_input("s_child", "c_child", CHANGES[0]);
+        input["parent"] =
+            json!({ "session_id": "s_fix", "turn_id": "t_9", "function_call_id": "c_9" });
+        input["call"]["arguments"] = file.clone();
+        call(&stack.iii, "approval::gate", input).await.unwrap();
+        let questions = questions.lock().unwrap().clone();
+        assert_eq!(questions[0]["session_id"], "s_fix");
+        assert_eq!(questions[0]["turn_id"], "t_1");
+        assert_eq!(questions[0]["parent"], Value::Null);
+        assert_eq!(questions[0]["function_id"], CHANGES[0]);
+        assert_eq!(questions[0]["arguments"]["path"], "a.ts");
+        assert_eq!(questions[0]["arguments"]["fs_scope"]["root"], PROJECT);
+        let child = questions.last().unwrap();
+        assert_eq!(child["session_id"], "s_child");
+        assert_eq!(
+            child["parent"],
+            json!({ "session_id": "s_fix", "turn_id": "t_9" })
+        );
+
+        // Nothing else is asked about, whatever the worker would say.
+        for other in [
+            "shell::exec",
+            "shell::fs::write",
+            "shell::fs::rm",
+            "coder::apply-patch",
+            "github::pr::merge",
+            "iii-cloud::deploy",
+            "iii-cloud::handoff::worktree",
+        ] {
+            assert!(
+                !passes(&stack, "s_fix", other, file.clone()).await,
+                "{other}"
+            );
+        }
+        let step = json!({ "calls": [{ "function": CHANGES[0], "payload": file }] });
+        assert!(!passes(&stack, "s_fix", "fp::batch", step).await);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_clear_yes_of_the_worker_the_call_asks() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let file = || json!({ "path": "a.ts" });
+        assert!(
+            !passes(&stack, "s_1", CHANGES[0], file()).await,
+            "no such worker"
+        );
+        let said = Arc::new(Mutex::new((Value::Null, Duration::ZERO)));
+        let says = said.clone();
+        stack.iii.register_function(
+            ALLOWS,
+            RegisterFunction::new_async(move |_: Value| {
+                let (answer, wait) = says.lock().unwrap().clone();
+                async move {
+                    tokio::time::sleep(wait).await;
+                    match answer.is_null() {
+                        true => Err(Error::Handler("no records".into())),
+                        false => Ok(answer),
+                    }
+                }
+            }),
+        );
+        settle().await;
+        for answer in [
+            json!({ "allowed": false, "handoff_id": null }),
+            json!({ "allowed": false, "handoff_id": "h_1" }),
+            json!({ "allowed": true }),
+            json!({ "allowed": "true", "handoff_id": "h_1" }),
+            json!("yes"),
+            Value::Null,
+        ] {
+            said.lock().unwrap().0 = answer.clone();
+            for function in [CHANGES[0], SENDS] {
+                assert!(!passes(&stack, "s_1", function, file()).await, "{answer}");
+            }
+        }
+        // The same worker saying yes, so that what asked above is the answer and nothing else.
+        said.lock().unwrap().0 = covered();
+        assert!(passes(&stack, "s_1", SENDS, file()).await);
+        // One that hangs holds the call in time, whatever it would have said.
+        said.lock().unwrap().1 = Duration::from_secs(20);
+        let began = std::time::Instant::now();
+        let answer = asked(&stack, "s_1", SENDS, file()).await;
+        assert_eq!(answer["decision"], "hold");
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+    })
+    .await;
+}
+
+/// What a person or an operator wrote comes before the press.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_a_floor_or_a_policy_decides_before_a_fix_does() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let questions = register_fixes(&stack, covered());
+        for (function, decision) in [
+            ("policy::denies", "deny"),
+            ("policy::asks", "needs_approval"),
+        ] {
+            stack.iii.register_function(
+                function,
+                RegisterFunction::new_async(move |_req: Value| async move {
+                    Ok::<_, Error>(json!({ "decision": decision }))
+                }),
+            );
+        }
+        settle().await;
+        let policy = |function: &str| {
+            Some(PolicyConfig {
+                function_id: function.into(),
+                timeout_ms: 1_000,
+            })
+        };
+        let plain = stack.config.read().await.as_ref().clone();
+        for function in [CHANGES[1], SENDS] {
+            for (what, cfg, decision) in [
+                (
+                    "never",
+                    WorkerConfig {
+                        never: vec![function.into()],
+                        ..plain.clone()
+                    },
+                    "deny",
+                ),
+                (
+                    "always_ask",
+                    WorkerConfig {
+                        always_ask: vec![function.into()],
+                        ..plain.clone()
+                    },
+                    "hold",
+                ),
+                (
+                    "a rule",
+                    WorkerConfig {
+                        rules: vec![json!(format!("!{function}"))],
+                        ..plain.clone()
+                    },
+                    "deny",
+                ),
+                (
+                    "a policy that denies",
+                    WorkerConfig {
+                        policy: policy("policy::denies"),
+                        ..plain.clone()
+                    },
+                    "deny",
+                ),
+                (
+                    "a policy that asks",
+                    WorkerConfig {
+                        policy: policy("policy::asks"),
+                        ..plain.clone()
+                    },
+                    "hold",
+                ),
+                (
+                    "rules nobody can read",
+                    WorkerConfig {
+                        rules: vec![json!({ "nothing": 1 })],
+                        ..plain.clone()
+                    },
+                    "hold",
+                ),
+            ] {
+                *stack.config.write().await = cfg.into();
+                let answer = asked(&stack, "s_fix", function, json!({ "path": "a.ts" })).await;
+                assert_eq!(answer["decision"], decision, "{what}, {function}: {answer}");
+            }
+        }
+        *stack.config.write().await = plain.into();
+        // A machine of another namespace has its own copy, or none.
+        let mut away = hook_input("s_fix", "c_away", CHANGES[1]);
+        away["call"]["namespace"] = json!("laptop");
+        away["call"]["implicit_namespace"] = json!("default");
+        let answer = call(&stack.iii, "approval::gate", away).await.unwrap();
+        assert_eq!(answer["decision"], "hold");
+        assert!(
+            questions.lock().unwrap().is_empty(),
+            "nobody asked the worker"
+        );
+        assert!(passes(&stack, "s_fix", SENDS, json!({})).await);
     })
     .await;
 }
