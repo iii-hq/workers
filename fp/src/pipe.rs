@@ -421,6 +421,34 @@ fn forbidden_unprefixed_step(
              the agent-level deny on them",
         );
     }
+    // Choosing who hears the person writes Voice's settings and may send the
+    // microphone to another server; a check that asks the service and a voice
+    // that says its sentence may be paid by the person. All of it is theirs to
+    // allow, one call at a time.
+    if matches!(
+        function_id,
+        "voice::choices::set"
+            | "voice::choices::remove"
+            | "voice::choices::check"
+            | "voice::voices::sample"
+    ) {
+        return Some(
+            "who hears the person, and what may spend from their voice account, is not \
+             supported in a pipe — steps run with worker authority, which would bypass the \
+             yes it needs",
+        );
+    }
+    // A model is hundreds of megabytes, and a deleted one is brought again:
+    // each is a question of its own to the person.
+    if matches!(
+        function_id,
+        "voice::models::download" | "voice::models::remove"
+    ) {
+        return Some(
+            "bringing or deleting a speech model is not supported in a pipe — steps run with \
+             worker authority, which would bypass the yes it needs",
+        );
+    }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
@@ -1796,6 +1824,12 @@ mod tests {
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
+            ("voice::choices::set", "hears the person"),
+            ("voice::choices::remove", "hears the person"),
+            ("voice::choices::check", "hears the person"),
+            ("voice::voices::sample", "hears the person"),
+            ("voice::models::download", "a speech model"),
+            ("voice::models::remove", "a speech model"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");

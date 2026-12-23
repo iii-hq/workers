@@ -3,8 +3,9 @@
  * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud) over one
  * `voice::doctor` snapshot that every section reads. The header refreshes
  * the snapshot; notices and errors land as status panels above the section.
- * A palette command's `panelContext` (`{ action: 'dictate' | 'transcribe' }`)
- * opens the matching section and starts it.
+ * A `panelContext` (`{ action: 'dictate' | 'transcribe' }` of a palette
+ * command, `setup` of a microphone that cannot listen yet) opens the matching
+ * section and starts it.
  */
 
 import {
@@ -23,12 +24,13 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { optionOf, useChoices } from '../lib/choices'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { useModelProgress } from '../lib/progress'
-import { voiceIsSetUp } from '../lib/setup'
 import type { DictationListEntry, DoctorResponse, ModelsListResponse } from '../lib/types'
+import { ChoiceSection } from './ChoiceSection'
 import { DictateSection } from './DictateSection'
 import { ModelsSection } from './ModelsSection'
 import { type Notice, Overview } from './Overview'
@@ -49,14 +51,6 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'speak', label: 'Read aloud', icon: Volume2 },
 ]
 
-/** The read-aloud engine in a person's words, for the header line. */
-const TTS_NAMES: Record<string, string> = {
-  piper: 'Piper voice',
-  host: 'System voice',
-  router: 'Provider voice',
-  openai: 'OpenAI-compatible voice',
-}
-
 export function VoicePage({
   host,
   controller,
@@ -65,18 +59,25 @@ export function VoicePage({
   panelContext,
 }: { host: Host; controller: DictationController } & PageRenderProps) {
   const [selectedSection, setSection] = useState<SectionId | null>(null)
-  const section = selectedSection ?? 'setup'
   const [report, setReport] = useState<DoctorResponse | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelsListResponse | null>(null)
   const [sessions, setSessions] = useState<readonly DictationListEntry[]>([])
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<Notice>(null)
-  const [configuring, setConfiguring] = useState(false)
+  const [configuring, setConfiguring] = useState<'voice' | 'llm-router' | null>(null)
   const [focusTranscribe, setFocusTranscribe] = useState(0)
   const [autoDictate, setAutoDictate] = useState(0)
   const appliedContextRef = useRef(0)
   const { state: dictation } = useDictation(controller)
+  const { choices, error: choicesError, refresh: refreshChoices } = useChoices(host)
+  // Somebody who can dictate already lands on the Overview, anybody else where it is set up.
+  const setUp = Boolean(choices?.listening.ready && choices.listening.chosen !== 'off')
+  const landing = choices || choicesError ? (setUp ? 'overview' : 'setup') : null
+  useEffect(() => {
+    if (landing) setSection((selected) => selected ?? landing)
+  }, [landing])
+  const section = selectedSection ?? 'setup'
   const listening = dictation.status === 'listening' || dictation.status === 'starting'
 
   const refresh = useCallback(async () => {
@@ -84,7 +85,6 @@ export function VoicePage({
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       setReport(nextReport)
-      setSection((selected) => selected ?? (voiceIsSetUp(nextReport) ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
@@ -104,6 +104,10 @@ export function VoicePage({
     if (dictation.status === 'idle' || dictation.status === 'listening') void refresh()
   }, [dictation.status, refresh])
 
+  const choiceChanged = useCallback(async () => {
+    await Promise.all([refresh(), refreshChoices()])
+  }, [refresh, refreshChoices])
+
   const onProgressDone = useCallback(() => {
     void refresh()
   }, [refresh])
@@ -120,26 +124,26 @@ export function VoicePage({
     if (action === 'dictate') {
       setSection('dictate')
       setAutoDictate((n) => n + 1)
+    } else if (action === 'setup') {
+      setSection('setup')
     } else if (action === 'transcribe') {
       setSection('transcribe')
       setFocusTranscribe((n) => n + 1)
     }
   }, [panelContext])
 
-  // What listens and what speaks, by name: the transcript model (or the live
-  // one alone) and the read-aloud engine, never raw model ids.
+  // Who listens and who reads aloud, by the names of the choices.
   const description = useMemo(() => {
-    if (!report) return 'Speech to text and text to speech'
-    const nameOf = (id: string) => models?.models.find((m) => m.id === id)?.name ?? id
-    const { stt, tts } = report
-    const finalReady = stt.final_state === 'loaded' || stt.final_state === 'installed'
-    const listens =
-      stt.backend === 'local'
-        ? nameOf(finalReady && stt.final_model ? stt.final_model : stt.live_model)
-        : nameOf(stt.model)
-    const speaks = tts.backend === 'off' ? 'Read aloud off' : (TTS_NAMES[tts.backend] ?? tts.backend)
-    return `${listens} · ${speaks}`
-  }, [report, models])
+    if (!choices) return 'Speech to text and text to speech'
+    const { listening: hears, reading } = choices
+    const listens = optionOf(hears, hears.chosen)
+    const reads = optionOf(reading, reading.chosen)
+    if (!listens && !reads) return 'Not set up yet'
+    return [
+      listens ? (listens.kind === 'off' ? 'Listening off' : `${listens.name} listens`) : 'Nobody listens yet',
+      reads ? (reads.kind === 'off' ? 'reading aloud off' : `${reads.name} reads aloud`) : 'nobody reads aloud yet',
+    ].join(' · ')
+  }, [choices])
 
   const sectionMeta = (id: SectionId) => {
     switch (id) {
@@ -168,7 +172,7 @@ export function VoicePage({
   }
 
   const content = (() => {
-    if (!report) return reportError ? null : <LoadingRows rows={4} />
+    if (!report || !selectedSection) return reportError ? null : <LoadingRows rows={4} />
     switch (section) {
       case 'overview':
         return (
@@ -182,24 +186,31 @@ export function VoicePage({
               setSection('dictate')
               setAutoDictate((n) => n + 1)
             }}
-            onConfigure={() => setConfiguring(true)}
+            onConfigure={() => setConfiguring('voice')}
             onNotice={setNotice}
             onChanged={() => void refresh()}
           />
         )
       case 'setup':
         return (
-          <SetupSection
-            host={host}
-            models={models?.models ?? null}
-            liveModel={report.stt.live_model}
-            setUp={voiceIsSetUp(report)}
-            readAloud={report.tts.backend}
-            progress={progress}
-            microphoneBusy={listening}
-            onChanged={() => void refresh()}
-            onContinue={() => setSection('dictate')}
-          />
+          <>
+            {choicesError ? <StatusPanel variant="alert" headline="Something failed" detail={choicesError} /> : null}
+            {(['listening', 'reading'] as const).map((side) => (
+              <ChoiceSection key={side} host={host} side={side} data={choices?.[side] ?? null}
+                onChanged={choiceChanged} onConfigureRouter={() => setConfiguring('llm-router')} />
+            ))}
+            <SetupSection
+              host={host}
+              models={models?.models ?? null}
+              liveModel={report.stt.live_model}
+              setUp={setUp}
+              readAloud={report.tts.backend}
+              progress={progress}
+              microphoneBusy={listening}
+              onChanged={() => void choiceChanged()}
+              onContinue={() => setSection('dictate')}
+            />
+          </>
         )
       case 'dictate':
         return <DictateSection host={host} controller={controller} autoStartSignal={autoDictate} />
@@ -230,7 +241,7 @@ export function VoicePage({
         title="Voice"
         description={description}
         actions={
-          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void refresh()}>
+          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void choiceChanged()}>
             <RefreshCw className={refreshing ? host.uiClasses.spin : undefined} />
           </IconButton>
         }
@@ -272,10 +283,11 @@ export function VoicePage({
         </PageMain>
       </PageBody>
       <WorkerConfigurationDialog
-        configurationId={configuring ? 'voice' : null}
+        configurationId={configuring}
         onClose={() => {
-          setConfiguring(false)
+          setConfiguring(null)
           void refresh()
+          void refreshChoices()
         }}
       />
     </PageShell>

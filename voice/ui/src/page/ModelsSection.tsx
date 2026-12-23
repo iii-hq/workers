@@ -86,8 +86,8 @@ export function ModelsSection({
         : removing.kind === 'whisper_ggml'
           ? 'Download it again before using it with whisper.cpp.'
           : roleOf(removing)
-            ? 'It is in use; it downloads again on the next dictation.'
-            : 'It downloads again if you use it later.'
+            ? 'It is in use: dictation needs it again, or another choice on Setup.'
+            : 'Download it again before using it.'
     return `${formatBytes(removing.size_bytes)} will be deleted from the models directory. ${reuse}`
   })()
 

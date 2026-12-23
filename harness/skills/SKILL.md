@@ -277,7 +277,7 @@ them (see [Agent observers](#agent-observers)).
   in that turn). A turn that ended while observing and was then stopped
   completes twice: `terminal: false`, then `terminal: true` when its last
   observer is gone.
-- `harness::on-message-queued`, `harness::on-observers-changed`,
+- `harness::on-message-queued`, `harness::on-message-returned`, `harness::on-observers-changed`,
   `harness::on-compaction`, `harness::on-session-tree-deletion` and
   `harness::on-ready` — see the worker README for their events.
 - `harness::projects::on-changed` — a chat project was created, updated or

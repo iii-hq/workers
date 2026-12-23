@@ -181,7 +181,9 @@ fp::batch { calls: [
   and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), event hooks
-  (any id whose last segment starts `on-` or `on_`), terminals and console UI
+  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
+  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and

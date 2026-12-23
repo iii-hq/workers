@@ -1,0 +1,364 @@
+//! What stands in the way, as an object an app acts on.
+//!
+//! An error a function answers is one JSON object: a client reads `code`,
+//! shows `message` and draws `ways_out` as buttons; an agent reads the
+//! sentence. Events carry the same object. A service's own words are never in
+//! it: they may repeat what was sent, or a part of the key.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The two things a person chooses.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Who writes what is said.
+    Listening,
+    /// Who reads aloud.
+    Reading,
+}
+
+/// What a person can do about it, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WayOut {
+    /// Type the key, in the provider's own screen.
+    Key,
+    /// The service's own site.
+    Account,
+    /// Add the worker, from the store.
+    Install,
+    /// Pick another voice.
+    Voice,
+    /// Download the model.
+    Download,
+    /// The same call again.
+    Again,
+    /// The choice of who listens or reads.
+    Choose,
+}
+
+/// A service, as a person knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Service {
+    pub id: String,
+    pub name: String,
+    /// The page of the service that `account` opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Service {
+    /// The provider `id` of llm-router. A name the router knows is better.
+    pub fn of(id: &str) -> Self {
+        let known = known(id);
+        Self {
+            id: id.to_string(),
+            name: known.map_or(id, |known| known.name).to_string(),
+            url: known.and_then(|known| known.account).map(str::to_string),
+        }
+    }
+}
+
+/// What this worker knows of a provider by itself.
+pub fn known(id: &str) -> Option<&'static SpeechProvider> {
+    SPEECH_PROVIDERS.iter().find(|known| known.id == id)
+}
+
+/// A speech provider this worker can name before it is installed. The list of
+/// those there are comes from the engine and from the worker registry; this
+/// one stands in for the registry without a network, and spells names.
+pub struct SpeechProvider {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Its worker, in the store.
+    pub worker: &'static str,
+    /// The name its key is kept by.
+    pub key: &'static str,
+    /// Where the person sees the account and its keys.
+    pub account: Option<&'static str>,
+}
+
+pub const SPEECH_PROVIDERS: [SpeechProvider; 2] = [
+    SpeechProvider {
+        id: "elevenlabs",
+        name: "ElevenLabs",
+        worker: "provider-elevenlabs",
+        key: "ELEVENLABS_API_KEY",
+        account: Some("https://elevenlabs.io/app/developers/api-keys"),
+    },
+    SpeechProvider {
+        id: "sarvam",
+        name: "Sarvam AI",
+        worker: "provider-sarvam",
+        key: "SARVAM_API_KEY",
+        account: None,
+    },
+];
+
+/// A model to install, as a refusal names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOffer {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Problem {
+    /// Stable; what a client branches on.
+    pub code: String,
+    /// One sentence for the person.
+    pub message: String,
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<Service>,
+    /// The language that cannot be written or read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// The model a download would bring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelOffer>,
+    /// The whole download, with what comes along with the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways_out: Vec<WayOut>,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&serde_json::to_string(self).unwrap_or_else(|_| self.message.clone()))
+    }
+}
+
+impl From<Problem> for String {
+    fn from(problem: Problem) -> Self {
+        problem.to_string()
+    }
+}
+
+/// Why a service did not do it, whatever its protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    WorkerMissing,
+    KeyMissing,
+    KeyRefused,
+    /// It signs in, and may not do this one thing.
+    KeyPermission,
+    /// The key is fine: the account may not have this, or this voice.
+    PlanDenied,
+    CreditsOver,
+    RateLimited,
+    Offline,
+    VoiceGone,
+    Failed,
+}
+
+impl Problem {
+    pub fn new(code: &str, message: impl Into<String>, ways_out: &[WayOut]) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            side: None,
+            service: None,
+            language: String::new(),
+            model: None,
+            size_bytes: None,
+            ways_out: ways_out.to_vec(),
+        }
+    }
+
+    /// The side that is off does nothing, and says so.
+    pub fn off(side: Side) -> Self {
+        let (code, message) = match side {
+            Side::Listening => (
+                "listening_off",
+                "Listening is off. Choose who writes what you say to turn it on.",
+            ),
+            Side::Reading => (
+                "reading_off",
+                "Reading aloud is off. Choose who reads to turn it on.",
+            ),
+        };
+        Self {
+            side: Some(side),
+            ..Self::new(code, message, &[WayOut::Choose])
+        }
+    }
+
+    /// A dictation heard sound and came to no words.
+    pub fn no_words() -> Self {
+        Self {
+            side: Some(Side::Listening),
+            ..Self::new(
+                "no_words",
+                "Voice heard no words. Speak closer to the microphone, or where it is quieter.",
+                &[WayOut::Again],
+            )
+        }
+    }
+
+    pub fn service(side: Side, service: Service, fault: Fault) -> Self {
+        use WayOut::{Account, Again, Choose, Install, Key, Voice};
+        let name = &service.name;
+        let (code, message, ways_out): (_, _, &[WayOut]) = match fault {
+            Fault::WorkerMissing => (
+                "worker_missing",
+                format!("{name} is not on this engine. Add its worker, or choose another."),
+                &[Install, Choose],
+            ),
+            Fault::KeyMissing => (
+                "key_missing",
+                format!("{name} has no key yet. Add it, or choose another."),
+                &[Key, Choose],
+            ),
+            Fault::KeyRefused => (
+                "key_refused",
+                format!("{name} did not accept your key. Check it, or type another."),
+                &[Key, Choose],
+            ),
+            Fault::KeyPermission => (
+                "key_permission",
+                match side {
+                    Side::Listening => format!(
+                        "Your {name} key may not write what you say. Allow it in your account, or use another key."
+                    ),
+                    Side::Reading => format!(
+                        "Your {name} key may not read aloud. Allow it in your account, or use another key."
+                    ),
+                },
+                &[Account, Key, Choose],
+            ),
+            Fault::PlanDenied => (
+                "plan_denied",
+                format!("Your {name} plan does not include this. The key is fine."),
+                match side {
+                    Side::Listening => &[Account, Choose],
+                    Side::Reading => &[Account, Voice, Choose],
+                },
+            ),
+            Fault::CreditsOver => (
+                "credits_over",
+                format!("Your {name} account has no credits left for this."),
+                &[Account, Choose],
+            ),
+            Fault::RateLimited => (
+                "rate_limited",
+                format!(
+                    "{name} is getting too many requests from your account. Wait a little and try again."
+                ),
+                &[Again, Choose],
+            ),
+            Fault::Offline => (
+                "offline",
+                format!("The engine could not reach {name}. Check its connection and try again."),
+                &[Again, Choose],
+            ),
+            Fault::VoiceGone => (
+                "voice_gone",
+                format!("The voice you chose is no longer in your {name} account."),
+                &[Voice, Choose],
+            ),
+            Fault::Failed => (
+                "service_failed",
+                format!("{name} could not do this now. Try again, or choose another."),
+                &[Again, Choose],
+            ),
+        };
+        // A button that opens nothing is no way out.
+        let ways_out: Vec<WayOut> = ways_out
+            .iter()
+            .copied()
+            .filter(|way| *way != Account || service.url.is_some())
+            .collect();
+        Self {
+            side: Some(side),
+            service: Some(service),
+            ..Self::new(code, message, &ways_out)
+        }
+    }
+
+    /// The object in an error, when it is one of these.
+    pub fn of(error: &str) -> Option<Self> {
+        serde_json::from_str(&error[error.find('{')?..]).ok()
+    }
+}
+
+/// The sentence of an error, whichever kind it is.
+pub fn words(error: &str) -> String {
+    Problem::of(error).map_or_else(|| error.to_string(), |problem| problem.message)
+}
+
+/// The sentence of an error, with what stands before the object, and the
+/// object.
+pub fn told(error: &str) -> (String, Option<Problem>) {
+    match Problem::of(error) {
+        Some(problem) => {
+            let lead = &error[..error.find('{').unwrap_or_default()];
+            (format!("{lead}{}", problem.message), Some(problem))
+        }
+        None => (error.to_string(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_problem_is_one_object_in_an_error_and_comes_back_whole() {
+        let problem =
+            Problem::service(Side::Reading, Service::of("elevenlabs"), Fault::CreditsOver);
+        let error = String::from(problem.clone());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&error).unwrap(),
+            json!({
+                "code": "credits_over",
+                "message": "Your ElevenLabs account has no credits left for this.",
+                "for": "reading",
+                "service": { "id": "elevenlabs", "name": "ElevenLabs",
+                    "url": "https://elevenlabs.io/app/developers/api-keys" },
+                "ways_out": ["account", "choose"]
+            })
+        );
+        assert_eq!(Problem::of(&error), Some(problem.clone()));
+        assert_eq!(
+            Problem::of(&format!("handler error: {error}")),
+            Some(problem.clone())
+        );
+        assert_eq!(words(&error), problem.message);
+        assert_eq!(words("plain words {not json"), "plain words {not json");
+        assert_eq!(
+            told(&format!("Not read: {error}")),
+            (format!("Not read: {}", problem.message), Some(problem))
+        );
+        assert_eq!(told("plain"), ("plain".to_string(), None));
+    }
+
+    #[test]
+    fn every_problem_has_a_way_out() {
+        for fault in [
+            Fault::WorkerMissing,
+            Fault::KeyMissing,
+            Fault::KeyRefused,
+            Fault::KeyPermission,
+            Fault::PlanDenied,
+            Fault::CreditsOver,
+            Fault::RateLimited,
+            Fault::Offline,
+            Fault::VoiceGone,
+            Fault::Failed,
+        ] {
+            let problem = Problem::service(Side::Listening, Service::of("local-tts"), fault);
+            assert_eq!(problem.ways_out.last(), Some(&WayOut::Choose), "{fault:?}");
+            assert!(problem.message.contains("local-tts"));
+        }
+        assert_eq!(Problem::off(Side::Listening).code, "listening_off");
+        assert_eq!(Problem::off(Side::Reading).ways_out, [WayOut::Choose]);
+    }
+}
