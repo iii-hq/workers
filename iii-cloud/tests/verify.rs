@@ -78,6 +78,29 @@ impl Back {
             message: message.into(),
         });
     }
+    /// More of other words than a page of the log search holds, all of one moment a little from now: iii cloud can't
+    /// tell the rest of them, so not all of the log is ever read.
+    fn says_more_than_is_read(&self, level: &'static str) {
+        let mut cloud = self.s.cloud.lock().unwrap();
+        cloud.page = 2;
+        let at = Utc::now() + chrono::Duration::milliseconds(600);
+        cloud.lines.extend((0..3).map(|_| Line {
+            at,
+            worker: "orders",
+            level,
+            message: "the van is late".into(),
+        }));
+    }
+    async fn ends(&self) -> Verify {
+        // Longer than two waits for the log's turn.
+        for _ in 0..1500 {
+            if let Some(v) = self.verify().filter(|v| v.state != VerifyState::Verifying) {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it is {:?}", self.verify());
+    }
     fn news(&self) -> Vec<String> {
         self.s
             .sent()
@@ -177,6 +200,267 @@ async fn what_cannot_be_read_did_not_hold() {
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::NotKnown);
     assert!(v.note.unwrap().starts_with("iii cloud could not be read"));
+}
+
+// ------------------------------------------------------------- how much of the log was read
+
+/// A live fix about this line of orders (or about what its log says), that went back to #41.
+async fn about(line: impl Into<Option<&'static str>>) -> Back {
+    let s = setup().await;
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+        c.lines.extend(failure(at(20), "no label", "info"));
+        c.lines.extend(failure(at(19), "no ink", "error"));
+    }
+    let mut request = fix_production();
+    request.moment = Some(iii_cloud::moment::Moment {
+        line: line.into().map(|text| iii_cloud::moment::MomentLine {
+            at: text_of(at(20)),
+            text: text.into(),
+        }),
+        ..moment()
+    });
+    let made = s.start(request).await;
+    served(s, made.id, made.session_id.unwrap()).await
+}
+
+#[tokio::test]
+async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
+    let b = back().await;
+    b.says_more_than_is_read("warn");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("The log is too long"), "{note}");
+    // Another look would find the same: it doesn't go on for as long as it waits for iii cloud (3 s here).
+    let given_up = v.until.parse::<chrono::DateTime<Utc>>().unwrap() + chrono::Duration::seconds(3);
+    assert!(Utc::now() < given_up);
+    assert!(b.news().is_empty());
+}
+
+/// A busy app: what is less than a warning is never all read, and that says nothing of an error.
+#[tokio::test]
+async fn it_held_when_only_other_lines_were_not_read() {
+    let b = back().await;
+    b.says_more_than_is_read("info");
+    assert_eq!(b.over().await.state, VerifyState::Held);
+}
+
+#[tokio::test]
+async fn a_line_that_is_no_warning_held_only_when_every_line_was_read() {
+    let b = about("listening").await;
+    assert_eq!(b.over().await.state, VerifyState::Held);
+    let b = about("listening").await;
+    b.says_more_than_is_read("info");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    assert!(v.note.unwrap().starts_with("The log is too long"));
+    let b = about("listening").await;
+    b.says("orders", "listening");
+    assert_eq!(b.over().await.state, VerifyState::CameBack);
+}
+
+/// It was found in what was read. How often is not known.
+#[tokio::test]
+async fn what_came_back_in_a_part_of_the_log_was_said_at_least_that_often() {
+    let b = back().await;
+    b.says_more_than_is_read("warn");
+    b.says("orders", "no connection in the pool after 7 s");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack);
+    assert_eq!(
+        v.note.as_deref(),
+        Some("The log said the same at least once.")
+    );
+}
+
+/// iii cloud answers for the newest lines and not for those before: it is asked again.
+#[tokio::test]
+async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
+    let quiet = |b: &Back| {
+        let mut cloud = b.s.cloud.lock().unwrap();
+        cloud.page = 2;
+        cloud.down.insert("older logs");
+        let now = Utc::now();
+        cloud.lines.extend((0..4).map(|n| Line {
+            at: now + chrono::Duration::milliseconds(500 + n * 20),
+            worker: "orders",
+            level: "warn",
+            message: "the van is late".into(),
+        }));
+    };
+    let b = back().await;
+    quiet(&b);
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    let note = v.note.unwrap();
+    assert!(
+        note.starts_with("The log could not be read to the end"),
+        "{note}"
+    );
+    let b = back().await;
+    quiet(&b);
+    let until: chrono::DateTime<Utc> = b.verify().unwrap().until.parse().unwrap();
+    while Utc::now() < until + chrono::Duration::milliseconds(1000) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
+    b.s.cloud.lock().unwrap().down.remove("older logs");
+    assert_eq!(b.over().await.state, VerifyState::Held);
+}
+
+/// Two logs are read at a time in this worker. A look that got no turn saw nothing, and that is no silence.
+#[tokio::test]
+async fn a_log_that_waits_for_its_turn_is_not_silent() {
+    let b = back().await;
+    let turns = b.s.h.ctx.readings.acquire_many(2).await.unwrap();
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    let note = v.note.unwrap();
+    assert!(note.contains("other logs were being read"), "{note}");
+    assert!(!note.contains("iii cloud"), "{note}");
+    drop(turns);
+}
+
+#[tokio::test]
+async fn a_log_that_got_its_turn_late_is_read() {
+    let b = back().await;
+    let turns = b.s.h.ctx.readings.acquire_many(2).await.unwrap();
+    // Longer than a look waits for it.
+    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+    assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
+    drop(turns);
+    assert_eq!(b.ends().await.state, VerifyState::Held);
+}
+
+/// The log can't be read, and the requests say it by themselves.
+#[tokio::test]
+async fn what_the_requests_say_counts_also_without_the_log() {
+    let s = setup().await;
+    s.cloud.lock().unwrap().deployments[1]["finished_at"] = json!(text_of(at(24)));
+    let mut request = fix_production();
+    request.moment = Some(iii_cloud::moment::Moment {
+        line: None,
+        ..moment()
+    });
+    let made = s.start(request).await;
+    let b = served(s, made.id, made.session_id.unwrap()).await;
+    {
+        let mut c = b.s.cloud.lock().unwrap();
+        c.down.insert("logs");
+        c.traffic = requests(90, 60);
+    }
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    assert_eq!(v.note.as_deref(), Some("60 of 90 requests failed."));
+}
+
+/// A failure as it is written: what went wrong, and what caused it in a line of its own. One that says no level is
+/// `info` to iii cloud.
+fn failure(at: chrono::DateTime<Utc>, what: &str, cause: &'static str) -> [Line; 2] {
+    [
+        (
+            "error",
+            format!("java.lang.IllegalStateException: {what}"),
+            0,
+        ),
+        (cause, "Caused by: java.io.IOException: disk full".into(), 1),
+    ]
+    .map(|(level, message, ms)| Line {
+        at: at + chrono::Duration::milliseconds(ms),
+        worker: "orders",
+        level,
+        message,
+    })
+}
+
+impl Back {
+    fn fails(&self, what: &str, cause: &'static str) {
+        let at = Utc::now() + chrono::Duration::milliseconds(700);
+        let mut c = self.s.cloud.lock().unwrap();
+        c.lines.extend(failure(at, what, cause));
+    }
+}
+
+/// The log tells a failure together with what caused it. The person points at one line of it.
+#[tokio::test]
+async fn a_failure_with_a_cause_is_known_by_its_first_line() {
+    let b = about("java.lang.IllegalStateException: no ink").await;
+    b.fails("no ink", "error");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    // It was found at the start: that it stays away counts.
+    let b = about("java.lang.IllegalStateException: no ink").await;
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+}
+
+/// The evidence reads every line and the look only what went wrong: the same failure is the same sentence in both.
+#[tokio::test]
+async fn a_failure_with_a_cause_is_the_same_in_every_reading() {
+    let b = about(None).await;
+    b.fails("no label", "info");
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+    assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+}
+
+/// One that is no sentence of its own would never be found: that it isn't there says nothing.
+#[tokio::test]
+async fn a_line_that_was_not_found_at_the_start_never_held() {
+    let b = about("Caused by: java.io.IOException: disk full").await;
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown);
+    assert!(v.note.unwrap().starts_with("The line this is about"));
+}
+
+#[tokio::test]
+async fn a_log_that_was_not_read_at_the_start_is_not_taken_for_a_silent_one() {
+    for (down, note) in [
+        (true, "The log could not be read when this started"),
+        (false, "Nothing in the log, the requests or the restarts"),
+    ] {
+        let s = setup().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+            c.lines.clear();
+            c.health["events"] = json!([]);
+            c.traffic = requests(90, 0);
+            if down {
+                c.down.insert("logs");
+            }
+        }
+        let mut request = fix_production();
+        request.moment = Some(iii_cloud::moment::Moment {
+            line: None,
+            ..moment()
+        });
+        let made = s.start(request).await;
+        let v = {
+            let (id, chat) = (made.id, made.session_id.unwrap());
+            let ask = AutoDeploymentRequest {
+                handoff_id: id.clone(),
+                deployment_id: V1.into(),
+                why: "The smaller pool broke orders.".into(),
+                expected_serving: Some(V2.into()),
+            };
+            let d = as_agent(&chat, acts::rollback(&s.h.ctx, ask))
+                .await
+                .unwrap();
+            s.cloud.lock().unwrap().serve(&d.id);
+            let b = Back {
+                s,
+                id,
+                chat,
+                deployment: d.id,
+            };
+            b.over().await
+        };
+        assert_eq!(v.state, VerifyState::NotKnown);
+        assert!(v.note.as_ref().unwrap().starts_with(note), "{:?}", v.note);
+    }
 }
 
 #[tokio::test]

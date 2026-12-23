@@ -193,6 +193,125 @@ async fn a_source_that_cant_be_read_is_said_and_nothing_is_made_up() {
     assert_eq!(e["serving"]["deployment_id"], V2);
 }
 
+fn unread(e: &Value) -> Vec<(&str, &str)> {
+    e["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| (u["what"].as_str().unwrap(), u["why"].as_str().unwrap()))
+        .collect()
+}
+
+/// More lines of one moment than iii cloud tells: what is there is told, and that it is not all.
+#[tokio::test]
+async fn a_log_that_was_not_all_read_says_so() {
+    for (level, problems, why) in [
+        ("warn", false, "There is more here than is read at once."),
+        ("info", true, "Every warning and error was read"),
+    ] {
+        let s = setup().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.page = 2;
+            for minutes in [14, 75] {
+                let at = at(minutes);
+                c.lines.extend((0..3).map(|_| Line {
+                    at,
+                    worker: "orders",
+                    level,
+                    message: "the van is late".into(),
+                }));
+            }
+        }
+        let made = s.start(fix()).await;
+        let e = s.brief(&made.id).await["evidence"].clone();
+        assert_eq!(
+            (&e["log"]["problems"], &e["log"]["capped"]),
+            (&json!(problems), &json!(true)),
+            "{level}"
+        );
+        let told = unread(&e);
+        assert_eq!(told[0].0, "all of the log");
+        assert!(told[0].1.starts_with(why), "{told:?}");
+        // The same before this version: what is `unknown` there is not new.
+        assert_eq!(told[1].0, "the log before this version");
+        assert!(told[1].1.contains("may have been said before"), "{told:?}");
+        assert_eq!(told.len(), 2, "{told:?}");
+        // What was read is there all the same.
+        let said = e["written_by_others"]["said"].to_string();
+        assert!(said.contains("no connection in the pool"), "{said}");
+    }
+    let s = setup().await;
+    let made = s.start(fix()).await;
+    let e = s.brief(&made.id).await["evidence"].clone();
+    assert_eq!(
+        e["log"],
+        json!({"read": 5, "capped": false, "problems": true})
+    );
+}
+
+/// This worker reads two logs at a time: the hand-off waits for its turn, and has the log when it starts.
+#[tokio::test]
+async fn the_log_of_a_moment_waits_for_its_turn() {
+    let s = setup().await;
+    let turns = s.h.ctx.readings.acquire_many(2).await.unwrap();
+    let late = async {
+        // Longer than one reading waits.
+        tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+        drop(turns);
+    };
+    let (made, ()) = tokio::join!(s.start(fix()), late);
+    let e = s.brief(&made.id).await["evidence"].clone();
+    assert_eq!(e["unread"], json!([]));
+    assert!(e["log"]["read"].as_u64().unwrap() > 0);
+}
+
+/// A log that says more things than are kept: the line the person pointed at is, whatever its level.
+#[tokio::test]
+async fn the_line_the_person_pointed_at_is_always_kept() {
+    let s = setup().await;
+    let word = |n: usize| {
+        let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
+        format!("van{}{} broke", letter(n / 26), letter(n))
+    };
+    s.cloud.lock().unwrap().lines.extend((0..80).map(|n| Line {
+        at: at(14),
+        worker: "orders",
+        level: "error",
+        message: word(n),
+    }));
+    let mut r = fix();
+    r.moment = Some(Moment {
+        line: Some(MomentLine {
+            at: text_of(at(15)),
+            text: "listening".into(),
+        }),
+        ..moment()
+    });
+    let made = s.start(r).await;
+    let e = s.brief(&made.id).await["evidence"].clone();
+    let said = e["written_by_others"]["said"].as_array().unwrap();
+    assert_eq!(said.len(), 60);
+    assert_eq!(said[0]["say"], "listening");
+    assert_eq!(said[1]["level"], "error");
+}
+
+/// A value of a `.env` that can't be read may be in a line: the evidence says it.
+#[cfg(unix)]
+#[tokio::test]
+async fn values_that_could_not_be_hidden_are_said() {
+    let s = setup().await;
+    let inner = s.checkout.join("orders");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", inner.join(".env")).unwrap();
+    let made = s.start(fix()).await;
+    let e = s.brief(&made.id).await["evidence"].clone();
+    let told = unread(&e);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "every value to hide");
+    assert!(told[0].1.starts_with("`orders/.env`"), "{told:?}");
+}
+
 #[tokio::test]
 async fn iii_cloud_down_starts_nothing() {
     let s = setup().await;

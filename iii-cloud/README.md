@@ -236,7 +236,9 @@ in the hand-off (`acts`), with the version to go back to (`undo`), and
 serves, the worker looks for the same problem for as long as it took to show, 5 to
 30 minutes, and says whether it held. It also reads whether the workers run and how
 many requests fail: when that is worse than before, or can't be read, it does not
-say that it held.
+say that it held. Nor does it when some line that could say the problem again was not
+read (a log too long, or one iii cloud didn't answer for): it isn't known then, and
+it says why.
 
 When the agent is done, what it could do in production ends. It has it again when the
 problem comes back, within the same 3 deployments, or when you give it again.

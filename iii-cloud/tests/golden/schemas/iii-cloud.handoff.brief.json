@@ -407,7 +407,7 @@
           },
           "said": {
             "default": [],
-            "description": "The log, each sentence once: the ones this version brought first.",
+            "description": "The log, each sentence once: the one the person pointed at, then warnings and errors; of each the ones this version brought first.",
             "items": {
               "$ref": "#/definitions/Said"
             },
@@ -716,7 +716,12 @@
       "LogSeen": {
         "properties": {
           "capped": {
-            "description": "There were more lines than were read.",
+            "description": "There was more than was read or told: `unread` says why.",
+            "type": "boolean"
+          },
+          "problems": {
+            "default": false,
+            "description": "Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may have been said.",
             "type": "boolean"
           },
           "read": {
@@ -935,6 +940,7 @@
         "description": "One sentence of the log, as `iii-cloud::logs::said` tells it.",
         "properties": {
           "count": {
+            "description": "Times it was found.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
