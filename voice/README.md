@@ -801,16 +801,16 @@ change. A connection may still be getting its functions when it calls, so the
 first of these calls on it takes about 60 ms longer, and more when the engine is
 slow to answer or many connect at the same moment. Known limit: an `fp` whose
 functions come later than that can get a call through. It takes a step that
-breaks the connection of `fp` on purpose while some 100 MB wait to be sent. When
-the engine can't say who calls, because it doesn't answer, the caller is gone or
-hasn't said its name within 5 seconds, the call does nothing and answers an error
-that says to try again. Every SDK says the name (`engine::workers::register`); a client of your
-own that never does is always refused. An engine listener with access rules has
-to let this worker call `engine::workers::info`, `engine::workers::list` and
-`engine::functions::list`, and observe `engine::on-workers-changed`. A step that
-comes over the mesh from another machine comes as the mesh: only that machine's
-`fp` can refuse it, which every version after 0.4.15 does for the first group but
-`voice::call::start`.
+breaks the connection of `fp` on purpose while some 60 MB or more wait to be
+sent. When the engine can't say who calls, because it doesn't answer, the caller
+is gone or hasn't said its name within 5 seconds, the call does nothing and
+answers an error that says to try again. Every SDK says the name
+(`engine::workers::register`); a client of your own that never does is always
+refused. An engine listener with access rules has to let this worker call
+`engine::workers::info`, `engine::workers::list` and `engine::functions::list`,
+and observe `engine::on-workers-changed`. A step that comes over the mesh from
+another machine comes as the mesh: only that machine's `fp` can refuse it, which
+every version after 0.4.15 does for the first group but `voice::call::start`.
 
 ## What the clean-up may change
 
@@ -854,6 +854,9 @@ holes. What it is known to let through:
   week" where you said "every other week", "the thirtieth" where you said "the
   twentieth", "9:10" where you said "from nine to ten", and "twice", "half of",
   "a dozen", "the second" or the end of "the week after next" left out;
+- two things that change places: "cancel order two and keep order one" where you
+  said "cancel order one and keep order two", or this week's work and the next
+  one's;
 - a name or a word that looks like yours: "Marcelo" where you said "Marcos",
   "Juliana" where you said "Júlia", "a Paula" where you said "o Paulo",
   "assassinado" where you said "assinado", "commits" where you said "commit";

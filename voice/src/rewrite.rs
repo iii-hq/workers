@@ -203,10 +203,10 @@ const SMALL: &[&str] = &[
     "pros", "por", "pelo", "pela", "isso", "isto", "esse", "essa", "este", "esta", "ele", "ela",
     "eles", "elas", "eu", "me", "sao", "esta", "estao", "foi", "ser", "the", "an", "and", "or",
     "of", "to", "in", "on", "at", "for", "with", "that", "this", "these", "those", "it", "its",
-    "is", "are", "am", "be", "was", "were", "they", "them", "he", "she", "we", "i", "you", "my",
-    "as", "by", "from", "if", "then", "there", "do", "does", "did", "will", "would", "have", "has",
-    "el", "los", "las", "lo", "un", "unos", "unas", "del", "al", "y", "en", "con", "es", "son",
-    "su", "eso", "ese", "esa", "yo", "s", "t", "m", "d", "re", "ll", "ve",
+    "ta", "ha", "is", "are", "am", "be", "was", "were", "they", "them", "he", "she", "we", "i",
+    "you", "my", "as", "by", "from", "if", "then", "there", "do", "does", "did", "will", "would",
+    "have", "has", "el", "los", "las", "lo", "un", "unos", "unas", "del", "al", "y", "en", "con",
+    "es", "son", "su", "eso", "ese", "esa", "yo", "s", "t", "m", "d", "re", "ll", "ve",
 ];
 /// Said around the items of a list, and written as its numbers.
 const ORDER: &[&str] = &[
@@ -336,6 +336,8 @@ const MAY_GO: &[&str] = &[
 /// "In a week" is "in 1 week". "A semana" is the week.
 #[rustfmt::skip]
 const AFTER_AN: &[&str] = &["second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound", "third"];
+/// "One hundred" is the hundred, with the word before it.
+const ONES: &[&str] = &["one", "um", "un", "uno"];
 /// The number before one says how many.
 const THIRDS: &[&str] = &["terco", "tercos", "tercio", "tercios", "third", "thirds"];
 const HOURS: &[&str] = &["hora", "horas", "hour", "hours"];
@@ -534,7 +536,18 @@ fn spoken(text: &str) -> String {
     ] {
         spoken = spoken.replace(sign, word);
     }
-    without_marks(&without_cents(&with_minus(&spoken)))
+    without_marks(&without_cents(&with_minus(&with_ta(&spoken))))
+}
+
+/// "Está" is "tá", as many say it. Without its accent it would be "esta", this
+/// one: "tá dois dias atrasado" names no day.
+fn with_ta(text: &str) -> String {
+    let words = text.split_inclusive(|c: char| !c.is_alphanumeric());
+    let said = words.map(|word| match word.strip_prefix("está") {
+        Some(rest) if !rest.starts_with(char::is_alphanumeric) => format!("tá{rest}"),
+        _ => word.to_string(),
+    });
+    said.collect()
 }
 
 /// "-2" is "menos 2".
@@ -818,6 +831,10 @@ fn dates(words: &[String]) -> Vec<(usize, usize, usize)> {
     };
     let mut dates = Vec::new();
     for (at, word) in words.iter().enumerate() {
+        // "Tá dois dias fora do ar" and "está há dois dias" are the same.
+        if word == "ha" && at > 0 && words[at - 1] == "ta" {
+            continue;
+        }
         for (which, (before, after)) in WHICH.iter().enumerate() {
             if is(word, &[before]) {
                 let next = nearest(&mut words[at + 1..].iter());
@@ -1158,7 +1175,10 @@ fn numbers(words: &[String]) -> Vec<Number> {
                     let (whole, last) = (value / more * more, value % more);
                     Some((whole + last.max(1) * times, *times, from, at))
                 }
-                None => Some((*times, *times, at, at)),
+                None => {
+                    let has_one = at > 0 && is(&words[at - 1], &[ONES]);
+                    Some((*times, *times, at - usize::from(has_one), at))
+                }
             };
             continue;
         }
@@ -1195,8 +1215,8 @@ fn numbers(words: &[String]) -> Vec<Number> {
             close(&mut open, &mut found);
         }
         let after = words.get(at + 1).map_or("", String::as_str);
-        // "One million" is the million that comes now.
-        let is_of = one && TIMES.iter().any(|(_, words)| words.contains(&after));
+        let of_times = || TIMES.iter().any(|(_, words)| words.contains(&after));
+        let is_of = is(word, &[ONES]) && of_times();
         if values.is_empty() || is_of || is_article && !is(after, &[AFTER_AN]) {
             continue;
         }
@@ -2053,6 +2073,243 @@ mod tests {
             (
                 "o terceiro pedido da norte atrasou de novo",
                 "O pedido da Norte atrasou de novo.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn what_is_said_short_is_written_whole_beside_a_day_too() {
+        for (raw, cleaned) in [
+            (
+                "a loja fechada nesta semana pra reforma",
+                "A loja está fechada nesta semana para reforma.",
+            ),
+            (
+                "o prazo do projeto tá dois dias atrasado né",
+                "O prazo do projeto está dois dias atrasado.",
+            ),
+            (
+                "a obra do estúdio tá três semanas atrasada",
+                "A obra do estúdio está três semanas atrasada.",
+            ),
+            (
+                "o relatório tá um mês atrasado e ninguém viu",
+                "O relatório está um mês atrasado e ninguém viu.",
+            ),
+            (
+                "já tá de noite então eu mando isso amanhã",
+                "Já está de noite, então eu mando isso amanhã.",
+            ),
+            (
+                "já tá tarde pra mandar o contrato hoje",
+                "Já está tarde para mandar o contrato hoje.",
+            ),
+            (
+                "o servidor tá há dois dias fora do ar",
+                "O servidor está há dois dias fora do ar.",
+            ),
+            (
+                "o servidor tá dois dias fora do ar já",
+                "O servidor está há dois dias fora do ar já.",
+            ),
+            (
+                "o cliente tá segunda e terça no escritório",
+                "O cliente está segunda e terça no escritório.",
+            ),
+            (
+                "tô vendo que o plano tá cinco dias pra vencer",
+                "Estou vendo que o plano está a cinco dias de vencer.",
+            ),
+            (
+                "hoje tá um dia lindo pra gravar o vídeo do estúdio",
+                "Hoje está um dia lindo para gravar o vídeo do estúdio.",
+            ),
+            (
+                "ela tá de tarde no escritório e de manhã em casa",
+                "Ela está de tarde no escritório e de manhã em casa.",
+            ),
+            (
+                "o servidor tá uns três dias caindo toda noite",
+                "O servidor está há uns três dias caindo toda noite.",
+            ),
+            (
+                "o prazo tá dois dias atrasado de novo",
+                "O prazo está dois dias atrasado de novo.",
+            ),
+            (
+                "tá marcado pra sexta de manhã com a mira",
+                "Está marcado para sexta de manhã com a Mira.",
+            ),
+            (
+                "tá segunda a gente fala com o cliente novo",
+                "Segunda a gente fala com o cliente novo.",
+            ),
+            (
+                "tá semana que vem a gente entrega o layout",
+                "Semana que vem a gente entrega o layout.",
+            ),
+            (
+                "tá então na próxima semana a gente entrega o layout",
+                "Então, na próxima semana a gente entrega o layout.",
+            ),
+            (
+                "os pedidos tão três semanas atrasados na norte",
+                "Os pedidos estão três semanas atrasados na Norte.",
+            ),
+            (
+                "a loja tava um mês fechada pra reforma",
+                "A loja estava um mês fechada para reforma.",
+            ),
+            (
+                "tô de tarde no estúdio e de noite em casa",
+                "Estou de tarde no estúdio e de noite em casa.",
+            ),
+            (
+                "tô dois dias sem internet aqui no estúdio né",
+                "Estou dois dias sem internet aqui no estúdio.",
+            ),
+            (
+                "a entrega tá pra segunda né no estúdio",
+                "A entrega está para segunda no estúdio.",
+            ),
+            (
+                "tá de noite aí né e a loja já fechou",
+                "Está de noite aí e a loja já fechou.",
+            ),
+            (
+                "manda isso pro mês que vem tá sem falta",
+                "Manda isso para o mês que vem, sem falta.",
+            ),
+            (
+                "essa semana tá cheia então fica pra próxima",
+                "Essa semana está cheia, então fica para a próxima.",
+            ),
+            (
+                "o contrato tá este mês com a ana na norte",
+                "O contrato está este mês com a Ana na Norte.",
+            ),
+            (
+                "a agenda da ana está terça e quinta livre",
+                "A agenda da Ana está terça e quinta livre.",
+            ),
+            (
+                "la tienda está dos días cerrada por la obra",
+                "La tienda está 2 días cerrada por la obra.",
+            ),
+            (
+                "tá bom semana passada foi o joão essa semana sou eu",
+                "Tá bom, semana passada foi o João, essa semana sou eu.",
+            ),
+            (
+                "o tempo tá bom hoje mas tá noite já",
+                "O tempo está bom hoje, mas já está noite.",
+            ),
+            (
+                "o servidor tá um ano sem atualização pelo que vi",
+                "O servidor está um ano sem atualização pelo que vi.",
+            ),
+            (
+                "o relatório tava pra sexta mas tá segunda agora",
+                "O relatório estava para sexta, mas está segunda agora.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "o prazo tá pra semana que vem na norte",
+                "O prazo está para esta semana na Norte.",
+            ),
+            (
+                "a entrega tá na semana que vem no estúdio",
+                "A entrega está nesta semana no estúdio.",
+            ),
+            (
+                "tá marcado pra sexta de manhã com a mira",
+                "Está marcado para esta sexta de manhã com a Mira.",
+            ),
+            (
+                "a gente entrega na sexta de manhã na loja",
+                "A gente entrega esta sexta de manhã na loja.",
+            ),
+            (
+                "o prazo tá dois dias atrasado de novo",
+                "O prazo está três dias atrasado de novo.",
+            ),
+            (
+                "o prazo tá dois dias atrasado de novo",
+                "O prazo está dois meses atrasado de novo.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        // A name that begins like it is that name.
+        let raw = "fala com o time do estabile hoje de tarde";
+        let hints = ["Estável".to_string()];
+        let cleaned = "Fala com o time do Estável hoje de tarde.";
+        assert!(accept(raw, cleaned, &hints).is_some());
+    }
+
+    #[test]
+    fn one_hundred_with_its_cents_is_one_amount() {
+        for (raw, cleaned) in [
+            (
+                "one hundred dollars and fifty cents is the total",
+                "$100.50 is the total.",
+            ),
+            (
+                "the invoice is one hundred dollars and fifty cents",
+                "The invoice is $100.50.",
+            ),
+            (
+                "the invoice is one thousand dollars and fifty cents",
+                "The invoice is $1,000.50.",
+            ),
+            (
+                "the invoice is one thousand two hundred dollars and fifty cents",
+                "The invoice is $1,200.50.",
+            ),
+            (
+                "the invoice is one million two hundred thousand dollars and ten cents",
+                "The invoice is $1,200,000.10.",
+            ),
+            (
+                "the invoice is a hundred dollars and fifty cents",
+                "The invoice is $100.50.",
+            ),
+            (
+                "the total is one hundred and five dollars and fifty cents",
+                "The total is $105.50.",
+            ),
+            (
+                "a nota deu um mil e duzentos reais e cinquenta centavos",
+                "A nota deu R$ 1.200,50.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "the invoice is one hundred dollars and fifty cents",
+                "The invoice is $101.50.",
+            ),
+            (
+                "the invoice is one hundred dollars and fifty cents",
+                "The invoice is $150.",
+            ),
+            (
+                "the invoice is one hundred dollars and fifty cents",
+                "The invoice is $200.50.",
+            ),
+            (
+                "the invoice is one thousand two hundred dollars and fifty cents",
+                "The invoice is $1,250.",
+            ),
+            (
+                "the first hundred orders were late again this week",
+                "The hundred orders were late again this week.",
             ),
         ] {
             assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
