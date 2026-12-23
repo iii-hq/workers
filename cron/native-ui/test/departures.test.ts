@@ -222,6 +222,7 @@ describe('a run as it happens', () => {
     startedAt: at(0, 14, 15),
     tookMs: 1200,
     error: null,
+    sessionId: null,
     brief: false,
     late: false,
     count: 1,

@@ -49,7 +49,7 @@ import {
   sendToSession,
   waitForSchedule,
 } from '../lib/api'
-import { nextCronRun } from '../lib/cron'
+import { clockStep, nextCronRun } from '../lib/cron'
 import {
   createSchedulePrompt,
   manualSchedulePrompt,
@@ -258,20 +258,24 @@ export function CronSchedulesPage({
     void refreshObservers()
   }, [refreshObservers])
 
+  const step = useMemo(
+    () => clockStep([...tasks, ...observers].map((one) => one.expression), now),
+    [tasks, observers, now],
+  )
   useEffect(() => {
-    // Relative labels move at minute granularity, and a hidden tab moves
-    // nothing anybody can see.
+    // Relative labels move by the minute, or by the second close to a run
+    // ("in 28s"), and a hidden tab moves nothing anybody can see.
     const tick = () => {
       if (!document.hidden) setNow(new Date())
     }
-    const interval = window.setInterval(tick, 60_000)
+    const interval = window.setInterval(tick, step)
     const onVisible = () => tick()
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [step])
 
   const inspectorIdentity =
     inspector?.kind === 'task'

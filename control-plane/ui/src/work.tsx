@@ -7,9 +7,9 @@
  * beside a preview.
  */
 
-import { EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
+import { Button, EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
 import { Activity, SearchX } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
 import { cloudView } from './cloud-line'
 import { type CloudHandlers, CloudRow } from './cloud-row'
@@ -24,10 +24,13 @@ import { useWidth } from './media'
 import { toneOf, type Tone } from './model'
 import {
   countsAsRunning,
+  endedRow,
   filterWork,
   type Filters,
   flagsOf,
   isFiltered,
+  isScheduled,
+  isWorker,
   NO_FILTERS,
   noMatch,
   SORTS,
@@ -37,6 +40,7 @@ import {
 import { NeedsYouPanel } from './needsyou'
 import type { Started } from './started'
 import { JustStarted } from './started-view'
+import { Hand, useInPlace } from './still'
 import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
 import type { ActivitySummary, Heavy, ResourcesSummary, SummaryResponse } from './types'
 import { FlatPanel, OutsidePanel, ProjectHead, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
@@ -223,6 +227,8 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
   )
 }
 
+const idOf = (row: { id: string }) => row.id
+
 // --- the view -----------------------------------------------------------------------------------------
 
 export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, onOpenConversation, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false, cloudHandlers = null }: WorkViewProps) {
@@ -239,13 +245,19 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const tight = beside != null || (width > 0 && width < 860)
   const keys = useTreeKeys(rootRef)
   const now = snapshot.at
-  const { active, completed, attention, projects } = snapshot
+  const { attention, projects } = snapshot
+  // What the person chose to see: another choice is answered at once, whatever is under the hand.
+  const asked = JSON.stringify(filters)
+  const active = useInPlace(snapshot.active, { id: idOf, left: (a) => snapshot.completed.find((c) => c.id === a.id) ?? endedRow(a), asked })
+  const completed = useInPlace(snapshot.completed, { id: idOf, left: (a) => snapshot.active.find((c) => c.id === a.id) ?? a, asked })
+  const { show: showNew } = useContext(Hand)
   const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
   const flags = useMemo(() => flagsOf(attention, byId, heavy), [attention, byId, heavy])
   const orphanItems = useMemo(() => new Map(attention.filter((i) => i.kind === 'orphan' && i.activity_id).map((i) => [i.activity_id as string, i])), [attention])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
   const groups = useMemo(() => workGroups(active, completed, projects, attention, order), [active, completed, projects, attention, order])
+  const inOrder = useInPlace(groups.projects, { id: idOf, left: () => null, asked })
   const { needs: needMessages, other: otherMessages } = useMemo(() => splitMessages(messageRows), [messageRows])
   const filtering = isFiltered(filters)
   const matched = useMemo(() => filterWork(active, completed, filters, { byId, flags, projectName }), [active, completed, filters, byId, flags, projectName])
@@ -310,7 +322,10 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     return { wait: 0, stuck: 0, run: rows.length, idle: 0 }
   }, [summary, project, active])
 
-  const outside = useMemo(() => outsideParts(active), [active])
+  const parts = useMemo(() => outsideParts(active), [active])
+  const heavyOutside = useInPlace(parts.heavy, { id: idOf, left: () => null, asked })
+  const outside = { ...parts, heavy: heavyOutside }
+  const fresh = snapshot.active.filter((a) => !byId.has(a.id) && !isScheduled(a) && !isWorker(a)).length
   const msg: MessageHandlers = useMemo(
     () => ({ ...messageHandlers, host: handlers.host, projects, onChanged: handlers.onChanged }),
     [messageHandlers, handlers.host, handlers.onChanged, projects],
@@ -318,11 +333,13 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const heavyCount = project ? heavy.filter((h) => h.project_id === project).length : heavy.length
   const idle = active.length === 0
   const sorted = filters.sort !== 'tree'
-  const flatRows = useMemo(() => (sorted ? sortRows(filtered, filters.sort, (a) => flags.heavy.get(a.id)?.cpu_percent ?? a.cpu_percent) : []), [sorted, filtered, filters.sort, flags.heavy])
+  const byUse = useMemo(() => (sorted ? sortRows(filtered, filters.sort, (a) => flags.heavy.get(a.id)?.cpu_percent ?? a.cpu_percent) : []), [sorted, filtered, filters.sort, flags.heavy])
+  // What ended has no reading to be ordered by: it stays where it was.
+  const flatRows = useInPlace(byUse, { id: idOf, left: (a) => byId.get(a.id) ?? null, asked })
   const shownGroups = useMemo(() => {
     const keep = (id: string | null) => !filtering || [...filtered, ...matched.finished].some((a) => (a.project_id ?? null) === id)
-    return groups.projects.filter((g) => keep(g.projectId))
-  }, [groups.projects, filtering, filtered, matched.finished])
+    return inOrder.filter((g) => keep(g.projectId))
+  }, [inOrder, filtering, filtered, matched.finished])
   const showOther = groups.other && (!filtering || [...filtered, ...matched.finished].some((a) => a.project_id == null))
   const nothingMatches = filtering && filtered.length === 0 && matched.finished.length === 0
   const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
@@ -337,7 +354,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const startedAt = useMemo(() => startedAsks(started.items, attention, all), [started.items, attention, all])
   const above = new Set([...startedAt.values()].map((e) => e.item.id))
   // What waits for the person is the same under any Show; only the messages are not said twice, right over their own list.
-  const asked = here.filter((i) => !above.has(i.id))
+  const waiting = here.filter((i) => !above.has(i.id))
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
@@ -346,7 +363,8 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       <JustStarted started={started} asks={startedAt} handlers={full} selectedId={selectedId} onOpenChat={onOpenConversation} phone={phone} />
       {beside !== 'preview' && (
         <NeedsYouPanel
-          items={asked}
+          items={waiting}
+          asked={asked}
           messages={messagesOnly ? [] : messagesHere}
           known={all}
           total={project ? (summary ? counts.wait : here.filter((i) => i.waits).length) : snapshot.openAttention}
@@ -362,6 +380,11 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       {beside == null && (
         <div className="cp-fs-row">
           {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyCount, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
+          {fresh > 0 && (
+            <Button size="sm" variant="ghost" aria-label={`Show ${fresh} new`} onClick={showNew}>
+              +{fresh} new
+            </Button>
+          )}
           <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={messagesHere.length} schedules={scheduleCounts?.total ?? 0} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
         </div>
       )}

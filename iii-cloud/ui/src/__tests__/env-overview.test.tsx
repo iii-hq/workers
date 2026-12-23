@@ -286,12 +286,33 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(secretsNote(['.env.production'])).toBe('1 looks like a secret and stays on this machine.')
   })
 
-  it('up to date: no action, and it says a commit is what deploys', () => {
-    const n = next(dev({}, clean), { live: atHead })
+  it('up to date: it says a commit is what deploys, and the way on is production (D-138)', () => {
+    const s = dev({}, clean)
+    const n = next(s, { live: atHead })
     expect(n).toMatchObject({ state: 'current', wait: false })
-    expect(n.action).toBeUndefined()
+    const p = s.project as NonNullable<Status['project']>
+    const prod = p.environments.find((e) => e.production)
+    expect(n.action).toEqual({ label: 'Go to production', kind: 'go', to: { at: 'env', env: prod?.id } })
     expect(n.title).toBe('Nothing new to deploy to dev')
     expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
+  })
+
+  it('up to date in a project with no production: the way to add it, as the review promised (D-138)', () => {
+    const s = dev({}, clean)
+    const p = s.project as NonNullable<Status['project']>
+    const only = { ...s, project: { ...p, environments: p.environments.filter((e) => !e.production) } }
+    const n = next(only, { live: atHead })
+    expect(n.detail).toContain('Production comes next: add it in iii cloud')
+    expect(n.action).toMatchObject({ label: 'Add production', kind: 'link' })
+    expect(n.action).toHaveProperty('href', expect.stringMatching(/\/dev\/new-environment$/))
+    // Production serves this very commit: there is nothing to take there.
+    const same = {
+      ...devDeploys[0],
+      id: 'dep-p',
+      environment_id: p.environments.find((e) => e.production)?.id ?? '',
+      commit: { sha: atHead.sha, message: null },
+    }
+    expect(next({ ...s, deploys: [...s.deploys, same] }, { live: atHead }).action).toBeUndefined()
   })
 
   it("up to date with the agent's fixes live: it names what serves and its branch, not the folder's head or branch", () => {
@@ -444,14 +465,14 @@ describe('the next-action card: the same count and the same agent states as the 
     expect(next(dev({ check: needs, agent: w })).detail).toContain('Your agent is fixing 1 problem meanwhile.')
   })
 
-  it.each(['waiting_for_you', 'stalled'] as const)(
-    'an agent that is %s: the check needs you, not "Deploy to dev"',
-    (state) => {
-      const n = next(dev({ agent: agent(state) }))
-      expect(n).toMatchObject({ state: 'you', action: { label: 'Open the check', kind: 'go' } })
-      expect(n.title).toBe('The check for dev needs you')
-    },
-  )
+  it.each([
+    'waiting_for_you',
+    'stalled',
+  ] as const)('an agent that is %s: the check needs you, not "Deploy to dev"', (state) => {
+    const n = next(dev({ agent: agent(state) }))
+    expect(n).toMatchObject({ state: 'you', action: { label: 'Open the check', kind: 'go' } })
+    expect(n.title).toBe('The check for dev needs you')
+  })
 
   it("a hand-off whose chat never started asks nothing of the person, in the worker's words or an older worker's", () => {
     const why = "The chat didn't start. Hand it off again from the page."
@@ -750,20 +771,21 @@ describe('the environment page', () => {
     ['Open the check', { check: needsYou }, 'Home / registry · dev / Check'],
     ['Review and deploy', { check: passed }, 'Home / registry · dev / Check'],
     ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Check'],
-  ] as [string, Partial<Status>, string][])(
-    '"%s" goes where Env2 says, and starts no work',
-    async (label, over, to) => {
-      const h = await mount(
-        dev(over, over.deploys ? clean : {}),
-        ctx({ at: 'env', env: DEV.id }),
-        cloudAnswers({ [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
-      )
-      await settle()
-      await click(btn(label))
-      expect(path()).toBe(to)
-      expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
-    },
-  )
+  ] as [
+    string,
+    Partial<Status>,
+    string,
+  ][])('"%s" goes where Env2 says, and starts no work', async (label, over, to) => {
+    const h = await mount(
+      dev(over, over.deploys ? clean : {}),
+      ctx({ at: 'env', env: DEV.id }),
+      cloudAnswers({ [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
+    )
+    await settle()
+    await click(btn(label))
+    expect(path()).toBe(to)
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+  })
 
   it('a card that waits for you has a strong outline, one that does not a plain one, a failed one is marked', async () => {
     await board('env-page')
@@ -1073,7 +1095,36 @@ describe('"Do it for me" on the Next card: every state with something to do, whi
     expect(await states(dev())).toEqual(['deploy', true])
     expect(card()?.querySelector('.iii-cloud-next-actions')?.textContent).toContain('Deploy to dev')
     expect(await states(dev({}, clean))).toEqual(['current', false])
-    expect(card()?.querySelectorAll('button')).toHaveLength(0)
+    expect([...(card()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual(['Go to production'])
+  })
+
+  it('the Check number and its tab say one thing: what is live is not "not ready", nor is a plan that passed (D-138)', async () => {
+    const kpi = () => el.querySelector('[aria-label="Environment"]')?.textContent
+    const tab = () =>
+      [...el.querySelectorAll('a, button')].map((b) => b.textContent).find((t) => t?.startsWith('Check'))
+    const served = dev({}, clean).deploys.find((d) => d.outcome === 'ready')?.commit.sha ?? ''
+    // The local run hasn't started: iii cloud's plan is all that was checked.
+    const confirmations = { ...passed.plan.confirmations, overrides: [] }
+    const plan = {
+      ...passed,
+      ready: false,
+      deployable: true,
+      run: null,
+      problems: [],
+      plan: { ...passed.plan, confirmations },
+    }
+    await here(dev({ check: plan }, clean))
+    await settle()
+    expect(kpi()).toContain(`${NEW_SHA.slice(0, 7)} plan passedthe local run hasn't started`)
+    expect(tab()).toBe('Checkplan passed')
+    await mount(
+      dev({ check: { ...plan, commit: served } }, clean),
+      ctx(page.context),
+      cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+    )
+    await settle()
+    expect(kpi()).toContain(`${served.slice(0, 7)} liveNothing new to deploy`)
+    expect(tab()).toBe('Checklive')
   })
 
   it('the Check number never says "first deploy" over a live deployment (D-112)', async () => {

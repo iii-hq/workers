@@ -19,4 +19,5 @@ pub mod scheduler;
 pub mod schedules;
 pub mod titles;
 pub mod ui;
+pub mod went;
 pub mod zone;

@@ -320,6 +320,7 @@ each project spent today, for the shared projects.
 With the `iii-cloud` worker on the machine, each project of the briefing also has `cloud`: the account and when iii
 cloud last answered (`read_at`), and each linked iii cloud project with its production (what is live and since when,
 its health, what waits for a person, the newest deployment, and how many commits of this machine it does not serve).
+While production has no deployment, `elsewhere` is the environment that has one, and the Console's line is of it.
 A project linked to nothing has `cloud: null` and `cloud_why`. It comes from memory (`federation/cloud.rs`), works
 with sharing off, and without that worker both fields are absent. `spend` then also has `month` (`YYYY-MM`, in UTC as
 iii cloud counts it) and `month_usd`, what the agents of this machine spent in it: `null` when something ran and
@@ -546,7 +547,8 @@ what waits for the person (amber), what is stuck (red), what runs (blue), what i
   in one line, the counts and the tree. A column with nothing in it is not drawn. One text box per screen: the bar at
   the bottom asks the chat, and a message or an open piece of work has its own.
 - **What is live** is one line under the name of a project linked to iii cloud, the same drawing iii cloud has: the
-  commits of this machine, what is on its way and what serves, with the worst of them open in words. Its two links go
+  commits of this machine, what is on its way and what serves, with the worst of them open in words. It is production's;
+  a project live only in another environment says which ("#1 live in test"). Its two links go
   to the environment in iii cloud and to the `iii-cloud` page, where logs, history and actions are. A project that
   isn't linked says why only when it is the chosen one; without the `iii-cloud` worker there is no line. "Projects in
   iii cloud…", in the project's menu, links it to another one or takes one out (`federation::set {cloud_links}`).

@@ -18,12 +18,13 @@ export interface ResourcesBoard {
   projectSeries: Record<string, UsagePoint[]>
   /** The limits in force; null when the control plane would not say. */
   config: PolicyConfig | null
+  fleet: Fleet
 }
 
 const PROJECT_SERIES_MAX = 6
 
 export async function fetchResourcesBoard(iii: ExtensionIii): Promise<ResourcesBoard> {
-  const [view, policies] = await Promise.all([fetchResourcesView(iii), fetchPolicies(iii).catch(() => null)])
+  const [view, policies, federation] = await Promise.all([fetchResourcesView(iii), fetchPolicies(iii).catch(() => null), fetchFleet(iii)])
   const ids = view.summary.by_project.map((p) => p.project_id).slice(0, PROJECT_SERIES_MAX)
   const series = await Promise.all(
     ids.map((project_id) =>
@@ -33,7 +34,7 @@ export async function fetchResourcesBoard(iii: ExtensionIii): Promise<ResourcesB
         .catch(() => [] as UsagePoint[]),
     ),
   )
-  return { view, projectSeries: Object.fromEntries(ids.map((id, i) => [id, series[i]])), config: policies?.effective ?? null }
+  return { view, projectSeries: Object.fromEntries(ids.map((id, i) => [id, series[i]])), config: policies?.effective ?? null, fleet: fleetOf(federation, policies?.effective ?? null, Date.now()) }
 }
 
 export type Measure = 'cpu' | 'memory'
@@ -123,6 +124,8 @@ export interface Fleet {
 
 const DEFAULT_STALE_S = 900
 
+const fetchFleet = (iii: ExtensionIii) => iii.call<{ fleet_budgets?: boolean; fleet_allowance?: unknown }>('control-plane::federation::get', {}).catch(() => null)
+
 /** What iii cloud last said about the limits across machines, and whether it is still good. */
 export function fleetOf(federation: { fleet_budgets?: boolean; fleet_allowance?: unknown } | null, config: PolicyConfig | null, now: number): Fleet {
   if (!federation?.fleet_budgets) return { on: false, at: null, stale: false, budgets: [] }
@@ -133,6 +136,13 @@ export function fleetOf(federation: { fleet_budgets?: boolean; fleet_allowance?:
   const at = typeof allowance?.at === 'number' ? allowance.at : null
   const staleS = (config as { federation?: { fleet_budgets_stale_s?: number } } | null)?.federation?.fleet_budgets_stale_s ?? DEFAULT_STALE_S
   return { on: true, at, stale: allowance == null || (at != null && now - at > staleS * 1000), budgets }
+}
+
+/** What the Budgets say when this machine has no limit of its own: the ones across machines may still hold it (D-135). */
+export function noLimitsWords(fleet: Fleet): { title: string; description: string } {
+  if (fleet.budgets.length === 0) return { title: 'No limits are set', description: 'Agents start work as soon as they ask.' }
+  const title = 'This machine has no limits of its own'
+  return { title, description: fleet.stale ? 'Agents start work as soon as they ask.' : 'The limits across my machines still count. They change in iii cloud.' }
 }
 
 export interface NestedBudget {
@@ -297,7 +307,7 @@ export async function fetchPoliciesBoard(iii: ExtensionIii): Promise<PoliciesBoa
     fetchPolicies(iii),
     iii.call<ResourcesSummary>('control-plane::resources::summary', {}).catch(() => null),
     iii.call<{ activities: ActivitySummary[] }>('control-plane::activities::list', { filter: { state: 'active' }, limit: 500 }).catch(() => null),
-    iii.call<{ fleet_budgets?: boolean; fleet_allowance?: unknown }>('control-plane::federation::get', {}).catch(() => null),
+    fetchFleet(iii),
     iii.call<{ leases: Lease[] }>('control-plane::resources::reservations', {}).catch(() => null),
   ])
   return { policies, summary, active: active?.activities ?? [], leases: leases?.leases ?? [], fleet: fleetOf(federation, policies.effective, Date.now()) }

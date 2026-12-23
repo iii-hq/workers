@@ -153,6 +153,8 @@ export function routeFromContext(ctx: unknown): Route | null {
         step: c.step === 'code' || c.step === 'target' ? 'confirm' : oneOf(c.step, SETUP_STEPS),
         ...(c.newProject === true ? { newProject: true } : {}),
         ...(c.adding === true ? { adding: true } : {}),
+        // The folder of the project it was asked on: read on arrival, and its review opens.
+        ...(c.adding === true && str(c.path) ? { path: str(c.path) } : {}),
       }
     }
     case 'home':

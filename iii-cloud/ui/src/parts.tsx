@@ -338,14 +338,22 @@ export function SectionCard({
 export function PageAction({
   onClick,
   disabled,
+  quiet,
   children,
 }: {
   onClick: () => void
   disabled?: boolean
+  /** Possible, but not what the page asks for. */
+  quiet?: boolean
   children: ReactNode
 }) {
   return (
-    <Button variant="primary" className="iii-cloud-pageaction" disabled={disabled} onClick={onClick}>
+    <Button
+      variant={quiet ? 'secondary' : 'primary'}
+      className="iii-cloud-pageaction"
+      disabled={disabled}
+      onClick={onClick}
+    >
       {children}
     </Button>
   )

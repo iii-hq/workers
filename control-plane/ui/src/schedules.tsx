@@ -23,8 +23,9 @@ import {
 import { Chart } from '@iii-dev/native-ui-web/parts'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, ArrowRight, Bot, CalendarClock, ChevronDown, ChevronRight, CircleStop, Clock, Ellipsis, LoaderCircle, MessageSquare, Pause, Pencil, Play, SearchX, Server, Trash2, User, Workflow, X, Zap } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Live, useRead } from './live'
+import { useInPlace } from './still'
 import { projectLetter } from './company'
 import {
   agoOf,
@@ -35,6 +36,8 @@ import {
   everyFrom,
   expressionOf,
   housekeepingLane,
+  isAwaited,
+  isBehind,
   type Lane,
   LANE_FIRES,
   lanesOf,
@@ -49,6 +52,7 @@ import {
   runAt,
   barsOf,
   runStarted,
+  sentNote,
   scheduleName,
   type ScheduleRow,
   type Schedules,
@@ -83,9 +87,19 @@ export function useSchedules(host: Host): Live<Schedules> {
   const live = useRead(host, 'schedules', read, SCHEDULE_EVENTS)
   const { data, refresh } = live
   const now = useMinute()
+  const known = useRef(data)
+  known.current = data
+  // Once a tick of the clock, never once an answer: one that is behind still would be asked for without end.
   useEffect(() => {
-    if (data && now >= data.window.to) refresh()
-  }, [data, now, refresh])
+    const all = known.current
+    if (all && (now >= all.window.to || isBehind(all, now))) refresh()
+  }, [now, refresh])
+  // A call that just went out is asked about until its answer is there.
+  useEffect(() => {
+    if (!data || !isAwaited(data, Date.now())) return
+    const t = setTimeout(refresh, 3000)
+    return () => clearTimeout(t)
+  }, [data, refresh])
   return live
 }
 
@@ -166,6 +180,12 @@ export function SchedulesView(props: SchedulesProps) {
   const now = useMinute()
   const [openInternal, setOpenInternal] = useState(false)
   const all = data.data
+  const q = search.trim().toLowerCase()
+  const keep = (r: ScheduleRow) =>
+    inProject(r, activities, project) &&
+    (!q || (all != null && [scheduleName(r).name, doesOf(r).word, cadenceOf(r, all.clock, now), ownerOf(r).word].some((w) => w.toLowerCase().includes(q))))
+  // The next one to run goes first, so every run moves them: not under a hand. A new one is at the end, where it moves nothing.
+  const sorted = useInPlace(sortSchedules(all?.rows.filter(keep) ?? [], sort), { id: (r) => r.id, left: () => null, asked: JSON.stringify([project, q, sort, all != null]), last: true })
   if (!all)
     return data.error ? (
       <SchedulesError message={data.error} onRetry={data.refresh} />
@@ -180,13 +200,8 @@ export function SchedulesView(props: SchedulesProps) {
         ))}
       </section>
     )
-  const { clock } = all
   const lanes = lanesOf(all, now)
-  const q = search.trim().toLowerCase()
-  const keep = (r: ScheduleRow) =>
-    inProject(r, activities, project) &&
-    (!q || [scheduleName(r).name, doesOf(r).word, cadenceOf(r, clock, now), ownerOf(r).word].some((w) => w.toLowerCase().includes(q)))
-  const { rows, internal } = splitHousekeeping(sortSchedules(all.rows.filter(keep), sort))
+  const { rows, internal } = splitHousekeeping(sorted)
   if (rows.length + internal.length === 0) {
     const none = all.rows.length === 0
     return (
@@ -436,11 +451,21 @@ export function ScheduleDetail({
     return { full: readOne(get), runs: readRuns(runs), started: started?.activities ?? [] }
   }, [host, listed.id, workflow, activity.id])
   const live = useRead(host, 'schedule', read, SCHEDULE_EVENTS)
+  // The list was read again, and says another last run or another next one: so do the runs under it.
+  const last = lastOf(listed, all.sent)
+  const said = `${listed.nextAt} ${last?.at} ${last?.word}`
+  const { refresh } = live
+  const heard = useRef(said)
+  useEffect(() => {
+    if (heard.current !== said) refresh()
+    heard.current = said
+  }, [said, refresh])
   const row = ownedBy(listed, activity)
   const full = ownedBy(live.data?.full ?? listed, activity)
   const answer = live.data?.runs
   const runs = answer?.runs ?? []
   const bars = useMemo(() => (answer ? barsOf(answer, PAGE, clock, now) : null), [answer, clock, now])
+  const note = sentNote(runs.slice(0, shown))
   const drill = layout === 'drill'
   const Icon = STARTS_ICON[startsOf(row)]
   const name = scheduleName(row)
@@ -452,8 +477,8 @@ export function ScheduleDetail({
   const ask = (action: string) => onAsk(askFor(action, full, activity, project, 'detail'))
   const size = drill ? 'lg' : 'sm'
 
-  const chat = full.target?.kind === 'agent' ? full.target.chat : null
   const linkOf = (run: Run): (() => void) | null => {
+    const chat = full.target?.kind === 'agent' ? full.target.chat : run.sessionId
     if (chat) return () => onOpenConversation(chat)
     const found = workflow ? runStarted(run, live.data?.started ?? []) : null
     return found ? () => onOpen(found.id) : null
@@ -541,11 +566,12 @@ export function ScheduleDetail({
                   {`${runs.length - shown} more`}
                 </Button>
               )}
+              {note && <p className="cp-ui-meta">{note}</p>}
             </>
           )}
         </section>
         {row.origin !== 'saved' && (
-          <p className="cp-ui-meta">{owner.kind === 'worker' ? `${owner.word} made this in its code, so it changes there. Here it only shows that each call went out.` : `${row.owner.name ? `“${row.owner.name}”` : 'A chat'} made this. Ask in that chat to change it. Here it only shows that each call went out.`}</p>
+          <p className="cp-ui-meta">{owner.kind === 'worker' ? `${owner.word} made this in its code, so it changes there.` : `${row.owner.name ? `“${row.owner.name}”` : 'A chat'} made this. Ask in that chat to change it.`}</p>
         )}
       </div>
       {line ? (
@@ -637,7 +663,7 @@ function RunRow({ run, clock, now, onOpen }: { run: Run; clock: WallClock; now: 
       <i className={`cp-sc-dot is-${tone}`} role="img" aria-label={wentOf(run)} />
       <span className="cp-scd-at">
         {at != null ? whenText(clock, at, now) : wentOf(run)}
-        {tone !== 'ok' && tone !== 'sent' && <span className="cp-ui-faint">{` · ${wentOf(run)}`}</span>}
+        {at != null && <span className="cp-ui-faint">{` · ${wentOf(run)}`}</span>}
         {why && <span className="cp-scd-err">{why}</span>}
       </span>
       {run.tookMs != null && <span className="cp-ui-mono cp-ui-faint">{tookText(run.tookMs)}</span>}

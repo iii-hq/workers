@@ -43,6 +43,7 @@ import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
 import {
   blockingCount,
+  checkStand,
   cloudMissing,
   configAction,
   findings,
@@ -2041,10 +2042,13 @@ export function CheckStage(props: CheckStageProps) {
   // The one number the title, the sidebar, the agent's notice and the list's Locks Deploy all say (`blockingCount`).
   const locksN = blockingCount(s, envId)
   const sha = c ? sha7(c.commit) : ''
+  // This very commit serves the environment: nothing here waits for the person. Deploying it again stays possible.
+  const up = !running && !itsFix && checkStand(s, envId, serving) === 'live' ? serving : null
+  const upWords = up ? `${env} already serves ${sha} (#${up.number})` : ''
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
   const runPending = !!c && !running && c.plan.status === 'clean' && !run && !problemsN && !missing.length && !c.ready
   // Deploy stays open when the local checks could not finish: the page says what was not checked here.
-  const unchecked = deployable && !ready && !running && !replaced
+  const unchecked = deployable && !ready && !running && !replaced && !up
   // Deploy is really open: no lock of any kind (the agent's pull request step is the next one in production).
   const canDeployNow = deployable && !running && !(lock ?? takenLock ?? deployLock)
   const cause =
@@ -2090,6 +2094,8 @@ export function CheckStage(props: CheckStageProps) {
     `Checking ${source} for ${env}`
   ) : itsFix ? (
     itsFix.title
+  ) : up ? (
+    upWords
   ) : ready && !problemsN ? (
     !production && c ? (
       // The board's words: the commit in mono, when it passed, and that it ran the way iii cloud will run it.
@@ -2140,6 +2146,8 @@ export function CheckStage(props: CheckStageProps) {
     <cl.StatePill tone="info">Running</cl.StatePill>
   ) : replaced ? (
     <cl.StatePill>Out of date</cl.StatePill>
+  ) : up ? (
+    <cl.StatePill tone="ok">Live</cl.StatePill>
   ) : ready && !problemsN ? (
     <cl.StatePill tone="ok">Passed</cl.StatePill>
   ) : locksN ? (
@@ -2243,7 +2251,7 @@ export function CheckStage(props: CheckStageProps) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
     primary = (
-      <PageAction disabled={!!off || running} onClick={startDeploy}>
+      <PageAction quiet={!!up} disabled={!!off || running} onClick={startDeploy}>
         <Rocket aria-hidden />
         {assisted || merged || atTip || sent ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>
@@ -2714,13 +2722,15 @@ export function CheckStage(props: CheckStageProps) {
   const pidOf = (r: Found) => r.item?.problem?.id ?? (r.kind === 'run' ? 'local_run' : undefined)
 
   // Deploy's own card: open, or locked with the reason the header gives.
-  const deployWords = canDeployNow
-    ? unchecked
-      ? 'Open · not everything was checked'
-      : 'Open'
-    : !deployable && locksN
-      ? `Locked by ${plural(locksN, 'problem')}`
-      : 'Locked'
+  const deployWords = up
+    ? `${upWords}.`
+    : canDeployNow
+      ? unchecked
+        ? 'Open · not everything was checked'
+        : 'Open'
+      : !deployable && locksN
+        ? `Locked by ${plural(locksN, 'problem')}`
+        : 'Locked'
   // Why, said once in Deploy's own pane: the header's reason.
   const deployWhy = !canDeployNow && typeof note === 'string' ? note : null
   const cards = [
@@ -2991,9 +3001,9 @@ export function CheckStage(props: CheckStageProps) {
     {
       id: 'deploy',
       name: `Deploy to ${env}`,
-      mark: 'wait' as Mark,
-      text: canDeployNow ? 'waits for you' : 'locked',
-      you: canDeployNow,
+      mark: (up ? 'ok' : 'wait') as Mark,
+      text: up ? `#${up.number} live` : canDeployNow ? 'waits for you' : 'locked',
+      you: canDeployNow && !up,
       detail: deployWords,
       on: sel === 'stage:deploy',
       onPick: () => setPicked('stage:deploy'),

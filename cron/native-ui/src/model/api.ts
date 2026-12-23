@@ -79,6 +79,8 @@ export interface Run {
   startedAt: number | null
   tookMs: number | null
   error: string | null
+  /** The chat it went to. */
+  sessionId: string | null
   /** Known from its event, which never says why a run went wrong: `error` is still to be read. */
   brief: boolean
   late: boolean
@@ -228,6 +230,7 @@ export function readRun(v: unknown): Run | null {
     startedAt: num(o.started_at),
     tookMs: num(o.took_ms),
     error: str(o.error),
+    sessionId: str(o.session_id),
     brief: false,
     late: o.late === true,
     count: num(o.count) ?? 1,

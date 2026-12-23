@@ -18,6 +18,7 @@ import {
   rowActions,
   sharedWorkWarning,
   sortQueue,
+  spentToday,
   stripView,
   summaryLine,
   toneOf,
@@ -366,5 +367,29 @@ describe('sharedWorkWarning', () => {
     expect(sharedWorkWarning(1)).toBe('1 activity is in use by other work. Stopping it can break what depends on it.')
     expect(sharedWorkWarning(3)).toBe('3 activities are in use by other work. Stopping them can break what depends on them.')
     expect(sharedWorkWarning(undefined)).toMatch(/^Some activities are/)
+  })
+})
+
+describe('what "Cost today" is made of (D-140)', () => {
+  const by = (project_id: string, cost_today_usd: number | null, tokens_today = 10) => ({ project_id, cost_today_usd, tokens_today, active_count: 0, attention_count: 0, cpu_percent: null, rss_bytes: null })
+  const who = (activity_id: string, name: string, project_id: string | null, usd: number | null) => ({ activity_id, name, project_id, usd, tokens: 10 })
+  const name = (id: string) => ({ shop: 'loja-api', site: 'site-loja' })[id] ?? null
+
+  it('is each project, the dearest first, and what is of none, and the parts are the whole', () => {
+    const spent = [who('a', 'Checkout', 'shop', 0.3), who('b', 'Images', 'site', 0.27), who('c', 'What is heavy?', null, 0.13)]
+    const groups = spentToday({ cost_today: { usd: 0.77, tokens: 40, spent }, by_project: [by('site', 0.27), by('shop', 0.37, 20), by('quiet', 0, 0)] }, name)
+    expect(groups.map((g) => [g.name, g.amount, g.rows.map((r) => `${r.name} ${r.amount}`), g.rest])).toEqual([
+      ['loja-api', '$0.37', ['Checkout $0.30'], '$0.07'],
+      ['site-loja', '$0.27', ['Images $0.27'], null],
+      ['No project', '$0.13', ['What is heavy? $0.13'], null],
+    ])
+  })
+  it('says the tokens of what nobody priced, never $0.00', () => {
+    const spent = [who('a', 'Local model', 'shop', null)]
+    expect(spentToday({ cost_today: { usd: null, tokens: 10, spent }, by_project: [by('shop', null)] }, name)).toEqual([{ id: 'shop', name: 'loja-api', amount: '10 tokens', rows: [{ id: 'a', name: 'Local model', amount: '10 tokens' }], rest: null }])
+  })
+  it('has nothing to open when nothing was spent, or the worker is from before', () => {
+    expect(spentToday({ cost_today: { usd: 0, tokens: 0, spent: [] }, by_project: [] }, name)).toEqual([])
+    expect(spentToday({ cost_today: { usd: 1, tokens: 5 }, by_project: [by('shop', 1)] }, name)).toEqual([])
   })
 })

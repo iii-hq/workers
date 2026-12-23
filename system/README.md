@@ -107,7 +107,7 @@ three `system::containers::*`):
 
 | Function | Request | Response |
 |---|---|---|
-| `system::processes::usage` | `{ targets: [{ key, pid, start_time }], ports?: bool, top?: number }` | `{ sampled_at, machine: { cpu_percent, cpu_count, memory_used, memory_total, pressure }, samples: [{ key, alive, same_process, cpu_percent, rss_bytes, process_count, pids }], listeners?: [{ protocol, address, port, pid, start_time, name?, cwd? }], top?: [{ pid, start_time, ppid, name, cpu_percent, rss_bytes, cwd?, container? }] }` |
+| `system::processes::usage` | `{ targets: [{ key, pid, start_time }], ports?: bool, top?: number }` | `{ sampled_at, machine: { cpu_percent, cpu_count, memory_used, memory_total, pressure }, samples: [{ key, alive, same_process, cpu_percent, rss_bytes, process_count, pids }], listeners?: [{ protocol, address, port, pid, start_time, name?, cwd? }], top?: [{ pid, start_time, ppid, name, cpu_percent, rss_bytes, cwd?, container?, user?, command? }] }` |
 | `system::ports::list` | `{}` | `{ supported, listeners: [{ protocol, address, port, pid, start_time, name?, cwd? }] }` |
 | `system::capabilities` | `{}` | `{ cpu_monitoring, memory_monitoring, per_process, descendants, ports, gpu, cpu_hard_limit, memory_hard_limit, process_grouping, admission_control }` |
 | `system::processes::stop` | `{ pid, start_time, signal?: "term" \| "kill" }` | `{ stopped, reason? }` |
@@ -140,8 +140,9 @@ three `system::containers::*`):
   then memory, from the same sample. The targets' processes and all their
   descendants are left out, so the caller does not count them twice. `cwd` is
   absent when unreadable; `container` is the full id of the container the
-  process runs in (from its cgroup), absent outside one. Linux only for `cwd`
-  and `container`.
+  process runs in (from its cgroup), absent outside one; `user` is who started
+  it; `command` its command line, cut at 160 characters and with `•••` in the
+  place of what may be a secret. Linux only for these four.
 - Containers: the list comes from the Docker compatible socket
   (`/var/run/docker.sock` or `/run/docker.sock`), `all=1`, so stopped ones show
   too; `cpu_percent` and `rss_bytes` are the container's cgroup, as in

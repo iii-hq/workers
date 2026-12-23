@@ -1,6 +1,6 @@
 import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { Check, ChevronUp, Cloud, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
 import { AskWords, CommandList } from './approval-view'
@@ -17,6 +17,7 @@ import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
+import { Hand, useInPlace, useLeaving } from './still'
 import { useSwap } from './swap'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
 import { Age } from './ui'
@@ -210,8 +211,7 @@ export function NeedsYouRow({
   const [listed, setListed] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
-  const timers = useRef<number[]>([])
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
+  const after = useLeaving()
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const note = rowNote(item, handlers.channels)
@@ -219,20 +219,13 @@ export function NeedsYouRow({
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
     setPhase('done')
-    timers.current.push(
-      window.setTimeout(() => {
-        setPhase('leaving')
-        timers.current.push(
-          window.setTimeout(
-            () => {
-              onActing('said')
-              handlers.onChanged()
-            },
-            reduced ? 0 : 220,
-          ),
-        )
-      }, 1500),
-    )
+    after(1500, () => {
+      setPhase('leaving')
+      after(reduced ? 0 : 220, () => {
+        onActing('said')
+        handlers.onChanged()
+      })
+    })
   }
   const act = async (action: AttentionAction, input?: string) => {
     setProblem(null)
@@ -413,7 +406,8 @@ function ClosedRow({ item, activity, words, narrow, leaving, reduced }: { item: 
  * The Needs you panel: at most five rows, people first, and "+n more" to the
  * rest. A row the person did not act on here that closes (answered in Slack, a
  * terminal that went on) stays 1.5 s with where it was resolved, then leaves.
- * One they did act on stays until it has said what happened.
+ * One they did act on stays until it has said what happened. Under a hand no row
+ * comes or leaves: the number says there is more.
  */
 export function NeedsYouPanel({
   items,
@@ -426,6 +420,7 @@ export function NeedsYouPanel({
   now,
   onOpenAttention,
   above = 0,
+  asked = '',
 }: {
   items: AttentionItem[]
   /** The messages that wait (Q13: the ones with a project). */
@@ -440,16 +435,23 @@ export function NeedsYouPanel({
   onOpenAttention: () => void
   /** How many of `total` Just started asks right over this panel. */
   above?: number
+  /** The filters in force: another choice is answered at once, under a hand too. */
+  asked?: string
 }) {
   const reduced = useReducedMotion()
   const visible = items.filter((i) => asks(i) && !isMessageItem(i))
-  const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total - above)
+  const queue = queueEntries(visible, known, visible.length).shown
+  const rows = needRows(messages, queue, total - above)
+  const hand = useContext(Hand).on
+  const after = useLeaving()
+  const people = useInPlace(rows.people, { id: (p) => `${p.channel}:${p.who}`, left: () => null, asked })
   const [closed, setClosed] = useState<{ item: AttentionItem; words: { text: string; chip: string }; leaving: boolean; at: number }[]>([])
   const [held, setHeld] = useState<{ entry: QueueEntry; at: number }[]>([])
   const mine = useRef(new Acting())
   const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
-  const timers = useRef<number[]>([])
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
+  // What closed keeps its row until it is known what to say of it; then the closed one takes its place.
+  const shown = useInPlace(rows.entries, { id: (e) => e.item.id, left: (e) => queue.find((q) => q.item.id === e.item.id) ?? (closed.some((c) => c.item.id === e.item.id) ? null : e), asked })
+  const more = rows.more + rows.entries.length - shown.filter((e) => queue.some((q) => q.item.id === e.item.id)).length
   const tellClosed = (gone: { item: AttentionItem; at: number }[]) => {
     if (gone.length === 0) return
     const ids = gone.map((g) => g.item.id)
@@ -457,29 +459,30 @@ export function NeedsYouPanel({
       .catch(() => [] as AttentionItem[])
       .then((records) => {
         for (const { item, at } of gone) {
-          const words = closedWords(item, records.find((r) => r.id === item.id))
+          const record = records.find((r) => r.id === item.id)
+          // Nobody answered: it goes without a word, but not from under a hand.
+          const words = closedWords(item, record) ?? (hand && record && record.state !== 'open' ? { text: 'no longer waits for you', chip: 'Closed' } : null)
           if (!words) continue
           const row = { item, at, words, leaving: false }
           setClosed((c) => [...c, row])
-          timers.current.push(
-            window.setTimeout(() => {
-              setClosed((c) => c.map((x) => (x.item.id === item.id ? { ...x, leaving: true } : x)))
-              timers.current.push(window.setTimeout(() => setClosed((c) => c.filter((x) => x.item.id !== item.id)), reduced ? 0 : 220))
-            }, 1500),
-          )
+          after(1500, () => {
+            setClosed((c) => c.map((x) => (x.item.id === item.id ? { ...x, leaving: true } : x)))
+            after(reduced ? 0 : 220, () => setClosed((c) => c.filter((x) => x.item.id !== item.id)))
+          })
         }
         return records
       })
   }
   useEffect(() => {
-    const now = new Map(shown.map((e, at) => [e.item.id, { item: e.item, at }]))
-    const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
+    const open = new Set(visible.map((v) => v.id))
+    const now = new Map(shown.flatMap((e, at) => (open.has(e.item.id) ? [[e.item.id, { item: e.item, at }] as const] : [])))
+    const gone = [...seen.current.values()].filter((s) => !open.has(s.item.id))
     seen.current = now
     void tellClosed(gone.filter((g) => !mine.current.gone(g.item.id)))
     setHeld((h) => h.filter((x) => mine.current.has(x.entry.item.id) || !now.has(x.entry.item.id)))
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items])
+  }, [items, hand])
   const acting = (entry: QueueEntry, state: 'started' | 'refused' | 'said') => {
     const id = entry.item.id
     if (state === 'started') {

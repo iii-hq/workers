@@ -10,12 +10,14 @@
 //!   of any other, the function it calls. When it runs is the attribute
 //!   `expression`, which the observers of one job share, and what it calls the
 //!   attribute `target` (a function id, as the observer named it).
-//! - No actions on an observer: it belongs to whoever registered it. No
-//!   Execution Context: nothing here is called on behalf of an activity, and
-//!   the control plane makes the owner a `worker`.
+//! - An observer belongs to whoever registered it: it takes `run`, one tick
+//!   for it alone, and nothing that changes it. No Execution Context: nothing
+//!   here is called on behalf of an activity, and the control plane makes the
+//!   owner a `worker`.
 //! - One a chat made (its target is the harness's delivery) is that chat's:
-//!   `session_id` names it, and it takes `stop`, which removes it as the chat
-//!   itself would (`harness::observers::dispose`). The harness is asked whose
+//!   `session_id` names it, and it takes `stop` too, which removes it as the
+//!   chat itself would (`harness::observers::dispose`). One that ends after a
+//!   number of runs takes no `run`: it would spend one. The harness is asked whose
 //!   it is, a moment after: it keeps the observer once the engine took it. It
 //!   is asked again after a fire, as a chat's title changes.
 //!
@@ -41,7 +43,7 @@
 //! saved schedule is in the project of the call that made it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use chrono::{DateTime, Utc};
 use iii_activity::{
@@ -52,6 +54,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 
 use crate::keeper::Keeper;
+use crate::scheduler::Scheduler;
 use crate::schedules::{Chat, HARNESS_DELIVER_FN, whose};
 
 pub const PROVIDER: &str = "cron";
@@ -297,6 +300,10 @@ pub fn record_of(
     if let Some(next) = next_run_at(expression, Utc::now()) {
         record.attributes.insert("next_run_at".into(), json!(next));
     }
+    // Of a chat's, once the harness said how many runs it has.
+    if target != HARNESS_DELIVER_FN {
+        record.capabilities = vec!["run".to_owned()];
+    }
     record
 }
 
@@ -313,7 +320,7 @@ fn runs_on(record: &ActivityRecord, expression: &str) -> bool {
 /// Says that the chat `session_id` made this schedule. It is a child of the chat's session, which
 /// is all it exists for: stopping the session takes it along. One that somebody saved
 /// (`saved_record`) has no parent, and outlives the chat it was saved from.
-fn made_by(record: &mut ActivityRecord, session_id: &str) {
+fn made_by(record: &mut ActivityRecord, session_id: &str, limited: bool) {
     record.parent_id = Some(iii_activity::activity_id(
         &record.namespace,
         "harness",
@@ -321,7 +328,13 @@ fn made_by(record: &mut ActivityRecord, session_id: &str) {
         session_id,
     ));
     record.context.session_id = Some(session_id.to_owned());
-    record.capabilities = vec!["stop".to_owned()];
+    record.capabilities = chats_take(limited);
+}
+
+/// What a chat's schedule takes.
+fn chats_take(limited: bool) -> Vec<String> {
+    let actions: &[&str] = if limited { &["stop"] } else { &["run", "stop"] };
+    actions.iter().map(|&action| action.to_owned()).collect()
 }
 
 /// How long to wait before each time the harness is asked whose a schedule is.
@@ -338,6 +351,9 @@ pub struct Provider {
     records: Arc<tokio::sync::Mutex<Records>>,
     /// What carries out an action on a saved schedule, once the worker made it.
     keeper: Arc<std::sync::OnceLock<Arc<Keeper>>>,
+    /// What sends an observer a tick by hand. The scheduler holds this
+    /// provider, through its ticker.
+    scheduler: Arc<std::sync::OnceLock<Weak<Scheduler>>>,
     iii: IIIClient,
     /// The harness is being asked whose the chats' schedules are.
     asking: std::sync::atomic::AtomicBool,
@@ -351,7 +367,8 @@ impl Provider {
         let previous = records.get(observer_id);
         match previous.and_then(|p| p.context.session_id.as_deref()) {
             Some(session_id) => {
-                made_by(&mut record, session_id);
+                let limited = previous.is_some_and(|p| !p.capabilities.iter().any(|c| c == "run"));
+                made_by(&mut record, session_id, limited);
                 record.name = previous.map(|p| p.name.clone()).unwrap_or_default();
             }
             None if of_a_chat(&record) => self.ask_whose(),
@@ -408,11 +425,12 @@ impl Provider {
                 continue;
             };
             let name = chat.schedule_name().unwrap_or(&record.name).to_owned();
-            if known && name == record.name {
+            let same = name == record.name && record.capabilities == chats_take(chat.limited);
+            if known && same {
                 continue;
             }
             record.name = name;
-            made_by(record, &chat.session_id);
+            made_by(record, &chat.session_id, chat.limited);
             record.revision = self.runtime.emit_upsert(record.clone()).await;
             record.instance_id = self.runtime.instance_id().to_string();
         }
@@ -534,6 +552,11 @@ impl Provider {
         let _ = self.keeper.set(keeper);
     }
 
+    /// A run by hand of an observer is a tick of `scheduler`.
+    pub fn run_through(&self, scheduler: &Arc<Scheduler>) {
+        let _ = self.scheduler.set(Arc::downgrade(scheduler));
+    }
+
     /// The record of the saved schedule `id`, when nothing holds the records.
     #[cfg(test)]
     pub(crate) fn saved_now(&self, id: &str) -> Option<ActivityRecord> {
@@ -543,11 +566,19 @@ impl Provider {
 
     /// `cron::activities::command`, as the control plane calls it.
     pub async fn command(&self, request: CommandRequest) -> CommandResponse {
-        command(&self.iii, &self.records, self.keeper.get(), request).await
+        let scheduler = self.scheduler.get().and_then(Weak::upgrade);
+        command(
+            &self.iii,
+            &self.records,
+            self.keeper.get(),
+            scheduler,
+            request,
+        )
+        .await
     }
 
-    /// The Execution Context a run of the saved schedule `id` is made in:
-    /// what it starts came from that schedule.
+    /// The Execution Context a run of the schedule `id` is made in: what it
+    /// starts came from that schedule.
     pub fn context_of(&self, id: &str) -> ExecutionContext {
         let activity = iii_activity::activity_id(&self.namespace, PROVIDER, KIND, id);
         fire_context(Some(&activity))
@@ -638,12 +669,13 @@ async fn remove_from_chat(iii: &IIIClient, observer_id: &str) -> CommandResponse
 
 /// What a saved schedule takes: the keeper call `cron::schedules::pause`,
 /// `resume`, `run` or `delete` makes, as the person makes it (the control
-/// plane decided who may). An observer a chat made takes `stop`; any other
-/// observer of `cron::on-tick` takes nothing.
+/// plane decided who may). An observer of `cron::on-tick` takes `run`, and
+/// one a chat made `stop` too.
 async fn command(
     iii: &IIIClient,
     records: &tokio::sync::Mutex<Records>,
     keeper: Option<&Arc<Keeper>>,
+    scheduler: Option<Arc<Scheduler>>,
     request: CommandRequest,
 ) -> CommandResponse {
     let id = request.external_id.as_str();
@@ -657,11 +689,23 @@ async fn command(
     if of_chat && request.action == "stop" {
         return remove_from_chat(iii, id).await;
     }
+    if !saved && request.action == "run" {
+        let sent = match &scheduler {
+            Some(scheduler) => scheduler.run_now(id).await,
+            None => None,
+        };
+        return match sent {
+            Some(true) => CommandResponse::completed(),
+            Some(false) => {
+                CommandResponse::failed("not_sent", "nothing was called: the engine is away")
+            }
+            None => CommandResponse::refused("not_found", "this schedule is gone"),
+        };
+    }
     if !saved {
         return CommandResponse::refused(
             NOT_SUPPORTED,
-            "only a saved schedule takes an action: an observer of cron::on-tick belongs to \
-             whoever registered it",
+            "an observer of cron::on-tick belongs to whoever registered it: it only takes run",
         );
     }
     let Some(keeper) = keeper else {
@@ -692,7 +736,9 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
     let namespace = iii.namespace().unwrap_or_else(|| "default".to_string());
     let records: Arc<tokio::sync::Mutex<Records>> = Arc::default();
     let keeper: Arc<std::sync::OnceLock<Arc<Keeper>>> = Arc::default();
+    let scheduler: Arc<std::sync::OnceLock<Weak<Scheduler>>> = Arc::default();
     let (commanded, controls, asks) = (records.clone(), keeper.clone(), iii.clone());
+    let ticks = scheduler.clone();
     let shown = records.clone();
     let instance = Arc::new(std::sync::OnceLock::<String>::new());
     let stamp = instance.clone();
@@ -723,7 +769,8 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
     })
     .command(move |request: CommandRequest| {
         let (records, keeper, iii) = (commanded.clone(), controls.clone(), asks.clone());
-        async move { Ok(command(&iii, &records, keeper.get(), request).await) }
+        let scheduler = ticks.get().and_then(Weak::upgrade);
+        async move { Ok(command(&iii, &records, keeper.get(), scheduler, request).await) }
     });
     let runtime = ProviderRuntime::register(iii, manifest(), handlers);
     let _ = instance.set(runtime.instance_id().to_string());
@@ -732,6 +779,7 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
         namespace,
         records,
         keeper,
+        scheduler,
         iii: iii.clone(),
         asking: std::sync::atomic::AtomicBool::new(false),
     })
@@ -862,7 +910,8 @@ mod tests {
         assert_eq!(poll.name, "A chat’s schedule");
         assert_eq!(record.label, "Scheduled task");
         assert_eq!(record.observed_state, ObservedState::Waiting);
-        assert!(record.capabilities.is_empty() && record.process.is_none());
+        assert_eq!(record.capabilities, ["run"]);
+        assert!(poll.capabilities.is_empty() && record.process.is_none());
         assert!(record.parent_id.is_none() && record.owner.is_none());
         assert_eq!(record.attributes["target"], "app::nightly");
     }
@@ -917,6 +966,70 @@ mod tests {
             .await;
         assert_eq!(provider.runtime.seq(), seq + 1);
         assert!(provider.asking.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// D-139: whoever made it, a person can run it now: one tick for it
+    /// alone, whose id is the run's.
+    #[tokio::test]
+    async fn an_observer_is_run_by_hand_and_no_other_of_its_expression_is() {
+        let provider = provider();
+        let (scheduler, ticker) = crate::scheduler::tests::recording_scheduler();
+        let scheduler = Arc::new(scheduler);
+        provider.run_through(&scheduler);
+        for id in ["o1", "o2"] {
+            scheduler.retain(id, "0 0 9 1 1 *").await.unwrap();
+            provider.scheduled(id, "0 0 9 1 1 *", "app::a").await;
+        }
+        let ask = async |id: &str, action: &str| {
+            let request = CommandRequest {
+                command_id: "c1".into(),
+                activity_id: iii_activity::activity_id("default", PROVIDER, KIND, id),
+                external_id: id.into(),
+                kind: KIND.into(),
+                action: action.into(),
+                args: Value::Null,
+                keep_external_ids: Vec::new(),
+                lease_id: None,
+                authority: iii_activity::Authority::local_user(),
+            };
+            serde_json::to_value(provider.command(request).await).unwrap()
+        };
+        assert_eq!(ask("o1", "run").await["status"], "completed");
+        assert_eq!(*ticker.only.lock().unwrap(), [Some("o1".to_string())]);
+        let sent = scheduler.sent("o1").await.unwrap();
+        assert_eq!((sent.len(), sent[0].scheduled), (1, None));
+        assert_eq!(sent[0].id.len(), 32);
+        assert!(scheduler.sent("o2").await.unwrap().is_empty());
+        // It is still its worker's: nothing else can be asked of it.
+        assert_eq!(ask("o1", "stop").await["status"], "refused");
+        scheduler.release("o1").await;
+        assert_eq!(ask("o1", "run").await["status"], "refused");
+        scheduler.shutdown().await;
+    }
+
+    /// One that ends after a number of runs would lose one to a run by hand.
+    #[tokio::test]
+    async fn a_chats_schedule_takes_run_unless_its_runs_are_counted() {
+        let provider = provider();
+        let says = |extra: Value| {
+            let mut row = json!({ "engine_observer_id": "o1", "session_id": "s1" });
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            crate::schedules::chats(&json!({ "observers": [row] }))
+        };
+        let takes = async || provider.records.lock().await["o1"].capabilities.clone();
+        provider
+            .scheduled("o1", "0 0 9 * * *", HARNESS_DELIVER_FN)
+            .await;
+        for (row, actions) in [
+            (json!({ "once": true }), vec!["stop"]),
+            (json!({ "once": false }), vec!["run", "stop"]),
+            (json!({ "once": false, "max_fires": 3 }), vec!["stop"]),
+        ] {
+            provider.learn(&says(row.clone())).await;
+            assert_eq!(takes().await, actions, "{row}");
+        }
     }
 
     fn nightly(is: SavedIs) -> Saved {

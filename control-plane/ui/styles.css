@@ -26,6 +26,8 @@
 [data-iii-ui='control-plane'] .cp-ui-segrow { display: flex; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; padding-block: 4px; margin-block: -4px; }
 
 /* ---- the machine strip ---- */
+/* Holds the pointer of what is in it, and takes no place. */
+[data-iii-ui='control-plane'] .cp-ui-through { display: contents; }
 [data-iii-ui='control-plane'] .cp-ui-strip { gap: 20px; flex-wrap: wrap; height: auto; min-height: 36px; padding-block: 6px; }
 [data-iii-ui='control-plane'] .cp-ui-mi { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
 [data-iii-ui='control-plane'] .cp-ui-k { color: var(--color-ink-faint); font-size: 12px; }
@@ -94,6 +96,9 @@
 /* ---- the list ---- */
 [data-iii-ui='control-plane'] .cp-ui-pnl { border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; }
 [data-iii-ui='control-plane'] .cp-ui-pnl-h { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 8px 0 10px; background: var(--color-surface); }
+[data-iii-ui='control-plane'] .cp-ui-pnl-h.is-fold { width: 100%; border: 0; color: var(--color-ink); font: inherit; text-align: left; cursor: pointer; }
+[data-iii-ui='control-plane'] .cp-ui-pnl-h.is-fold:hover { background: var(--color-surface-hover); }
+[data-iii-ui='control-plane'] .cp-ui-pnl-h.is-fold:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: -2px; }
 [data-iii-ui='control-plane'] .cp-ui-pnl-t { font-size: 13px; font-weight: var(--font-weight-semibold); }
 [data-iii-ui='control-plane'] .cp-ui-pnl-b { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; }
 [data-iii-ui='control-plane'] .cp-ui-trmain { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 0 4px; border: 0; background: none; color: var(--color-ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
@@ -898,6 +903,11 @@
 [data-iii-ui='control-plane'] .cp-ms-pick-sep { height: 1px; background: var(--color-edge); }
 [data-iii-ui='control-plane'] .cp-ms-pick-f { margin: 0; }
 [data-iii-ui='control-plane'] .cp-ms-pick-e { padding: 8px; }
+/* What "Cost today" is made of: a project's line, then who spent it. */
+[data-iii-ui='control-plane'] .cp-spent { max-height: min(420px, 70vh); overflow: auto; }
+[data-iii-ui='control-plane'] .cp-spent-g, [data-iii-ui='control-plane'] .cp-spent-r { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 4px 8px; font-size: 13px; }
+[data-iii-ui='control-plane'] .cp-spent-l { list-style: none; margin: 0; padding: 0; }
+[data-iii-ui='control-plane'] .cp-spent-l .cp-ms-pick-o { min-height: 32px; }
 [data-iii-ui='control-plane'] .cp-ms-mark { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius-sm); background: var(--color-surface-active); color: var(--color-ink); font-size: 12px; font-weight: var(--font-weight-semibold); }
 [data-iii-ui='control-plane'] .cp-ms-mark.is-sm { width: 24px; height: 24px; }
 [data-iii-ui='control-plane'] .cp-ms-menu { min-width: 280px; }

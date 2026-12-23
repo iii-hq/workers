@@ -40,7 +40,7 @@ import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
 import { heavyChip, stillHeavy } from './heavy'
-import { queueEntries, STARTING_STRIP, stripView, workViewState } from './model'
+import { queueEntries, spentToday, STARTING_STRIP, stripView, workViewState } from './model'
 import { hasMessageBox, ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
 import { bulkCounts, flagsOf, isScheduled } from './model-work'
@@ -50,6 +50,7 @@ import { PreviewHost } from './preview'
 import { AttentionCards, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
 import { pictureOf, readPicture } from './picture'
+import { type HandState, useHand, useInPlace } from './still'
 import { useStarted } from './started'
 import { Shown, SLOW_MS, StartSteps, useKeepPicture, useLasting } from './starting'
 import { MachineStrip } from './strip'
@@ -85,7 +86,7 @@ function openView(host: Host, view: ViewId) {
   host.panels?.open({ pageId: PAGE_ID, context: { view } })
 }
 
-export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps) {
+export function ActivityPage({ host, configurationId, ...pane }: { host: Host; configurationId: string } & PageRenderProps) {
   const paneKey = pane.paneId || pane.tabId || 'main'
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
   // "4 new browsers" leads to the list of them, at the end of Sharing.
@@ -103,7 +104,18 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [groupBy, setGroupBy] = useState<GroupBy>('person')
   const [outsideNote, setOutsideNote] = useState<{ headline: string; detail: string } | null>(null)
   const segRow = useRef<HTMLDivElement>(null)
-  const { ref: paneRef, width } = useWidth()
+  const { ref: widthRef, width } = useWidth()
+  // The strip over the tabs has a Stop too: a hand on either keeps both still.
+  const { ref: handRef, on: onPane } = useHand()
+  const { ref: stripRef, on: onStrip } = useHand()
+  const paneRef = useCallback(
+    (el: HTMLElement | null) => {
+      widthRef(el)
+      handRef(el)
+    },
+    [widthRef, handRef],
+  )
+  const [round, setRound] = useState(0)
   // On a phone the tabs scroll: keep the chosen one in sight.
   useEffect(() => {
     segRow.current?.querySelector('[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' })
@@ -149,6 +161,9 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     completedCount: snapshot?.completed.length ?? 0,
   }
   const state = workViewState(load)
+  // There is nothing to hold still until the work is here, and nothing new while the machine doesn't answer.
+  const holds = (onPane || onStrip) && state === 'ready' && oldAt == null
+  const hand = useMemo<HandState>(() => ({ on: holds, round, show: () => setRound((n) => n + 1) }), [holds, round])
   const phone = useIsPhone()
   const known = useMemo(() => new Map<string, ActivitySummary>(active.map((a) => [a.id, a])), [active])
   useEffect(() => {
@@ -168,20 +183,37 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const strip = starting ? STARTING_STRIP : stripView(machine.summary, active)
   const projects = useMemo(() => snapshot?.projects ?? [], [snapshot])
   const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
+  const spent = useMemo(() => (starting ? [] : spentToday(machine.summary, projectName)), [starting, machine.summary, projectName])
 
   // The detail and the preview sit beside the tree only when the pane is 1000 or wider; below that they replace it.
   const wide = width >= 1000
   const narrow = width > 0 && width < 720
   const small = narrow || phone
   const side = wide && view === 'work'
-  const heavy = useMemo(() => (oldAt != null ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, oldAt])
+  const heavyNow = useMemo(() => (oldAt != null ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, oldAt])
+  const heavy = useInPlace(
+    heavyNow,
+    {
+      id: (h) => h.activity_id,
+      // Not heavy any more, and still running: its row and its Stop stay, with what it uses now.
+      left: (h) => {
+        const a = known.get(h.activity_id)
+        return a ? { ...h, cpu_percent: a.cpu_percent ?? 0, rss_bytes: a.rss_bytes ?? 0 } : null
+      },
+      asked: String(machine.summary != null),
+    },
+    hand,
+  )
   const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known, heavy), [snapshot, known, heavy])
   const question = useQuestion({
     host,
     active,
     unused: flags.orphans,
     phone: small,
-    onSettled: work.refresh,
+    onSettled: () => {
+      work.refresh()
+      schedules.refresh()
+    },
     onOpenHistory: () => setView('history'),
     onOpenPolicies: () => setView('policies'),
     onOpenAttention: () => setView('attention'),
@@ -207,7 +239,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const seen = summary.data ?? picture?.summary ?? null
   const others = othersChip(seen?.other_machines)
   const signedOut = link?.state === 'signed_out' || link?.state === 'worker_missing'
-  const chips = useMemo(() => (seen ? projectChips(seen, projects) : []), [seen, projects])
+  const ranked = useMemo(() => (seen ? projectChips(seen, projects) : []), [seen, projects])
+  const chips = useInPlace(ranked, { id: (c) => c.id, left: () => null, asked: String(seen != null) }, hand)
   const order = useMemo(() => chips.map((c) => c.id), [chips])
   const browsers = seen ? newBrowsers(federation.data?.chat_keys, seen.window.from) : 0
 
@@ -336,7 +369,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     channelDown: (channel) => channelDown(channelRows.data, channel),
   }
   const liveMessages = useMessageRows(host, (!pictured && raw?.attention) || NONE, raw?.active ?? NONE, projectName)
-  const messageRows = pictured ? picture.messages : liveMessages
+  const messageRows = useInPlace(pictured ? picture.messages : liveMessages, { id: (m) => m.itemId, left: (m) => m, asked: JSON.stringify([view, filters, pictured]) }, hand)
   useKeepPicture(host, PAGE_ID, ready && !work.error && work.data && summary.data ? () => pictureOf({ work: work.data as WorkSnapshot, messages: liveMessages, summary: summary.data, machine: federation.data?.machine_name ?? picture?.machine ?? null }) : null, work.at)
 
   // The commands of the palette.
@@ -464,6 +497,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       body = (
         <ResourcesView
           host={host}
+          configurationId={configurationId}
           active={active}
           projects={projects}
           onOpen={onOpen}
@@ -473,7 +507,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'history') {
       body = <HistoryView host={host} projects={projects} onOpen={onOpen} filters={historyFilters} onFilters={setHistoryFilters} />
     } else if (view === 'policies') {
-      body = <PoliciesView host={host} projects={projects} />
+      body = <PoliciesView host={host} configurationId={configurationId} projects={projects} />
     } else {
       body = <SharingView host={host} active={active} toBrowsers={toBrowsers} onBrowsers={arrived} onChannels={channelRows.refresh} />
     }
@@ -604,7 +638,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           }
           messageHandlers={messageHandlers}
           messageRows={messageRows}
-          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows.filter((r) => inProject(r, active, filters.project !== 'all' ? filters.project : null))).rows)}
+          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows.filter((r) => inProject(r, active, filters.project !== 'all' ? filters.project : null))).rows, schedules.data.sent)}
           schedules={
             <SchedulesView
               data={schedules}
@@ -698,7 +732,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   )
 
   return (
-    <HeldProvider held={down}>
+    <HeldProvider held={down} hand={hand}>
       <PageShell>
         <PageHeader
           icon={<Activity />}
@@ -732,22 +766,26 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
             </>
           }
         />
-        <MachineStrip
-          view={strip}
-          perCore={starting ? null : machine.perCore}
-          heavy={heavyChip(heavy)}
-          line={question.stopping ? null : lineAt('strip')}
-          stopping={question.stopping}
-          stopped={question.stopped}
-          sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
-          loading={machine.summary == null && !starting && !paused && work.loading}
-          phone={small}
-          old={paused || down}
-          onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
-          onShow={showBy}
-          onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
-          onOpenHistory={() => setView('history')}
-        />
+        <div ref={stripRef} className="cp-ui-through">
+          <MachineStrip
+            view={strip}
+            perCore={starting ? null : machine.perCore}
+            heavy={heavyChip(heavy)}
+            line={question.stopping ? null : lineAt('strip')}
+            stopping={question.stopping}
+            stopped={question.stopped}
+            sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
+            loading={machine.summary == null && !starting && !paused && work.loading}
+            phone={small}
+            old={paused || down}
+            onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
+            onShow={showBy}
+            onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
+            onOpenHistory={() => setView('history')}
+            spent={spent}
+            onOpen={onOpen}
+          />
+        </div>
         <PageBody side={pane.panelSide}>
           <PageMain>
             <div className={`nui-root cp-ui-pane ${small ? 'is-narrow' : ''} ${down ? 'is-held' : ''}`} ref={paneRef}>

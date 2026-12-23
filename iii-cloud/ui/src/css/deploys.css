@@ -380,14 +380,17 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-failure .iii-cloud-h {
   line-height: 1.4;
 }
+/* Where the title and the buttons don't fit side by side, the buttons go under it, never over it. */
 [data-iii-ui='iii-cloud'] .iii-cloud-rec-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-rec-title {
   display: flex;
+  flex: 1 1 240px;
   flex-direction: column;
   gap: 4px;
   min-width: 0;

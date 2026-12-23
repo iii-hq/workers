@@ -13,28 +13,33 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, SubsecRound, TimeZone, Utc};
 use cron::{Schedule, TimeUnitSpec};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use crate::on_tick::CronTick;
+use crate::on_tick::{CronTick, Fire};
 
 /// Where each fire goes: the worker calls `cron::on-tick` with it
 /// ([`crate::on_tick::OnTickCaller`]), tests record it. Called on the job's
 /// task, so it returns at once. Answers whether the tick went out.
 pub trait Ticker: Send + Sync + 'static {
-    fn tick(&self, tick: CronTick) -> bool;
+    fn tick(&self, run_id: &str, fire: Fire) -> bool;
 }
 
 /// Ticks remembered for each expression, since this worker started.
 const REMEMBERED_TICKS: usize = 200;
 
 /// One tick sent: its scheduled time and when it went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sent {
-    pub scheduled: DateTime<Utc>,
+    /// Of the run, and of the trace the tick started.
+    pub id: String,
+    /// `None` for a run asked for by hand.
+    pub scheduled: Option<DateTime<Utc>>,
     pub at: DateTime<Utc>,
+    /// The one observer it went to, for a run asked for by hand.
+    only: Option<String>,
 }
 
 /// The latest ticks of an expression, the newest first, each with when it went
@@ -208,9 +213,20 @@ impl Scheduler {
         Some(
             sent.iter()
                 .take_while(|(went, _)| *went >= held.began)
-                .map(|(_, tick)| *tick)
+                .filter(|(_, tick)| tick.only.as_deref().is_none_or(|only| only == observer_id))
+                .map(|(_, tick)| tick.clone())
                 .collect(),
         )
+    }
+
+    /// Sends `observer_id`, and no other observer of its expression, a tick
+    /// now. Answers whether it went out; `None` when it retains nothing.
+    pub async fn run_now(&self, observer_id: &str) -> Option<bool> {
+        let jobs = self.jobs.lock().await;
+        let expression = &jobs.held.get(observer_id)?.expression;
+        let sent = &jobs.by_expression.get(expression)?.sent;
+        let only = Some(observer_id.to_string());
+        Some(send(&*self.ticker, expression, None, only, sent))
     }
 
     /// Stops every job and forgets every observer.
@@ -238,6 +254,40 @@ fn next_fire(
     next_match(schedule, from)
 }
 
+/// Sends one tick, and remembers it when it went out.
+fn send(
+    ticker: &dyn Ticker,
+    expression: &str,
+    scheduled: Option<DateTime<Utc>>,
+    only: Option<String>,
+    sent: &SentTicks,
+) -> bool {
+    let at = Utc::now();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let tick = CronTick {
+        expression: expression.to_string(),
+        scheduled_time: scheduled.unwrap_or(at.trunc_subsecs(0)).to_rfc3339(),
+        actual_time: at.to_rfc3339(),
+    };
+    let fire = Fire {
+        tick,
+        only: only.clone(),
+    };
+    let went = ticker.tick(&id, fire);
+    if went {
+        let mut sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tick = Sent {
+            id,
+            scheduled,
+            at,
+            only,
+        };
+        sent.push_front((Instant::now(), tick));
+        sent.truncate(REMEMBERED_TICKS);
+    }
+    went
+}
+
 fn spawn_job(
     schedule: Schedule,
     expression: String,
@@ -258,21 +308,7 @@ fn spawn_job(
             tokio::time::sleep(wait).await;
             previous = Some(next);
 
-            let at = Utc::now();
-            let went = ticker.tick(CronTick {
-                expression: expression.clone(),
-                scheduled_time: next.to_rfc3339(),
-                actual_time: at.to_rfc3339(),
-            });
-            if went {
-                let mut sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let tick = Sent {
-                    scheduled: next,
-                    at,
-                };
-                sent.push_front((Instant::now(), tick));
-                sent.truncate(REMEMBERED_TICKS);
-            }
+            send(&*ticker, &expression, Some(next), None, &sent);
         }
     })
 }
@@ -285,6 +321,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct RecordingTicker {
         pub(crate) ticks: std::sync::Mutex<Vec<CronTick>>,
+        /// Of each tick, the one observer it was for.
+        pub(crate) only: std::sync::Mutex<Vec<Option<String>>>,
     }
 
     impl RecordingTicker {
@@ -309,8 +347,9 @@ pub(crate) mod tests {
     }
 
     impl Ticker for RecordingTicker {
-        fn tick(&self, tick: CronTick) -> bool {
-            self.ticks.lock().unwrap().push(tick);
+        fn tick(&self, _: &str, fire: Fire) -> bool {
+            self.ticks.lock().unwrap().push(fire.tick);
+            self.only.lock().unwrap().push(fire.only);
             true
         }
     }

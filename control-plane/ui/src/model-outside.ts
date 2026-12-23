@@ -94,7 +94,7 @@ export function outsideTitle(a: ActivitySummary): { title: string; sub: string |
     const name = text(attr(a, 'name')) ?? a.name.split(' · ')[0] ?? a.name
     return { title: name, sub: null, mono: false }
   }
-  if (k === 'process') return { title: text(attr(a, 'name')) ?? a.name, sub: null, mono: false }
+  if (k === 'process') return { title: text(attr(a, 'name')) ?? a.name, sub: text(attr(a, 'command')), mono: false }
   return { title: a.name, sub: null, mono: false }
 }
 
@@ -118,11 +118,22 @@ export function outsideStatus(a: ActivitySummary, waits: boolean): { word: strin
   return { word: 'Running', detail: null, tone: 'accent', pulse: false }
 }
 
+/** Who started a process outside iii, by the name the machine gives them; null when it doesn't say. */
+export function outsideOwner(a: Pick<ActivitySummary, 'attributes'>): string | null {
+  return text(attr(a, 'user'))
+}
+
+/** Where a row outside iii is: "Outside iii", and whose it is when the machine says. */
+export function outsideWhere(a: Pick<ActivitySummary, 'attributes'>): string {
+  const owner = outsideOwner(a)
+  return owner ? `${OUTSIDE_WORD} · ${owner}` : OUTSIDE_WORD
+}
+
 /** The "Started by" cell: Outside iii, or Docker for a container. */
 export function outsideStartedBy(a: ActivitySummary): { glyph: 'outside' | 'docker'; word: string; narrow: string } | null {
   const k = outsideKind(a)
   if (k == null) return null
-  return k === 'container' ? { glyph: 'docker', word: 'Docker', narrow: 'by Docker' } : { glyph: 'outside', word: 'Outside iii', narrow: 'by Outside iii' }
+  return k === 'container' ? { glyph: 'docker', word: 'Docker', narrow: 'by Docker' } : { glyph: 'outside', word: outsideWhere(a), narrow: `by ${outsideWhere(a)}` }
 }
 
 export interface OutsideAction {
@@ -151,7 +162,9 @@ export function stopNote(a: ActivitySummary): string {
   if (k === 'container') return 'Docker keeps it; Restart brings it back'
   if (k === 'agent') return 'Its conversation stays where it runs'
   const port = a.ports?.[0]
-  return port != null ? `Frees :${port}` : "iii didn't start it. Whatever it was doing stops too"
+  if (port != null) return `Frees :${port}`
+  const owner = outsideOwner(a)
+  return `${owner ? `${owner} started it, not iii` : "iii didn't start it and doesn't know whose it is"}. Whatever it was doing stops too`
 }
 
 /** The failure of a stop: what happened and the next step. */

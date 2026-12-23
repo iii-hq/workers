@@ -3912,6 +3912,33 @@ describe('the check as a place of its own', () => {
     expect(region('What it checked')?.querySelector('a')?.textContent).toContain('Open on GitHub')
   })
 
+  it('a commit that already serves the environment waits for nobody; deploying it again stays possible (D-138)', async () => {
+    const s = B('deploy-passed')
+    const c = s.check as NonNullable<Status['check']>
+    const live = {
+      ...failedDeploy,
+      id: 'dep-1',
+      number: 1,
+      environment_id: c.environment_id,
+      check_id: null,
+      commit: { sha: c.commit, message: null },
+      outcome: 'ready',
+      status: 'ready',
+      error: null,
+      failure: null,
+    } as unknown as Status['deploys'][number]
+    // Checked again after it went live, by the plan alone.
+    for (const check of [c, { ...c, ready: false, deployable: true, run: null }]) {
+      await stage({ ...s, check, deploys: [live] })
+      const times = [...el.querySelectorAll('ol.iii-cloud-pipe .iii-cloud-pipe-time')].map((b) => b.textContent)
+      expect(times.at(-1)).toBe('#1 live')
+      expect(el.querySelector('.cl-pagehead .cl-pill')?.textContent).toBe('Live')
+      expect(title()).toBe(`dev already serves ${c.commit.slice(0, 7)} (#1)`)
+      expect(text()).not.toContain('Not everything was checked here')
+      expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
+    }
+  })
+
   it('with more than a few findings: a pill per kind with its count and a find box narrow the list', async () => {
     await stage(findingsOf(6, 16))
     expect(countOf('What the check found')).toBe('22')

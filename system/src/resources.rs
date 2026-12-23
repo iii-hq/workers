@@ -47,9 +47,10 @@ pub const USAGE_DESCRIPTION: &str = "Usage of the processes behind the control p
      cpu_count (logical CPUs), memory_used, memory_total (bytes), pressure: normal | warning | critical | unknown }. With \
      ports, listeners: [{ protocol, address, port, pid, start_time, name?, cwd? }] (omitted where \
      the machine cannot list them). With top: N, top: [{ pid, start_time, ppid, name, cpu_percent, \
-     rss_bytes, cwd?, container? }]: the machine's N heaviest processes by CPU, then memory, \
+     rss_bytes, cwd?, container?, user?, command? }]: the machine's N heaviest processes by CPU, then memory, \
      leaving out the targets' processes and their descendants (container is the id of the \
-     container the process runs in).";
+     container the process runs in; user is who started it; command is its command line, short \
+     and without what may be a secret).";
 
 pub const PORTS_DESCRIPTION: &str = "The TCP ports something listens on, with the owning \
      process: { supported, listeners: [{ protocol, address, port, pid, start_time, name?, cwd? }] }. \
@@ -170,6 +171,14 @@ pub struct TopProcess {
     /// The container the process runs in, by the id the container list gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    /// Who started it: the user's name, or `user <uid>` without one. Absent
+    /// when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Its command line, short and without what may be a secret. Absent when
+    /// unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// The app it belongs to: its highest ancestor of the same name, itself
     /// when its parent has another name (Chrome's renderers belong to the
     /// browser, which may not be among the heaviest).
@@ -310,6 +319,8 @@ pub fn same_start(a: u64, b: u64) -> bool {
 struct Scan {
     scanner: ProcScanner,
     table: Table,
+    /// The users' names, by uid.
+    users: HashMap<u32, String>,
 }
 
 impl Scan {
@@ -373,11 +384,23 @@ impl Scan {
                     rss_bytes: p.rss,
                     cwd: crate::procs::cwd_of(p.pid),
                     container: crate::procs::container_of(p.pid),
+                    user: self.user_of(p.pid),
+                    command: crate::command::command_of(p.pid),
                     app_pid: Some(app.pid),
                     app_start_time: Some(app.start_ms / 1_000),
                 }
             })
             .collect()
+    }
+
+    /// Who started process `pid`; each user's name is asked for once.
+    fn user_of(&mut self, pid: u32) -> Option<String> {
+        let uid = crate::command::uid_of(pid)?;
+        let name = self
+            .users
+            .entry(uid)
+            .or_insert_with(|| crate::command::user_name(uid));
+        Some(name.clone())
     }
 
     /// The name of process `i`, read once per call.
@@ -457,6 +480,7 @@ impl Resources {
             scan: Mutex::new(Scan {
                 scanner: ProcScanner::default(),
                 table: Table::default(),
+                users: HashMap::new(),
             }),
         })
     }
@@ -838,6 +862,10 @@ mod tests {
         ));
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         assert_eq!(own.cwd.as_deref(), cwd.to_str());
+        // SAFETY: a plain query.
+        let user = crate::command::user_name(unsafe { libc::getuid() });
+        assert_eq!(own.user.as_deref(), Some(user.as_str()));
+        assert!(own.command.as_deref().is_some_and(|c| c.contains("iii_")));
         // Heaviest first: CPU, then memory.
         assert!(top.windows(2).all(|w| {
             (w[0].cpu_percent, w[0].rss_bytes) >= (w[1].cpu_percent, w[1].rss_bytes)

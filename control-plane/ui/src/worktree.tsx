@@ -12,7 +12,7 @@ import { Ban, Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDash
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { Button, DropdownMenuItem, IconButton } from './held'
-import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
+import { outsideParts, outsideTitle, type OutsideParts, outsideWhere, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { projectLetter, ticketHasNoAgent } from './company'
 import { CoreRuler } from './coreruler'
 import { coresOf, coresText, coresWord } from './cores'
@@ -802,7 +802,7 @@ export function FlatPanel({ rows, title, sort, cores, perCore, ctx }: { rows: Ac
 }
 
 const whereText = (a: ActivitySummary, ctx: TreeCtx): string | null =>
-  isOutside(a) && !a.project_id ? OUTSIDE_WORD : isWorker(a) ? 'Worker' : pathText(a, ctx.byId, ctx.projectName(a.project_id)) || null
+  isOutside(a) && !a.project_id ? outsideWhere(a) : isWorker(a) ? 'Worker' : pathText(a, ctx.byId, ctx.projectName(a.project_id)) || null
 
 /** Workers: one Panel at the end, collapsed by default. */
 export function WorkersPanel({ rows, ctx }: { rows: ActivitySummary[]; ctx: TreeCtx }) {

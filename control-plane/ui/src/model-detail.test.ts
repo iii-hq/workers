@@ -19,6 +19,7 @@ import {
   originLinkWord,
   ownActivityId,
   originChip,
+  outsideFacts,
   previewHeadline,
   progressive,
   refusalCopy,
@@ -224,4 +225,13 @@ it('says "Did not stop" while it holds, before any other word, and not of one th
   expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'running', health: 'degraded', attention_count: 1, did_not })).toBe('Did not stop')
   expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'running', health: 'degraded', attention_count: 1, did_not: { ...did_not, action: 'close' } })).toBe('Did not close')
   expect(mastWord({ kind: 'agent.session', provider: 'harness', observed_state: 'stopped', health: 'unknown', attention_count: 0, did_not })).not.toBe('Did not stop')
+})
+
+describe('a program outside iii (D-140)', () => {
+  const program = (attributes: Record<string, unknown>) => detail({ kind: 'process.outside', management: 'observed', attributes })
+  it('says whose it is and what it runs, or that iii does not know', () => {
+    expect(outsideFacts(program({ user: 'ana', command: 'sh backup.sh', cwd: '/srv' })).map((r) => r.value)).toEqual(['ana', 'sh backup.sh', '/srv'])
+    expect(outsideFacts(program({}))).toEqual([{ label: 'User', value: "iii doesn't know whose it is" }])
+    expect(outsideFacts(detail({ kind: 'container', management: 'observed' }))).toEqual([])
+  })
 })

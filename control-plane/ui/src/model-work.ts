@@ -450,6 +450,9 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   return out
 }
 
+/** A row whose work is not on the machine any more, while it keeps its place under a hand: it ended, and offers nothing. */
+export const endedRow = (a: ActivitySummary): ActivitySummary => ({ ...a, observed_state: 'completed', finished_at: null, capabilities: [], ports: null, uses_ports: null, cpu_percent: null, rss_bytes: null, attention_count: 0 })
+
 // --- grouping per project ----------------------------------------------------------------
 
 export interface ProjectGroup {

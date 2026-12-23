@@ -145,13 +145,22 @@ export interface MachineNumbers {
   cpu_count?: number | null
 }
 
+/** One conversation, agent or run that spent today; of no project when `project_id` is null. */
+export interface Spender {
+  activity_id: string
+  name: string
+  project_id: string | null
+  usd: number | null
+  tokens: number
+}
+
 export interface ProjectUse {
   project_id: string
   active_count: number
   attention_count: number
   cpu_percent: number | null
   rss_bytes: number | null
-  cost_today_usd: number
+  cost_today_usd: number | null
   tokens_today: number
 }
 
@@ -193,7 +202,8 @@ export interface ResourcesSummary {
   by_project: ProjectUse[]
   top: ActivitySummary[]
   ports: Listener[]
-  cost_today: { usd?: number | null; tokens?: number | null } | null
+  /** `spent`: what spent the most today, the dearest first; absent from an older worker. */
+  cost_today: { usd?: number | null; tokens?: number | null; spent?: Spender[] } | null
   capabilities: Capabilities
   /** present | missing */
   system_worker: string
@@ -530,6 +540,8 @@ export interface ProjectSummary extends SummaryCounts {
    * `signed_out`, `api_key`, `unreachable` or `error`; null when it isn't known.
    */
   cloud_why?: string | null
+  /** With `not_in_iii_cloud`: the folder to put there. Absent on an older server. */
+  cloud_folder?: string | null
 }
 
 export interface ProjectCloud {
@@ -549,6 +561,8 @@ export interface CloudProject {
   how: string
   /** Its production; null when it has none. */
   environment: CloudEnvironment | null
+  /** The environment that has a deployment while production has none; null when production has one. Absent on an older server. */
+  elsewhere?: CloudEnvironment | null
 }
 
 export interface CloudEnvironment {
