@@ -33,7 +33,8 @@ impl Window {
         self.len() == 0
     }
 
-    fn bucket(&self, at: i64) -> usize {
+    /// Which of the counts across it a time is in.
+    pub fn bucket(&self, at: i64) -> usize {
         let part = i128::from(at - self.from) * BUCKETS as i128 / i128::from(self.len().max(1));
         usize::try_from(part).unwrap_or(0).min(BUCKETS - 1)
     }

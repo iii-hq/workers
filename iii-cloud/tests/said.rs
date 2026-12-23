@@ -1,5 +1,6 @@
 //! `iii-cloud::logs::said` and `iii-cloud::logs::lines` against a fake iii cloud whose log search
-//! answers page by page, newest first.
+//! answers as the real one does (`crates/telemetry` there): the newest lines first, from `since` until
+//! before `until`, of a level and above, 1,000 a page, and a cursor that is the time of the last of them.
 
 mod support;
 
@@ -41,7 +42,50 @@ fn l(ago: f64, text: impl Into<String>) -> L {
     }
 }
 
-/// The log search: `since`, `until`, `worker`, `level`, `q` and `cursor`, `size` lines a page.
+/// Lines of a page of the real log search.
+const PAGE: usize = 1_000;
+/// How long it keeps them.
+const KEPT: i64 = 7 * 86_400 * 1_000_000_000;
+const LEVELS: [&str; 4] = ["debug", "info", "warn", "error"];
+
+fn nanos(at: DateTime<Utc>) -> i64 {
+    at.timestamp_nanos_opt().unwrap()
+}
+
+/// What a request to the log search asks for.
+struct Asked {
+    since: i64,
+    until: i64,
+    /// This level and above.
+    floor: usize,
+    q: HashMap<String, String>,
+}
+
+impl Asked {
+    fn of(request: &Request) -> Asked {
+        let q: HashMap<String, String> = request.url.query_pairs().into_owned().collect();
+        let time = |k: &str| nanos(DateTime::parse_from_rfc3339(&q[k]).unwrap().to_utc());
+        let cursor = q.get("cursor").map_or(i64::MAX, |c| c.parse().unwrap());
+        let until = time("until").min(cursor).min(nanos(Utc::now()));
+        let floor = q.get("level").map_or(0, |l| {
+            LEVELS
+                .iter()
+                .position(|o| o == l)
+                .expect("a level of iii cloud's")
+        });
+        for text in ["q", "worker"].iter().filter_map(|k| q.get(*k)) {
+            assert!((1..=255).contains(&text.len()), "422");
+        }
+        Asked {
+            since: time("since").max(until - KEPT),
+            until,
+            floor,
+            q,
+        }
+    }
+}
+
+/// The log search: its lines, `size` a page.
 struct Search {
     now: DateTime<Utc>,
     lines: Mutex<Vec<L>>,
@@ -52,6 +96,8 @@ struct Search {
     delay: Duration,
     /// It answers lines of any time, whatever it is asked.
     anytime: std::sync::atomic::AtomicBool,
+    /// It counts lines too: for a person's sign-in, not for an API key.
+    person: std::sync::atomic::AtomicBool,
 }
 
 impl Search {
@@ -67,60 +113,57 @@ impl Search {
 /// The search as the fake cloud answers it.
 struct Answers(Arc<Search>);
 
+impl Answers {
+    /// The lines asked for, the newest first.
+    fn found(&self, asked: &Asked) -> Vec<(DateTime<Utc>, L)> {
+        let anytime = self.0.anytime.load(Ordering::SeqCst);
+        let lines = self.0.lines.lock().unwrap();
+        let at = |l: &L| (self.0.at(l.ago), l.clone());
+        let mut found: Vec<(DateTime<Utc>, L)> = lines
+            .iter()
+            .map(at)
+            .filter(|(at, l)| {
+                anytime
+                    || (asked.since..asked.until).contains(&nanos(*at))
+                        && asked.q.get("worker").is_none_or(|w| w == l.worker)
+                        && asked.q.get("q").is_none_or(|t| l.text.contains(t.as_str()))
+                        && LEVELS.iter().position(|o| *o == l.level).unwrap() >= asked.floor
+            })
+            .collect();
+        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        found
+    }
+}
+
 impl Respond for Answers {
     fn respond(&self, request: &Request) -> ResponseTemplate {
+        let asked = Asked::of(request);
+        if request.url.path().ends_with("/facets") {
+            return match self.0.person.load(Ordering::SeqCst) {
+                true => ResponseTemplate::new(200)
+                    .set_body_json(json!({"total": self.found(&asked).len()})),
+                false => ResponseTemplate::new(401).set_body_json(json!({
+                    "code": "UNAUTHENTICATED", "message": "This API key can't call this route.", "fix": null,
+                })),
+            };
+        }
         self.0.asked.fetch_add(1, Ordering::SeqCst);
-        let q: HashMap<String, String> = request.url.query_pairs().into_owned().collect();
-        let time = |k: &str| {
-            DateTime::parse_from_rfc3339(&q[k])
-                .unwrap()
-                .with_timezone(&Utc)
-        };
-        let (since, until) = (time("since"), time("until"));
-        if self
-            .0
-            .broken
-            .is_some_and(|b| since < self.0.at(b) && until < self.0.at(b))
-        {
+        let broken = self.0.broken.map(|b| nanos(self.0.at(b)));
+        if broken.is_some_and(|b| asked.since < b && asked.until < b) {
             return ResponseTemplate::new(503)
                 .set_body_json(json!({"code": "UNAVAILABLE", "message": "no"}));
         }
-        let order = ["debug", "info", "warn", "error"];
-        let floor = q
-            .get("level")
-            .and_then(|l| order.iter().position(|o| o == l))
-            .unwrap_or(0);
-        let mut found: Vec<(DateTime<Utc>, L)> = self
-            .0
-            .lines
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|l| (self.0.at(l.ago), l.clone()))
-            .filter(|(at, l)| {
-                *at >= since
-                    && *at < until
-                    && q.get("worker").is_none_or(|w| w == l.worker)
-                    && q.get("q").is_none_or(|t| l.text.contains(t.as_str()))
-                    && order.iter().position(|o| *o == l.level).unwrap() >= floor
-            })
-            .collect();
-        if self.0.anytime.load(Ordering::SeqCst) {
-            let all = self.0.lines.lock().unwrap();
-            found = all.iter().map(|l| (self.0.at(l.ago), l.clone())).collect();
-        }
-        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        let from: usize = q.get("cursor").map_or(0, |c| c.parse().unwrap());
+        let mut found = self.found(&asked);
+        found.truncate(self.0.size);
+        let next = found.last().filter(|_| found.len() == self.0.size);
+        let next = next.map(|(at, _)| nanos(*at).to_string());
         let page: Vec<Value> = found
             .iter()
-            .skip(from)
-            .take(self.0.size)
             .map(|(at, l)| {
-                json!({"time": at.to_rfc3339_opts(SecondsFormat::Nanos, true), "source": "worker", "deployment_id": l.deployment,
+                json!({"time": at.to_rfc3339_opts(SecondsFormat::AutoSi, true), "source": "worker", "deployment_id": l.deployment,
                     "group": "g1", "worker": l.worker, "level": l.level, "message": l.text, "trace_id": null, "span_id": null})
             })
             .collect();
-        let next = (from + self.0.size < found.len()).then(|| (from + self.0.size).to_string());
         ResponseTemplate::new(200)
             .set_delay(self.0.delay)
             .set_body_json(json!({"lines": page, "next_cursor": next}))
@@ -155,9 +198,10 @@ async fn world_with(
         broken,
         delay,
         anytime: Default::default(),
+        person: Default::default(),
     });
     Mock::given(method("GET"))
-        .and(path_regex("/logs$"))
+        .and(path_regex("/logs(/facets)?$"))
         .respond_with(Answers(search.clone()))
         .mount(&server)
         .await;
@@ -286,7 +330,7 @@ async fn the_sentences_since_the_version_against_those_before_it() {
         (gone.state, gone.before.as_ref().unwrap().count),
         (SaidState::Gone, 6)
     );
-    assert_eq!(gone.buckets, [0; 24]);
+    assert_eq!(gone.buckets, [Some(0); 24]);
     assert_eq!(gone.before.as_ref().unwrap().buckets.iter().sum::<u64>(), 6);
     let order = said
         .groups
@@ -302,7 +346,14 @@ async fn the_sentences_since_the_version_against_those_before_it() {
         (Some(0.0), Some(59.0))
     );
     assert_eq!(order.buckets.len(), 24);
-    assert_eq!(order.buckets.iter().sum::<u64>(), 60);
+    assert_eq!(order.buckets.iter().flatten().sum::<u64>(), 60);
+    // All of it was read, and that is how many lines there are.
+    let all = Whole {
+        problems: true,
+        others: true,
+    };
+    assert_eq!((said.whole, compared.whole), (all, Some(all)));
+    assert_eq!((said.total, compared.partly.as_deref()), (Some(122), None));
     // The same call gives the same answer.
     assert_eq!(w.said(3600.0, 0.0).await, said);
 }
@@ -353,34 +404,269 @@ async fn a_log_before_the_version_that_is_gone_cut_or_unanswered_is_unknown_neve
     assert!(said.groups.iter().all(|g| g.state == SaidState::Unknown));
 }
 
-/// A log longer than one call reads: the newest 20,000 lines, and where it stopped.
+/// Seconds before the log's now.
+fn back(w: &World, at: &str) -> f64 {
+    let at = DateTime::parse_from_rfc3339(at).unwrap().to_utc();
+    (w.search.now - at).num_milliseconds() as f64 / 1000.0
+}
+
+/// More of what went wrong than one call reads: the newest of it, and where it stopped.
 #[tokio::test]
-async fn a_long_log_is_read_newest_first_and_says_where_it_stopped() {
+async fn a_storm_of_errors_is_read_newest_first_and_says_where_it_stopped() {
     let lines: Vec<L> = (0..45_000)
-        .map(|i| l(f64::from(i) * 0.05 + 0.01, format!("Order {i} accepted")))
+        .map(|i| {
+            let ago = f64::from(i) * 0.05 + 0.01;
+            by(ago, "courier", "error", &format!("Order {i} refused"))
+        })
         .collect();
-    let w = world(3600.0, 1000, lines).await;
+    let w = world(3600.0, PAGE, lines).await;
     let said = w.said(3000.0, 0.0).await;
-    assert_eq!(said.read, MAX_LINES as u64);
+    assert!(
+        (39_000..=MAX_LINES as u64).contains(&said.read),
+        "{}",
+        said.read
+    );
     let capped = said.capped.as_ref().unwrap();
     assert_eq!(capped.reason, CapReason::Lines);
-    // 20,000 lines at twenty a second: 1,000 seconds back.
-    let at = DateTime::parse_from_rfc3339(&capped.at)
-        .unwrap()
-        .with_timezone(&Utc);
-    let back = (w.search.now - at).num_milliseconds();
-    assert!((999_000..=1_000_100).contains(&back), "{back}");
-    // Every line once: the parts read side by side neither overlap nor leave a gap.
+    assert_eq!(
+        capped.message,
+        "There is more here than is read at once. Pick a shorter time, or only errors, to see it all."
+    );
+    assert_eq!((said.whole.problems, said.total), (false, None));
+    // Twenty a second, and every one since then: the parts read side by side neither overlap nor
+    // leave a gap.
+    let at = back(&w, capped.at.as_ref().unwrap());
+    assert!((at - said.read as f64 * 0.05).abs() < 0.2, "{at}");
     let g = &said.groups[0];
-    assert_eq!((g.count, g.holes[0].distinct), (20_000, 20_000));
+    assert_eq!((g.count, g.holes[0].distinct), (said.read, said.read));
     assert_eq!(
         (g.holes[0].min, g.holes[0].max),
-        (Some(0.0), Some(19_999.0))
+        (Some(0.0), Some(said.read as f64 - 1.0))
     );
+    // Of the time before, nothing is told: 3,000 seconds in 24 parts, the last 2,000 of them read.
+    let read = g.buckets.iter().position(Option::is_some).unwrap();
+    assert!((7..=8).contains(&read), "{:?}", g.buckets);
+    assert!(g.buckets[read..].iter().all(Option::is_some));
     // What it read is what it needed, and a little more.
     let pages = w.search.asked.load(Ordering::SeqCst);
     println!("{pages} pages");
-    assert!(pages < 60, "{pages} pages");
+    assert!(pages < 70, "{pages} pages");
+
+    // Only errors were asked for: that is no advice any more.
+    let mut only = w.request(3000.0, 0.0);
+    only.level = Some(LogLevel::Error);
+    let said = said_within(&w.h.ctx, only, LONG).await.unwrap();
+    let capped = said.capped.as_ref().unwrap();
+    assert_eq!(
+        capped.message,
+        "There is more here than is read at once. Pick a shorter time to see it all."
+    );
+    // The others weren't asked for: none is missing.
+    let whole = Whole {
+        problems: false,
+        others: true,
+    };
+    assert_eq!(said.whole, whole);
+}
+
+/// Too many lines to be read, and few of them say that something went wrong: those are told for sure,
+/// against those before the version. Of the others, a part from all over the window.
+#[tokio::test]
+async fn what_went_wrong_is_told_for_sure_in_a_log_too_long_to_be_read() {
+    let mut lines = Vec::new();
+    for side in [0.0, 3600.0] {
+        let since = side == 0.0;
+        let line = |ago: f64, level: &'static str, text: String| L {
+            deployment: if since { LIVE } else { OLD },
+            ..by(side + ago, "courier", level, &text)
+        };
+        for i in 0..50_000 {
+            let ago = f64::from(i) * 0.07 + 0.01;
+            lines.push(line(ago, "info", format!("Order {i} accepted")));
+        }
+        // Once each, far from the ends.
+        let once = |what: &str| line(1801.0, "info", format!("The van was {what}"));
+        lines.push(once(if since { "washed" } else { "painted" }));
+        for i in 0..300 {
+            let ago = f64::from(i) * 12.0 + 0.5;
+            lines.push(line(ago, "warn", format!("Order {i} is late")));
+            if since || i % 10 == 0 {
+                lines.push(line(ago + 1.0, "error", format!("Parcel {i} refused")));
+            }
+        }
+        let own = if since { "no label" } else { "no ink" };
+        lines.push(line(1800.0, "error", format!("print failed: {own}")));
+    }
+    let w = world(3600.0, PAGE, lines).await;
+    let said = w.said(3600.0, 0.0).await;
+    let part = Whole {
+        problems: true,
+        others: false,
+    };
+    let compared = said.compared.as_ref().unwrap();
+    assert_eq!((said.whole, compared.whole), (part, Some(part)));
+    assert_eq!(compared.unknown, None);
+    assert!(
+        compared
+            .partly
+            .as_ref()
+            .unwrap()
+            .starts_with("Every warning and error")
+    );
+    let capped = said.capped.as_ref().unwrap();
+    assert_eq!((capped.reason, &capped.at), (CapReason::Lines, &None));
+    assert!(
+        capped
+            .message
+            .starts_with("Every warning and error was read")
+    );
+    // An API key isn't told how many there are.
+    assert_eq!(said.total, None);
+    assert!(
+        said.read > 35_000 && said.read <= MAX_LINES as u64 + 300,
+        "{}",
+        said.read
+    );
+
+    let of = |say: &str| {
+        let found = said.groups.iter().find(|g| g.say == say);
+        found.unwrap_or_else(|| panic!("no {say}: {:?}", told(&said)))
+    };
+    assert_eq!(state(&said, "print failed: no label"), (SaidState::New, 1));
+    assert_eq!(state(&said, "print failed: no ink"), (SaidState::Gone, 0));
+    assert_eq!(state(&said, "Order {0} is late"), (SaidState::Same, 300));
+    assert_eq!(state(&said, "Parcel {0} refused"), (SaidState::More, 300));
+    for g in said.groups.iter().filter(|g| g.level >= LogLevel::Warn) {
+        assert!(
+            g.buckets.iter().all(Option::is_some),
+            "{}: {:?}",
+            g.say,
+            g.buckets
+        );
+        assert!(g.before.is_some(), "{}", g.say);
+    }
+    assert_eq!(of("Parcel {0} refused").before.as_ref().unwrap().count, 30);
+    assert_eq!(
+        of("print failed: no label")
+            .buckets
+            .iter()
+            .flatten()
+            .sum::<u64>(),
+        1
+    );
+
+    // The ordinary one was said before too; how often isn't known, so nothing says how much.
+    let order = of("Order {0} accepted");
+    assert_eq!((order.state, &order.before), (SaidState::Same, &None));
+    // It was found from the beginning of the window to its end.
+    assert!(
+        order.buckets.iter().all(|b| b.is_some_and(|n| n > 300)),
+        "{:?}",
+        order.buckets
+    );
+    let holes = &order.holes[0];
+    assert!(
+        holes.min.unwrap() < 100.0 && holes.max.unwrap() > 48_000.0,
+        "{holes:?}"
+    );
+    assert_eq!(order.count, holes.distinct);
+    // One that may have been said before is never new, and one that may still be said is never gone.
+    let ordinary = said.groups.iter().filter(|g| g.level < LogLevel::Warn);
+    for g in ordinary {
+        assert!(
+            matches!(g.state, SaidState::Same | SaidState::Unknown),
+            "{}: {:?}",
+            g.say,
+            g.state
+        );
+    }
+
+    // The same call gives the same answer.
+    assert_eq!(w.said(3600.0, 0.0).await, said);
+    // To a person iii cloud says how many lines there are.
+    w.search.person.store(true, Ordering::SeqCst);
+    let counted = w.said(3600.0, 0.0).await;
+    assert_eq!(counted.total, Some(50_000 + 1 + 600 + 1));
+    assert_eq!(counted.groups, said.groups);
+}
+
+/// One side of the version was read whole, the other wasn't.
+#[tokio::test]
+async fn a_side_that_was_read_whole_is_known_whatever_the_other_was() {
+    let side = |since: bool, many: usize| {
+        let (from, deployment) = if since { (0.0, LIVE) } else { (3600.0, OLD) };
+        let step = 3500.0 / many as f64;
+        let mut lines: Vec<L> = (0..many)
+            .map(|i| l(from + i as f64 * step + 0.01, format!("Order {i} accepted")))
+            .collect();
+        let own = if since { "washed" } else { "painted" };
+        // Among the newest: always read.
+        lines.push(l(from + 0.02, format!("The van was {own}")));
+        lines.iter_mut().for_each(|l| l.deployment = deployment);
+        lines
+    };
+    // Before the version all was read: what it never said is new, whatever else is said since.
+    let lines = [side(true, 60_000), side(false, 500)].concat();
+    let said = world(3600.0, PAGE, lines).await.said(3600.0, 0.0).await;
+    assert!(!said.whole.others);
+    assert_eq!(state(&said, "The van was washed"), (SaidState::New, 1));
+    assert_eq!(state(&said, "Order {0} accepted").0, SaidState::Same);
+    // What it said then may still be said: it isn't told as gone.
+    assert!(said.groups.iter().all(|g| g.say != "The van was painted"));
+    // Since the version all was read: what isn't said any more is gone.
+    let lines = [side(true, 500), side(false, 60_000)].concat();
+    let said = world(3600.0, PAGE, lines).await.said(3600.0, 0.0).await;
+    assert!(said.whole.others && said.capped.is_none());
+    assert_eq!(said.total, Some(501));
+    assert_eq!(state(&said, "The van was washed"), (SaidState::Unknown, 1));
+    assert_eq!(state(&said, "The van was painted"), (SaidState::Gone, 0));
+    assert_eq!(state(&said, "Order {0} accepted"), (SaidState::Same, 500));
+    // Every count since the version is one that can be told.
+    assert!(
+        said.groups
+            .iter()
+            .all(|g| g.buckets.iter().all(Option::is_some))
+    );
+}
+
+/// More lines of one moment than a page holds: the rest of them can't be asked for. It is told as not
+/// read, and what is older is read.
+#[tokio::test]
+async fn a_moment_longer_than_a_page_is_no_end_and_is_not_whole() {
+    for level in ["info", "error"] {
+        let mut lines: Vec<L> = (0..70)
+            .map(|i| by(50.0, "courier", level, &format!("Order {i} accepted")))
+            .collect();
+        for i in 0..100 {
+            let ago = 60.0 + f64::from(i);
+            lines.push(by(
+                ago,
+                "courier",
+                level,
+                &format!("Order {} accepted", 100 + i),
+            ));
+        }
+        let w = world(5000.0, 50, lines).await;
+        let said = w.said(3000.0, 0.0).await;
+        assert_eq!(said.groups[0].count, 150, "{level}");
+        assert_eq!(said.whole.problems, level == "info", "{level}");
+        // What else was said at that moment isn't known either.
+        assert!(!said.whole.others, "{level}");
+        assert_eq!(said.capped.unwrap().reason, CapReason::Lines);
+        // Its lines go on past it.
+        let id = &said.groups[0].id;
+        let (mut cursor, mut seen) = (None, 0);
+        for _ in 0..3 {
+            let page = lines_within(&w.h.ctx, ask_lines(&w, id, 3000.0, cursor), LONG);
+            let page = page.await.unwrap();
+            seen += page.lines.len();
+            cursor = page.cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!((seen, cursor), (150, None), "{level}");
+    }
 }
 
 /// Many lines of the same moment, over the edge of a page: none twice, none lost.
@@ -400,10 +686,19 @@ async fn lines_of_one_moment_are_read_once_each() {
 
 #[tokio::test]
 async fn a_page_that_fails_or_never_comes_leaves_what_was_read_and_the_reason() {
-    let lines: Vec<L> = (0..3_000)
-        .map(|i| l(f64::from(i) + 0.5, format!("Order {i} accepted")))
-        .collect();
-    let w = world_with(5000.0, 100, lines.clone(), Some(1500.0), Duration::ZERO).await;
+    let of = |level: &'static str| -> Vec<L> {
+        (0..3_000)
+            .map(|i| {
+                by(
+                    f64::from(i) + 0.5,
+                    "courier",
+                    level,
+                    &format!("Order {i} refused"),
+                )
+            })
+            .collect()
+    };
+    let w = world_with(5000.0, 100, of("error"), Some(1500.0), Duration::ZERO).await;
     let said = w.said(3000.0, 0.0).await;
     let capped = said.capped.clone().unwrap();
     assert_eq!(capped.reason, CapReason::Failed);
@@ -413,29 +708,40 @@ async fn a_page_that_fails_or_never_comes_leaves_what_was_read_and_the_reason() 
         capped.message
     );
     // What is told is whole since `at`: no gap in it.
-    let at = DateTime::parse_from_rfc3339(&capped.at)
-        .unwrap()
-        .with_timezone(&Utc);
-    let since = (w.search.now - at).num_seconds() as u64;
-    assert!((1_350..=1_650).contains(&since), "{since}");
-    assert!(said.read.abs_diff(since) <= 1, "{} {since}", said.read);
+    let since = back(&w, capped.at.as_ref().unwrap());
+    assert!((1_350.0..=1_650.0).contains(&since), "{since}");
+    assert!(
+        (said.read as f64 - since).abs() <= 1.5,
+        "{} {since}",
+        said.read
+    );
     let g = &said.groups[0];
     assert_eq!(g.holes[0].max.unwrap() as u64 + 1, said.read);
 
+    // The ordinary ones that were answered are told, and the time that wasn't is told as not read.
+    let w = world_with(5000.0, 100, of("info"), Some(1500.0), Duration::ZERO).await;
+    let said = w.said(3000.0, 0.0).await;
+    let capped = said.capped.clone().unwrap();
+    assert_eq!((capped.reason, capped.at), (CapReason::Failed, None));
+    assert!(capped.message.starts_with("iii cloud didn't answer"));
+    let g = &said.groups[0];
+    assert!(g.count > 1_000 && g.count == said.read, "{}", g.count);
+    assert_eq!((g.buckets[0], g.buckets[23]), (None, Some(125)));
+
     // A slow iii cloud: the call ends at its limit, with the newest part.
-    let w = world_with(1000.0, 100, lines, None, Duration::from_millis(120)).await;
-    let started = Instant::now();
-    let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), Duration::from_millis(450))
-        .await
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(1_500),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(said.capped.as_ref().unwrap().reason, CapReason::Time);
-    assert!(said.read >= 100 && said.read < 3_000, "{}", said.read);
-    assert!(said.groups.iter().all(|g| g.state == SaidState::Unknown));
+    for level in ["error", "info"] {
+        let w = world_with(1000.0, 100, of(level), None, Duration::from_millis(120)).await;
+        let started = Instant::now();
+        let limit = Duration::from_millis(600);
+        let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1_500), "{took:?}");
+        assert_eq!(said.capped.as_ref().unwrap().reason, CapReason::Time);
+        assert!(said.read >= 99 && said.read < 3_000, "{}", said.read);
+        assert!(said.groups.iter().all(|g| g.state != SaidState::New));
+    }
 }
 
 #[tokio::test]
@@ -1083,19 +1389,14 @@ struct Hostile {
 impl Respond for Hostile {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let q: HashMap<String, String> = request.url.query_pairs().into_owned().collect();
-        let time = |k: &str| {
-            let at = DateTime::parse_from_rfc3339(&q[k]).unwrap();
-            at.timestamp_nanos_opt().unwrap()
-        };
+        let asked = Asked::of(request);
         // Seven lines a second, a hundred a page.
         let (step, size) = (1_000_000_000 / 7, 100);
-        let skip: i64 = q.get("cursor").map_or(0, |c| c.parse().unwrap());
-        let mut at = time("until") / step * step - skip * step;
+        let mut at = (asked.until - 1) / step * step;
         let mut body = String::with_capacity(size * (self.text.len() + 300));
         body.push_str("{\"lines\":[");
         let mut count = 0;
-        while count < size && at >= time("since") {
+        while count < size && at >= asked.since {
             let when =
                 DateTime::from_timestamp_nanos(at).to_rfc3339_opts(SecondsFormat::Nanos, true);
             let comma = if count > 0 { "," } else { "" };
@@ -1108,7 +1409,7 @@ impl Respond for Hostile {
             count += 1;
         }
         let next = match count == size {
-            true => format!("\"{}\"", skip + size as i64),
+            true => format!("\"{}\"", at + step),
             false => "null".into(),
         };
         body.push_str(&format!("],\"next_cursor\":{next}}}"));
@@ -1224,7 +1525,7 @@ async fn an_ordinary_log_of_the_largest_size_is_told_whole() {
         before.deployment = OLD;
         lines.push(before);
     }
-    let w = world(3000.0, 1_000, lines).await;
+    let w = world(3000.0, PAGE, lines).await;
     let started = Instant::now();
     let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), LONG)
         .await
@@ -1232,4 +1533,279 @@ async fn an_ordinary_log_of_the_largest_size_is_told_whole() {
     println!("38,000 ordinary lines in {:?}", started.elapsed());
     assert_eq!((said.read, said.capped), (19_000, None));
     assert_eq!(said.groups[0].state, SaidState::Same);
+}
+
+/// A busy app: 200 lines a second, one of each hundred a warning or an error, for as long as anybody asks.
+struct Busy {
+    live: i64,
+    delay: Duration,
+    asked: AtomicUsize,
+}
+
+impl Busy {
+    /// Between two lines, and between two that say something went wrong.
+    const STEP: i64 = 5_000_000;
+    const LOUD: i64 = 100 * Self::STEP;
+
+    fn line(&self, at: i64) -> (&'static str, String) {
+        let (n, since) = (at / Self::STEP, at >= self.live);
+        if n % 100 != 0 {
+            return (
+                "info",
+                match n % 7 {
+                    0..=2 => format!("GET /orders/{n} 200 {}ms", n % 90 + 3),
+                    3 => format!("Order {n} accepted for van {}", n % 40),
+                    4 => format!("Cache hit for order-{n}"),
+                    5 => format!("Label {n} printed in {}ms", n % 300),
+                    _ => format!("Parcel {n} left the shop"),
+                },
+            );
+        }
+        let n = n / 100;
+        match (n % 10, since) {
+            // One in ten of them says what it said only on its side.
+            (0, true) => ("error", format!("pay failed for order {n}: no key")),
+            (0, false) => ("error", format!("label failed for order {n}: no ink")),
+            (1..=3, _) => (
+                "error",
+                format!("order {n} refused: van {} is full", n % 40),
+            ),
+            // Ten times as often since.
+            (4, false) if n % 100 != 4 => ("warn", format!("order {n} is late")),
+            (4, _) => ("warn", format!("stock is short for order {n}")),
+            _ => ("warn", format!("order {n} is late")),
+        }
+    }
+}
+
+impl Respond for Busy {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let asked = Asked::of(request);
+        let step = if asked.floor >= 2 {
+            Self::LOUD
+        } else {
+            Self::STEP
+        };
+        let mut at = (asked.until - 1).div_euclid(step) * step;
+        if request.url.path().ends_with("/facets") {
+            let lines = at.div_euclid(step) - (asked.since - 1).div_euclid(step);
+            return ResponseTemplate::new(200)
+                .set_delay(self.delay)
+                .set_body_json(json!({"total": lines}));
+        }
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut lines = Vec::with_capacity(PAGE);
+        while lines.len() < PAGE && at >= asked.since {
+            let (level, message) = self.line(at);
+            let deployment = if at >= self.live { LIVE } else { OLD };
+            lines.push(json!({
+                "time": DateTime::from_timestamp_nanos(at).to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                "source": "worker", "deployment_id": deployment, "group": "g1", "worker": "courier",
+                "level": level, "message": message, "trace_id": null, "span_id": null,
+            }));
+            at -= step;
+        }
+        let next = (lines.len() == PAGE).then(|| (at + step).to_string());
+        ResponseTemplate::new(200)
+            .set_delay(self.delay)
+            .set_body_json(json!({"lines": lines, "next_cursor": next}))
+    }
+}
+
+/// What the function is for: "what is new since #57", in an app that writes 200 lines a second, over
+/// three hours. Two million lines on each side; a page of the log search takes a tenth of a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_new_is_told_of_a_busy_app_within_the_limit() {
+    let hours = 3;
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    // A round time: each line is at one of its own.
+    let now = nanos(Utc::now()) / 1_000_000_000 * 1_000_000_000;
+    let live = now - hours * 3_600_000_000_000;
+    let time =
+        |at: i64| DateTime::from_timestamp_nanos(at).to_rfc3339_opts(SecondsFormat::AutoSi, true);
+    let busy = Arc::new(Busy {
+        live,
+        delay: Duration::from_millis(100),
+        asked: AtomicUsize::new(0),
+    });
+    struct Shared(Arc<Busy>);
+    impl Respond for Shared {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            self.0.respond(request)
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path_regex("/logs(/facets)?$"))
+        .respond_with(Shared(busy.clone()))
+        .mount(&server)
+        .await;
+    deployments(&server, &time(live), 57, true).await;
+    let request = SaidRequest {
+        environment_id: ENV.into(),
+        from: time(live),
+        to: time(now),
+        ..Default::default()
+    };
+    let limit = Duration::from_secs(8);
+    let started = Instant::now();
+    let said = said_within(&h.ctx, request, limit).await.unwrap();
+    let took = started.elapsed();
+    let pages = busy.asked.load(Ordering::SeqCst);
+    let compared = said.compared.as_ref().unwrap();
+    println!(
+        "{:?} lines, {} and {} read on {pages} pages in {took:?}",
+        said.total, said.read, compared.read
+    );
+    assert!(took < limit, "{took:?}");
+    let part = Whole {
+        problems: true,
+        others: false,
+    };
+    assert_eq!((said.whole, compared.whole), (part, Some(part)), "{said:?}");
+    assert_eq!(said.total, Some(200 * 3_600 * hours as u64));
+    // Every one of the 21,600 that say something went wrong.
+    let loud = |g: &&SaidGroup| g.level >= LogLevel::Warn;
+    assert_eq!(
+        said.groups
+            .iter()
+            .filter(loud)
+            .map(|g| g.count)
+            .sum::<u64>(),
+        21_600
+    );
+    for (say, is) in [
+        ("pay failed for order {0}: no key", (SaidState::New, 2_160)),
+        ("label failed for order {0}: no ink", (SaidState::Gone, 0)),
+        (
+            "order {0} refused: van {1} is full",
+            (SaidState::Same, 6_480),
+        ),
+        ("order {0} is late", (SaidState::Same, 10_800)),
+        ("stock is short for order {0}", (SaidState::More, 2_160)),
+    ] {
+        assert_eq!(state(&said, say), is, "{say}");
+    }
+    let ordinary: Vec<&SaidGroup> = said.groups.iter().filter(|g| !loud(g)).collect();
+    assert_eq!(ordinary.len(), 5);
+    for g in ordinary {
+        assert_eq!(g.state, SaidState::Same, "{}", g.say);
+        // From all over the three hours.
+        assert!(
+            g.buckets.iter().flatten().count() >= 16,
+            "{}: {:?}",
+            g.say,
+            g.buckets
+        );
+    }
+}
+
+/// The lines of a sentence are found by its id however it was folded: with every line around it, or with
+/// the warnings and errors alone.
+#[tokio::test]
+async fn the_lines_of_a_failure_are_found_by_the_id_it_was_told_with() {
+    // The cause is a line of its own, and says no level: iii cloud keeps it as `info`.
+    let failure = |ago: f64| {
+        [
+            by(
+                ago,
+                "courier",
+                "error",
+                "java.lang.IllegalStateException: no label",
+            ),
+            by(
+                ago - 0.001,
+                "courier",
+                "info",
+                "Caused by: java.io.IOException: disk full",
+            ),
+        ]
+    };
+    let mut few: Vec<L> = (1..=5)
+        .flat_map(|n| failure(f64::from(n) * 100.0))
+        .collect();
+    few.extend((0..50).map(|i| l(f64::from(i) + 0.5, format!("Order {i} accepted"))));
+    let mut many = few.clone();
+    many.extend((0..60_000).map(|i| l(f64::from(i) * 0.05 + 0.02, format!("Label {i} printed"))));
+    let mut ids = Vec::new();
+    for lines in [few, many] {
+        let w = world(5000.0, PAGE, lines).await;
+        let said = w.said(3000.0, 0.0).await;
+        let g = said
+            .groups
+            .iter()
+            .find(|g| g.level == LogLevel::Error)
+            .unwrap();
+        assert_eq!(g.count, 5);
+        for level in [None, Some(LogLevel::Error)] {
+            let mut ask = ask_lines(&w, &g.id, 3000.0, None);
+            ask.level = level;
+            let mut found = 0;
+            loop {
+                let page = lines_within(&w.h.ctx, ask.clone(), LONG).await.unwrap();
+                assert!(page.lines.iter().all(|l| l.level == LogLevel::Error));
+                found += page.lines.len();
+                ask.cursor = page.cursor;
+                if ask.cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(found, 5, "{level:?}: {}", g.say);
+        }
+        ids.push(g.id.clone());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// Two logs are read at a time in the whole worker, each with as much of a stranger's text as is kept.
+/// The others wait inside their own time, and say what they waited for.
+#[tokio::test]
+async fn two_logs_are_read_at_a_time_and_the_others_wait() {
+    let lines = vec![l(1.0, "Van is late")];
+    let w = world_with(3600.0, PAGE, lines, None, Duration::from_millis(150)).await;
+    let free = || w.h.ctx.readings.available_permits();
+    assert_eq!(free(), 2);
+    let least = AtomicUsize::new(2);
+    let watch = async {
+        loop {
+            least.fetch_min(free(), Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let id = "0123456789abcdef";
+    let all = async {
+        tokio::join!(
+            w.said(3600.0, 0.0),
+            w.said(3600.0, 0.0),
+            w.said(3600.0, 0.0),
+            lines_within(&w.h.ctx, ask_lines(&w, id, 3600.0, None), LONG),
+        )
+    };
+    let started = Instant::now();
+    let (a, b, c, lines) = tokio::select! {
+        done = all => done,
+        () = watch => unreachable!(),
+    };
+    assert!(
+        started.elapsed() >= Duration::from_millis(300),
+        "two after two"
+    );
+    assert_eq!((a.read, &b, &c), (1, &a, &a));
+    assert_eq!(lines.unwrap().lines, []);
+    assert_eq!((least.load(Ordering::SeqCst), free()), (0, 2));
+
+    // Nobody lets go of theirs: it says so in time, and doesn't blame iii cloud.
+    let held = w.h.ctx.readings.acquire_many(2).await.unwrap();
+    let started = Instant::now();
+    let limit = Duration::from_millis(400);
+    let e = said_within(&w.h.ctx, w.request(3600.0, 0.0), limit)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "LOGS_BUSY");
+    assert!(started.elapsed() < limit);
+    let ask = ask_lines(&w, id, 3600.0, None);
+    let e = lines_within(&w.h.ctx, ask, limit).await.unwrap_err();
+    assert_eq!(e.code, "LOGS_BUSY");
+    drop(held);
+    assert_eq!(w.said(3600.0, 0.0).await, a);
 }

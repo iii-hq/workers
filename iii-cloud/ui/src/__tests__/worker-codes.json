@@ -890,5 +890,9 @@
   {
     "code": "TOOL_TIMEOUT",
     "message": "`git` took more than 30 s and was stopped."
+  },
+  {
+    "code": "LOGS_BUSY",
+    "message": "Other logs are being read. Try again in a moment."
   }
 ]
