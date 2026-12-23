@@ -1,4 +1,5 @@
 /** The inside of an environment as iii cloud keeps it: its values, and what a change of one leaves behind. */
+import { pageOfActs } from './acts'
 import { answerConfig, type Configured, configured } from './config'
 import type { Worker } from './fake'
 import { type Built, built, changeGroup, kept, machinesOf } from './machines'
@@ -19,6 +20,8 @@ export interface Inside {
   /** What each name's readers do with another value. */
   applies: string | null
   activity: Json[]
+  /** Who did what, where a page of it is asked for; missing: what the world has. */
+  record?: Json[]
   save: 'ok' | 'role' | 'api_key'
   /** What the workers are told, by environment; one that isn't here is told nothing. */
   config: Record<string, Configured>
@@ -187,6 +190,12 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
         }
       })
       return { status: 200, body: { variables, planned: true } }
+    }
+    if (path.endsWith('/activity') && !q.type && of.record && !refused) {
+      const project = /projects\/([^/]+)/.exec(path)?.[1] ?? ''
+      const mine = w.cloud.projects.find((x) => x.id === project)?.envs.map((e) => e.id) ?? []
+      const all = of.record.filter((a) => a.environment_id === null || mine.includes(String(a.environment_id)))
+      return { status: 200, body: pageOfActs(all, q.cursor) }
     }
     if (path.endsWith('/activity') && q.type && !refused) {
       const project = /projects\/([^/]+)/.exec(path)?.[1] ?? ''

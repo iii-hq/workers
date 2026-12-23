@@ -11,6 +11,7 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { ActivityPage } from './pages/activity'
 import { AgentPage } from './pages/agent'
 import { AgentsPage } from './pages/agents'
 import { BackPage } from './pages/back'
@@ -50,6 +51,7 @@ defineApp({
     deploy: screen(DeployPage),
     back: screen(BackPage),
     up: screen(UpPage),
+    activity: screen(ActivityPage),
     agent: screen(AgentPage),
     agents: screen(AgentsPage),
     day: screen(DayPage),

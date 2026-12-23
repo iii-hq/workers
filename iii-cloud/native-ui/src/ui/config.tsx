@@ -72,7 +72,7 @@ const versionsAsk = (e: Env): Ask<ConfigVersion[]> => ({
   run: async () => sure(readVersions(await cloud(`${envPath(e)}/config/versions`))),
 })
 /** What a version changed; against another one, what going to it from there would. A version never changes again. */
-const changesAsk = (e: Env, n: number, against?: number): Ask<Change[]> => ({
+export const changesAsk = (e: Env, n: number, against?: number): Ask<Change[]> => ({
   key: `changes config ${e.id} ${n} ${against ?? ''}`,
   every: DAY,
   run: async () =>

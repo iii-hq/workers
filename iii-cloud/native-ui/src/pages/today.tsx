@@ -22,6 +22,7 @@ import { isBusy, start, startKey } from '../actions'
 import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
 import { failedText, headline, type Need, needsOfAll } from '../model/needs'
+import { lineOf } from '../model/thread'
 import type { Crossing } from '../model/up'
 import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
@@ -365,7 +366,8 @@ function Changes(props: { world: World; span: Accessor<{ from: number; to: numbe
   const acts = createMemo(() =>
     [...logs().values()]
       .flatMap((k) => k.value ?? [])
-      .filter((a) => a.at >= props.span().from && a.at <= Date.now() && a.summary)
+      // What iii cloud does by itself after a click isn't somebody's change.
+      .filter((a) => a.at >= props.span().from && a.at <= Date.now() && a.summary && a.by !== 'cloud')
       .sort((a, b) => b.at - a.at),
   )
   const people = createMemo(() => [...new Set(acts().map((a) => a.who))].slice(0, 8))
@@ -409,7 +411,10 @@ function Changes(props: { world: World; span: Accessor<{ from: number; to: numbe
                     <Timestamp at={a().at} style="relative" role="small" tone="muted" />
                   </Row>
                   <Text role="small" tone="secondary" maxLines={3}>
-                    {[where(a()) ? `${where(a())?.project} ${where(a())?.name}` : null, a().summary]
+                    {[
+                      where(a()) ? `${where(a())?.project} ${where(a())?.name}` : null,
+                      lineOf(a(), where(a()) ?? undefined),
+                    ]
                       .filter((x) => x)
                       .join(': ')}
                   </Text>

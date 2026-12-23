@@ -7,6 +7,7 @@ import {
   createSignal,
   type Hue,
   IconButton,
+  type IconName,
   iii,
   type JSX,
   ListDetail,
@@ -52,7 +53,10 @@ export function RootPage() {
   }
   const menu = async () => {
     const who = world.look().value?.who
-    const items: readonly [string, string, () => unknown][] = [['Read it again', 'refresh-cw', () => again()]]
+    const items = [
+      ['Who changed what', 'history', () => iii.nav.push('activity')],
+      ['Read it again', 'refresh-cw', () => again()],
+    ].slice(world.projects().length ? 0 : 1) as [string, IconName, () => unknown][]
     const i = await iii.ui.actionMenu(more, {
       ...(who ? { title: `Signed in as ${who}` } : {}),
       actions: items.map(([label, icon]) => ({ label, icon })),

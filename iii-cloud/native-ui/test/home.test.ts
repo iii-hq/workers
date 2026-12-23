@@ -158,9 +158,9 @@ describe('on a desk', () => {
 
   it('says who changed something, and what', async () => {
     await open(worker(world()), wide)
-    expect(read(host, 'change-said')).toEqual(['Ana', 'shop production: Sent #214 to production'])
+    expect(read(host, 'change-said')).toEqual(['Ana', 'shop production: Sent #214'])
     await host.select('people', 'Leo', 'a4')
-    expect(read(host, 'change-said')).toEqual(['Leo', 'courier production: Sent #57 to production'])
+    expect(read(host, 'change-said')).toEqual(['Leo', 'courier production: Sent #57'])
   })
 })
 

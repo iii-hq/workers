@@ -619,6 +619,8 @@ export interface Act {
   id: string
   at: number
   who: string
+  /** A person, one of the team's keys, or iii cloud by itself. */
+  by: 'person' | 'key' | 'cloud'
   person: string | null
   environmentId: string | null
   type: string
@@ -632,7 +634,9 @@ export const readActivity = (raw: unknown): Act[] =>
       ? {
           id,
           at,
-          who: str(actor?.name) ?? 'Somebody',
+          // Who has no name comes by an address, which nobody here asked for: what stands before it will do.
+          who: str(actor?.name)?.replace(/@.*$/, '') || 'Somebody',
+          by: actor?.type === 'user' ? 'person' : actor?.type === 'api_key' ? 'key' : 'cloud',
           person: actor?.type === 'user' ? str(actor.id) : null,
           environmentId: str(a.environment_id),
           type: str(a.type) ?? '',
