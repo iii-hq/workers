@@ -96,10 +96,21 @@ pub fn service_error(
         .iter()
         .filter_map(|key| body["error"][*key].as_str())
         .filter(|name| {
-            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-[]".contains(&byte);
-            // A single word may be one of the text.
-            let code = name.contains(['_', '.', '-']) && !text.contains(*name);
-            name.len() <= 64 && name.bytes().all(plain) && (FIELDS.contains(name) || code)
+            // An arbitrary provider code can repeat a normalized word from
+            // the text or prompt. Keep only known diagnostic names.
+            let code = matches!(
+                *name,
+                "invalid_request_error"
+                    | "content_policy"
+                    | "content_policy_violation"
+                    | "invalid_api_key"
+                    | "insufficient_quota"
+                    | "rate_limit_exceeded"
+                    | "model_not_found"
+                    | "unsupported_value"
+                    | "unsupported_parameter"
+            );
+            FIELDS.contains(name) || (code && !text.contains(*name))
         })
         .collect();
     let (names, check) = match names.as_slice() {
@@ -304,9 +315,9 @@ mod tests {
 
     #[test]
     fn a_refused_prompt_names_the_field_without_echoing_dictionary_words() {
-        let prompt = "internal.project, private_name, secret-term";
+        let prompt = "internal.project, Private_Name, secret-term";
         let body = json!({"error": {
-            "type": "internal.project", "code": "private_name", "param": "prompt",
+            "type": "rejected_internal.project", "code": "private_name", "param": "prompt",
             "message": prompt
         }});
         let error = service_error(
@@ -317,8 +328,8 @@ mod tests {
             "stt.openai.model",
         );
         assert!(error.contains(" 400 Bad Request (prompt);"), "{error}");
-        for term in prompt.split(", ") {
-            assert!(!error.contains(term), "{error}");
+        for term in prompt.to_ascii_lowercase().split(", ") {
+            assert!(!error.to_ascii_lowercase().contains(term), "{error}");
         }
     }
 

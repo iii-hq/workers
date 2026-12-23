@@ -46,7 +46,7 @@ futures = "0.3"
 sha2 = "0.10"
 hound = "3"
 # Unicode word boundaries for dictionary replacements and pronunciation.
-regex-syntax = { version = "0.8", default-features = false, features = ["unicode-perl"] }
+regex-syntax = { version = "0.8", default-features = false, features = ["unicode-case", "unicode-perl"] }
 tempfile = "3"
 which = "8"
 # Free memory of the machine, for the note beside a model that takes more.

@@ -1,6 +1,8 @@
 //! Select the operator's dictionary worker. Merely registering the list
 //! function does not grant permission to change transcripts.
-use super::{Dictionary, Fetch, FetchError, LIST_FN, LIST_TIMEOUT_MS, Store};
+use super::{
+    Dictionary, Fetch, FetchError, FetchResult, LIST_FN, LIST_TIMEOUT_MS, Store, Verified,
+};
 use crate::{config::WorkerConfig, configuration::ConfigCell};
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
@@ -18,7 +20,7 @@ fn owner_id(info: &Value, name: &str, namespace: &str) -> Option<String> {
     (serves && !id.is_empty()).then(|| id.to_owned())
 }
 
-async fn fetch_with<F, Fut>(name: &str, namespace: &str, call: F) -> Result<Value, FetchError>
+async fn fetch_with<F, Fut>(name: &str, namespace: &str, call: F) -> FetchResult
 where
     F: Fn(&'static str, &str, Value) -> Fut,
     Fut: std::future::Future<Output = Result<Value, FetchError>>,
@@ -40,7 +42,10 @@ where
     if owner().await? != before {
         return Err(FetchError::Missing);
     }
-    reply
+    Ok(Verified {
+        owner: before,
+        reply,
+    })
 }
 
 fn engine_fetch(iii: Arc<IIIClient>, name: String) -> Fetch {
@@ -181,9 +186,10 @@ mod tests {
         let first = enabled("words");
         let make = |name: String| -> Fetch {
             Arc::new(move || {
-                Box::pin(std::future::ready(Ok(
-                    json!([{"word":name,"replaces":"test"}]),
-                )))
+                Box::pin(std::future::ready(Ok(Verified {
+                    owner: "worker-id".into(),
+                    reply: Ok(json!([{"word":name,"replaces":"test"}])),
+                })))
             })
         };
         assert!(selected.current(&first, make).is_empty());

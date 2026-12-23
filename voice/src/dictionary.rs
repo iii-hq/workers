@@ -21,8 +21,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod matching;
 mod reply;
 mod source;
+use matching::substitute;
 pub use source::{current, install};
 
 pub const LIST_FN: &str = "dictionary::list";
@@ -228,57 +230,6 @@ impl Dictionary {
     }
 }
 
-fn word_char(c: char) -> bool {
-    // Include combining marks and join controls. Keep non-decimal numbers
-    // as part of the word too, as in m².
-    regex_syntax::is_word_character(c) || c.is_numeric()
-}
-
-fn same_letter(a: char, b: char) -> bool {
-    a == b || a.to_lowercase().eq(b.to_lowercase())
-}
-
-/// Replace whole-word, case-insensitive occurrences of each `from` with its
-/// `to`, the longest `from` first, scanning left to right without
-/// overlapping matches; replaced text is not matched again. Letters compare
-/// one by one, so a pair whose cases differ in length (`ẞ` and `ss`) does
-/// not match, and white space inside a `from` matches any one white space
-/// character.
-fn substitute(text: &str, pairs: &[(&str, &str)]) -> String {
-    let mut candidates: Vec<(Vec<char>, &str)> = pairs
-        .iter()
-        .map(|(from, to)| (from.trim().chars().collect::<Vec<char>>(), *to))
-        .filter(|(from, _)| !from.is_empty())
-        .collect();
-    if candidates.is_empty() {
-        return text.to_string();
-    }
-    candidates.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    'scan: while i < chars.len() {
-        if i == 0 || !word_char(chars[i - 1]) {
-            for (from, to) in &candidates {
-                let end = i + from.len();
-                if end <= chars.len()
-                    && chars[i..end].iter().zip(from).all(|(a, b)| {
-                        same_letter(*a, *b) || (a.is_whitespace() && b.is_whitespace())
-                    })
-                    && (end == chars.len() || !word_char(chars[end]))
-                {
-                    out.push_str(to);
-                    i = end;
-                    continue 'scan;
-                }
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
 /// Why a fetch gave no list.
 #[derive(Debug)]
 pub enum FetchError {
@@ -290,11 +241,18 @@ pub enum FetchError {
     Failed,
 }
 
-type Fetch =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Value, FetchError>> + Send>> + Send + Sync>;
+// Keep the verified worker ID even when its list call failed.
+struct Verified {
+    owner: String,
+    reply: Result<Value, FetchError>,
+}
+
+type FetchResult = Result<Verified, FetchError>;
+type Fetch = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = FetchResult> + Send>> + Send + Sync>;
 
 #[derive(Default)]
 struct State {
+    owner: Option<String>,
     dict: Option<Arc<Dictionary>>,
     fetched_at: Option<Instant>,
     /// After a failed fetch: no new one before this.
@@ -308,13 +266,13 @@ const RETRY: Duration = Duration::from_secs(5);
 
 /// The shared list. No caller waits for it: a missing or stale list starts
 /// one fetch in the background and callers get what there is meanwhile.
-pub struct Store {
+struct Store {
     fetch: Fetch,
     state: Mutex<State>,
 }
 
 impl Store {
-    pub fn new(fetch: Fetch) -> Arc<Self> {
+    fn new(fetch: Fetch) -> Arc<Self> {
         Arc::new(Self {
             fetch,
             state: Mutex::new(State::default()),
@@ -324,7 +282,7 @@ impl Store {
     /// The list as it stands, without waiting: a missing or stale list
     /// starts one background fetch and the call answers with what there is
     /// (an empty list before the first fetch has answered).
-    pub fn current(self: &Arc<Self>) -> Arc<Dictionary> {
+    fn current(self: &Arc<Self>) -> Arc<Dictionary> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = state.fetched_at.is_some_and(|at| at.elapsed() < TTL);
         let waiting = state.retry_at.is_some_and(|at| Instant::now() < at);
@@ -338,12 +296,22 @@ impl Store {
 
     async fn refresh(&self) {
         // Decode and bound the list before locking out transcript readers.
-        let (fetched, rejected) = match (self.fetch)().await {
+        let (owner, reply) = match (self.fetch)().await {
+            Ok(verified) => (Some(verified.owner), verified.reply),
+            Err(error) => (None, Err(error)),
+        };
+        let (fetched, rejected) = match reply {
             Ok(value) => reply::parse(&value),
             Err(error) => (Err(error), reply::Rejected::default()),
         };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
+        // A successor cannot vouch for the previous worker's words.
+        if state.owner != owner || matches!(fetched, Err(FetchError::Missing)) {
+            state.dict = None;
+            state.fetched_at = None;
+            state.owner = owner;
+        }
         let answered = state.fetched_at.is_some();
         state
             .warnings
@@ -354,13 +322,7 @@ impl Store {
                 state.fetched_at = Some(Instant::now());
                 state.retry_at = None;
             }
-            Err(error) => {
-                if matches!(error, FetchError::Missing) {
-                    state.dict = None;
-                    state.fetched_at = None;
-                }
-                state.retry_at = Some(Instant::now() + RETRY);
-            }
+            Err(_) => state.retry_at = Some(Instant::now() + RETRY),
         }
     }
 }
@@ -440,6 +402,18 @@ mod tests {
         assert_eq!(d.replace("triple,triple"), "iii,iii");
         assert_eq!(d.replace("(new\nyolk)"), "(New York)");
         assert_eq!(d.replace("ÄRGA!"), "Ärger!");
+    }
+
+    #[test]
+    fn greek_final_sigma_matches_in_both_directions() {
+        let d = Dictionary::from_reply(&json!([
+            {"word":"world", "replaces":["κόσμος"]},
+            {"word":"ΚΌΣΜΟΣ", "say":{"respell":"kosmos"}}
+        ]))
+        .unwrap();
+        assert_eq!(d.replace("ΚΌΣΜΟΣ κόσμος κόσμοσ"), "world world world");
+        assert_eq!(d.pronounce("κόσμος ΚΌΣΜΟΣ", None), "kosmos kosmos");
+        assert_eq!(substitute("SS ẞ", &[("ß", "x")]), "SS x");
     }
 
     #[test]
@@ -577,7 +551,12 @@ mod tests {
         let fetch: Fetch = Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             let next = results.lock().unwrap().remove(0);
-            Box::pin(async move { next })
+            Box::pin(async move {
+                Ok(Verified {
+                    owner: "first".into(),
+                    reply: next,
+                })
+            })
         });
         (Store::new(fetch), calls)
     }
@@ -646,6 +625,32 @@ mod tests {
             store.current().is_empty(),
             "emptied when the function is gone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_malformed_handoff_discards_the_previous_workers_words() {
+        for reply in [Err(FetchError::Failed), Ok(json!({"entries":null}))] {
+            let results = Mutex::new(vec![
+                ("first", Ok(json!([{"word":"old"}]))),
+                ("next", reply),
+                ("next", Ok(json!([{"word":"new"}]))),
+            ]);
+            let store = Store::new(Arc::new(move || {
+                let (owner, reply) = results.lock().unwrap().remove(0);
+                Box::pin(async move {
+                    Ok(Verified {
+                        owner: owner.into(),
+                        reply,
+                    })
+                })
+            }));
+            store.refresh().await;
+            assert_eq!(store.current().hints(None).as_deref(), Some("old"));
+            store.refresh().await;
+            assert!(store.current().is_empty());
+            store.refresh().await;
+            assert_eq!(store.current().hints(None).as_deref(), Some("new"));
+        }
     }
 
     #[tokio::test]
