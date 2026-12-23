@@ -206,6 +206,39 @@ mod tests {
             .unwrap();
     }
 
+    /// iii cloud's web opens the same channels.
+    #[test]
+    fn a_channel_has_the_form_of_the_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let wanted = &fixture["joined"]["channels"];
+        let rows = wanted.as_array().unwrap();
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let told = store.with_conn(|c| {
+            for (row, id) in rows.iter().zip(["ada@example.com", "C1", "42"]) {
+                c.execute(
+                    "INSERT INTO channel_bindings (channel, sender_id, label, paired_at) VALUES (?1, ?2, ?3, 1)",
+                    params![row["channel"].as_str(), id, row["to"].as_str()],
+                )?;
+                let failed = row["failed_at"].as_i64();
+                c.execute(
+                    "INSERT INTO channel_deliveries (item_id, channel, item_ref, state, at) VALUES ('i', ?1, ?1, ?2, ?3)",
+                    params![row["channel"].as_str(), failed.map_or("sent", |_| "failed"), failed.unwrap_or(1)],
+                )?;
+            }
+            let ready = rows.iter().map(|row| row["channel"].as_str().unwrap().to_owned());
+            read(c, &ready.collect(), |channel| {
+                let row = rows.iter().find(|row| row["channel"] == channel).unwrap();
+                ChannelSettings {
+                    enabled: row["state"] != "off",
+                    ..ChannelSettings::default()
+                }
+            })
+        });
+        assert_eq!(json!(told.unwrap()), *wanted);
+    }
+
     #[test]
     fn others_are_there_only_when_the_address_says_so() {
         for (channel, id, told) in [

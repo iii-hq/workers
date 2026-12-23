@@ -451,7 +451,9 @@ mod tests {
         let fixture: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
                 .unwrap();
-        for (id, item) in fixture["joined"]["items"].as_object().unwrap() {
+        let told = |map: &str| fixture["joined"][map].as_object().unwrap().iter();
+        let decided = told("decided").map(|(id, one)| (id, &one["what"]));
+        for (id, item) in told("items").chain(decided) {
             let mut item = item.clone();
             item.as_object_mut().unwrap().remove("words");
             let asked: Asked = serde_json::from_value(item.clone()).unwrap();

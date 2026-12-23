@@ -481,6 +481,53 @@ mod tests {
         assert!(asks());
     }
 
+    /// iii cloud's web opens the same decisions.
+    #[test]
+    fn a_decision_has_the_form_of_the_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-details.json"))
+                .unwrap();
+        let store = store();
+        let state = State::default();
+        let mut wanted = fixture["joined"]["decided"].clone();
+        let told = store.with_conn(|c| {
+            c.execute(
+                "UPDATE chat_keys SET id = ?1, label = 'Safari on iPhone'",
+                [fixture["key_id"].as_str()],
+            )?;
+            for (id, one) in wanted.as_object_mut().unwrap() {
+                let (kind, closed_as) = match one["action"].as_str().unwrap() {
+                    "deny" => ("approval", "dismissed"),
+                    "approve" => ("approval", "resolved"),
+                    "answer" => ("question", "resolved"),
+                    _ => ("action_required", "resolved"),
+                };
+                let by = match (
+                    one["by"]["place"].as_str().unwrap(),
+                    one["by"]["key_id"].as_str(),
+                ) {
+                    ("cloud", key) => who("cloud", "cloud_user", key.unwrap_or("web")),
+                    ("channel", _) => who("channel", "user", one["by"]["label"].as_str().unwrap()),
+                    _ => who("local", "user", "local"),
+                };
+                closed(c, id, kind, closed_as, one["at"].as_i64().unwrap(), by);
+                if let Some(answer) = one["answer"].as_str() {
+                    state.answers().insert(id.clone(), Some(answer.to_owned()));
+                }
+                // What it asked is checked with the items (`attention::asked`).
+                one.as_object_mut().unwrap().remove("what");
+                one["activity_id"] = json!("s1");
+                one["project"] = json!("app");
+            }
+            read(c, &projects(Some(0), 0), Some(&state))
+        });
+        let mut told = json!(told.unwrap().into_iter().collect::<BTreeMap<_, _>>());
+        for (_, one) in told.as_object_mut().unwrap() {
+            assert!(one.as_object_mut().unwrap().remove("what").is_some());
+        }
+        assert_eq!(told, wanted);
+    }
+
     #[test]
     fn the_last_fifty_are_told_and_none_from_before_the_project_was_shared() {
         let store = store();
