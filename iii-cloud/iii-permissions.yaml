@@ -11,7 +11,7 @@
 # reads (api, status, check, values, propose) and prepares; the person confirms.
 # The one exception is iii-cloud::auto::*: each takes a hand-off, and one function of the worker
 # (`power::may`) decides from it and from iii cloud as it is now. Without the person's word they reach
-# what is not production; production takes the reach `production`, which only the person gives
+# what is not production; production takes the reach `production`, which the person gives
 # (handoff, handoff::reach), in that hand-off's own chat. auto::deploy does what the page's deploy
 # does, including pointing an environment at its own branch and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the

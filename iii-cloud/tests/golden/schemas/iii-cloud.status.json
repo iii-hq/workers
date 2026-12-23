@@ -1785,6 +1785,45 @@
         ],
         "type": "object"
       },
+      "Given": {
+        "description": "Who said how far a hand-off goes, and when.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "description": "The name the caller connects to the engine as: `browser:…`, `ide-android-…`, `ide-apple-…` and `iii-desktop-…` are screens. Any program can give itself such a name, so it is what was said, not a proof.",
+            "type": "string"
+          },
+          "new_connection": {
+            "description": "The connection it came from opened after the hand-off began. It may well be the person's phone, or a page that was loaded again: something to know, not a fault. Absent: iii did not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reach": {
+            "$ref": "#/definitions/Reach"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ScreenKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of screen that name is of. Absent: it is no screen's."
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "reach"
+        ],
+        "type": "object"
+      },
       "GroupUsage": {
         "properties": {
           "group": {
@@ -2207,6 +2246,66 @@
         "required": [
           "choosable",
           "path"
+        ],
+        "type": "object"
+      },
+      "InProduction": {
+        "description": "A hand-off that may act on production, or was let to in the last 24 hours.",
+        "properties": {
+          "cloud_project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "given": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Given"
+              }
+            ],
+            "description": "The last time somebody gave it: when, by which connection, from which kind of screen, and whether that connection was there when the hand-off began. `iii-cloud::handoffs` has all of them, and keeps them."
+          },
+          "handoff_id": {
+            "description": "`iii-cloud::handoff::stop {id}` ends it, from anywhere, in one call.",
+            "type": "string"
+          },
+          "now": {
+            "description": "It may act there now. False: it was stopped or done, or it goes less far by now.",
+            "type": "boolean"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "What it is about. Part of it may be a log line: show it as text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "given",
+          "handoff_id",
+          "now",
+          "title"
         ],
         "type": "object"
       },
@@ -3477,6 +3576,39 @@
           }
         ]
       },
+      "ScreenKind": {
+        "description": "Which of the person's screens a name says it is.",
+        "oneOf": [
+          {
+            "description": "iii cloud's page in a browser.",
+            "enum": [
+              "web"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app on Android.",
+            "enum": [
+              "android"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app on iPhone, iPad or the older Mac.",
+            "enum": [
+              "apple"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app for the computer.",
+            "enum": [
+              "computer"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "SecretMode": {
         "enum": [
           "ask",
@@ -4329,6 +4461,14 @@
         "description": "What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`.",
         "items": {
           "$ref": "#/definitions/WorkerError"
+        },
+        "type": "array"
+      },
+      "production": {
+        "default": [],
+        "description": "Every hand-off that may act on production now, of every project, and the ones that were let to in the last 24 hours: who gave it, from which kind of screen, when. A screen shows them wherever it is, with Stop.",
+        "items": {
+          "$ref": "#/definitions/InProduction"
         },
         "type": "array"
       },

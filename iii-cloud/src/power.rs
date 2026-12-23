@@ -13,7 +13,7 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
 use crate::error::{CloudError, Res};
 use crate::moment::{Version, version_of};
-use crate::screen::{Behind, Screen, behind, is_screen, on_a_screen};
+use crate::screen::{Behind, Screen, ScreenKind, behind, is_screen, on_a_screen};
 use crate::types::*;
 
 /// How far the person lets an agent go.
@@ -265,9 +265,9 @@ const ENGINE: &str = "iii-engine";
 /// The worker that runs the person's schedules, in its own name.
 const CRON: &str = "cron";
 
-/// What only the person does, on a screen. Every function of this worker is here or in `AGENTS`: one that is in
-/// neither is refused to agents, and fails `tests/permissions.rs`. The lists of `fp`, `code-runner` and both
-/// `iii-permissions.yaml` files say the same.
+/// What is the person's to do, on a screen: no agent's call, and nothing that calls for one. Every function of this
+/// worker is here or in `AGENTS`: one that is in neither is refused to agents, and fails `tests/permissions.rs`. The
+/// lists of `fp`, `code-runner` and both `iii-permissions.yaml` files say the same.
 pub const PERSONS: [&str; 35] = [
     // An agent's work, its words and its power.
     "iii-cloud::handoff",
@@ -491,6 +491,13 @@ pub struct Given {
     /// The name the caller connects to the engine as: `browser:…`, `ide-android-…`, `ide-apple-…` and `iii-desktop-…`
     /// are screens. Any program can give itself such a name, so it is what was said, not a proof.
     pub by: String,
+    /// The kind of screen that name is of. Absent: it is no screen's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenKind>,
+    /// The connection it came from opened after the hand-off began. It may well be the person's phone, or a page that
+    /// was loaded again: something to know, not a fault. Absent: iii did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_connection: Option<bool>,
 }
 
 impl Given {
@@ -499,6 +506,11 @@ impl Given {
             at: now(),
             reach,
             by: caller.name(),
+            screen: match caller {
+                Caller::Screen(name) => crate::screen::kind_of(name),
+                _ => None,
+            },
+            new_connection: None,
         }
     }
 }
@@ -506,7 +518,20 @@ impl Given {
 /// How many of them a hand-off keeps.
 const GIVEN_MAX: usize = 20;
 
-/// It gives more than there was, or the same power over production once more: only a screen may.
+/// One more on the record. A long one loses what was said of less than production first, and never the first time
+/// production was given: saying more after it pushes nobody out.
+fn keep(given: &mut Vec<Given>, new: Given) {
+    given.push(new);
+    while given.len() > GIVEN_MAX {
+        let end = given.len() - 1;
+        let less = given[..end]
+            .iter()
+            .position(|g| g.reach != Reach::Production);
+        given.remove(less.unwrap_or(1));
+    }
+}
+
+/// It gives more than there was, or the same power over production once more: that is asked for on a screen.
 fn gives(h: &Handoff, to: Reach) -> bool {
     let had = h.live.reach.unwrap_or(match h.kind {
         HandoffKind::Auto => Reach::Prepare,
@@ -566,9 +591,16 @@ fn set(
         let looked = h.live.reach == Some(Reach::Look);
         h.live.reach = Some(reach);
         h.live.reach_note = None;
-        h.live.given.push(Given::now(reach, caller));
-        let extra = h.live.given.len().saturating_sub(GIVEN_MAX);
-        h.live.given.drain(..extra);
+        let since = screen.as_ref().ok().and_then(|s| s.since);
+        let new_connection = since.map(|opened| opened > h.asked_at_ms);
+        let said = Given::now(reach, caller);
+        keep(
+            &mut h.live.given,
+            Given {
+                new_connection,
+                ..said
+            },
+        );
         // What the person says again starts its count again. Whoever only takes away starts nothing.
         if screen.is_ok() {
             h.live.withdrawn &= over;
@@ -591,6 +623,15 @@ fn set(
         Ok((h.clone(), changed))
     })?;
     Ok((h, changed))
+}
+
+/// Its agent may act on production at this moment. Paused by a question, it may again when that is over.
+pub(crate) fn may_act_there(ctx: &Ctx, h: &Handoff) -> bool {
+    h.live.reach == Some(Reach::Production)
+        && !h.live.withdrawn
+        && !h.live.finished
+        && h.agent.state != AgentPhase::Done
+        && !is_over(ctx, h)
 }
 
 fn has_an_environment(h: &Handoff) -> Res<()> {

@@ -174,6 +174,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .map(|h| crate::handoff::check_baseline(s, h, &secrets))
                 .unwrap_or_default(),
             agent: handoff.map(|h| agent_of(s, h)),
+            production: crate::production::list(ctx, s),
             agents: {
                 let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
                 let mut open: Vec<&Handoff> = s

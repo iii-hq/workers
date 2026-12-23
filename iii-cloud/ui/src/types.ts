@@ -68,6 +68,8 @@ export type Status = {
       and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
       selected environment's. */
   agents?: AgentRun[]
+  /** Every hand-off that may act on production now, of every project, and the ones that were let to in the last 24 hours. */
+  production?: InProduction[]
   /** The last refresh could not reach iii cloud: `refreshed_at` is when it last answered, not now. */
   refresh_error?: WorkerError | null
   /** The selected project's folder is gone from disk. The project in use is never in `recent_projects`, so this is where "Folder not found" comes from. Absent: it exists. */
@@ -452,7 +454,42 @@ export type DeployFailure = {
 
 export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+export type ChangeKind =
+  | 'connection'
+  | 'project'
+  | 'check'
+  | 'run'
+  | 'secret'
+  | 'deploy'
+  | 'agent'
+  | 'alerts'
+  | 'production'
+
+/** Which of the person's screens a connection says it is. Any program can say so: it is what is known, not a proof. */
+export type ScreenKind = 'web' | 'android' | 'apple' | 'computer'
+/** Who said how far an agent goes, and when. */
+export type Given = {
+  at: string
+  reach: Reach
+  by: string
+  screen?: ScreenKind
+  /** That connection opened after the hand-off began: the person's phone, a page loaded again, or somebody else. */
+  new_connection?: boolean
+}
+/** A hand-off that may act on production, or was let to in the last 24 hours (`now` false). */
+export type InProduction = {
+  handoff_id: string
+  /** Part of it may be a log line: shown as text. */
+  title: string
+  environment_id: string
+  environment?: string | null
+  cloud_project_id?: string | null
+  project?: string | null
+  session_id?: string | null
+  now: boolean
+  given: Given
+}
+export type Production = { handoffs: InProduction[] }
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
 export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
@@ -480,7 +517,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | Production
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }

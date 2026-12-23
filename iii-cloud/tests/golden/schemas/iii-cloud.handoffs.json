@@ -1,5 +1,5 @@
 {
-  "description": "Every hand-off this worker has, of every project and environment, newest first: what it is about, its state and question, how far it may go, what it did (`acts`), what it changed in the code, what it measured and how it ended. `project`: a cloud project's id or name; `open`: only the ones going, or only the ended. It only reads what the worker keeps.",
+  "description": "Every hand-off this worker has, of every project and environment, newest first: what it is about, its state and question, how far it may go and who said so (`given`), what it did (`acts`), what it changed in the code, what it measured and how it ended. `project`: a cloud project's id or name; `open`: only the ones going, or only the ended. It only reads what the worker keeps.",
   "function_id": "iii-cloud::handoffs",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -275,8 +275,26 @@
             "description": "The name the caller connects to the engine as: `browser:…`, `ide-android-…`, `ide-apple-…` and `iii-desktop-…` are screens. Any program can give itself such a name, so it is what was said, not a proof.",
             "type": "string"
           },
+          "new_connection": {
+            "description": "The connection it came from opened after the hand-off began. It may well be the person's phone, or a page that was loaded again: something to know, not a fault. Absent: iii did not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "reach": {
             "$ref": "#/definitions/Reach"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ScreenKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of screen that name is of. Absent: it is no screen's."
           }
         },
         "required": [
@@ -397,7 +415,7 @@
             "type": "boolean"
           },
           "given": {
-            "description": "Who said how far it goes, by the name they connect to the engine as, and when. Oldest first.",
+            "description": "Who said how far it goes, as far as the worker knows: by the name they connect to the engine as, from which kind of screen, and when. Oldest first. It stays when the hand-off has ended.",
             "items": {
               "$ref": "#/definitions/Given"
             },
@@ -674,6 +692,39 @@
           "target"
         ],
         "type": "object"
+      },
+      "ScreenKind": {
+        "description": "Which of the person's screens a name says it is.",
+        "oneOf": [
+          {
+            "description": "iii cloud's page in a browser.",
+            "enum": [
+              "web"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app on Android.",
+            "enum": [
+              "android"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app on iPhone, iPad or the older Mac.",
+            "enum": [
+              "apple"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The iii app for the computer.",
+            "enum": [
+              "computer"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Verify": {
         "properties": {

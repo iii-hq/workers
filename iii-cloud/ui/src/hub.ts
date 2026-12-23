@@ -8,6 +8,7 @@ import type {
   Check,
   Connection,
   Deploy,
+  Production,
   Project,
   Run,
   SecretRequest,
@@ -165,6 +166,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const d = ev.record as Deploy
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
     }
+    case 'production':
+      return { ...s, production: (ev.record as Production).handoffs }
     default:
       return s
   }
