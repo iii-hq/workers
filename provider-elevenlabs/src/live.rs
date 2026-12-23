@@ -246,8 +246,10 @@ fn is_a_pause(pcm: &[u8]) -> bool {
 struct Written<'a> {
     so_far: &'a watch::Sender<String>,
     settled: Vec<String>,
-    /// Bytes of sound that `settled` is the text of.
-    settled_to: usize,
+    /// How many of `settled` are surely the text of the sound up to here, in
+    /// bytes. An answer does not say which request it is of: one that comes
+    /// while more are owed may have been skipped before it.
+    sure: (usize, usize),
     /// Texts asked for that did not come yet: the sound sent when each was.
     owed: VecDeque<usize>,
     /// Bytes of sound sent.
@@ -268,10 +270,13 @@ impl Written<'_> {
                 self.so_far.send_replace(joined(&self.settled, &text));
             }
             "committed_transcript" => {
-                self.settled_to = self.owed.pop_front().unwrap_or(self.settled_to);
+                let to = self.owed.pop_front().unwrap_or(self.sure.1);
                 if !text.is_empty() {
                     self.settled.push(text);
                     self.so_far.send_replace(joined(&self.settled, ""));
+                }
+                if self.owed.is_empty() {
+                    self.sure = (self.settled.len(), to);
                 }
             }
             _ => {}
@@ -282,7 +287,8 @@ impl Written<'_> {
     /// The rest failed. What is settled was paid for, so it stays with the
     /// caller, who is told how far it goes.
     fn failed(self, error: Error, rate: u32) -> Error {
-        let text = joined(&self.settled, "");
+        let (texts, bytes) = self.sure;
+        let text = joined(&self.settled[..texts], "");
         let cancelled = matches!(&error, Error::Handler(e) if e.starts_with("provider/cancelled"));
         if text.is_empty() || cancelled {
             return error;
@@ -292,7 +298,7 @@ impl Written<'_> {
             Error::Handler(what) => what,
             other => other.to_string(),
         };
-        let secs = self.settled_to as f64 / 2.0 / f64::from(rate);
+        let secs = bytes as f64 / 2.0 / f64::from(rate);
         Error::Handler(format!(
             "{what}; the first {secs:.1} seconds are written, their text is the last of `partials`"
         ))
@@ -339,7 +345,7 @@ where
     let mut written = Written {
         so_far,
         settled: Vec::new(),
-        settled_to: 0,
+        sure: (0, 0),
         owed: VecDeque::new(),
         sent: 0,
     };
@@ -834,6 +840,84 @@ mod tests {
         assert_eq!(shown, "The first part.");
     }
 
+    /// Which stretch an answer is of is not said, so what may have a hole
+    /// before it is not given as the text of the beginning.
+    #[tokio::test]
+    async fn a_stretch_without_an_answer_is_not_counted_as_written() {
+        for (skipped, kept) in [(1, ""), (2, "Part 1.")] {
+            let count = Mutex::new(0);
+            let says: Says = Box::new(move |_, commit| {
+                let mut count = count.lock().unwrap();
+                *count += usize::from(commit);
+                Some(match commit && *count != skipped {
+                    true => vec![committed(&format!("Part {count}."))],
+                    false => vec![],
+                })
+            });
+            let (resolved, _) = service(None, says).await;
+            let stretch = |_| {
+                let mut stretch = sound(21.0, 5_000);
+                stretch.extend(sound(0.2, 0));
+                futures::stream::iter(stretch)
+            };
+            // Said, not poured: an answer comes before the next stretch ends.
+            let pieces = futures::stream::iter(0..4).then(|n| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stretch(n)
+            });
+            let pieces = std::pin::pin!(pieces.flatten());
+            let limits = Limits {
+                answer: SOON.answer,
+                ..LIMITS
+            };
+            let (written, shown) = write_within(limits, &resolved, pieces).await;
+            let error = written.unwrap_err();
+            assert!(error.contains("did not come in time"), "{error}");
+            let told = error.split("the first ").nth(1);
+            let told = told.and_then(|rest| rest.split('.').next());
+            assert_eq!(told, (!kept.is_empty()).then_some("21"), "{error}");
+            assert!(kept.is_empty() || shown == kept, "{shown}");
+        }
+    }
+
+    /// Two answers that come late, one after the other, have no hole.
+    #[tokio::test]
+    async fn late_answers_count_once_they_all_came() {
+        let (so_far, _news) = watch::channel(String::new());
+        let mut written = Written {
+            so_far: &so_far,
+            settled: Vec::new(),
+            sure: (0, 0),
+            owed: VecDeque::from([32_000, 64_000]),
+            sent: 64_000,
+        };
+        let part = |n| format!("Part {n}.");
+        written.hear("committed_transcript", part(1)).unwrap();
+        assert_eq!(written.sure, (0, 0));
+        written.hear("committed_transcript", part(2)).unwrap();
+        assert_eq!(written.sure, (2, 64_000));
+        let error = written.failed(late("gone"), 16_000).to_string();
+        assert!(error.contains("the first 2.0 seconds"), "{error}");
+        assert_eq!(*so_far.borrow(), "Part 1. Part 2.");
+    }
+
+    /// Somebody who talks for longer than an answer may take.
+    #[tokio::test]
+    async fn the_wait_for_the_last_text_begins_when_the_sound_ends() {
+        let says: Says = Box::new(|_, commit| {
+            Some(match commit {
+                true => vec![committed("O pedido saiu.")],
+                false => vec![],
+            })
+        });
+        let (resolved, _) = service(None, says).await;
+        let slowly = a_microphone_left_on().take(200);
+        let begun = Instant::now();
+        let (written, _) = write_within(SOON, &resolved, slowly).await;
+        assert_eq!(written.unwrap().text, "O pedido saiu.");
+        assert!(begun.elapsed() > 2 * SOON.answer);
+    }
+
     #[tokio::test]
     async fn a_service_that_never_stops_talking_is_left() {
         let says: Says = Box::new(|_, _| Some(vec![committed(&"word ".repeat(200)); 400]));
@@ -918,19 +1002,28 @@ mod tests {
             Some(vec![committed(&format!("Part {count}."))])
         });
         let (resolved, got) = service(None, says).await;
-        let mut pieces = sound(22.0, 5_000);
+        let mut pieces = sound(22.3, 5_000);
+        // Between two whole seconds, and the sound comes by the second.
         pieces.extend(sound(0.2, 0));
         pieces.extend(sound(31.0, 5_000));
+        let whole: Vec<u8> = pieces.into_iter().flat_map(Result::unwrap).collect();
+        let pieces = whole.chunks(32_000).map(|second| Ok(second.to_vec()));
+        let pieces = pieces.collect();
         let (written, _) = write(&resolved, pieces).await;
         assert_eq!(written.unwrap().text, "Part 1. Part 2. Part 3.");
-        let mut open = 0;
+        let (mut open, mut first) = (0, None);
         for (bytes, commit) in &got.lock().unwrap().pieces {
             open += bytes;
+            if *commit {
+                first.get_or_insert(open as f32 / 32_000.0);
+            }
             // Never as long as they would settle it by themselves.
             assert!(open <= 31 * 32_000, "{open}");
             open = if *commit { 0 } else { open };
         }
         assert_eq!(open, 0, "the end was asked for");
+        let first = first.unwrap();
+        assert!((22.3..=22.6).contains(&first), "at the pause: {first}");
     }
 
     #[tokio::test]

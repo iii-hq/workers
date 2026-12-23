@@ -506,6 +506,16 @@ async fn an_answer_is_good_for_one_thing() {
     says("another hand-off", page(), second, &word().await).await;
     assert_eq!(s.handoff(second).live.reach, Some(Reach::Prepare));
 
+    // Another of the same environment.
+    let third = "11111111-2222-4333-8444-666666666666";
+    s.h.ctx.store.update(|st| {
+        let mut h = st.handoffs[0].clone();
+        h.id = third.into();
+        st.handoffs.push(h);
+    });
+    says("one beside it", page(), third, &word().await).await;
+    assert_eq!(s.handoff(third).live.reach, Some(Reach::Prepare));
+
     // The same one, that points at another environment by now.
     let w = word().await;
     let points = |at: &str| {
@@ -748,8 +758,12 @@ async fn an_observer_is_whoever_made_it() {
     }
     made_by("my-worker");
     ask().await.unwrap();
-    // One that took another name before it made it.
+    // One that took another name before it made it, and one that is gone.
     s.hosts(&["engine::queue::enqueue"]);
+    assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
+    s.h.fake.on("engine::workers::info", |_| {
+        Err(CloudError::new("ENGINE_CALL_FAILED", "no such worker"))
+    });
     assert_eq!(ask().await.unwrap_err().code, "PERSON_ONLY");
 }
 

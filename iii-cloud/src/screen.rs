@@ -219,6 +219,8 @@ pub(crate) enum Behind {
     Cron,
     /// Something that calls for others. In words, for the person.
     Relay(String),
+    /// The engine did not say.
+    Unknown,
 }
 
 /// The functions of what calls whatever it is told: `power::RELAYS`, by what each one hosts.
@@ -235,11 +237,10 @@ fn is_relays(function: &str) -> bool {
             .is_some_and(|(worker, _)| crate::power::is_relay(worker))
 }
 
-/// Of the connection being served, or of the one with this id. The engine not saying changes nothing here: this is for
-/// what anybody at this machine could always call, and only what is seen to be a relay is refused.
+/// Of the connection being served, or of the one with this id.
 pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
     let Some(id) = id.map(str::to_owned).or_else(worker_id) else {
-        return Behind::ItsName;
+        return Behind::Unknown;
     };
     let functions = match hosted(ctx, name, &id).await {
         Hosted::All(all) | Hosted::Some(all) => all,
@@ -249,7 +250,7 @@ pub(crate) async fn behind(ctx: &Ctx, name: &str, id: Option<&str>) -> Behind {
                 crate::moment::clean(name, &[], 80)
             ));
         }
-        Hosted::Unknown => return Behind::ItsName,
+        Hosted::Unknown => return Behind::Unknown,
     };
     let is = |f: &str| {
         format!(

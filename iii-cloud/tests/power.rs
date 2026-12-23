@@ -350,7 +350,17 @@ async fn a_request_with_another_reach_never_joins_the_agent_at_work() {
         reach,
         ..request(HandoffKind::Ready)
     };
+    // A double click, before the screen sent back what the first was answered with: one hand-off, and the last answer
+    // counts.
+    let once = s.ask(ready(Some(Reach::Production))).await;
+    let twice = s.ask(ready(Some(Reach::Production))).await;
+    assert_eq!((&twice.id, twice.reused), (&once.id, true));
+    assert!(twice.confirm.is_some() && twice.confirm != once.confirm);
     let first = s.start(ready(Some(Reach::Production))).await;
+    assert_eq!(
+        (&first.id, first.reach),
+        (&once.id, Some(Reach::Production))
+    );
     s.h.ctx.store.update(|st| {
         st.handoffs[0].agent.session_id = Some("s-page".into());
         st.handoffs[0].agent.state = AgentPhase::Working;
